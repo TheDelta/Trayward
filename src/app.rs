@@ -867,7 +867,7 @@ impl App {
                     }
                     settings::Hush::None => {}
                 },
-                Some(flyout::Action::Day(_)) | None => {}
+                Some(flyout::Action::Day(_) | flyout::Action::Note) | None => {}
             },
             Event::FlyoutWheel(delta) => {
                 if self.flyout.wheel(delta) {
@@ -2504,6 +2504,7 @@ impl App {
                     url: Some(c.url.clone()),
                     checks: c.checks,
                     merged: c.state == forge::State::Merged,
+                    tip: flyout::ChangeTip::of(c, state),
                 })
             }
             // No merge request: the branch's own pipeline (GitLab).
@@ -2512,6 +2513,13 @@ impl App {
                 url: None,
                 checks: Some(k),
                 merged: false,
+                tip: flyout::ChangeTip {
+                    title: b.name.clone(),
+                    state: flyout::checks_text(forge::Forge::GitLab, k).to_string(),
+                    checks: Some(k),
+                    since: (b.checks_at > 0).then_some(b.checks_at),
+                    ..flyout::ChangeTip::default()
+                },
             }),
         }
     }

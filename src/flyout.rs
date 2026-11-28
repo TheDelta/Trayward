@@ -126,6 +126,78 @@ pub struct ChangeLine {
     pub url: Option<String>,
     pub checks: Option<forge::Checks>,
     pub merged: bool,
+    /// What pointing at it shows.
+    pub tip: ChangeTip,
+}
+
+/// What pointing at a merge or pull request (or a branch's own pipeline)
+/// shows: its whole title, its branch, and since when its state is so.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChangeTip {
+    /// Its reference and whole title ("!37 Fix the flaky login test"), or the
+    /// branch, for a branch's own pipeline.
+    pub title: String,
+    /// Its source branch, if known.
+    pub branch: Option<String>,
+    /// Its state in words: "Pipeline passed", "Merged", "Draft".
+    pub state: String,
+    pub checks: Option<forge::Checks>,
+    /// The state is the request's own (merged, closed, open), not its checks'.
+    pub own: bool,
+    /// Since when (unix seconds), if known: the checks' time, or when the
+    /// request last changed.
+    pub since: Option<i64>,
+}
+
+impl ChangeTip {
+    /// A request's, with its state in words.
+    pub fn of(c: &forge::Change, state: &str) -> ChangeTip {
+        let checked = c.state == forge::State::Open && c.checks.is_some();
+        let since = if checked { c.checks_at } else { c.updated };
+        ChangeTip {
+            title: format!("{} {}", c.reference(), c.title),
+            branch: (!c.branch.is_empty()).then(|| c.branch.clone()),
+            state: state.to_string(),
+            checks: c.checks.filter(|_| checked),
+            own: !checked,
+            since: (since > 0).then_some(since),
+        }
+    }
+
+    /// Its lines under the title: the branch; the state and since when, relative
+    /// and as a time ("Pipeline failed 12m ago · 14:02", "Pipeline running for
+    /// 5m · since 14:02"); an open request without checks: when it last changed.
+    fn lines(&self, now: i64) -> Vec<(String, Ink)> {
+        let mut lines = Vec::new();
+        if let Some(b) = &self.branch {
+            lines.push((f("Branch {0}", &[b]), Ink::Dim));
+        }
+        let ink = match self.checks {
+            Some(forge::Checks::Passed) => Ink::Good,
+            Some(forge::Checks::Failed) => Ink::Bad,
+            _ => Ink::Dim,
+        };
+        let Some(at) = self.since else {
+            lines.push((self.state.clone(), ink));
+            return lines;
+        };
+        let time = timefmt::local_time(at, now - at > 20 * 3600);
+        let ago = if now - at < 60 { t("just now").to_string() } else { f("{0} ago", &[&timefmt::ago(now - at)]) };
+        let line = match self.checks {
+            Some(forge::Checks::Running) => {
+                f("{0} for {1} · since {2}", &[&self.state, &timefmt::countdown(now - at), &time])
+            }
+            Some(_) => f("{0} {1} · {2}", &[&self.state, &ago, &time]),
+            // Open without checks: the state, and when the request last changed.
+            None if self.own && self.state != t("Merged") && self.state != t("Closed") => {
+                lines.push((self.state.clone(), ink));
+                f("Updated {0} · {1}", &[&ago, &time])
+            }
+            None => f("{0} {1} · {2}", &[&self.state, &ago, &time]),
+        };
+        lines.push((line, ink));
+        lines
+    }
 }
 
 /// The words for a pipeline's (or GitHub's checks') state.
@@ -280,6 +352,8 @@ pub enum Action {
     FewerSessions,
     /// A day of the weekly bar (0 to 6): pointing at it shows its numbers; no click.
     Day(usize),
+    /// Something that only shows a tooltip (a branch's pipeline); no click.
+    Note,
     /// Open a folder in Explorer (a mailbox inbox).
     Folder(std::path::PathBuf),
     /// Resume snoozed notifications, or unmute sounds (the header's sign).
@@ -674,7 +748,7 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
     }
     y -= scroll;
     for (i, row) in active.iter().take(active_shown).enumerate() {
-        y += session_row(&g, &mut hits, pal, row, icon.as_ref(), m.pulse, y, i + 1, false)?;
+        y += session_row(&g, &mut hits, pal, row, icon.as_ref(), m.pulse, m.now, y, i + 1, false)?;
     }
     if idle_shown > 0 {
         let t = g.text(t("Recent"), 12.0, SEMIBOLD, None)?;
@@ -684,7 +758,7 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
         }
         y += t.height + 2.0;
         for (i, row) in idle.iter().take(idle_shown).enumerate() {
-            y += session_row(&g, &mut hits, pal, row, icon.as_ref(), m.pulse, y, 100 + i, true)?;
+            y += session_row(&g, &mut hits, pal, row, icon.as_ref(), m.pulse, m.now, y, 100 + i, true)?;
         }
     }
     let list_h = y - (list_top - scroll);
@@ -715,7 +789,7 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
 
     // The user's own merge and pull requests.
     if !m.mine.is_empty() {
-        y = mine(&g, &mut hits, pal, &m.mine, y)?;
+        y = mine(&g, &mut hits, pal, &m.mine, m.now, y)?;
     }
 
     // The session mailbox, once its folder is known (the settings say where it's looked for).
@@ -794,6 +868,7 @@ fn session_row(
     row: &SessionRow,
     icon: Option<&gfx::Icon>,
     pulse: f32,
+    now: i64,
     y: f32,
     group: usize,
     compact: bool,
@@ -862,9 +937,19 @@ fn session_row(
     if let Some(ch) = change {
         let t = g.text(&ch.text, 11.5, NORMAL, Some(WIDTH - PAD - text_x - 12.0))?;
         let (w, h) = (t.width + 12.0, t.height + 4.0);
-        let hovered = ch.url.is_some() && hits.next_hovered();
-        if let Some(url) = &ch.url {
-            hits.push(pill_x, line_y, w, h, group, Action::Open(url.clone()));
+        let hovered = hits.next_hovered();
+        // A click opens it; a branch's own pipeline has nothing to open, only its tooltip.
+        let action = ch.url.clone().map_or(Action::Note, Action::Open);
+        hits.push(pill_x, line_y, w, h, group, action);
+        if hovered {
+            hits.tip = Some(Tip {
+                x: pill_x + w / 2.0,
+                y: line_y + h + 4.0,
+                above: line_y - 2.0,
+                title: ch.tip.title.clone(),
+                note: String::new(),
+                lines: ch.tip.lines(now),
+            });
         }
         if let Some(c) = hits.canvas {
             let color = checks_color(pal, ch.checks, ch.merged);
@@ -1438,7 +1523,7 @@ fn prediction(plan: &forecast::Plan) -> (String, Option<forecast::Pace>) {
 
 /// "Your MRs and PRs": reference, project, title and pipeline state per row; a
 /// click opens it. Returns where it ends.
-fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], mut y: f32) -> Result<f32> {
+fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], now: i64, mut y: f32) -> Result<f32> {
     let inner = WIDTH - 2.0 * PAD;
     y += 6.0;
     if let Some(c) = hits.canvas {
@@ -1451,12 +1536,12 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], mu
     }
     y += head.height + 6.0;
     for (i, ch) in list.iter().take(6).enumerate() {
-        let state = match (ch.draft, ch.checks) {
+        let state_text = match (ch.draft, ch.checks) {
             (_, Some(k)) => checks_text(ch.forge, k),
             (true, None) => t("Draft"),
             (false, None) => t("open"),
         };
-        let state = g.text(state, 12.0, NORMAL, None)?;
+        let state = g.text(state_text, 12.0, NORMAL, None)?;
         let reference = g.text(&ch.reference(), 13.0, SEMIBOLD, None)?;
         let project = ch.project.rsplit('/').next().unwrap_or(&ch.project);
         let room = inner - reference.width - state.width - 24.0;
@@ -1464,6 +1549,17 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], mu
         let h = reference.height + 8.0;
         let hovered = hits.next_hovered();
         hits.push(PAD / 2.0, y, WIDTH - PAD, h, 3000 + i, Action::Open(ch.url.clone()));
+        if hovered {
+            let tip = ChangeTip::of(ch, state_text);
+            hits.tip = Some(Tip {
+                x: WIDTH - PAD - state.width / 2.0,
+                y: y + h + 2.0,
+                above: y,
+                title: tip.title.clone(),
+                note: String::new(),
+                lines: tip.lines(now),
+            });
+        }
         if let Some(c) = hits.canvas {
             if hovered {
                 c.fill_round_rect(PAD / 2.0, y, WIDTH - PAD, h, 6.0, pal.row_hover);
@@ -1996,6 +2092,14 @@ mod tests {
                 url: Some(format!("https://example.com/{i}")),
                 checks: Some(forge::Checks::Running),
                 merged: false,
+                tip: ChangeTip {
+                    title: "!37 Fix the flaky login test".into(),
+                    branch: Some("fix/flaky-login".into()),
+                    state: "Pipeline running".into(),
+                    checks: Some(forge::Checks::Running),
+                    own: false,
+                    since: Some(NOW - 300),
+                },
             }),
         }
     }
@@ -2056,7 +2160,9 @@ mod tests {
                 state: forge::State::Open,
                 draft: false,
                 checks: Some(forge::Checks::Failed),
+                checks_at: NOW - 2 * 86_400,
                 updated: 0,
+                branch: "feat/shop".into(),
             }],
         }
     }
@@ -2374,7 +2480,9 @@ mod tests {
             state: forge::State::Open,
             draft,
             checks,
-            updated: 0,
+            checks_at: 0,
+            updated: NOW - 30,
+            branch: String::new(),
         };
         m.mine.extend([
             change(forge::Forge::GitHub, 7, true, None),
@@ -2568,6 +2676,45 @@ mod tests {
         assert_eq!(missed(&r), None);
     }
 
+    /// A request's tooltip: its branch, and since when its state is, relative and as a time.
+    #[test]
+    fn a_requests_tooltip_says_its_branch_and_since_when() {
+        i18n::set(Choice::English);
+        let c = forge::Change {
+            forge: forge::Forge::GitLab,
+            number: 37,
+            title: "Fix the flaky login test".into(),
+            url: "https://example.com/37".into(),
+            project: "acme/api".into(),
+            state: forge::State::Open,
+            draft: false,
+            checks: Some(forge::Checks::Failed),
+            checks_at: NOW - 12 * 60,
+            updated: NOW - 3600,
+            branch: "fix/flaky-login".into(),
+        };
+        let tip = ChangeTip::of(&c, "Pipeline failed");
+        assert_eq!(tip.title, "!37 Fix the flaky login test");
+        let lines = tip.lines(NOW);
+        let time = timefmt::local_time(NOW - 12 * 60, false);
+        assert_eq!(lines[0], ("Branch fix/flaky-login".to_string(), Ink::Dim));
+        assert_eq!(lines[1], (format!("Pipeline failed 12m ago · {time}"), Ink::Bad));
+        // Running: for how long, since when.
+        let running = forge::Change { checks: Some(forge::Checks::Running), ..c.clone() };
+        let lines = ChangeTip::of(&running, "Pipeline running").lines(NOW);
+        assert_eq!(lines[1].0, format!("Pipeline running for 12m · since {time}"));
+        // Merged: since it last changed; open without checks: the state, then when.
+        let merged = forge::Change { state: forge::State::Merged, ..c.clone() };
+        let hour = timefmt::local_time(NOW - 3600, false);
+        assert_eq!(ChangeTip::of(&merged, "Merged").lines(NOW)[1].0, format!("Merged 1h ago · {hour}"));
+        let open = forge::Change { checks: None, branch: String::new(), ..c.clone() };
+        let lines = ChangeTip::of(&open, "open").lines(NOW);
+        assert_eq!(lines, [("open".to_string(), Ink::Dim), (format!("Updated 1h ago · {hour}"), Ink::Dim)]);
+        // Nothing known about the time: the state alone.
+        let unknown = forge::Change { checks_at: 0, ..c };
+        assert_eq!(ChangeTip::of(&unknown, "Pipeline failed").lines(NOW)[1].0, "Pipeline failed");
+    }
+
     /// A right-click anywhere on a session's row, its buttons too, finds the session.
     #[test]
     fn a_right_click_finds_the_row_under_it() {
@@ -2678,24 +2825,33 @@ mod tests {
                     _ => None,
                 };
                 r.change = match variant {
-                    0 => Some(ChangeLine { text: "!37 · Merged".into(), url: None, checks: None, merged: true }),
+                    0 => Some(ChangeLine {
+                        text: "!37 · Merged".into(),
+                        url: None,
+                        checks: None,
+                        merged: true,
+                        tip: ChangeTip { title: "main".into(), own: true, ..ChangeTip::default() },
+                    }),
                     3 => Some(ChangeLine {
                         text: "#8 · Checks passed".into(),
                         url: Some("https://example.com/8".into()),
                         checks: Some(forge::Checks::Passed),
                         merged: false,
+                        tip: ChangeTip::default(),
                     }),
                     4 => Some(ChangeLine {
                         text: "!9 · Pipeline failed".into(),
                         url: Some("https://example.com/9".into()),
                         checks: Some(forge::Checks::Failed),
                         merged: false,
+                        tip: ChangeTip::default(),
                     }),
                     5 => Some(ChangeLine {
                         text: "!10 · open".into(),
                         url: Some("https://example.com/10".into()),
                         checks: Some(forge::Checks::Canceled),
                         merged: false,
+                        tip: ChangeTip::default(),
                     }),
                     _ => None,
                 };

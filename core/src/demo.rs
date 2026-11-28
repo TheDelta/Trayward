@@ -792,6 +792,8 @@ pub fn forge(folders: &[String]) -> crate::forge::Snapshot {
     let passed_by_now = STARTED.get().is_some_and(|t| t.elapsed().as_secs() > 70);
     // And a pull request on GitHub is merged a minute later (forge is asked every minute).
     let merged_by_now = STARTED.get().is_some_and(|t| t.elapsed().as_secs() > 125);
+    // When the demo started (unix seconds): its pipelines' times go by it.
+    let started = crate::os::now_ms() / 1000 - STARTED.get().map_or(0, |t| t.elapsed().as_secs() as i64);
     let mr = |number: u64, project: &str, title: &str, checks: Option<Checks>, draft: bool| Change {
         forge: Forge::GitLab,
         number,
@@ -801,7 +803,15 @@ pub fn forge(folders: &[String]) -> crate::forge::Snapshot {
         state: State::Open,
         draft,
         checks,
+        // Its pipeline: running since the demo started; passed, 70 s later (!42); the others over before.
+        checks_at: match (checks, number) {
+            (Some(Checks::Running), _) => started,
+            (_, 42) => started + 70,
+            (_, 17) => started - 3 * 3600,
+            _ => started - 40 * 60,
+        },
         updated: 0,
+        branch: format!("feat/{project}-{number}"),
     };
     let shop = mr(
         42,
@@ -823,7 +833,9 @@ pub fn forge(folders: &[String]) -> crate::forge::Snapshot {
         state: if merged_by_now { State::Merged } else { State::Open },
         draft: !merged_by_now,
         checks: None,
+        checks_at: 0,
         updated: 0,
+        branch: "feat/dark-mode".into(),
     });
     for folder in folders {
         let project = Path::new(folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -831,6 +843,7 @@ pub fn forge(folders: &[String]) -> crate::forge::Snapshot {
             name: name.into(),
             change: change.cloned(),
             checks: change.and_then(|c| c.checks).or(checks),
+            checks_at: change.map_or(started - 5 * 3600, |c| c.checks_at),
         };
         let b = match project.as_str() {
             "shop" => branch("feat/checkout-redesign", Some(&shop), None),

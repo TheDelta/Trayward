@@ -375,8 +375,9 @@ is switched only here: its page lists the extensions found).
 
 Each session's branch shows its merge or pull request and the pipeline's state (e.g.
 `!37 · Pipeline running`), and the flyout lists your own open merge and pull requests in the
-projects your sessions work in, failed pipelines first. A click opens it in the browser. Off by
-default, because it contacts GitLab and GitHub.
+projects your sessions work in, failed pipelines first. A click opens it in the browser; pointing
+at it shows its whole title, its branch, and since when its state is, as a time and how long ago.
+Off by default, because it contacts GitLab and GitHub.
 
 Trayward runs their command-line tools, `glab` and `gh`: with a token of its own for the host when
 you pasted one on the [GitLab and GitHub page](#gitlab-and-github-page), else with the tool's own
