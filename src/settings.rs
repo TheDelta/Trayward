@@ -525,7 +525,8 @@ pub struct Prefs {
     pub week_summary: bool,
     /// Away mode: notifications go to the phone too while the user is away.
     pub away: bool,
-    /// Minutes without input that count as away (see [`AWAY_MINUTES`]).
+    /// Minutes without input that count as away (see [`AWAY_MINUTES`]; any up to
+    /// [`AWAY_MAX`]); 0: away all the time, every notification is pushed.
     pub away_minutes: u32,
     /// Push "done" too, not only "needs you".
     pub away_done: bool,
@@ -589,6 +590,8 @@ impl Monitor {
 
 /// The choices for how long without input counts as away (minutes).
 pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
+/// The most minutes a custom time for away can be: 10 hours.
+pub const AWAY_MAX: u32 = 600;
 
 /// Whose limits the taskbar shows, with Codex on (`Both`: everyone's, Copilot's too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -757,7 +760,7 @@ pub fn prefs() -> Prefs {
         week_summary: on("WeekSummary"),
         // Off unless switched on: it sends to the push service.
         away: read_dword("Away") == Some(1),
-        away_minutes: read_dword("AwayMinutes").filter(|m| AWAY_MINUTES.contains(m)).unwrap_or(10),
+        away_minutes: read_dword("AwayMinutes").filter(|m| *m <= AWAY_MAX).unwrap_or(10),
         away_done: on("AwayDone"),
         push: push_config(),
         update_check: on("UpdateCheck"),
