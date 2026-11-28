@@ -85,6 +85,25 @@ pub struct SessionRow {
     pub context: Option<crate::transcripts::Fill>,
 }
 
+/// What a session's row shows the user missed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missed {
+    /// Done, and not looked at yet (in Trayward, through its bubble or its window).
+    Done,
+    /// Waiting for the user (needs them, or done and not looked at), and its
+    /// prompt cache runs out within [`CACHE_WARN_SECS`] or ran out.
+    Cache,
+}
+
+fn missed(row: &SessionRow) -> Option<Missed> {
+    let waiting = row.status == Status::NeedsInput || (row.status == Status::Done && !row.seen);
+    match (waiting, row.cache_left) {
+        (true, Some(left)) if left <= CACHE_WARN_SECS => Some(Missed::Cache),
+        _ if row.status == Status::Done && !row.seen => Some(Missed::Done),
+        _ => None,
+    }
+}
+
 /// "1 agent", "3 agents".
 pub fn agents_label(n: usize) -> String {
     if n == 1 { t("1 agent").to_string() } else { f("{0} agents", &[&n]) }
@@ -815,6 +834,16 @@ fn session_row(
     let fade = if row.archived && row.status != Status::NeedsInput { ARCHIVED_OPACITY } else { 1.0 };
     if let Some(c) = hits.canvas {
         c.set_opacity(fade);
+        // What the user missed, at a glance: a faint red behind a waiting session
+        // whose cache runs out (or ran out), a faint green behind one done and not
+        // looked at yet.
+        if let Some(tint) = missed(row) {
+            let color = match tint {
+                Missed::Cache => pal.crit,
+                Missed::Done => pal.done,
+            };
+            c.fill_round_rect(x0, y, w, h, 6.0, color.with_alpha(0.10));
+        }
     }
 
     let text_x = PAD + 16.0;
@@ -2500,6 +2529,28 @@ mod tests {
         assert!(over[1].1 < within[1].1, "{within:?} {over:?}");
         let end = |d: &[(f32, f32)]| d.last().map(|(x, w)| x + w).unwrap_or_default();
         assert!((end(&within) - end(&over)).abs() < 1.0);
+    }
+
+    /// Rows show what the user missed: done and not looked at (green), a waiting
+    /// session's cache running or run out (red, over green).
+    #[test]
+    fn rows_show_what_was_missed() {
+        let mut r = row(0, Status::Done, false);
+        r.cache_left = Some(3000);
+        assert_eq!(missed(&r), Some(Missed::Done));
+        r.seen = true;
+        assert_eq!(missed(&r), None);
+        r.seen = false;
+        r.cache_left = Some(120);
+        assert_eq!(missed(&r), Some(Missed::Cache));
+        let mut r = row(1, Status::NeedsInput, false);
+        r.cache_left = Some(-60);
+        assert_eq!(missed(&r), Some(Missed::Cache));
+        r.cache_left = None;
+        assert_eq!(missed(&r), None);
+        let mut r = row(2, Status::Idle, false);
+        r.cache_left = Some(-60);
+        assert_eq!(missed(&r), None);
     }
 
     /// Muted or snoozed: a sign in the header, its tooltip, a click to end it.
