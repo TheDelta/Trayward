@@ -116,7 +116,8 @@ conversation title. So a window marks the session whose conversation its title n
 only finished one in that window; with several and none named, it marks none, since which tab you
 looked at isn't known. Sessions in a terminal are only marked by a click (or a right-click on
 them or their bubble). So "Done" means: finished,
-and you haven't looked yet.
+and you haven't looked yet. A finished session stays in the list above "Recent" for 65 minutes
+after it finished or, when you looked at it later, after you looked at it.
 
 **Context getting full.** The context's share of the model's window: 1M tokens from the 4.6
 models on (and `[1m]` variants), 200k before. Claude Code compacts the conversation automatically

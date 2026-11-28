@@ -81,6 +81,10 @@ pub struct Session {
     /// When the session last finished a turn (unix ms); kept after it was seen.
     #[serde(default)]
     pub done_at: Option<i64>,
+    /// When its last finished turn was seen (unix ms): it stays listed as done
+    /// for a while after that too.
+    #[serde(default)]
+    pub seen_at: Option<i64>,
     /// Archived in the Claude Code extension.
     #[serde(default)]
     pub archived: bool,
@@ -118,6 +122,7 @@ impl Session {
             entrypoint: None,
             hooked: false,
             done_at: (status == Status::Done).then_some(at),
+            seen_at: None,
             archived: false,
             tool_cleared: None,
             restored: false,
@@ -131,8 +136,8 @@ impl Session {
             self.status = status;
             self.since_ms = at;
             match status {
-                Status::Done => self.done_at = Some(at),
-                Status::Working | Status::NeedsInput => self.done_at = None,
+                Status::Done => (self.done_at, self.seen_at) = (Some(at), None),
+                Status::Working | Status::NeedsInput => (self.done_at, self.seen_at) = (None, None),
                 Status::Idle => {}
             }
         }
@@ -150,8 +155,11 @@ impl Session {
     }
 
     /// Finished within `window_ms` before `at`, seen or not.
+    /// Seen or not; a seen one counts from when it was seen, so looking at one
+    /// that finished long ago doesn't drop it from the list at once.
     pub fn recently_done(&self, at: i64, window_ms: i64) -> bool {
-        matches!(self.status, Status::Done | Status::Idle) && self.done_at.is_some_and(|d| at - d < window_ms)
+        let since = self.done_at.map(|d| d.max(self.seen_at.unwrap_or(d)));
+        matches!(self.status, Status::Done | Status::Idle) && since.is_some_and(|d| at - d < window_ms)
     }
 
     /// The best available description of the conversation.
@@ -513,6 +521,7 @@ impl Sessions {
         match self.list.iter_mut().find(|s| s.id == id && s.status == Status::Done) {
             Some(s) => {
                 s.set_status(Status::Idle, at);
+                s.seen_at = Some(at);
                 true
             }
             None => false,
@@ -935,6 +944,18 @@ mod tests {
         assert!(c.recently_done(5, 10) && !c.recently_done(20, 10));
         assert!(!s.get("b").unwrap().recently_done(5, 10));
         assert!(!s.mark_seen("b", 4));
+        // Seen long after it finished: it counts from then.
+        let mut m = msg("Stop", 30);
+        m.session_id = "d".into();
+        s.apply(&m);
+        assert!(s.mark_seen("d", 100));
+        let d = s.get("d").unwrap();
+        assert!(d.recently_done(105, 10) && !d.recently_done(111, 10));
+        // Working again: the time it was seen goes with the turn.
+        let mut m = msg("UserPromptSubmit", 106);
+        m.session_id = "d".into();
+        s.apply(&m);
+        assert_eq!(s.get("d").unwrap().seen_at, None);
     }
 
     #[test]
