@@ -190,7 +190,7 @@ All of it in detail below.
   last 10 minutes, so you can go on while it's still cheap.
 - **What you missed:** in the flyout, a session that's done and you haven't looked at
   yet has a faint green background, one whose cache runs out or ran out while it
-  waited for you a faint red.
+  waited for you a faint red. A right-click on it marks it as seen.
 - **Countdown:** once a limit is nearly used up, the widget shows the time until it
   resets instead of the percentage; and when it resets, a bubble says it's free again.
 - **Your week:** on Monday morning a bubble sums up the week before: prompts, tokens
@@ -422,6 +422,7 @@ cargo build --release
 | Click a session                       | Opens it in VS Code or its terminal and marks it as seen (finished sessions stay listed for an hour)                    |
 | **×** on a session                    | Hides it until you write in it or it needs you; **Show hidden sessions** at the bottom of the flyout brings all back    |
 | Right-click a bubble                  | Closes it without switching; a finished session counts as seen                                                          |
+| Right-click a session                 | Marks a finished session as seen, without switching to it                                                               |
 | Pin on a session                      | Shows it in the taskbar too; again to unpin                                                                             |
 | **↻**                                 | Updates usage and sessions now (then rests 15 s: the usage service is rate-limited)                                     |
 | Chart button                          | Statistics, for all sessions or (on a session) for that one                                                             |

@@ -85,6 +85,15 @@ pub struct SessionRow {
     pub context: Option<crate::transcripts::Fill>,
 }
 
+/// The session of the row at (`x`, `y`) (DIPs), from its own clickable area under
+/// whatever else is there.
+fn session_at(hits: &[Hit], x: f32, y: f32) -> Option<String> {
+    hits.iter().filter(|h| h.contains(x, y)).find_map(|h| match &h.action {
+        Action::Session(id) => Some(id.clone()),
+        _ => None,
+    })
+}
+
 /// What a session's row shows the user missed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Missed {
@@ -1931,6 +1940,12 @@ impl Flyout {
         crate::hits::find(&self.hits, x, y).map(|i| self.hits[i].action.clone())
     }
 
+    /// The session whose row is at (`x`, `y`) (pixels), anywhere on it, its buttons
+    /// and pill too: a right-click there marks it as looked at.
+    pub fn session_at(&self, x: i32, y: i32) -> Option<String> {
+        session_at(&self.hits, x as f32 / self.scale, y as f32 / self.scale)
+    }
+
     /// Handles WM_PAINT.
     pub fn paint(&self, hwnd: HWND) {
         // SAFETY: BeginPaint/EndPaint pair on our own window.
@@ -2551,6 +2566,23 @@ mod tests {
         let mut r = row(2, Status::Idle, false);
         r.cache_left = Some(-60);
         assert_eq!(missed(&r), None);
+    }
+
+    /// A right-click anywhere on a session's row, its buttons too, finds the session.
+    #[test]
+    fn a_right_click_finds_the_row_under_it() {
+        let m = model();
+        let l = drawn(&m, None, &View::default());
+        for h in &l.hits {
+            let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
+            match &h.action {
+                Action::Session(id) | Action::Hide(id) | Action::Pin(id) => {
+                    assert_eq!(session_at(&l.hits, x, y).as_ref(), Some(id));
+                }
+                Action::Refresh | Action::Settings => assert_eq!(session_at(&l.hits, x, y), None),
+                _ => {}
+            }
+        }
     }
 
     /// Muted or snoozed: a sign in the header, its tooltip, a click to end it.

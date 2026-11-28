@@ -163,6 +163,8 @@ pub enum Event {
     WidgetMenu(HWND),
     FlyoutMouse(Option<(i32, i32)>),
     FlyoutClick(i32, i32),
+    /// A right-click in the flyout: a session's row there counts as looked at.
+    FlyoutRightClick(i32, i32),
     /// Mouse-wheel delta over the flyout.
     FlyoutWheel(i16),
     FlyoutHide,
@@ -800,6 +802,15 @@ impl App {
                 self.widgets.set_active(hwnd);
             }
             Event::FlyoutMouse(pos) => self.flyout.set_mouse(pos),
+            Event::FlyoutRightClick(x, y) => {
+                // Like a right-click on its bubble: a finished session counts as seen.
+                if let Some(id) = self.flyout.session_at(x, y) {
+                    if self.sessions.mark_seen(&id, now_ms()) {
+                        self.save();
+                        self.refresh_views();
+                    }
+                }
+            }
             Event::FlyoutClick(x, y) => match self.flyout.hit(x, y) {
                 Some(flyout::Action::Session(id)) => self.open_session(&id),
                 Some(flyout::Action::Hide(id)) => {
@@ -3843,6 +3854,11 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_LBUTTONUP => {
             let (x, y) = mouse_pos(lp);
             dispatch(Event::FlyoutClick(x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            dispatch(Event::FlyoutRightClick(x, y));
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
