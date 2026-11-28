@@ -1131,11 +1131,14 @@ fn week_bar(
             if fill > 0.0 {
                 c.fill_round_rect(x, y, (w * fill).max(H), H, H / 2.0, fill_color);
             }
-            // What a day used over its budget, darker: from where its budget ends.
+            // What a day used over its budget, darker: from where its budget ends, with a
+            // straight edge there (the fill clipped), and the fill's own round end.
             if let Some(from) = over_from(&plan.days[i]) {
                 let (start, end) = (x + w * from, x + w * fill);
                 if end - start >= 1.0 {
-                    c.fill_round_rect(start, y, end - start, H, H / 2.0, fill_color.darker(0.35));
+                    c.push_clip(start, y, end - start + 1.0, H);
+                    c.fill_round_rect(x, y, (w * fill).max(H), H, H / 2.0, fill_color.darker(0.35));
+                    c.pop_clip();
                 }
             }
             if today {
