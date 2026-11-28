@@ -115,7 +115,11 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Volume",
-        "A custom WAV plays as loud as it was recorded. Mute sounds in the right-click menu silences them all for now.",
+        "A custom WAV plays as loud as it was recorded. Mute silences them all and keeps your choices; picking a volume turns them on again.",
+    ),
+    (
+        "Snooze",
+        "Bubbles, sounds and away mode's pushes wait until then. Resume ends it early. Also in the right-click menu.",
     ),
     ("Weekly limit", "Each warning comes once per week. Copilot's monthly limit, when shown, warns at the same level."),
     (

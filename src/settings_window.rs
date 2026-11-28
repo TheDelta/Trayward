@@ -102,9 +102,12 @@ pub fn page_shown(page: usize, p: &Prefs) -> bool {
     }
 }
 
+/// The Notifications page's snooze buttons: label and minutes (0: until 8:00).
+const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 8:00", 0)];
+
 /// [`Action::Sound`]'s number for "the same as when a session needs you".
 pub const SAME_SOUND: u8 = 5;
-/// The Notifications page's cards: up to six.
+/// The Notifications page's cards: up to seven.
 const NOTIFY_CARD_H: f32 = 56.0;
 
 /// Who made Trayward, and where.
@@ -185,6 +188,19 @@ pub struct Model {
     pub mailbox_inboxes: Vec<InboxRow>,
     /// The user's own extensions' files.
     pub extensions: crate::extensions::Snapshot,
+    /// Notifications are snoozed until then (unix seconds).
+    pub snoozed_until: Option<i64>,
+}
+
+impl Model {
+    /// What's held back: snoozed (until a time still to come), or muted.
+    pub fn hush(&self, now: i64) -> settings::Hush {
+        match (self.snoozed_until.is_some_and(|u| u > now), self.prefs.muted) {
+            (true, _) => settings::Hush::Snoozed,
+            (false, true) => settings::Hush::Muted,
+            (false, false) => settings::Hush::None,
+        }
+    }
 }
 
 /// How the mailbox's folder stands, for its card.
@@ -579,6 +595,10 @@ pub enum Action {
     Play(Kind),
     ChooseFile(Kind),
     Volume(Volume),
+    /// Mute all sounds (a volume picked turns them on again).
+    Mute,
+    /// Snooze notifications for so many minutes (0: until 8:00), or resume them (`None`).
+    Snooze(Option<i64>),
     /// Warning levels in percent (0: off).
     WarnWeekly(u8),
     WarnFiveHour(u8),
@@ -1201,6 +1221,7 @@ fn render<'a>(
     };
 
     // Navigation.
+    let hush = m.hush(trayward_core::os::now_ms() / 1000);
     let mut y = PAD + 8.0;
     if let Some(c) = c {
         let t = l.g.text("Trayward", 14.0, SEMIBOLD, None)?;
@@ -1233,8 +1254,11 @@ fn render<'a>(
             } else if hovered {
                 c.fill_round_rect(x, y, w, h, 5.0, pal.row_hover);
             }
-            let icon = l.g.glyph(*glyph, 16.0)?;
-            c.text(&icon, x + 14.0, y + (h - icon.height) / 2.0, pal.text);
+            // Notifications muted or snoozed: their sign instead of the bell, in the accent colour.
+            let hushed = if i == page::NOTIFICATIONS { hush.glyph() } else { None };
+            let icon = l.g.glyph(hushed.unwrap_or(*glyph), 16.0)?;
+            let color = if hushed.is_some() { pal.accent } else { pal.text };
+            c.text(&icon, x + 14.0, y + (h - icon.height) / 2.0, color);
             let label = l.g.text(&tr(name), 13.0, NORMAL, None)?;
             c.text(&label, x + 42.0, y + (h - label.height) / 2.0, pal.text);
         }
@@ -1447,8 +1471,8 @@ fn render<'a>(
             l.choice_card(y, "Check sessions every", "Less often uses less power", &options)?;
         }
         page::NOTIFICATIONS => {
-            // Up to six cards: as high as they fit, at most the usual.
-            let n = 5 + usize::from(p.forge);
+            // Up to seven cards: as high as they fit, at most the usual.
+            let n = 6 + usize::from(p.forge);
             let h = ((HEIGHT - 10.0 - y) / n as f32 - GAP).clamp(NOTIFY_CARD_H, CARD_H);
             y +=
                 l.toggle_card_h(y, h, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
@@ -1466,12 +1490,38 @@ fn render<'a>(
             y += l.sound_card(y, h, "Sound when a session needs you", Kind::NeedsYou, p)?;
             y += l.sound_card(y, h, "Sound when a session is done", Kind::Done, p)?;
             y += l.sound_card(y, h, "Sound when a cache runs out", Kind::Cache, p)?;
-            let options: Vec<_> = settings::VOLUMES
-                .iter()
-                .map(|(v, label)| (label.to_string(), Action::Volume(*v), *v == p.volume))
-                .collect();
-            let desc = if p.muted { "Muted: unmute from the right-click menu" } else { "For the built-in sounds" };
-            l.choice_card_h(y, h, "Volume", desc, &options)?;
+            // Mute is one of the choices: a volume picked turns sounds on again.
+            let mut options = vec![("Mute".to_string(), Action::Mute, p.muted)];
+            options.extend(
+                settings::VOLUMES
+                    .iter()
+                    .map(|(v, label)| (label.to_string(), Action::Volume(*v), !p.muted && *v == p.volume)),
+            );
+            let desc = if p.muted {
+                l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Info), spin: None });
+                "Muted: no sounds until you pick a volume"
+            } else {
+                "For the built-in sounds"
+            };
+            y += l.choice_card_h(y, h, "Volume", desc, &options)?;
+            let now = trayward_core::os::now_ms() / 1000;
+            match m.snoozed_until.filter(|u| *u > now) {
+                Some(until) => {
+                    let text = f(
+                        "Snoozed until {0}: no bubbles, sounds or pushes",
+                        &[&crate::timefmt::local_time(until, true)],
+                    );
+                    l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Info), spin: None });
+                    l.buttons_card_h(y, h, "Snooze", &text, &[("Resume".to_string(), Action::Snooze(None), true)])?;
+                }
+                None => {
+                    let buttons: Vec<_> = SNOOZE
+                        .iter()
+                        .map(|(label, minutes)| (label.to_string(), Action::Snooze(Some(*minutes)), false))
+                        .collect();
+                    l.buttons_card_h(y, h, "Snooze", "Pause bubbles, sounds and pushes", &buttons)?;
+                }
+            }
         }
         page::MQTT => {
             // The switch says how the connection is; the card below, where to.
@@ -2485,6 +2535,7 @@ mod tests {
                 })
                 .collect(),
             // As many files as are read, one of them wrong, and more not read.
+            snoozed_until: None,
             extensions: crate::extensions::Snapshot {
                 dir: Some(r"C:\Users\someone\AppData\Local\Trayward\extensions".into()),
                 files: (0..crate::extensions::MAX_FILES)
@@ -2690,6 +2741,48 @@ mod tests {
             assert_eq!(text(Field::MqttPort).as_deref(), Some(""));
             assert_eq!(text(Field::MqttUser).as_deref(), Some("ha"));
             assert_eq!(text(Field::MqttPassword).as_deref(), Some(""));
+        }
+    }
+
+    /// Notifications: the sounds' lists, Mute among the volumes, Snooze; muted or
+    /// snoozed, the page's sign in the sidebar and Resume.
+    #[test]
+    fn notifications_show_mute_and_snooze() {
+        let now = trayward_core::os::now_ms() / 1000;
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let base = model();
+            let snoozed = Model {
+                prefs: Prefs {
+                    muted: true,
+                    forge: true,
+                    cache_sound: Some(SoundChoice::Builtin(2)),
+                    ..base.prefs.clone()
+                },
+                snoozed_until: Some(now + 3600),
+                ..base.clone()
+            };
+            let muted = Model { prefs: Prefs { muted: true, ..base.prefs.clone() }, ..base.clone() };
+            assert_eq!(base.hush(now), settings::Hush::None);
+            assert_eq!(muted.hush(now), settings::Hush::Muted);
+            assert_eq!(snoozed.hush(now), settings::Hush::Snoozed);
+            assert_eq!(Model { snoozed_until: Some(now - 1), ..muted.clone() }.hush(now), settings::Hush::Muted);
+            for m in [&base, &muted, &snoozed] {
+                for select in [None, Some(Select::Sound(Kind::NeedsYou)), Some(Select::Sound(Kind::Cache))] {
+                    let drawn = draw(m, page::NOTIFICATIONS, None, None, select, None);
+                    assert!(gfx::take_cut().is_empty(), "{lang:?}: cut off");
+                    let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
+                    assert!(bottom <= HEIGHT, "{lang:?}: ends at {bottom}");
+                    let has = |a: &Action| drawn.hits.iter().any(|h| &h.action == a);
+                    assert!(has(&Action::Mute) && has(&Action::Select(Select::Sound(Kind::Cache))));
+                    let snoozing = m.snoozed_until.is_some();
+                    assert_eq!(has(&Action::Snooze(None)), snoozing);
+                    assert_eq!(has(&Action::Snooze(Some(30))), !snoozing);
+                    if select == Some(Select::Sound(Kind::Cache)) {
+                        assert!(has(&Action::Sound(Kind::Cache, SAME_SOUND)));
+                    }
+                }
+            }
         }
     }
 

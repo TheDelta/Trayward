@@ -423,6 +423,29 @@ impl Prefs {
     }
 }
 
+/// Notifications held back on purpose, shown wherever they'd come from: the
+/// widget, the flyout's header and the settings' Notifications page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hush {
+    #[default]
+    None,
+    /// Sounds are muted; bubbles still come.
+    Muted,
+    /// Bubbles, sounds and pushes wait (snoozed; muted or not).
+    Snoozed,
+}
+
+impl Hush {
+    /// Its sign (Segoe Fluent Icons): a crossed-out speaker, or the moon of quiet hours.
+    pub fn glyph(self) -> Option<char> {
+        match self {
+            Hush::None => None,
+            Hush::Muted => Some('\u{E74F}'),
+            Hush::Snoozed => Some('\u{E708}'),
+        }
+    }
+}
+
 /// How loud the built-in sounds are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Volume {

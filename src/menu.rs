@@ -27,6 +27,14 @@ const ID_ABOUT: usize = 9;
 const ID_SNOOZE: usize = 20;
 /// Snooze for: label and minutes (0: until 8:00 tomorrow).
 const SNOOZE: [(&str, i64); 4] = [("30 minutes", 30), ("1 hour", 60), ("2 hours", 120), ("Until tomorrow morning", 0)];
+/// When a snooze of `minutes` from `now` ends (0: at 8:00 next).
+pub fn snooze_until(minutes: i64, now: i64) -> i64 {
+    match minutes {
+        0 => crate::timefmt::next_local(now, 8),
+        minutes => now + minutes * 60,
+    }
+}
+
 /// Demo mode: the plans, from this id on (`demo::PLANS`).
 const ID_DEMO_PLAN: usize = 100;
 
@@ -115,11 +123,8 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         ID_RESUME => app::dispatch(Event::Snooze(None)),
         id if (ID_SNOOZE..ID_SNOOZE + SNOOZE.len()).contains(&id) => {
             let now = crate::win::now_ms() / 1000;
-            let until = match SNOOZE[id - ID_SNOOZE].1 {
-                0 => crate::timefmt::next_local(now, 8),
-                minutes => now + minutes * 60,
-            };
-            app::dispatch(Event::Snooze(Some(until)));
+            let minutes = SNOOZE.get(id - ID_SNOOZE).map_or(30, |(_, m)| *m);
+            app::dispatch(Event::Snooze(Some(snooze_until(minutes, now))));
         }
         id if (ID_DEMO_PLAN..ID_DEMO_PLAN + crate::demo::PLANS.len()).contains(&id) => {
             app::dispatch(Event::DemoPlan(id - ID_DEMO_PLAN));
