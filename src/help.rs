@@ -124,7 +124,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Weekly bar",
-        "Days: how much of its budget each day used. Budgets: the bar is the week, each day as wide as its budget.",
+        "Days: how much of its budget each day used. Budgets: the bar is the week, each day as wide as its budget; today over it takes room from the days after.",
     ),
     ("Pace", "Goes by this week's average use per day; in the week's first hours, by your past weeks."),
     (
