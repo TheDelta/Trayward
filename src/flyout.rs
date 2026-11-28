@@ -993,7 +993,8 @@ pub enum WeekBar {
     #[default]
     Days,
     /// The bar is the week's limit, filled to its percentage, each day as wide as its
-    /// budget (a day that's over as wide as what it used).
+    /// budget (a day that's over as wide as what it used; today over it too, the
+    /// days after it sharing what's left of the week).
     Budgets,
 }
 
@@ -1060,8 +1061,16 @@ fn week_bar(
                 let known = if i == plan.today { plan.days[i].before.or(Some(used)) } else { plan.days[i].before };
                 bounds[i] = known.unwrap_or(bounds[i - 1]).max(bounds[i - 1]);
             }
-            for i in plan.today..7 {
-                bounds[i + 1] = bounds[i] + plan.days[i].budget.max(0.0);
+            // Today over its budget: as wide as what it used, and the days after
+            // share what's left of the week, each by its budget, so the bar still
+            // ends where it did.
+            let budgets_from = |from: usize| plan.days.iter().skip(from).map(|d| d.budget.max(0.0)).sum::<f64>();
+            let end = bounds[plan.today] + budgets_from(plan.today);
+            bounds[plan.today + 1] = (bounds[plan.today] + today_day.budget.max(0.0)).max(used);
+            let later = budgets_from(plan.today + 1);
+            let squeeze = if later > 0.0 { ((end - bounds[plan.today + 1]) / later).clamp(0.0, 1.0) } else { 0.0 };
+            for i in plan.today + 1..7 {
+                bounds[i + 1] = bounds[i] + plan.days[i].budget.max(0.0) * squeeze;
             }
             let total = bounds[7].max(used).max(1e-9);
             let shown = |i: usize| bounds[i + 1] - bounds[i] > total * 1e-3;
@@ -1122,6 +1131,16 @@ fn week_bar(
             if fill > 0.0 {
                 c.fill_round_rect(x, y, (w * fill).max(H), H, H / 2.0, fill_color);
             }
+            // What a day used over its budget, darker: from where its budget ends, with a
+            // straight edge there (the fill clipped), and the fill's own round end.
+            if let Some(from) = over_from(&plan.days[i]) {
+                let (start, end) = (x + w * from, x + w * fill);
+                if end - start >= 1.0 {
+                    c.push_clip(start, y, end - start + 1.0, H);
+                    c.fill_round_rect(x, y, (w * fill).max(H), H, H / 2.0, fill_color.darker(0.35));
+                    c.pop_clip();
+                }
+            }
             if today {
                 let ring = if warn { pal.warn } else { pal.accent };
                 c.stroke_round_rect(x - 1.5, y - 1.5, w.max(H) + 3.0, H + 3.0, (H + 3.0) / 2.0, 1.0, ring);
@@ -1146,6 +1165,12 @@ fn week_bar(
         c.fill_circle(marker, y - 4.0, 2.5, pal.accent);
     }
     Ok(y + H + 3.0 + label_h + 4.0)
+}
+
+/// Where in a day's part of the weekly bar its budget ends, 0 to 1, when it used more:
+/// in both styles a day over its budget is filled to what it used.
+fn over_from(d: &forecast::Day) -> Option<f32> {
+    d.used.filter(|u| d.over() && *u > 0.0).map(|u| (d.budget.max(0.0) / u).clamp(0.0, 1.0) as f32)
 }
 
 /// A percentage of the week with one decimal (days use a few percent).
@@ -2398,6 +2423,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Budgets: today over its budget grows to what it used, the days after it
+    /// shrink to share what's left, and the bar still ends where it did.
+    #[test]
+    fn today_over_its_budget_takes_room_from_the_days_after() {
+        let base = model();
+        let day_hits = |used: f64| {
+            let plan = forecast::plan(&[], used, NOW + 6 * 86_400 + 12 * 3600, NOW);
+            assert_eq!(plan.today, 0);
+            let m = Model {
+                weekly_plan: Some(plan),
+                week_bar: WeekBar::Budgets,
+                weekly: Some(Limit { used, resets_at: Some(NOW + 6 * 86_400 + 12 * 3600) }),
+                ..base.clone()
+            };
+            let l = drawn(&m, None, &View::default());
+            l.hits.iter().filter(|h| matches!(h.action, Action::Day(_))).map(|h| (h.x, h.w)).collect::<Vec<_>>()
+        };
+        let within = day_hits(5.0);
+        let over = day_hits(30.0);
+        assert_eq!(over.len(), 7);
+        // Today is 30 of 100: about three tenths of the bar, the days after narrower.
+        assert!(over[0].1 > 2.0 * within[0].1, "{within:?} {over:?}");
+        assert!(over[1].1 < within[1].1, "{within:?} {over:?}");
+        let end = |d: &[(f32, f32)]| d.last().map(|(x, w)| x + w).unwrap_or_default();
+        assert!((end(&within) - end(&over)).abs() < 1.0);
+    }
+
+    /// The part over a day's budget starts where the budget ends.
+    #[test]
+    fn the_part_over_a_budget_is_darker() {
+        let day = |budget, used| forecast::Day { budget, used, ..forecast::Day::default() };
+        assert_eq!(over_from(&day(10.0, Some(20.0))), Some(0.5));
+        assert_eq!(over_from(&day(0.0, Some(2.0))), Some(0.0));
+        assert_eq!(over_from(&day(10.0, Some(9.0))), None);
+        assert_eq!(over_from(&day(10.0, None)), None);
     }
 
     #[test]

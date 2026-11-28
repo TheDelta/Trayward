@@ -271,7 +271,10 @@ How the flyout's weekly bar shows the days. For trying both; one of them may go 
   shows how much of today has passed.
 - **Budgets**: the bar is the weekly limit, filled to its percentage. Each day is as wide as its
   budget, the days before today as wide as what they used, so a day that used more makes the days
-  after it narrower.
+  after it narrower. Today over its budget grows to what it used, and the days after it shrink to
+  share what's left of the week.
+
+In both, what a day used over its budget is darker.
 
 ### Pace
 

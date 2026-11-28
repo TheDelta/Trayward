@@ -31,6 +31,12 @@ impl Color {
     pub fn with_alpha(self, a: f32) -> Color {
         Color { a: self.a * a, ..self }
     }
+
+    /// The same colour, `by` (0 to 1) closer to black.
+    pub fn darker(self, by: f32) -> Color {
+        let k = 1.0 - by.clamp(0.0, 1.0);
+        Color { r: self.r * k, g: self.g * k, b: self.b * k, ..self }
+    }
 }
 
 pub struct Palette {
