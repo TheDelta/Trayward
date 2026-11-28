@@ -197,7 +197,8 @@ How often Trayward reads Claude Code's list of running sessions: **2** (the defa
 No bubbles or sounds while you present, play full screen, have Windows' **Do not disturb** on, or
 snoozed them ([Snooze](#snooze) below, or right-click → **Snooze notifications**). While sounds are
 muted or notifications are snoozed, the page's bell in the sidebar turns into its sign (a crossed-out
-speaker, or a moon).
+speaker, or a moon), and so does a small sign in front of the widget's session dots and in the
+flyout's header: a click on the flyout's ends it.
 
 ### Bubble
 

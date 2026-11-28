@@ -7,6 +7,8 @@ use trayward_core::i18n::Table;
 #[rustfmt::skip]
 pub const DE: Table = &[
     // From app.rs:
+    ("Sounds", "Töne"),
+    ("Muted", "Stumm"),
     ("{0} of {1} · {2}", "{0} von {1} · {2}"),
     ("{0} (busiest engine)", "{0} (meistgenutzte Engine)"),
     ("Video memory", "Grafikspeicher"),
@@ -108,6 +110,11 @@ pub const DE: Table = &[
     ("Not updated yet", "Noch nicht aktualisiert"),
     ("5-hour (simulated)", "5 Stunden (simuliert)"),
     ("Resets in {0} · {1}", "Reset in {0} · {1}"),
+    ("Notifications snoozed", "Benachrichtigungen pausiert"),
+    ("Notifications snoozed until {0}", "Benachrichtigungen pausiert bis {0}"),
+    ("No bubbles, sounds or pushes. Click to resume them.", "Keine Sprechblasen, Töne oder Pushes. Ein Klick setzt sie fort."),
+    ("Sounds muted", "Töne stumm"),
+    ("Bubbles still come. Click to unmute.", "Sprechblasen kommen weiter. Ein Klick schaltet die Töne wieder an."),
     ("Up to {0}% of your weekly limit", "Bis zu {0}% deines Wochenlimits"),
     ("Reset, nothing used since", "Zurückgesetzt, seitdem nichts genutzt"),
     ("Starts with your next use · a day's share of the week", "Beginnt mit der nächsten Nutzung · ein Tagesanteil der Woche"),

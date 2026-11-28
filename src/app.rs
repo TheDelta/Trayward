@@ -845,6 +845,17 @@ impl App {
                     self.flyout.hide();
                     stats_window::explore(&path, false);
                 }
+                Some(flyout::Action::EndHush) => match self.hush() {
+                    settings::Hush::Snoozed => {
+                        self.snoozed_until = None;
+                        self.save();
+                        self.refresh_views();
+                    }
+                    settings::Hush::Muted => {
+                        self.set_prefs(settings::Prefs { muted: false, ..self.prefs.clone() });
+                    }
+                    settings::Hush::None => {}
+                },
                 Some(flyout::Action::Day(_)) | None => {}
             },
             Event::FlyoutWheel(delta) => {
@@ -1604,6 +1615,17 @@ impl App {
         }
     }
 
+    /// What the user held back: notifications snoozed, or sounds muted.
+    fn hush(&self) -> settings::Hush {
+        if self.snoozed_until.is_some_and(|u| u > now()) {
+            settings::Hush::Snoozed
+        } else if self.prefs.muted {
+            settings::Hush::Muted
+        } else {
+            settings::Hush::None
+        }
+    }
+
     /// Sounds and bubbles wait: Windows says the user is busy (presenting, Do
     /// not disturb), or the user snoozed them.
     fn quiet(&self) -> bool {
@@ -1880,6 +1902,8 @@ impl App {
         rows.push((i18n::t("Sessions").to_string(), sessions));
         if let Some(until) = self.snoozed_until.filter(|u| *u > t) {
             rows.push((i18n::t("Snoozed").to_string(), i18n::f("until {0}", &[&timefmt::local_time(until, true)])));
+        } else if self.prefs.muted {
+            rows.push((i18n::t("Sounds").to_string(), i18n::t("Muted").to_string()));
         }
         if self.stale() {
             let when = self.fetched_at.map_or_else(|| i18n::t("never").to_string(), |at| timefmt::local_time(at, true));
@@ -2693,6 +2717,7 @@ impl App {
             day_turn: false,
             weekly_pace: self.week_plan().map(|p| p.standing()),
             day_over_pace: self.week_plan().is_some_and(|p| p.today_over_pace()),
+            hush: self.hush(),
         };
         // Limits take turns: today's limit with the 5-hour one (slim: all of
         // them). The clock picks the turn, so every widget shows the same.
@@ -2761,6 +2786,8 @@ impl App {
             mailbox: self.prefs.mailbox.then(|| self.mailbox.clone()),
             extensions: self.extensions_shown().filter(|e| !e.flyout.is_empty()).cloned().collect(),
             gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
+            hush: self.hush(),
+            snoozed_until: self.snoozed_until,
         }
     }
 
