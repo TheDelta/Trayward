@@ -185,9 +185,9 @@ All of it in detail below.
   sounds each, or your own WAV file.
 - A warning once when the weekly limit reaches 80 % and 95 %, the 5-hour limit 90 %,
   or your pace would use up the week early; the levels are yours to choose.
-- **Cache about to run out:** a bubble and the "needs you" sound when the prompt cache
-  of a session that waits for you or has finished enters its last 10 minutes, so you
-  can go on while it's still cheap.
+- **Cache about to run out:** a bubble and a sound (the "needs you" one, or its own)
+  when the prompt cache of a session that waits for you or has finished enters its
+  last 10 minutes, so you can go on while it's still cheap.
 - **Countdown:** once a limit is nearly used up, the widget shows the time until it
   resets instead of the percentage; and when it resets, a bubble says it's free again.
 - **Your week:** on Monday morning a bubble sums up the week before: prompts, tokens
@@ -429,7 +429,7 @@ cargo build --release
 | General           | Start with Windows · refresh every 1 to 15 minutes · animations · simulate a 5-hour limit · language (system, English, German)                                                                                                                                                  |
 | Taskbar           | Position: next to the tray or on Windows' Widgets button (app buttons keep away from it) · display mode: normal or slim · limits take turns: off, 5 to 30 s · usage bars: automatic (only when there's room), always, never · solid background · which taskbars show the widget |
 | Sessions          | Instant updates (hooks) · session details · sessions in WSL · keep statistics · hide archived sessions · how often to check                                                                                                                                                     |
-| Notifications     | Bubble · "needs you" and "done" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume                                                                                                                                                     |
+| Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume                                                                                                                                   |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary                         |
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                    |
 | Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · away mode · MQTT · mailbox · your own extensions                                                                                     |

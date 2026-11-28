@@ -1659,11 +1659,8 @@ impl App {
             return;
         }
         self.last_sound.insert(kind, Instant::now());
-        let choice = match kind {
-            sound::Kind::NeedsYou => &self.prefs.needs_sound,
-            sound::Kind::Done => &self.prefs.done_sound,
-        };
-        sound::play(kind, choice, self.prefs.volume, false);
+        let (from, choice) = self.prefs.sound(kind);
+        sound::play(from, &choice, self.prefs.volume, false);
     }
 
     /// A bubble when a limit gets close, once per limit window: the weekly
@@ -2312,7 +2309,7 @@ impl App {
             detail: s.description().unwrap_or_default().to_string(),
             badge: None,
         };
-        self.play(sound::Kind::NeedsYou);
+        self.play(sound::Kind::Cache);
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);
         }
@@ -4196,13 +4193,17 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
     let Some(Some(m)) = with(|a| a.settings.model().cloned()) else { return };
     let mut p = m.prefs.clone();
     let set = |p: settings::Prefs| dispatch(Event::SetPrefs(Box::new(p)));
-    let sound_of = |p: &settings::Prefs, kind: sound::Kind| match kind {
-        sound::Kind::NeedsYou => p.needs_sound.clone(),
-        sound::Kind::Done => p.done_sound.clone(),
+    let sound_of = |p: &settings::Prefs, kind: sound::Kind| p.sound(kind).1;
+    let set_sound = |p: &mut settings::Prefs, kind: sound::Kind, choice: Option<SoundChoice>| match (kind, choice) {
+        (sound::Kind::Cache, choice) => p.cache_sound = choice,
+        (sound::Kind::NeedsYou, Some(choice)) => p.needs_sound = choice,
+        (sound::Kind::Done, Some(choice)) => p.done_sound = choice,
+        (_, None) => {}
     };
-    let set_sound = |p: &mut settings::Prefs, kind: sound::Kind, choice: SoundChoice| match kind {
-        sound::Kind::NeedsYou => p.needs_sound = choice,
-        sound::Kind::Done => p.done_sound = choice,
+    // Plays what `p` has for `kind`, as a preview.
+    let preview = |p: &settings::Prefs, kind: sound::Kind| {
+        let (from, choice) = p.sound(kind);
+        sound::play(from, &choice, p.volume, true);
     };
     match action {
         Action::Page(i) => dispatch(Event::SettingsPage(i)),
@@ -4527,29 +4528,31 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::Sound(kind, n) => {
             let choice = match n {
-                0 => Some(SoundChoice::Off),
-                1..=3 => Some(SoundChoice::Builtin(n)),
+                0 => Some(Some(SoundChoice::Off)),
+                1..=3 => Some(Some(SoundChoice::Builtin(n))),
+                // The cache's: the same as "needs you".
+                settings_window::SAME_SOUND => Some(None),
                 // Custom: keep the chosen file, or ask for one.
-                _ => match sound_of(&p, kind) {
-                    file @ SoundChoice::File(_) => Some(file),
-                    _ => settings_window::pick_wav(hwnd).map(SoundChoice::File),
+                _ => match (kind, sound_of(&p, kind)) {
+                    (sound::Kind::Cache, file @ SoundChoice::File(_)) if p.cache_sound.is_some() => Some(Some(file)),
+                    (sound::Kind::NeedsYou | sound::Kind::Done, file @ SoundChoice::File(_)) => Some(Some(file)),
+                    _ => settings_window::pick_wav(hwnd).map(|path| Some(SoundChoice::File(path))),
                 },
             };
             if let Some(choice) = choice {
-                sound::play(kind, &choice, p.volume, true);
                 set_sound(&mut p, kind, choice);
+                preview(&p, kind);
                 set(p);
             }
         }
         Action::ChooseFile(kind) => {
             if let Some(path) = settings_window::pick_wav(hwnd) {
-                let choice = SoundChoice::File(path);
-                sound::play(kind, &choice, p.volume, true);
-                set_sound(&mut p, kind, choice);
+                set_sound(&mut p, kind, Some(SoundChoice::File(path)));
+                preview(&p, kind);
                 set(p);
             }
         }
-        Action::Play(kind) => sound::play(kind, &sound_of(&p, kind), p.volume, true),
+        Action::Play(kind) => preview(&p, kind),
     }
 }
 

@@ -209,13 +209,19 @@ warnings, "free again", the weekly summary, pipelines and new versions too.
 ### Sound when a session needs you
 
 **Off**, **Knock** (the default), **Ping**, **Nudge**, or **Custom**: a WAV file of your own (the
-folder button picks another one). The play button lets you hear it. It also plays when a prompt
-cache is about to run out and when a pipeline fails.
+folder button picks another one). The play button lets you hear it. It also plays when a pipeline
+fails, and when a prompt cache is about to run out, unless that has its own sound (below).
 
 ### Sound when a session is done
 
 **Off**, **Chime** (the default), **Marimba**, **Arpeggio**, or **Custom**: a WAV file of your own.
 It also plays when a limit is free again, a pipeline passes or a request is merged.
+
+### Sound when a cache runs out
+
+When the prompt cache of a session that waits for you is about to run out (10 minutes before):
+**Same as "needs you"** (the default), **Off**, **Tick-tock**, **Falling**, **Hourglass**, or
+**Custom**: a WAV file of your own.
 
 ### Pipeline bubbles
 

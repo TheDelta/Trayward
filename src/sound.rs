@@ -1,10 +1,12 @@
-//! Sounds for "a session needs you" and "a session is done".
+//! Sounds for "a session needs you", "a session is done" and "a session's
+//! cache runs out".
 //!
 //! The built-in sounds are synthesised here, so there are no audio files to
 //! ship: soft bell and marimba-like tones made of a few sine partials, each
 //! with a short fade-in (no click) and a natural decay (no ringing). They are
 //! quiet and short on purpose. "Done" sounds resolve (they land on a home
-//! note); "needs you" sounds stay open, like a question or a knock.
+//! note); "needs you" sounds stay open, like a question or a knock; "cache"
+//! sounds fall, like time running out.
 
 use crate::settings::{SoundChoice, Volume};
 use std::collections::HashMap;
@@ -18,6 +20,8 @@ use windows::core::{HSTRING, PCWSTR};
 pub enum Kind {
     NeedsYou,
     Done,
+    /// A waiting session's prompt cache is about to run out.
+    Cache,
 }
 
 /// Names of the built-in sounds, numbered 1 to 3, for each kind.
@@ -25,6 +29,7 @@ pub fn names(kind: Kind) -> [&'static str; 3] {
     match kind {
         Kind::NeedsYou => ["Knock", "Ping", "Nudge"],
         Kind::Done => ["Chime", "Marimba", "Arpeggio"],
+        Kind::Cache => ["Tick-tock", "Falling", "Hourglass"],
     }
 }
 
@@ -33,6 +38,7 @@ pub fn descriptions(kind: Kind) -> [&'static str; 3] {
     match kind {
         Kind::NeedsYou => ["Two soft taps on wood", "A single gentle bell", "A small step up, like \"hm?\""],
         Kind::Done => ["A bright rising fifth", "Warm marimba, landing home", "A short major chord"],
+        Kind::Cache => ["A clock's tick and tock", "A bell stepping down", "Three soft notes running down"],
     }
 }
 
@@ -66,6 +72,16 @@ fn notes(kind: Kind, n: u8) -> Vec<Note> {
         // A quick major arpeggio (C5, E5, G5).
         (Kind::Done, _) => {
             vec![Note(0.0, 523.3, 0.7, &BELL), Note(0.09, 659.3, 0.7, &BELL), Note(0.18, 784.0, 0.8, &BELL)]
+        }
+        // A clock: tick, tock, tick (high, low, high wood).
+        (Kind::Cache, 1) => {
+            vec![Note(0.0, 660.0, 0.9, &WOOD), Note(0.24, 495.0, 0.9, &WOOD), Note(0.48, 660.0, 0.7, &WOOD)]
+        }
+        // A bell stepping down a minor third (E5 to C#5).
+        (Kind::Cache, 2) => vec![Note(0.0, 659.3, 0.8, &BELL), Note(0.16, 554.4, 0.8, &BELL)],
+        // Sand running out: three marimba notes down (G4, E4, C4).
+        (Kind::Cache, _) => {
+            vec![Note(0.0, 392.0, 0.9, &MARIMBA), Note(0.12, 329.6, 0.9, &MARIMBA), Note(0.24, 261.6, 1.0, &MARIMBA)]
         }
     }
 }
@@ -221,9 +237,12 @@ pub fn play(kind: Kind, choice: &SoundChoice, volume: Volume, preview: bool) {
 mod tests {
     use super::*;
 
+    /// Every kind of sound.
+    const KINDS: [Kind; 3] = [Kind::NeedsYou, Kind::Done, Kind::Cache];
+
     #[test]
     fn sounds_are_short_quiet_and_click_free() {
-        for kind in [Kind::NeedsYou, Kind::Done] {
+        for kind in KINDS {
             for n in 1..=3 {
                 let s = synthesize(kind, n, Volume::Medium);
                 assert_eq!(s.len(), (1.2 * RATE as f32) as usize);
@@ -261,7 +280,7 @@ mod tests {
         assert!(std::ptr::eq(a, builtin(Kind::NeedsYou, 2, Volume::Quiet)));
         assert!(!std::ptr::eq(a, builtin(Kind::NeedsYou, 2, Volume::Loud)));
         // Every kind has three named, described sounds.
-        for kind in [Kind::NeedsYou, Kind::Done] {
+        for kind in KINDS {
             assert!(names(kind).iter().chain(descriptions(kind).iter()).all(|s| !s.is_empty()));
         }
     }
