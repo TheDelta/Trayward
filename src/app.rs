@@ -3059,6 +3059,8 @@ impl App {
             forge_note: self.forge_note.as_ref().map(|(host, status, ..)| (host.clone(), status.clone())),
             mailbox_inboxes: self.inbox_rows(),
             extensions: self.extensions.clone(),
+            // Without a snooze that's over: the window shows the change at the next tick.
+            snoozed_until: self.snoozed_until.filter(|u| *u > now()),
             mqtt_line: self.mqtt_line(),
             mqtt_password_set: settings::mqtt_password_set(),
         }
@@ -4522,10 +4524,16 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::Volume(v) => {
             p.volume = v;
+            p.muted = false;
             // Let the user hear the new volume.
             sound::play(sound::Kind::Done, &p.done_sound, v, true);
             set(p);
         }
+        Action::Mute => {
+            p.muted = true;
+            set(p);
+        }
+        Action::Snooze(minutes) => dispatch(Event::Snooze(minutes.map(|m| menu::snooze_until(m, now())))),
         Action::Sound(kind, n) => {
             let choice = match n {
                 0 => Some(Some(SoundChoice::Off)),

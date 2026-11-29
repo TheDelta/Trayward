@@ -195,8 +195,9 @@ How often Trayward reads Claude Code's list of running sessions: **2** (the defa
 ## Notifications page
 
 No bubbles or sounds while you present, play full screen, have Windows' **Do not disturb** on, or
-snoozed them (right-click → **Snooze notifications**: 30 minutes, 1 hour, 2 hours or until
-tomorrow morning, 08:00; the same menu ends it early).
+snoozed them ([Snooze](#snooze) below, or right-click → **Snooze notifications**). While sounds are
+muted or notifications are snoozed, the page's bell in the sidebar turns into its sign (a crossed-out
+speaker, or a moon).
 
 ### Bubble
 
@@ -232,8 +233,15 @@ passes, fails or is canceled, or a request is merged. On by default. The same as
 ### Volume
 
 How loud the built-in sounds are: **Quiet**, **Medium** (the default) or **Loud**. A custom WAV file
-plays as loud as it was recorded. Changing it plays the "done" sound once. **Mute sounds** in the
-right-click menu silences all of them for now and keeps your choices.
+plays as loud as it was recorded. Changing it plays the "done" sound once. **Mute** silences all of
+them and keeps your choices; picking a volume turns them on again. **Mute sounds** in the right-click menu
+does the same.
+
+### Snooze
+
+Holds back bubbles, sounds and [away mode](#away-mode)'s pushes for **30 minutes**, **1 hour**,
+**2 hours** or **until 08:00** (tomorrow morning, or this morning before 8). While snoozed, the card
+says until when, and **Resume** ends it early. The right-click menu has the same choices.
 
 ## Limits page
 
