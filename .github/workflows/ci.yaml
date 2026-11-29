@@ -99,7 +99,7 @@ jobs:
           persist-credentials: false
 
       # A prebuilt cargo-deny, checked against the action's checksums
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-deny@0.21.0
 
@@ -159,7 +159,7 @@ jobs:
 
       # A prebuilt cargo-llvm-cov, checked against the action's checksums (no build
       # from source on every run)
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         if: matrix.role == 'newest'
         with:
           tool: cargo-llvm-cov@0.9.1
@@ -283,7 +283,7 @@ jobs:
 
       - name: Analysis
         if: steps.target.outputs.args
-        uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
