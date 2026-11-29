@@ -717,8 +717,8 @@ to an address outside the PC.
   `GetLastInputInfo`). A locked PC gets there the same way.
 - **What goes out:** when a session (Claude Code, Codex or Copilot) starts needing the user, or
   finishes if "Notify when done" is on, or a waiting Claude Code session's cache runs out soon if
-  "Notify when a cache runs out" is on, the bubble's headline: "shop needs you", "shop is done",
-  "shop: cache expires in 4m". No prompts, replies or paths. Snoozing stops pushes; presenting and Do not disturb don't (they're
+  "Notify when a cache runs out" is on, the bubble's headline and an emoji for the state: "shop needs you ✋", "shop is
+  done ✅", "shop: cache expires in 4m ⏳". No prompts, replies or paths. Snoozing stops pushes; presenting and Do not disturb don't (they're
   about this PC).
 - **Where:** a service picked in the settings (**Edit**) with what it needs, or taken from a
   pasted address (`push::Config::from_address`), kept in the registry as JSON, encrypted for this

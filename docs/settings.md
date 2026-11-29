@@ -536,7 +536,8 @@ that installs it: `winget install --id GitHub.cli`.
 While you're away from the PC, a session that needs you (and, if you want, one that's done or whose
 cache runs out: see [Notify when done](#notify-when-done)) is pushed to your phone too, through the [push service](#push-service). Off by default, because it
 sends to an address outside your PC. Only the session's name and state go out, e.g. "shop needs
-you": no prompts, replies or paths. Snoozing notifications stops the pushes too; presenting and Do
+you ✋": no prompts, replies or paths. Each push ends with an emoji for its state: ✋ needs you, ✅
+done, ⏳ a cache running out. Snoozing notifications stops the pushes too; presenting and Do
 not disturb don't. Details: [Away mode](how-it-works.md#away-mode).
 
 ### Away after
