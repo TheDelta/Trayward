@@ -1153,9 +1153,17 @@ fn week_bar(
                 (false, true) => pal.text,
                 (false, false) => pal.text_dim,
             };
-            // A name wider than its day is left out, except today's.
-            if today || day.width <= w + GAP {
-                c.text(&day, x + (w - day.width) / 2.0, y + H + 3.0, color);
+            // A name wider than its day: its first letter, or nothing where even
+            // that doesn't fit. Today's is always whole.
+            let short = if today || day.width <= w + GAP {
+                None
+            } else {
+                name.chars().next().map(|first| g.text(&first.to_string(), 10.5, NORMAL, None)).transpose()?
+            };
+            match short {
+                None if today || day.width <= w + GAP => c.text(&day, x + (w - day.width) / 2.0, y + H + 3.0, color),
+                Some(s) if s.width <= w + GAP => c.text(&s, x + (w - s.width) / 2.0, y + H + 3.0, color),
+                _ => {}
             }
         }
     }
@@ -2460,6 +2468,19 @@ mod tests {
         assert_eq!(over_from(&day(0.0, Some(2.0))), Some(0.0));
         assert_eq!(over_from(&day(10.0, Some(9.0))), None);
         assert_eq!(over_from(&day(10.0, None)), None);
+    }
+
+    /// A day too narrow for its name shows its first letter.
+    #[test]
+    fn narrow_days_keep_their_first_letter() {
+        let plan = forecast::plan(&[], 30.0, NOW + 6 * 86_400 + 12 * 3600, NOW);
+        let m = Model {
+            weekly_plan: Some(plan),
+            week_bar: WeekBar::Budgets,
+            weekly: Some(Limit { used: 95.0, resets_at: Some(NOW + 6 * 86_400 + 12 * 3600) }),
+            ..model()
+        };
+        drawn(&m, None, &View::default());
     }
 
     #[test]

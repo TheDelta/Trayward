@@ -274,7 +274,8 @@ How the flyout's weekly bar shows the days. For trying both; one of them may go 
   after it narrower. Today over its budget grows to what it used, and the days after it shrink to
   share what's left of the week.
 
-In both, what a day used over its budget is darker.
+In both, what a day used over its budget is darker. A day too narrow for its name shows its first
+letter.
 
 ### Pace
 
