@@ -407,6 +407,22 @@ pub enum SoundChoice {
     File(String),
 }
 
+impl Prefs {
+    /// What plays for `kind`: the sound chosen for it, and which kind's built-in
+    /// sounds it's from (the cache's can be the "needs you" sound).
+    pub fn sound(&self, kind: crate::sound::Kind) -> (crate::sound::Kind, SoundChoice) {
+        use crate::sound::Kind;
+        match kind {
+            Kind::NeedsYou => (kind, self.needs_sound.clone()),
+            Kind::Done => (kind, self.done_sound.clone()),
+            Kind::Cache => match &self.cache_sound {
+                Some(s) => (kind, s.clone()),
+                None => (Kind::NeedsYou, self.needs_sound.clone()),
+            },
+        }
+    }
+}
+
 /// How loud the built-in sounds are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Volume {
@@ -441,6 +457,8 @@ pub struct Prefs {
     pub session_poll_secs: u32,
     pub needs_sound: SoundChoice,
     pub done_sound: SoundChoice,
+    /// When a waiting session's cache is about to run out; `None`: the "needs you" sound.
+    pub cache_sound: Option<SoundChoice>,
     pub volume: Volume,
     /// Show a bubble when a session is done or needs you.
     pub bubbles: bool,
@@ -584,6 +602,9 @@ fn read_sound(name: &str, default: u8) -> SoundChoice {
     }
 }
 
+/// A sound stored as "the same as another's" (the cache's: the "needs you" sound).
+const SAME_SOUND: u32 = 5;
+
 fn write_sound(name: &str, s: &SoundChoice) {
     match s {
         SoundChoice::Off => write_dword(name, 0),
@@ -610,6 +631,7 @@ impl Prefs {
             session_poll_secs: 2,
             needs_sound: SoundChoice::Builtin(1),
             done_sound: SoundChoice::Builtin(1),
+            cache_sound: None,
             volume: Volume::Medium,
             bubbles: true,
             muted: false,
@@ -682,6 +704,7 @@ pub fn prefs() -> Prefs {
             .unwrap_or(2),
         needs_sound: read_sound("NeedsSound", 1),
         done_sound: read_sound("DoneSound", 1),
+        cache_sound: read_dword("CacheSound").filter(|n| *n != SAME_SOUND).map(|_| read_sound("CacheSound", 1)),
         volume: match read_dword("SoundVolume") {
             Some(0) => Volume::Quiet,
             Some(2) => Volume::Loud,
@@ -772,6 +795,10 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("SessionPollSeconds", p.session_poll_secs);
     write_sound("NeedsSound", &p.needs_sound);
     write_sound("DoneSound", &p.done_sound);
+    match &p.cache_sound {
+        Some(s) => write_sound("CacheSound", s),
+        None => write_dword("CacheSound", SAME_SOUND),
+    }
     write_dword("Bubbles", u32::from(p.bubbles));
     write_dword("Muted", u32::from(p.muted));
     write_dword("HideArchived", u32::from(p.hide_archived));

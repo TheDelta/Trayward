@@ -28,7 +28,6 @@ const HEIGHT: f32 = 500.0;
 const NAV_W: f32 = 190.0;
 const PAD: f32 = 24.0;
 const CARD_H: f32 = 66.0;
-const SOUND_CARD_H: f32 = 108.0;
 /// A card with its buttons under the description.
 const BUTTONS_CARD_H: f32 = 100.0;
 const GAP: f32 = 6.0;
@@ -102,6 +101,11 @@ pub fn page_shown(page: usize, p: &Prefs) -> bool {
         _ => page < PAGES.len(),
     }
 }
+
+/// [`Action::Sound`]'s number for "the same as when a session needs you".
+pub const SAME_SOUND: u8 = 5;
+/// The Notifications page's cards: up to six.
+const NOTIFY_CARD_H: f32 = 56.0;
 
 /// Who made Trayward, and where.
 const AUTHOR: &str = "Alex 'Delta' Diller";
@@ -471,6 +475,8 @@ pub enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Select {
     Language,
+    /// The sound for a kind of notification.
+    Sound(Kind),
 }
 
 /// A setting being edited in fields, instead of its card.
@@ -567,7 +573,8 @@ pub enum Action {
     SimulateFiveHour,
     Poll(u32),
     Bubbles,
-    /// Sound for a kind: 0 off, 1 to 3 built-in, 4 custom file.
+    /// Sound for a kind: 0 off, 1 to 3 built-in, 4 custom file, [`SAME_SOUND`]
+    /// the "needs you" sound (the cache's).
     Sound(Kind, u8),
     Play(Kind),
     ChooseFile(Kind),
@@ -1055,14 +1062,34 @@ impl Layout<'_> {
         select: Select,
         options: &[(String, Action, bool)],
     ) -> Result<f32> {
+        let bw = self.select_w(options)?;
+        let (x, y, w) = self.card(y, CARD_H, title, desc, false, bw)?;
+        self.select_box(x + w - 18.0 - bw, y + CARD_H / 2.0, bw, select, options)?;
+        Ok(CARD_H + GAP)
+    }
+
+    /// How wide a drop-down list's box is: its longest option and the arrow.
+    fn select_w(&self, options: &[(String, Action, bool)]) -> Result<f32> {
         let mut widest = 0.0f32;
         for (label, _, _) in options {
             widest = widest.max(self.g.text(&tr(label), 13.0, NORMAL, None)?.width);
         }
         let chevron = self.g.glyph(CHEVRON, 10.0)?;
-        let (bw, bh) = ((widest + chevron.width + 44.0).max(120.0), 30.0);
-        let (x, y, w) = self.card(y, CARD_H, title, desc, false, bw)?;
-        let (bx, by) = (x + w - 18.0 - bw, y + (CARD_H - bh) / 2.0);
+        Ok((widest + chevron.width + 44.0).max(120.0))
+    }
+
+    /// A drop-down list's box from `bx`, `bw` wide, centred on `cy`.
+    fn select_box(
+        &mut self,
+        bx: f32,
+        cy: f32,
+        bw: f32,
+        select: Select,
+        options: &[(String, Action, bool)],
+    ) -> Result<()> {
+        let chevron = self.g.glyph(CHEVRON, 10.0)?;
+        let bh = 30.0;
+        let by = cy - bh / 2.0;
         let open = self.select == Some(select);
         let hovered = self.next_hovered();
         let chosen = options.iter().find(|o| o.2).map(|o| tr(&o.0)).unwrap_or_default();
@@ -1079,7 +1106,7 @@ impl Layout<'_> {
         if open {
             self.popup = Some(((bx, by, bw, bh), options.to_vec()));
         }
-        Ok(CARD_H + GAP)
+        Ok(())
     }
 
     /// A small round icon button.
@@ -1098,32 +1125,47 @@ impl Layout<'_> {
         Ok(())
     }
 
-    fn sound_card(&mut self, y: f32, title: &str, kind: Kind, choice: &SoundChoice) -> Result<f32> {
-        let desc = match choice {
+    /// A sound's card, `h` high: what it is on the left; its sound in a drop-down
+    /// list on the right, with Play in front (and the folder, for a file of the user's).
+    fn sound_card(&mut self, y: f32, h: f32, title: &str, kind: Kind, p: &Prefs) -> Result<f32> {
+        // The cache's sound can be the "needs you" one.
+        let same = kind == Kind::Cache && p.cache_sound.is_none();
+        let (from, choice) = p.sound(kind);
+        let desc = match &choice {
+            // In English: the card translates it.
+            _ if same => "Same as when a session needs you".to_string(),
             SoundChoice::Off => "No sound".to_string(),
-            SoundChoice::Builtin(n) => sound::descriptions(kind)[usize::from(n.saturating_sub(1)).min(2)].to_string(),
+            SoundChoice::Builtin(n) => {
+                sound::descriptions(from).get(usize::from(n.saturating_sub(1))).copied().unwrap_or_default().to_string()
+            }
             SoundChoice::File(path) => path.rsplit(['\\', '/']).next().unwrap_or(path).to_string(),
         };
-        // The choices sit on their own line, so the text can use the full width.
-        let (x, y, w) = self.card(y, SOUND_CARD_H, title, &desc, false, 0.0)?;
-        let mut options = vec![("Off".to_string(), Action::Sound(kind, 0), *choice == SoundChoice::Off)];
+        let mut options = Vec::new();
+        if kind == Kind::Cache {
+            options.push(("Same as \"needs you\"".to_string(), Action::Sound(kind, SAME_SOUND), same));
+        }
+        options.push(("Off".to_string(), Action::Sound(kind, 0), !same && choice == SoundChoice::Off));
         for (i, name) in sound::names(kind).iter().enumerate() {
             let n = i as u8 + 1;
-            options.push((name.to_string(), Action::Sound(kind, n), *choice == SoundChoice::Builtin(n)));
+            options.push((name.to_string(), Action::Sound(kind, n), !same && choice == SoundChoice::Builtin(n)));
         }
-        options.push(("Custom".into(), Action::Sound(kind, 4), matches!(choice, SoundChoice::File(_))));
-        let cy = y + SOUND_CARD_H - 30.0;
-        let used = self.segments(Some(x + 18.0), 0.0, cy, &options)?;
-        let mut bx = x + 18.0 + used + 26.0;
-        if *choice != SoundChoice::Off {
-            self.icon_button(bx, cy, PLAY, Action::Play(kind))?;
-            bx += 38.0;
+        let file = !same && matches!(choice, SoundChoice::File(_));
+        options.push(("Custom".into(), Action::Sound(kind, 4), file));
+        let bw = self.select_w(&options)?;
+        let icons = 38.0 * (f32::from(u8::from(choice != SoundChoice::Off)) + f32::from(u8::from(file)));
+        let (x, y, w) = self.card(y, h, title, &desc, false, bw + icons)?;
+        let cy = y + h / 2.0;
+        let bx = x + w - 18.0 - bw;
+        let mut ix = bx - 8.0 - 15.0;
+        if file {
+            self.icon_button(ix, cy, FOLDER, Action::ChooseFile(kind))?;
+            ix -= 38.0;
         }
-        if matches!(choice, SoundChoice::File(_)) {
-            self.icon_button(bx, cy, FOLDER, Action::ChooseFile(kind))?;
+        if choice != SoundChoice::Off {
+            self.icon_button(ix, cy, PLAY, Action::Play(kind))?;
         }
-        let _ = w;
-        Ok(SOUND_CARD_H + GAP)
+        self.select_box(bx, cy, bw, Select::Sound(kind), &options)?;
+        Ok(h + GAP)
     }
 }
 
@@ -1405,25 +1447,31 @@ fn render<'a>(
             l.choice_card(y, "Check sessions every", "Less often uses less power", &options)?;
         }
         page::NOTIFICATIONS => {
-            y += l.toggle_card(y, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
-            y += l.sound_card(y, "Sound when a session needs you", Kind::NeedsYou, &p.needs_sound)?;
-            y += l.sound_card(y, "Sound when a session is done", Kind::Done, &p.done_sound)?;
+            // Up to six cards: as high as they fit, at most the usual.
+            let n = 5 + usize::from(p.forge);
+            let h = ((HEIGHT - 10.0 - y) / n as f32 - GAP).clamp(NOTIFY_CARD_H, CARD_H);
+            y +=
+                l.toggle_card_h(y, h, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
             // With the merge and pull requests extension on.
             if p.forge {
-                y += l.toggle_card(
+                y += l.toggle_card_h(
                     y,
+                    h,
                     "Pipeline bubbles",
                     "When a pipeline ends or a request is merged",
                     p.forge_bubbles,
                     Action::ForgeBubbles,
                 )?;
             }
+            y += l.sound_card(y, h, "Sound when a session needs you", Kind::NeedsYou, p)?;
+            y += l.sound_card(y, h, "Sound when a session is done", Kind::Done, p)?;
+            y += l.sound_card(y, h, "Sound when a cache runs out", Kind::Cache, p)?;
             let options: Vec<_> = settings::VOLUMES
                 .iter()
                 .map(|(v, label)| (label.to_string(), Action::Volume(*v), *v == p.volume))
                 .collect();
             let desc = if p.muted { "Muted: unmute from the right-click menu" } else { "For the built-in sounds" };
-            l.choice_card(y, "Volume", desc, &options)?;
+            l.choice_card_h(y, h, "Volume", desc, &options)?;
         }
         page::MQTT => {
             // The switch says how the connection is; the card below, where to.

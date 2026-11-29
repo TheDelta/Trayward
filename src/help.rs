@@ -103,11 +103,15 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Sound when a session needs you",
-        "Custom plays a WAV file of yours. It also plays when a prompt cache is about to run out or a pipeline fails.",
+        "Custom plays a WAV file of yours. It also plays when a pipeline fails, and when a prompt cache is about to run out unless that has its own sound.",
     ),
     (
         "Sound when a session is done",
         "Custom plays a WAV file of yours. It also plays when a limit is free again, a pipeline passes or a request is merged.",
+    ),
+    (
+        "Sound when a cache runs out",
+        "Ten minutes before the prompt cache of a session that waits for you runs out. Same as \"needs you\" plays that one.",
     ),
     (
         "Volume",
