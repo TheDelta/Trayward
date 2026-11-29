@@ -251,8 +251,8 @@ each moment: over a range with a clock change, a day still starts at its own mid
   week without prompts; the week it was made for is kept in `state.json` (`summary_week`). A click
   opens the weeks.
 - **Weeks:** every week with its sessions, prompts, tokens written, API value and the time Claude
-  worked, the latest first (or sorted by any of those numbers; the CSV follows), with a bar for the
-  tokens against the week that had the most. This
+  worked, the latest first (or sorted by any of those numbers, whose column is marked; the CSV
+  follows). This
   week is counted as far as it is. A week that is over is saved in `state.json` (`weeks`, up to
   520 of them) when the summary is made or the page first shows it, so it stays as it was even
   when its transcripts and kept statistics are gone. A later count replaces what was saved only

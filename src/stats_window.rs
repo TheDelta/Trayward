@@ -1896,10 +1896,9 @@ fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     let offsets = timefmt::offsets();
     let this_week = crate::alerts::week_of(v.m.now, &offsets);
-    let most = l.iter().map(|w| w.tokens).max().unwrap_or(0).max(1);
     let picked = memo(&("weeks", format!("{:?}", v.order)), || indices(l, &week_rows(l, &v.order)));
     for w in picked.iter().filter_map(|i| l.get(*i)) {
-        week_row(ui, X0, y, W, w, (this_week, most), &offsets)?;
+        week_row(ui, (X0, y, W), w, this_week, o.weeks, &offsets)?;
         y += 50.0;
     }
     Ok(y)
@@ -1934,50 +1933,48 @@ fn week_days(start: i64, this_week: i64, offsets: &dyn Fn(i64) -> i64) -> String
     if year(end - 1) == year(this_week) { days } else { format!("{days} {}", year(end - 1)) }
 }
 
-/// A week in the list; `at` is the current week's start and the most tokens any week has.
-fn week_row(ui: &Ui, x: f32, y: f32, w: f32, week: &Week, at: (i64, u64), offsets: &dyn Fn(i64) -> i64) -> Result<()> {
+/// A week in the list; `this_week` is the current week's start. The column the
+/// list is sorted by has its label in the accent colour.
+fn week_row(
+    ui: &Ui,
+    (x, y, w): (f32, f32, f32),
+    week: &Week,
+    this_week: i64,
+    sort: WeekSort,
+    offsets: &dyn Fn(i64) -> i64,
+) -> Result<()> {
     let h = 48.0;
     if !ui.shown(y, h) {
         return Ok(());
     }
     let Some(c) = ui.c else { return Ok(()) };
     let pal = ui.pal;
-    let (this_week, most) = at;
     let cols = [
-        (t("prompts"), num(week.prompts.into())),
-        (t("tokens"), tokens(week.tokens)),
-        (t("API value"), stats::dollars(week.cost)),
-        (t("Claude worked"), duration(week.working)),
+        (WeekSort::Sessions, t("sessions"), num(week.sessions.into())),
+        (WeekSort::Prompts, t("prompts"), num(week.prompts.into())),
+        (WeekSort::Tokens, t("tokens"), tokens(week.tokens)),
+        (WeekSort::Cost, t("API value"), stats::dollars(week.cost)),
+        (WeekSort::Working, t("Claude worked"), duration(week.working)),
     ];
-    let col_w = 86.0;
-    let bar_w = 130.0;
-    let text_w = w - 20.0 - cols.len() as f32 * col_w - bar_w - 36.0;
+    let col_w = 92.0;
+    let text_w = w - 20.0 - cols.len() as f32 * col_w - 12.0;
     let title = ui.text(&week_days(week.start, this_week, offsets), 13.0, true, Some(text_w))?;
     c.text(&title, x + 10.0, y + 7.0, pal.text);
-    let mut sub = Vec::new();
-    if week.start == this_week {
-        sub.push(t("This week").to_string());
+    let sub = if week.start == this_week {
+        t("This week")
     } else if crate::alerts::next_week(week.start, offsets) == this_week {
-        sub.push(t("Last week").to_string());
-    }
-    if week.sessions > 0 {
-        sub.push(plural(week.sessions.into(), "{0} session", "{0} sessions"));
-    }
-    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w))?;
+        t("Last week")
+    } else {
+        ""
+    };
+    let sub = ui.text(sub, 12.0, false, Some(text_w))?;
     c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
-    // How much was written, against the week with the most.
-    let bar_x = x + 10.0 + text_w + 12.0;
-    let share = week.tokens as f32 / most as f32;
-    c.fill_round_rect(bar_x, y + h / 2.0 - 3.0, bar_w, 6.0, 3.0, pal.track);
-    if week.tokens > 0 {
-        c.fill_round_rect(bar_x, y + h / 2.0 - 3.0, (bar_w * share).max(6.0), 6.0, 3.0, pal.accent);
-    }
-    for (i, (label, value)) in cols.iter().enumerate() {
+    for (i, (by, label, value)) in cols.iter().enumerate() {
         let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;
         let vt = ui.text(value, 13.0, true, None)?;
         let lt = ui.text(label, 11.0, false, None)?;
         c.text(&vt, right - vt.width, y + 7.0, pal.text);
-        c.text(&lt, right - lt.width, y + 9.0 + vt.height, pal.text_dim);
+        c.text(&lt, right - lt.width, y + 9.0 + vt.height, if *by == sort { pal.accent } else { pal.text_dim });
     }
     Ok(())
 }
