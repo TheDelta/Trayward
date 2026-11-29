@@ -1818,16 +1818,6 @@ fn render<'a>(
                 };
                 y += l.choice_card_h(y, H, "Away after", desc, &options)?;
             }
-            y +=
-                l.toggle_card_h(y, H, "Push when done", "A session finished its turn", p.away_done, Action::AwayDone)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Push when a cache runs out",
-                "A session waiting for you, in its cache's last minutes",
-                p.away_cache,
-                Action::AwayCache,
-            )?;
             let target = p.push.as_ref();
             let (desc, tone) = match (&m.push_status, target) {
                 (Some(s), _) => (s.text.clone(), s.tone),
@@ -1853,6 +1843,28 @@ fn render<'a>(
                     options.push(("Remove".to_string(), Action::RemovePush, false));
                 }
                 y += l.buttons_below_card(y, "Push service", &desc, &options)?;
+            }
+            // While the service's form is open, the switches that no longer fit under it wait.
+            let room = |y: f32| form.is_none() || y + H <= HEIGHT - 8.0;
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Notify when done",
+                    "A session finished its turn",
+                    p.away_done,
+                    Action::AwayDone,
+                )?;
+            }
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Notify when a cache runs out",
+                    "A session waiting for you, in its cache's last minutes",
+                    p.away_cache,
+                    Action::AwayCache,
+                )?;
             }
             let note = l.g.wrapped(
                 t("ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). Only the session's name and state go out."),

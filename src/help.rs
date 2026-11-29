@@ -191,14 +191,14 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Away after",
         "A locked PC counts as away the same way. Custom: 0 to 600 minutes; 0 pushes always. Snoozed notifications stop the pushes too.",
     ),
-    ("Push when done", "On (the default): a session that finished is pushed too, not only one that needs you."),
-    (
-        "Push when a cache runs out",
-        "Off by default. On: the warning that a waiting session's cache runs out in a few minutes is pushed too.",
-    ),
     (
         "Push service",
         "Edit: pick ntfy, Gotify, Discord, Slack or a webhook and fill in what it needs, or paste an address there. Kept encrypted; Test sends one, Remove forgets it.",
+    ),
+    ("Notify when done", "On (the default): a session that finished is sent too, not only one that needs you."),
+    (
+        "Notify when a cache runs out",
+        "Off by default. On: the warning that a waiting session's cache runs out in a few minutes is sent too.",
     ),
     (
         "MQTT",
