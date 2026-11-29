@@ -275,6 +275,14 @@ hours.
   budget comes off them. The days still to come get today's budget until today ends.
 - **Even**: a seventh of the week, every day.
 
+**Sizes** sets your own share for each weekday, in both: a number from 0 to 100 for Monday to
+Sunday, of which only how they compare counts. `2` for each weekday, `1` for Saturday and `0` for
+Sunday gives a weekday twice Saturday's share and Sunday nothing: with **Even**, a weekday gets
+2/11 of the week; with **Adaptive**, what's left of the week is shared by the days after today the
+same way. A day's share still goes by its hours too, so a day of 26 hours gets a little more.
+**By hours** goes back to the days' hours alone, and so do numbers that are all the same. With own
+sizes the card lists them ("Own sizes, Mon–Sun: 2 2 2 2 2 1 0").
+
 Details: [Weekly budget and pace](how-it-works.md#weekly-budget-and-pace).
 
 ### Weekly bar

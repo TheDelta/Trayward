@@ -2796,7 +2796,8 @@ impl App {
         let t = now();
         let w = u.weekly?;
         let reset = w.resets_at.filter(|r| *r > t)?;
-        Some(forecast::plan_with(&self.history, w.used_at(t), reset, t, self.prefs.daily_budget, &timefmt::utc_offset))
+        let split = (self.prefs.daily_budget, self.prefs.day_sizes);
+        Some(forecast::plan_with(&self.history, w.used_at(t), reset, t, split, &timefmt::utc_offset))
     }
 
     fn flyout_model(&self) -> flyout::Model {
@@ -4223,8 +4224,8 @@ fn paste_into_form() {
                 dispatch(Event::PushStatus(Some(settings_window::Status::bad(why))));
             }
         },
-        // Its form has no Paste: there's nothing to take from an address.
-        Form::AwayMinutes => {}
+        // Their forms have no Paste: there's nothing to take from an address.
+        Form::AwayMinutes | Form::DaySizes => {}
     }
 }
 
@@ -4260,6 +4261,15 @@ fn save_form(mut p: settings::Prefs) {
             if let Ok(minutes) = text(Field::AwayMinutes).trim().parse::<u64>() {
                 p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
             }
+            done(p);
+        }
+        Form::DaySizes => {
+            // Digits only, each up to the most; an empty field is 0. All the same: no sizes.
+            let typed: crate::forecast::Sizes = std::array::from_fn(|d| {
+                let n = text(Field::DaySize(d)).trim().parse::<u64>().unwrap_or(0);
+                u8::try_from(n.min(u64::from(settings::DAY_SIZE_MAX))).unwrap_or(settings::DAY_SIZE_MAX)
+            });
+            p.day_sizes = crate::forecast::own_sizes(typed);
             done(p);
         }
         Form::Push { service } => {
@@ -4510,6 +4520,11 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         Action::AwayCache => {
             p.away_cache = !p.away_cache;
             set(p);
+        }
+        Action::DaySizesByHours => {
+            p.day_sizes = None;
+            set(p);
+            dispatch(Event::SettingsForm(None));
         }
         Action::TestPush => dispatch(Event::TestPush),
         Action::RemovePush => {

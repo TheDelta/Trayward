@@ -109,6 +109,11 @@ const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 
 pub const SAME_SOUND: u8 = 5;
 /// The Notifications page's cards: up to seven.
 const NOTIFY_CARD_H: f32 = 56.0;
+/// The daily budget's card while its day sizes are edited.
+const DAY_SIZES_FORM_H: f32 = 150.0;
+/// Monday 2026-11-09, noon UTC: for weekday names.
+const A_MONDAY: i64 = 1_794_225_600;
+
 /// The Away page's cards: four of them above the push service and its note.
 const AWAY_CARD_H: f32 = 56.0;
 
@@ -489,6 +494,8 @@ pub enum Field {
     PushAddress,
     /// Away mode's own time (minutes).
     AwayMinutes,
+    /// A weekday's own size, Monday (0) to Sunday (6).
+    DaySize(usize),
 }
 
 /// A drop-down list of the settings.
@@ -508,6 +515,8 @@ pub enum Form {
     Push { service: crate::push::Service },
     /// Away mode's own time, in minutes.
     AwayMinutes,
+    /// The days' own sizes.
+    DaySizes,
 }
 
 /// An action that forgets something saved: its button is red.
@@ -633,6 +642,8 @@ pub enum Action {
     AwayAfter(u32),
     AwayDone,
     AwayCache,
+    /// The days' sizes go by their hours again (no own sizes).
+    DaySizesByHours,
     TestPush,
     /// Forget the push setup (asks first).
     RemovePush,
@@ -1996,54 +2007,127 @@ fn render<'a>(
                 .map(|&v| (label(v), Action::WarnFiveHour(v), v == p.warn_five_hour))
                 .collect();
             y += l.choice_card_h(y, H, "5-hour limit", "A bubble at this level", &options)?;
-            use crate::forecast::Budget;
-            let options = [
-                ("Adaptive".to_string(), Action::DailyBudget(Budget::Adaptive), p.daily_budget == Budget::Adaptive),
-                ("Even".to_string(), Action::DailyBudget(Budget::Even), p.daily_budget == Budget::Even),
-            ];
-            y += l.choice_card_h(y, H, "Daily budget", "Adaptive: what a day leaves goes to the next", &options)?;
+            let editing = form == Some(Form::DaySizes);
+            if editing {
+                y += day_sizes_form(&mut l, y, p.day_sizes)?;
+            } else {
+                y += daily_budget_card(&mut l, y, H, p)?;
+            }
+            // While the sizes are edited, the cards that no longer fit under them wait.
+            let room = |y: f32| !editing || y + H <= HEIGHT - 8.0;
             use crate::flyout::WeekBar;
             let options = [
                 ("Days".to_string(), Action::WeekBar(WeekBar::Days), p.week_bar == WeekBar::Days),
                 ("Budgets".to_string(), Action::WeekBar(WeekBar::Budgets), p.week_bar == WeekBar::Budgets),
             ];
-            y +=
-                l.choice_card_h(y, H, "Weekly bar", "Each day's use of its budget, or the budgets' sizes", &options)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Pace",
-                "A bubble when your pace would use up the week before it resets",
-                p.warn_pace,
-                Action::WarnPace,
-            )?;
+            if room(y) {
+                y += l.choice_card_h(
+                    y,
+                    H,
+                    "Weekly bar",
+                    "Each day's use of its budget, or the budgets' sizes",
+                    &options,
+                )?;
+            }
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Pace",
+                    "A bubble when your pace would use up the week before it resets",
+                    p.warn_pace,
+                    Action::WarnPace,
+                )?;
+            }
             let options: Vec<_> = settings::COUNTDOWN_AT
                 .iter()
                 .map(|&v| {
                     (if v == 100 { "Full".to_string() } else { label(v) }, Action::CountdownAt(v), v == p.countdown_at)
                 })
                 .collect();
-            y += l.choice_card_h(y, H, "Countdown", "Time until the reset instead of %, from", &options)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Free again",
-                "A bubble when a limit that was at 80 % or more resets",
-                p.notify_free,
-                Action::NotifyFree,
-            )?;
-            l.toggle_card_h(
-                y,
-                H,
-                "Weekly summary",
-                "A bubble on Monday morning about last week",
-                p.week_summary,
-                Action::WeekSummary,
-            )?;
+            if room(y) {
+                y += l.choice_card_h(y, H, "Countdown", "Time until the reset instead of %, from", &options)?;
+            }
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Free again",
+                    "A bubble when a limit that was at 80 % or more resets",
+                    p.notify_free,
+                    Action::NotifyFree,
+                )?;
+            }
+            if room(y) {
+                l.toggle_card_h(
+                    y,
+                    H,
+                    "Weekly summary",
+                    "A bubble on Monday morning about last week",
+                    p.week_summary,
+                    Action::WeekSummary,
+                )?;
+            }
         }
         _ => {}
     }
     l.finish()
+}
+
+/// The weekdays' short names, Monday first, in the current language.
+fn weekday_names() -> [String; 7] {
+    std::array::from_fn(|d| crate::timefmt::weekday(A_MONDAY + d as i64 * 86_400))
+}
+
+/// The daily budget's card: Adaptive or Even, and Sizes, which edits the days' own
+/// sizes. With sizes, the description lists them.
+fn daily_budget_card(l: &mut Layout, y: f32, h: f32, p: &Prefs) -> Result<f32> {
+    use crate::forecast::Budget;
+    let options = [
+        ("Adaptive".to_string(), Action::DailyBudget(Budget::Adaptive), p.daily_budget == Budget::Adaptive),
+        ("Even".to_string(), Action::DailyBudget(Budget::Even), p.daily_budget == Budget::Even),
+    ];
+    let sizes = Action::Edit(Form::DaySizes);
+    let mut segments_w = 0.0;
+    for (o, _, _) in &options {
+        segments_w += l.g.text(&tr(o), 13.0, NORMAL, None)?.width + 22.0;
+    }
+    let button_w = l.button_w("Sizes", &sizes)?;
+    let desc = match p.day_sizes {
+        Some(s) => {
+            let names = weekday_names();
+            let days = s.map(|v| v.to_string()).join(" ");
+            f("Own sizes, {0}–{1}: {2}", &[&names[0], &names[6], &days])
+        }
+        None => t("Adaptive: a day's rest goes on").to_string(),
+    };
+    let (x, y, w) = l.card(y, h, "Daily budget", &desc, false, segments_w + BUTTON_SPACE + button_w)?;
+    let right = x + w - 18.0;
+    l.button(right, true, y + h / 2.0, "Sizes", false, sizes)?;
+    l.segments(None, right - button_w - BUTTON_SPACE, y + h / 2.0, &options)?;
+    Ok(h + GAP)
+}
+
+/// The daily budget's card while the days' sizes are edited: a number for each
+/// weekday, then Save, Cancel, and By hours (no sizes of its own).
+fn day_sizes_form(l: &mut Layout, y: f32, sizes: Option<crate::forecast::Sizes>) -> Result<f32> {
+    let desc = t("Each weekday's share of the week, 0 to 100: only how they compare counts");
+    let (x, y, w) = l.card(y, DAY_SIZES_FORM_H, "Daily budget", desc, false, 0.0)?;
+    let (cx, cw) = (x + 18.0, w - 36.0);
+    let ry = y + 52.0;
+    let gap = 10.0;
+    let field_w = (cw - 6.0 * gap) / 7.0;
+    let shown = sizes.unwrap_or([1; 7]);
+    for (d, name) in weekday_names().iter().enumerate() {
+        let fx = cx + d as f32 * (field_w + gap);
+        let text = shown[d].to_string();
+        l.field(fx, ry, field_w, name, Field::DaySize(d), crate::edit::Kind::Number, "0", &text)?;
+    }
+    let cy = ry + FIELD_LABEL_H + FIELD_H + 12.0 + 15.0;
+    let save = l.button(cx, false, cy, "Save", true, Action::SaveForm)?;
+    l.button(cx + save + 8.0, false, cy, "Cancel", false, Action::CancelForm)?;
+    l.button(cx + cw, true, cy, "By hours", false, Action::DaySizesByHours)?;
+    Ok(DAY_SIZES_FORM_H + GAP)
 }
 
 /// The broker's card while it's edited: the protocol, address and port, user
@@ -2836,6 +2920,35 @@ mod tests {
                 for action in [Action::SaveForm, Action::CancelForm] {
                     assert!(drawn.hits.iter().any(|h| h.action == action), "{action:?}");
                 }
+            }
+        }
+    }
+
+    /// Limits: the daily budget's Sizes, with and without own sizes, and its form: a
+    /// number for each weekday, the cards under it that still fit.
+    #[test]
+    fn the_daily_budget_takes_own_day_sizes() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            for sizes in [None, Some([2, 2, 2, 2, 2, 1, 0])] {
+                let m = Model { prefs: Prefs { day_sizes: sizes, ..model().prefs }, ..model() };
+                let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
+                assert!(drawn.hits.iter().any(|h| h.action == Action::Edit(Form::DaySizes)));
+                assert!(drawn.hits.iter().any(|h| h.action == Action::WeekSummary), "{lang:?}: all cards");
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {sizes:?}: cut off");
+                let drawn = render(None, &m, page::LIMITS, None, Some(Form::DaySizes), None, None).unwrap();
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {sizes:?}: cut off");
+                let typed: Vec<String> = (0..7)
+                    .map(|d| drawn.fields.iter().find(|f| f.id == Field::DaySize(d)).unwrap().text.clone())
+                    .collect();
+                let expected = sizes.unwrap_or([1; 7]).map(|v| v.to_string());
+                assert_eq!(typed, expected);
+                for action in [Action::SaveForm, Action::CancelForm, Action::DaySizesByHours, Action::WarnPace] {
+                    assert!(drawn.hits.iter().any(|h| h.action == action), "{action:?}");
+                }
+                // Every card stays within the window; the last ones wait until the form closes.
+                assert!(drawn.hits.iter().all(|h| h.y + h.h <= HEIGHT), "{lang:?}: past the bottom");
+                assert!(!drawn.hits.iter().any(|h| h.action == Action::WeekSummary));
             }
         }
     }

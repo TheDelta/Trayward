@@ -424,7 +424,10 @@ default: a day may use what was left of the week when it began, spread over it a
 it (on the first day, its hours' share of the week), so what a day leaves unused goes to the days
 after it and what it uses beyond its budget comes off them. Days still to come get today's budget
 (by their hours) until today ends: they change once a day, not with every reading. _Even_: a
-seventh of the week, every day. What a day began with comes from the readings Trayward keeps (the last one before the
+seventh of the week, every day. **Own sizes** (the card's **Sizes**) weigh each day by its
+weekday's number times its hours (`forecast::plan_with`): the week, or what's left of it, is
+shared by those weights instead of the hours alone. The weekday is the one of the day's middle, as
+its name is; a weekday of size 0 gets no budget. What a day began with comes from the readings Trayward keeps (the last one before the
 day began); when there's none, from the day's first reading, so a day Trayward started in counts
 from then.
 Pointing at a day shows its name, with when it runs if that isn't midnight to midnight ("Sat

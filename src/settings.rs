@@ -471,6 +471,8 @@ pub struct Prefs {
     pub turn_secs: u8,
     /// How each day's share of the weekly limit is set.
     pub daily_budget: crate::forecast::Budget,
+    /// The user's own day sizes (Monday to Sunday); none: by the days' hours.
+    pub day_sizes: Option<crate::forecast::Sizes>,
     /// How the flyout's weekly bar shows the days.
     pub week_bar: crate::flyout::WeekBar,
     /// Read transcripts for titles, tokens and cache timers.
@@ -609,6 +611,17 @@ pub const COUNTDOWN_AT: [u8; 4] = [0, 90, 95, 100];
 /// Choices for how long each limit is shown when they take turns (0: off).
 pub const TURN_SECS: [u8; 5] = [0, 5, 10, 20, 30];
 
+/// The most a day's size can be.
+pub const DAY_SIZE_MAX: u8 = 100;
+
+/// Day sizes as stored: seven numbers, Monday first, e.g. `2,2,2,2,2,1,0`.
+/// Anything else (or sizes all the same) is none.
+fn parse_sizes(s: &str) -> Option<crate::forecast::Sizes> {
+    let v: Vec<u8> =
+        s.split(',').map(|n| n.trim().parse().ok().filter(|n| *n <= DAY_SIZE_MAX)).collect::<Option<_>>()?;
+    crate::forecast::own_sizes(v.try_into().ok()?)
+}
+
 /// Choices for the weekly and 5-hour warnings (0: off).
 pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
 pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
@@ -653,6 +666,7 @@ impl Prefs {
             slim: false,
             turn_secs: 10,
             daily_budget: crate::forecast::Budget::Adaptive,
+            day_sizes: None,
             week_bar: crate::flyout::WeekBar::Days,
             transcripts: true,
             wsl: true,
@@ -722,6 +736,7 @@ pub fn prefs() -> Prefs {
             Some(1) => crate::forecast::Budget::Even,
             _ => crate::forecast::Budget::Adaptive,
         },
+        day_sizes: read_string("DaySizes").and_then(|s| parse_sizes(&s)),
         week_bar: match read_dword("WeekBar") {
             Some(1) => crate::flyout::WeekBar::Budgets,
             _ => crate::flyout::WeekBar::Days,
@@ -820,6 +835,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("TurnSeconds", u32::from(p.turn_secs));
     write_dword("DailyBudget", u32::from(p.daily_budget == crate::forecast::Budget::Even));
     write_dword("WeekBar", u32::from(p.week_bar == crate::flyout::WeekBar::Budgets));
+    write_string("DaySizes", &p.day_sizes.map(|s| s.map(|v| v.to_string()).join(",")).unwrap_or_default());
     write_dword("Transcripts", u32::from(p.transcripts));
     write_dword("WslSessions", u32::from(p.wsl));
     write_dword("SessionPollSeconds", p.session_poll_secs);
@@ -938,6 +954,14 @@ mod tests {
         assert_eq!(read_secret(NOT_STORED), None);
         assert_eq!(reg_string(KEY, &HSTRING::from(NOT_STORED)), None);
         assert_eq!(warn_level(NOT_STORED, &WARN_WEEKLY, 80), 80);
+        assert_eq!(parse_sizes("2,2,2,2,2,1,0"), Some([2, 2, 2, 2, 2, 1, 0]));
+        assert_eq!(parse_sizes(" 2, 2,2,2,2,1, 0 "), Some([2, 2, 2, 2, 2, 1, 0]));
+        // Not seven, not numbers, too big, or all the same: none.
+        for bad in
+            ["", "2,2,2", "2,2,2,2,2,1,0,4", "a,2,2,2,2,1,0", "200,2,2,2,2,1,0", "-1,2,2,2,2,1,0", "3,3,3,3,3,3,3"]
+        {
+            assert_eq!(parse_sizes(bad), None, "{bad}");
+        }
         assert_eq!(read_sound(NOT_STORED, 2), SoundChoice::Builtin(2));
         assert_eq!(read_sound(NOT_STORED, 0), SoundChoice::Off);
         // Outside the demo, nothing is kept in memory: a write would go to the registry.

@@ -128,7 +128,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Daily budget",
-        "Each day's share of the week: the days in the flyout's weekly bar and today's limit (D). Days run from midnight. Even: a seventh every day, by its hours.",
+        "Each day's share of the week: the days in the flyout's weekly bar and today's limit (D). Even: a seventh every day, by its hours. Sizes: your own share for each weekday.",
     ),
     (
         "Weekly bar",
