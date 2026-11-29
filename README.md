@@ -257,7 +257,8 @@ All of it in detail below.
 
 - Each session's branch shows its merge or pull request and the pipeline's state, e.g.
   `!37 · Pipeline running` (with a short title when the session's own says something
-  else); a click opens it.
+  else); a click opens it. Pointing at it shows its whole title, its branch, and since
+  when its state is (`Pipeline failed 12m ago · 14:02`).
 - The flyout lists your own open merge and pull requests in the projects your sessions
   work in (the first six), failed pipelines first.
 - A bubble with its logo, number and title says when a pipeline passes, fails or is

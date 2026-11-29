@@ -70,8 +70,13 @@ pub struct Change {
     pub state: State,
     pub draft: bool,
     pub checks: Option<Checks>,
+    /// Since when `checks` are as they are (unix seconds; 0 if unknown): when a
+    /// pipeline that runs started, when one that's over ended.
+    pub checks_at: i64,
     /// Last updated (unix seconds; 0 if unknown).
     pub updated: i64,
+    /// Its source branch ("" if unknown).
+    pub branch: String,
 }
 
 impl Change {
@@ -91,6 +96,8 @@ pub struct Branch {
     pub name: String,
     pub change: Option<Change>,
     pub checks: Option<Checks>,
+    /// Since when `checks` are as they are (see [`Change::checks_at`]).
+    pub checks_at: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -455,9 +462,14 @@ fn quoted(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
-const GITLAB_MR: &str = "iid title webUrl state draft updatedAt project { fullPath } headPipeline { status }";
-const GITHUB_PR: &str = "number title url state isDraft updatedAt repository { nameWithOwner } \
-     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+/// A GitLab pipeline: its state, and when it started and ended.
+const GITLAB_PIPELINE: &str = "status createdAt startedAt finishedAt updatedAt";
+const GITLAB_MR: &str = "iid title webUrl state draft updatedAt sourceBranch project { fullPath } \
+     headPipeline { status createdAt startedAt finishedAt updatedAt }";
+/// GitHub's checks: their state, and when the latest of them started and ended.
+const GITHUB_PR: &str = "number title url state isDraft updatedAt headRefName repository { nameWithOwner } \
+     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(last: 30) { nodes { \
+     ... on CheckRun { startedAt completedAt } ... on StatusContext { createdAt } } } } } } }";
 
 /// One query for a host: each branch (as `b0`, `b1`, …) and the user's own.
 fn query(forge: Forge, branches: &[(String, String)]) -> String {
@@ -467,7 +479,7 @@ fn query(forge: Forge, branches: &[(String, String)]) -> String {
             Forge::GitLab => {
                 q += &format!(
                     " b{i}: project(fullPath: {}) {{ mergeRequests(sourceBranches: [{}], first: 1, sort: UPDATED_DESC) \
-                 {{ nodes {{ {GITLAB_MR} }} }} pipelines(ref: {}, first: 1) {{ nodes {{ status }} }} }}",
+                 {{ nodes {{ {GITLAB_MR} }} }} pipelines(ref: {}, first: 1) {{ nodes {{ {GITLAB_PIPELINE} }} }} }}",
                     quoted(path),
                     quoted(branch),
                     quoted(branch)
@@ -510,21 +522,52 @@ fn checks_of(status: &str) -> Option<Checks> {
     }
 }
 
+/// A GitLab pipeline's state, and since when: when it started while it runs
+/// (created, while it waits), when it ended once it's over.
+fn pipeline_of(p: &Value) -> Option<(Checks, i64)> {
+    let checks = p["status"].as_str().and_then(checks_of)?;
+    let time = |key: &str| p[key].as_str().and_then(crate::timefmt::parse_rfc3339);
+    let at = match checks {
+        Checks::Running => time("startedAt").or_else(|| time("createdAt")),
+        _ => time("finishedAt"),
+    };
+    Some((checks, at.or_else(|| time("updatedAt")).unwrap_or(0)))
+}
+
+/// GitHub's checks' state, and since when: when the first of those still
+/// running started, or when the last one ended.
+fn github_checks_of(r: &Value) -> Option<(Checks, i64)> {
+    let checks = r["state"].as_str().and_then(checks_of)?;
+    let nodes = r["contexts"]["nodes"].as_array().cloned().unwrap_or_default();
+    let time = |v: &Value, key: &str| v[key].as_str().and_then(crate::timefmt::parse_rfc3339);
+    let at = match checks {
+        Checks::Running => nodes
+            .iter()
+            .filter(|n| time(n, "completedAt").is_none())
+            .filter_map(|n| time(n, "startedAt").or_else(|| time(n, "createdAt")))
+            .min(),
+        _ => nodes.iter().filter_map(|n| time(n, "completedAt").or_else(|| time(n, "createdAt"))).max(),
+    };
+    Some((checks, at.unwrap_or(0)))
+}
+
 fn change_of(forge: Forge, v: &Value) -> Option<Change> {
-    let (number, url, project, draft, checks) = match forge {
+    let (number, url, project, draft, checks, branch) = match forge {
         Forge::GitLab => (
             v["iid"].as_str()?.parse().ok()?,
             v["webUrl"].as_str()?,
             v["project"]["fullPath"].as_str().unwrap_or_default(),
             v["draft"].as_bool().unwrap_or(false),
-            v["headPipeline"]["status"].as_str().and_then(checks_of),
+            pipeline_of(&v["headPipeline"]),
+            v["sourceBranch"].as_str().unwrap_or_default(),
         ),
         Forge::GitHub => (
             v["number"].as_u64()?,
             v["url"].as_str()?,
             v["repository"]["nameWithOwner"].as_str().unwrap_or_default(),
             v["isDraft"].as_bool().unwrap_or(false),
-            v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str().and_then(checks_of),
+            github_checks_of(&v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]),
+            v["headRefName"].as_str().unwrap_or_default(),
         ),
     };
     let state = match v["state"].as_str()?.to_ascii_lowercase().as_str() {
@@ -540,13 +583,15 @@ fn change_of(forge: Forge, v: &Value) -> Option<Change> {
         project: project.to_string(),
         state,
         draft,
-        checks,
+        checks: checks.map(|(c, _)| c),
+        checks_at: checks.map_or(0, |(_, at)| at),
         updated: v["updatedAt"].as_str().and_then(crate::timefmt::parse_rfc3339).unwrap_or(0),
+        branch: branch.to_string(),
     })
 }
 
-/// A branch's newest request and checks, if the host knows the project.
-type BranchState = Option<(Option<Change>, Option<Checks>)>;
+/// A branch's newest request and checks (and since when), if the host knows the project.
+type BranchState = Option<(Option<Change>, Option<(Checks, i64)>)>;
 
 /// A host's answer: each branch's state (in the order asked) and the user's own.
 fn parse(forge: Forge, answer: &Value, asked: usize) -> (Vec<BranchState>, Vec<Change>) {
@@ -559,13 +604,11 @@ fn parse(forge: Forge, answer: &Value, asked: usize) -> (Vec<BranchState>, Vec<C
                 return None;
             }
             let (changes, pipeline) = match forge {
-                Forge::GitLab => {
-                    (list(&b["mergeRequests"]), b["pipelines"]["nodes"][0]["status"].as_str().and_then(checks_of))
-                }
+                Forge::GitLab => (list(&b["mergeRequests"]), pipeline_of(&b["pipelines"]["nodes"][0])),
                 Forge::GitHub => (list(&b["pullRequests"]), None),
             };
             let change = changes.first().and_then(|c| change_of(forge, c));
-            let checks = change.as_ref().and_then(|c| c.checks).or(pipeline);
+            let checks = change.as_ref().and_then(|c| c.checks.map(|k| (k, c.checks_at))).or(pipeline);
             Some((change, checks))
         })
         .collect();
@@ -707,8 +750,13 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
         for (folder, path, branch) in &list {
             let i = asked.iter().position(|(p, b)| p == path && b == branch).unwrap_or(0);
             if let Some(Some((change, checks))) = branches.get(i) {
-                snap.sessions
-                    .insert(folder.clone(), Branch { name: branch.clone(), change: change.clone(), checks: *checks });
+                let branch = Branch {
+                    name: branch.clone(),
+                    change: change.clone(),
+                    checks: checks.map(|(k, _)| k),
+                    checks_at: checks.map_or(0, |(_, at)| at),
+                };
+                snap.sessions.insert(folder.clone(), branch);
             }
         }
         // Only the user's requests in a project a session works in.
@@ -944,9 +992,11 @@ mod tests {
     fn reads_the_answers() {
         let gitlab = json!({"data": {
             "b0": {"mergeRequests": {"nodes": [{"iid": "37", "title": "Fix login", "webUrl": "https://h/g/p/-/merge_requests/37",
-                    "state": "opened", "draft": false, "project": {"fullPath": "g/p"}, "headPipeline": {"status": "RUNNING"}}]},
+                    "state": "opened", "draft": false, "sourceBranch": "fix/login", "project": {"fullPath": "g/p"},
+                    "headPipeline": {"status": "RUNNING", "createdAt": "2026-11-12T09:58:00Z", "startedAt": "2026-11-12T10:00:00Z"}}]},
                    "pipelines": {"nodes": [{"status": "SUCCESS"}]}},
-            "b1": {"mergeRequests": {"nodes": []}, "pipelines": {"nodes": [{"status": "FAILED"}]}},
+            "b1": {"mergeRequests": {"nodes": []}, "pipelines": {"nodes": [{"status": "FAILED",
+                   "startedAt": "2026-11-12T10:00:00Z", "finishedAt": "2026-11-12T10:05:00Z"}]}},
             "b2": null,
             "mine": {"authoredMergeRequests": {"nodes": [{"iid": "5", "title": "Docs", "webUrl": "https://h/g/q/-/merge_requests/5",
                     "state": "opened", "draft": true, "project": {"fullPath": "g/q"}, "headPipeline": null}]}}
@@ -954,27 +1004,33 @@ mod tests {
         let (branches, mine) = parse(Forge::GitLab, &gitlab, 3);
         let (change, checks) = branches[0].clone().unwrap();
         let change = change.unwrap();
+        // A pipeline that runs: since it started.
+        let ten = crate::timefmt::parse_rfc3339("2026-11-12T10:00:00Z").unwrap();
         assert_eq!(
-            (change.reference(), change.checks, checks),
-            ("!37".into(), Some(Checks::Running), Some(Checks::Running))
+            (change.reference(), change.checks, checks, change.branch.as_str()),
+            ("!37".into(), Some(Checks::Running), Some((Checks::Running, ten)), "fix/login")
         );
-        // No merge request: the branch's pipeline.
-        assert_eq!(branches[1], Some((None, Some(Checks::Failed))));
+        // No merge request: the branch's pipeline, since it ended.
+        assert_eq!(branches[1], Some((None, Some((Checks::Failed, ten + 300)))));
         assert_eq!(branches[2], None);
         assert!(mine[0].draft && mine[0].checks.is_none() && mine[0].project == "g/q");
 
         let github = json!({"data": {
             "b0": {"pullRequests": {"nodes": [{"number": 12, "title": "Feat", "url": "https://github.com/o/r/pull/12", "state": "MERGED",
-                   "isDraft": false, "repository": {"nameWithOwner": "o/r"},
-                   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}]}},
+                   "isDraft": false, "headRefName": "feat", "repository": {"nameWithOwner": "o/r"},
+                   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": [
+                       {"startedAt": "2026-11-12T10:00:00Z", "completedAt": "2026-11-12T10:03:00Z"},
+                       {"createdAt": "2026-11-12T10:04:00Z"}, {}]}}}}]}}]}},
             "mine": {"pullRequests": {"nodes": []}}
         }});
         let (branches, mine) = parse(Forge::GitHub, &github, 1);
         let change = branches[0].clone().unwrap().0.unwrap();
         assert_eq!(
-            (change.reference(), change.state, change.checks),
-            ("#12".into(), State::Merged, Some(Checks::Passed))
+            (change.reference(), change.state, change.checks, change.branch.as_str()),
+            ("#12".into(), State::Merged, Some(Checks::Passed), "feat")
         );
+        // Checks that are over: since the last of them ended.
+        assert_eq!(change.checks_at, ten + 240);
         assert!(mine.is_empty());
     }
 
@@ -990,6 +1046,8 @@ mod tests {
             draft: false,
             checks: None,
             updated: 0,
+            checks_at: 0,
+            branch: String::new(),
         };
         let projects = ["Group/Shop", "group/api"];
         assert!(in_projects(&c("group/shop"), &projects));
@@ -1010,6 +1068,8 @@ mod tests {
             draft: false,
             checks,
             updated,
+            checks_at: 0,
+            branch: String::new(),
         };
         let mut list = vec![
             c(1, None, 50),
@@ -1033,6 +1093,8 @@ mod tests {
             draft: false,
             checks,
             updated: 0,
+            checks_at: 0,
+            branch: String::new(),
         };
         let snap = |c: Change| Snapshot { mine: vec![c], ..Snapshot::default() };
         let running = snap(mr(Some(Checks::Running), State::Open));
@@ -1046,7 +1108,7 @@ mod tests {
         let branch = |c: Change| Snapshot {
             sessions: HashMap::from([(
                 "C:\\work\\p".to_string(),
-                Branch { name: "fix".into(), checks: c.checks, change: Some(c) },
+                Branch { name: "fix".into(), checks: c.checks, change: Some(c), checks_at: 0 },
             )]),
             ..Snapshot::default()
         };

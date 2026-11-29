@@ -692,11 +692,16 @@ doesn't talk to them itself: it runs their command-line tools, `glab` and `gh`.
 - **One request per host, every minute** (and when the flyout opens): a GraphQL query through
   `glab api graphql --hostname <host>` or `gh api graphql` asks for the newest merge or pull
   request of each session's branch with its pipeline (or checks), the branch's own latest
-  pipeline (GitLab), and the user's own open requests. Of those, only the ones in a project a
+  pipeline (GitLab), and the user's own open requests, each with its source branch and when its
+  pipeline started and ended (GitLab's `startedAt` and `finishedAt`; on GitHub the latest 30 checks'
+  `startedAt` and `completedAt`, or a status's `createdAt`). Of those, only the ones in a project a
   session works in are kept: a host without a session isn't asked.
 - **Shown:** a pill under the session (`!37 · Pipeline running`, `main · Pipeline passed`), with the request's title cut to about 24 characters when it says something the session's own title doesn't (`!37 Fix login · Pipeline running`), and
   "Your MRs and PRs" in the flyout, the first six: failed pipelines first, then running ones, then the most
-  recently updated. A click opens the page in the browser (https links only).
+  recently updated. A click opens the page in the browser (https links only). Pointing at one shows
+  its whole title, its branch, and since when its state is: how long a running pipeline has run
+  and since when, when a finished one ended (or a merged request last changed), relative and as a
+  time.
 - **Bubbles:** when a pipeline that was running passes, fails or is canceled, or an open request is
   merged. They show the GitLab or GitHub logo (drawn from their vector marks, `logo.rs`) instead of
   the session dot, the number and title, and the state as a pill: green for passed or merged, amber
