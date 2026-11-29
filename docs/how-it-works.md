@@ -107,7 +107,7 @@ notes. Hidden ids are kept for 30 days after their session's process ends, so a 
 stays hidden. "Show N hidden sessions" at the bottom of the flyout brings all of them back.
 
 **Seen.** A finished session stays "Done" until you look at it: by clicking it in the flyout or on
-its bubble, by right-clicking its bubble, by hiding it, or
+its bubble, by right-clicking it in the flyout or its bubble, by hiding it, or
 by having its VS Code window in front for 2 seconds after it finished. Trayward checks the window in
 front once a second (`GetForegroundWindow` and its title, which Windows keeps without asking VS
 Code). A VS Code title starts with the window's name (or names the folder, in VS Code's default
@@ -115,7 +115,7 @@ title), and names the active editor: when that is the session's tab, the title h
 conversation title. So a window marks the session whose conversation its title names, or else the
 only finished one in that window; with several and none named, it marks none, since which tab you
 looked at isn't known. Sessions in a terminal are only marked by a click (or a right-click on
-their bubble). So "Done" means: finished,
+them or their bubble). So "Done" means: finished,
 and you haven't looked yet.
 
 **Context getting full.** The context's share of the model's window: 1M tokens from the 4.6
