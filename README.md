@@ -212,7 +212,8 @@ All of it in detail below.
   project's own page has the overview of its sessions, and which models wrote how much
   (share, tokens written and read, API value).
 - **Weeks:** every week's prompts, tokens, API value and the time Claude worked, sorted as you
-  like, saved once the week is over.
+  like, saved once the week is over. Or from reset to reset: each week of the weekly limit with
+  what it used and its days, which went over their budgets.
 - **Agent map:** a session and the subagents it started, which are still running,
   and what each one did.
 - **Starting context:** how much of the context a session uses before your first

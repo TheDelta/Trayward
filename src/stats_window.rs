@@ -322,6 +322,28 @@ impl WeekSort {
     }
 }
 
+/// What the list of the limit's weeks (reset to reset) is sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitSort {
+    Recent,
+    Used,
+    Busiest,
+    DaysOver,
+}
+
+impl LimitSort {
+    const ALL: [LimitSort; 4] = [LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
+
+    fn label(self) -> &'static str {
+        t(match self {
+            LimitSort::Recent => "Recent",
+            LimitSort::Used => "Used",
+            LimitSort::Busiest => "Busiest day",
+            LimitSort::DaysOver => "Days over",
+        })
+    }
+}
+
 /// How the lists are sorted; kept while the window is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Order {
@@ -333,6 +355,10 @@ struct Order {
     projects_desc: bool,
     weeks: WeekSort,
     weeks_desc: bool,
+    /// The weeks page lists the limit's weeks, from reset to reset, instead of Monday to Sunday.
+    weeks_by_reset: bool,
+    limits: LimitSort,
+    limits_desc: bool,
     calls_oldest_first: bool,
     /// The agent map shows all of a session's agents, not only the first few.
     all_agents: bool,
@@ -349,6 +375,9 @@ impl Default for Order {
             projects_desc: true,
             weeks: WeekSort::Recent,
             weeks_desc: true,
+            weeks_by_reset: false,
+            limits: LimitSort::Recent,
+            limits_desc: true,
             calls_oldest_first: false,
             all_agents: false,
         }
@@ -373,6 +402,8 @@ pub struct Model {
     /// Weekly limit readings and the current window's reset, for the limit chart.
     pub history: Vec<forecast::Sample>,
     pub weekly_reset: Option<i64>,
+    /// The weekly limit's windows, the current one first, as far as it is.
+    pub limit_weeks: Vec<forecast::LimitWeek>,
 }
 
 /// A list with a line saying what it covers.
@@ -432,6 +463,9 @@ enum Action {
     SortFiles(FileSort),
     SortProjects(ProjectSort),
     SortWeeks(WeekSort),
+    /// The weeks page: Monday to Sunday (false), or the limit's weeks (true).
+    WeeksByReset(bool),
+    SortLimits(LimitSort),
     CallsOldestFirst(bool),
     /// Show all of a session's agents, or only the first few.
     AllAgents(bool),
@@ -1882,15 +1916,34 @@ fn models_card(ui: &Ui, x: f32, y: f32, w: f32, h: f32, models: &[stats::ModelUs
 /// Every week, the latest first: what the weekly summary says of it. This week
 /// is counted as far as it is; weeks that are over show as they were saved.
 fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
-    let subtitle = f(
-        "{0} · {1}",
-        &[
-            &plural(l.len() as u64, "{0} week", "{0} weeks"),
-            &t("Monday to Sunday; a week's numbers are saved once it's over"),
-        ],
-    );
+    let by_reset = v.order.weeks_by_reset;
+    let subtitle = if by_reset {
+        f(
+            "{0} · {1}",
+            &[
+                &plural(v.m.limit_weeks.len() as u64, "{0} week", "{0} weeks"),
+                &t("from reset to reset: the weekly limit's use, day by day"),
+            ],
+        )
+    } else {
+        f(
+            "{0} · {1}",
+            &[
+                &plural(l.len() as u64, "{0} week", "{0} weeks"),
+                &t("Monday to Sunday; a week's numbers are saved once it's over"),
+            ],
+        )
+    };
     ui.button(X0 + W, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let mut y = header(ui, y, W - 150.0, t("Weeks"), &subtitle)?;
+    let chips = [
+        (t("Monday to Sunday").to_string(), !by_reset, Action::WeeksByReset(false)),
+        (t("Reset to reset").to_string(), by_reset, Action::WeeksByReset(true)),
+    ];
+    y = ui.chips(X0, y, W, &chips)?;
+    if by_reset {
+        return limit_weeks_list(ui, v, y);
+    }
     let o = v.order;
     let sorts = sort_items(&WeekSort::ALL, o.weeks, o.weeks_desc, WeekSort::label, Action::SortWeeks);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
@@ -1902,6 +1955,166 @@ fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
         y += 50.0;
     }
     Ok(y)
+}
+
+/// The limit's weeks, from reset to reset: what each used, its busiest day, how
+/// many of its days went over their budgets, and its days as segments.
+fn limit_weeks_list(ui: &Ui, v: &View, mut y: f32) -> Result<f32> {
+    let l = &v.m.limit_weeks;
+    let o = v.order;
+    let sorts = sort_items(&LimitSort::ALL, o.limits, o.limits_desc, LimitSort::label, Action::SortLimits);
+    y = ui.sort_row(y, t("Sort by"), &sorts)?;
+    if l.is_empty() {
+        let note = ui.text(t("No weekly limit data yet."), 12.0, false, None)?;
+        if let Some(c) = ui.c {
+            c.text(&note, X0 + 10.0, y + 8.0, ui.pal.text_dim);
+        }
+        return Ok(y + 8.0 + note.height);
+    }
+    for w in limit_rows(l, &o) {
+        limit_week_row(ui, X0, y, W, w, v.m.now)?;
+        y += 50.0;
+    }
+    Ok(y)
+}
+
+/// The limit's weeks in the order the list shows them (and the CSV has them).
+/// Equal ones: the latest first, whichever way the sort goes.
+fn limit_rows<'a>(l: &'a [forecast::LimitWeek], order: &Order) -> Vec<&'a forecast::LimitWeek> {
+    let mut rows: Vec<&forecast::LimitWeek> = l.iter().collect();
+    let busiest = |w: &forecast::LimitWeek| w.busiest().and_then(|d| d.used).unwrap_or(0.0);
+    rows.sort_by(|a, b| {
+        let o = match order.limits {
+            LimitSort::Recent => a.resets_at.cmp(&b.resets_at),
+            LimitSort::Used => a.used.total_cmp(&b.used),
+            LimitSort::Busiest => busiest(a).total_cmp(&busiest(b)),
+            LimitSort::DaysOver => a.days_over().cmp(&b.days_over()),
+        };
+        let o = if order.limits_desc { o.reverse() } else { o };
+        o.then(b.resets_at.cmp(&a.resets_at))
+    });
+    rows
+}
+
+/// A percentage of the week with one decimal.
+fn pct(v: f64) -> String {
+    format!("{v:.1}%")
+}
+
+/// One of the limit's weeks: its dates, then its days as segments, each filled by
+/// what its day used of its budget (green within it, yellow over it, darker
+/// beyond it; pointing at one says how much), then its numbers.
+fn limit_week_row(ui: &Ui, x: f32, y: f32, w: f32, week: &forecast::LimitWeek, now: i64) -> Result<()> {
+    let h = 48.0;
+    let col_w = 96.0;
+    let (seg_w, seg_gap, seg_h) = (24.0, 3.0, 6.0);
+    let bar_w = 7.0 * seg_w + 6.0 * seg_gap;
+    let text_w = w - 20.0 - 3.0 * col_w - bar_w - 36.0;
+    let bar_x = x + 10.0 + text_w + 12.0;
+    // The days follow the mouse, also while the row is off screen (the layout).
+    let mouse = ui.zone(bar_x - seg_gap, y, bar_w + 2.0 * seg_gap, h);
+    if !ui.shown(y, h) {
+        return Ok(());
+    }
+    let Some(c) = ui.c else { return Ok(()) };
+    let pal = ui.pal;
+    let busiest = week.busiest().filter(|d| d.used.is_some_and(|u| u > 0.0));
+    let cols = [
+        (t("used"), format!("{:.0}%", week.used)),
+        (
+            t("busiest day"),
+            busiest.map_or_else(
+                || "–".to_string(),
+                |d| format!("{} {}", timefmt::weekday(d.begin + (d.end - d.begin) / 2), pct(d.used.unwrap_or(0.0))),
+            ),
+        ),
+        (t("days over"), week.days_over().to_string()),
+    ];
+    let start = week.resets_at - forecast::WEEK;
+    let dates = format!("{} – {}", timefmt::local_date(start), timefmt::local_date(week.resets_at));
+    let title = ui.text(&dates, 13.0, true, Some(text_w))?;
+    c.text(&title, x + 10.0, y + 7.0, pal.text);
+    let mut sub = Vec::new();
+    if week.resets_at > now {
+        sub.push(t("This week").to_string());
+    } else if week.resets_at > now - forecast::WEEK {
+        sub.push(t("Last week").to_string());
+    }
+    sub.push(f("resets {0}", &[&timefmt::local_time(week.resets_at, true)]));
+    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w))?;
+    c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
+    // The days: a segment each, its weekday's letter under it; today outlined.
+    let seg_y = y + 14.0;
+    for (i, d) in week.days.iter().enumerate() {
+        let sx = bar_x + i as f32 * (seg_w + seg_gap);
+        c.fill_round_rect(sx, seg_y, seg_w, seg_h, seg_h / 2.0, pal.track);
+        let over = d.over();
+        let fill = match (d.used, d.budget > 0.0) {
+            (Some(u), true) => (u / d.budget) as f32,
+            (Some(u), false) if u > 0.0 => 1.0,
+            _ => 0.0,
+        };
+        let color = if over { pal.warn } else { pal.done };
+        if fill > 0.0 {
+            c.fill_round_rect(sx, seg_y, (seg_w * fill.min(1.0)).max(seg_h), seg_h, seg_h / 2.0, color);
+        }
+        // Over its budget: the part beyond it darker, from where the budget ends.
+        if over && fill > 1.0 {
+            let from = sx + seg_w / fill;
+            c.push_clip(from, seg_y, sx + seg_w - from + 1.0, seg_h);
+            c.fill_round_rect(sx, seg_y, seg_w, seg_h, seg_h / 2.0, color.darker(0.35));
+            c.pop_clip();
+        }
+        if (d.begin..d.end).contains(&now) {
+            let ring = if over { pal.warn } else { pal.accent };
+            c.stroke_round_rect(sx - 1.5, seg_y - 1.5, seg_w + 3.0, seg_h + 3.0, (seg_h + 3.0) / 2.0, 1.0, ring);
+        }
+        let name = timefmt::weekday(d.begin + (d.end - d.begin) / 2);
+        let letter = ui.text(&name.chars().next().map(String::from).unwrap_or_default(), 10.0, false, None)?;
+        c.text(
+            &letter,
+            sx + (seg_w - letter.width) / 2.0,
+            seg_y + seg_h + 3.0,
+            if over { pal.warn } else { pal.text_dim },
+        );
+        if mouse.is_some_and(|(mx, _)| mx >= sx - seg_gap / 2.0 && mx < sx + seg_w + seg_gap / 2.0) {
+            let title = format!("{name} {}", timefmt::local_date(d.begin + (d.end - d.begin) / 2));
+            let line = match d.used {
+                Some(u) => f("Used {0} of its {1}", &[&pct(u), &pct(d.budget)]),
+                None if d.begin > now => f("Budget {0}", &[&pct(d.budget)]),
+                None => t("No readings").to_string(),
+            };
+            ui.tip(sx + seg_w / 2.0, y + h, title, vec![line]);
+        }
+    }
+    for (i, (label, value)) in cols.iter().enumerate() {
+        let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;
+        let vt = ui.text(value, 13.0, true, None)?;
+        let lt = ui.text(label, 11.0, false, None)?;
+        c.text(&vt, right - vt.width, y + 7.0, pal.text);
+        c.text(&lt, right - lt.width, y + 9.0 + vt.height, pal.text_dim);
+    }
+    Ok(())
+}
+
+/// The limit's weeks as CSV, in the list's order: each week's start, reset, what
+/// it used and how many days went over, then each day's start, budget and use.
+fn limit_csv(l: &[forecast::LimitWeek], order: &Order) -> (String, String) {
+    let t = |at: i64| timefmt::rfc3339(at);
+    let mut head: Vec<String> = ["week_start", "resets_at", "used_percent", "days_over"].map(String::from).to_vec();
+    for d in 1..=7 {
+        head.extend([format!("day{d}_start"), format!("day{d}_budget_percent"), format!("day{d}_used_percent")]);
+    }
+    let head: Vec<&str> = head.iter().map(String::as_str).collect();
+    let rows = limit_rows(l, order).into_iter().map(|w| {
+        let mut row =
+            vec![t(w.resets_at - forecast::WEEK), t(w.resets_at), format!("{:.1}", w.used), w.days_over().to_string()];
+        for d in &w.days {
+            row.extend([t(d.begin), format!("{:.2}", d.budget), d.used.map(|u| format!("{u:.2}")).unwrap_or_default()]);
+        }
+        row
+    });
+    ("limit-weeks".to_string(), csv(&head, rows))
 }
 
 /// The weeks in the order the list shows them (and the CSV has them). Equal ones:
@@ -3671,8 +3884,12 @@ impl StatsWindow {
             Action::Reveal(p) => Some(Command::Reveal(p)),
             Action::Export => {
                 let now = self.model.as_ref().map_or(0, |m| m.now);
-                export(&self.page, &self.data, &self.search, &self.order, now)
-                    .map(|(name, csv)| Command::Export { name, csv })
+                let limits = self.model.as_ref().filter(|_| self.page == Page::Weeks && self.order.weeks_by_reset);
+                match limits {
+                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order)),
+                    None => export(&self.page, &self.data, &self.search, &self.order, now),
+                }
+                .map(|(name, csv)| Command::Export { name, csv })
             }
             Action::SortSessions(s) => {
                 let o = &mut self.order;
@@ -3700,6 +3917,18 @@ impl StatsWindow {
                 let o = &mut self.order;
                 o.weeks_desc = if o.weeks == s { !o.weeks_desc } else { true };
                 o.weeks = s;
+                self.relayout();
+                None
+            }
+            Action::WeeksByReset(on) => {
+                self.order.weeks_by_reset = on;
+                self.relayout();
+                None
+            }
+            Action::SortLimits(s) => {
+                let o = &mut self.order;
+                o.limits_desc = if o.limits == s { !o.limits_desc } else { true };
+                o.limits = s;
                 self.relayout();
                 None
             }
@@ -3996,6 +4225,27 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_limits_weeks() {
+        let l = limit_weeks();
+        assert!(l.len() >= 3, "{}", l.len());
+        let order = Order { weeks_by_reset: true, ..Order::default() };
+        // The latest first, the current one at the top.
+        let resets: Vec<i64> = limit_rows(&l, &order).iter().map(|w| w.resets_at).collect();
+        assert!(resets.windows(2).all(|p| p[0] > p[1]) && resets[0] > NOW);
+        let used = |desc: bool| {
+            let order = Order { limits: LimitSort::Used, limits_desc: desc, ..order };
+            limit_rows(&l, &order).iter().map(|w| w.used).collect::<Vec<_>>()
+        };
+        assert!(used(true).windows(2).all(|p| p[0] >= p[1]));
+        assert!(used(false).windows(2).all(|p| p[0] <= p[1]));
+        // The CSV: a line per week, each with its seven days.
+        let (name, text) = limit_csv(&l, &order);
+        assert_eq!(name, "limit-weeks");
+        assert_eq!(text.lines().count(), l.len() + 1);
+        assert_eq!(text.lines().next().unwrap_or_default().split(',').count(), 4 + 7 * 3);
+    }
+
+    #[test]
     fn splits_paths() {
         assert_eq!(file_name("C:\\a\\b.rs"), "b.rs");
         assert_eq!(parent("C:\\a\\b.rs"), "C:\\a");
@@ -4143,7 +4393,16 @@ mod tests {
                 .collect(),
             history: crate::demo::history(NOW),
             weekly_reset: Some(NOW + 2 * DAY + 7 * HOUR),
+            limit_weeks: limit_weeks(),
         }
+    }
+
+    /// The demo's windows: the current one and the ones its history has.
+    fn limit_weeks() -> Vec<forecast::LimitWeek> {
+        let history = crate::demo::history(NOW);
+        let reset = NOW + 2 * DAY + 7 * HOUR;
+        let current = forecast::LimitWeek::of(&forecast::plan(&history, 40.0, reset, NOW));
+        forecast::all_limit_weeks(&[], Some(current), &history, NOW, (forecast::Budget::Adaptive, None), &|_| 0)
     }
 
     /// A day and a bit of work in one project: prompts, replies of two models, reads and
@@ -4781,6 +5040,13 @@ mod tests {
         let project = |a: &Action| matches!(a, Action::Go(Page::Project { .. }));
         for s in ProjectSort::ALL {
             assert_eq!(rows(&Page::Projects, &data, "", Order { projects: s, ..order }, &project), 3);
+        }
+        // The limit's weeks: every sort, each way.
+        for s in LimitSort::ALL {
+            for desc in [true, false] {
+                let order = Order { weeks_by_reset: true, limits: s, limits_desc: desc, ..order };
+                exercise(&View { order, ..view(&m, &Page::Weeks, &Data::Weeks(weeks())) });
+            }
         }
         // Weeks: every sort, each way.
         for s in WeekSort::ALL {
