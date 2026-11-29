@@ -27,7 +27,7 @@ Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT
 Development happens on Windows 11 for now, the one platform so far. You need it,
 [Rust](https://rustup.rs/) 1.85 or newer with the MSVC toolchain,
 the Windows SDK (part of the Visual Studio Build Tools; `build.rs` compiles the icon,
-manifest and version information with its `rc.exe`), Node.js 24 with npm 11 (`devEngines` in
+manifest and version information with its `rc.exe`), Node.js 24 with npm 11 or 12 (`devEngines` in
 `package.json`; `npm ci` stops on another Node) and Python 3.11 or newer.
 
 ```powershell

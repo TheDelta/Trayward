@@ -232,7 +232,9 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
 - **Everything is pinned exactly:** `Cargo.lock`, npm packages in `package.json` (no
   ranges; `.npmrc` `save-exact=true` for new ones, Dependabot
   `versioning-strategy: increase` moves the pin), Python tools by hash, actions by
-  SHA. The one range is `devEngines.runtime` (`^24`).
+  SHA. The ranges are `devEngines`: Node `^24`, and npm `^11 || ^12` (only a warning
+  otherwise). CI uses the npm that comes with Node 24; npm 12 writes the same lockfile and
+  knows `min-release-age` and `save-exact` too (checked with 12.2.0).
 - **Release supply chain:** a signed GitHub build attestation for `trayward.exe`
   (public repository) and its SHA-256 sum next to it.
 - **Rust lints** (`Cargo.toml` `[workspace.lints]`, both crates): Clippy's default set
