@@ -117,8 +117,9 @@ const MIN_SPIN: Duration = Duration::from_millis(700);
 const URGENT_AFTER_MS: i64 = 10 * 60 * 1000;
 /// The GPG key timer turns amber in its last minutes.
 const GPG_ENDING_SECS: i64 = 5 * 60;
-/// How long a finished session stays with the active ones, seen or not.
-const DONE_STAYS_MS: i64 = 60 * 60 * 1000;
+/// How long a finished session stays with the active ones, seen or not: from when
+/// it finished, or from when it was seen, if that was later.
+const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;
 const SHAKE_EVERY_SECS: f32 = 6.0;
@@ -2309,7 +2310,7 @@ impl App {
         self.prefs.transcripts && s.stats.cache_expires_at.is_some_and(|e| e > t && e - t <= flyout::CACHE_WARN_SECS)
     }
 
-    /// Listed as done: finished and not seen, or finished within the hour.
+    /// Listed as done: finished and not seen, or finished (or seen) within `DONE_STAYS_MS`.
     fn finished(&self, s: &Session, at_ms: i64) -> bool {
         self.listed(s) && (s.status == Status::Done || s.recently_done(at_ms, DONE_STAYS_MS))
     }

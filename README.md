@@ -420,7 +420,7 @@ cargo build --release
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Click the widget                      | The flyout: plan, limits with reset times, weekly budget, sessions                                                      |
 | Rest the mouse on the widget          | A tooltip: limits with reset times, plan, sessions, and what you switched on besides (mailbox, extensions, monitor)     |
-| Click a session                       | Opens it in VS Code or its terminal and marks it as seen (finished sessions stay listed for an hour)                    |
+| Click a session                       | Opens it in VS Code or its terminal and marks it as seen (finished sessions stay listed for 65 minutes)                 |
 | **×** on a session                    | Hides it until you write in it or it needs you; **Show hidden sessions** at the bottom of the flyout brings all back    |
 | Right-click a bubble                  | Closes it without switching; a finished session counts as seen                                                          |
 | Right-click a session                 | Marks a finished session as seen, without switching to it                                                               |
