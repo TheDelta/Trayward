@@ -1,24 +1,27 @@
 # Comments on a pull request whose title fails, and updates the comment once fixed.
-# pull_request_target, so forks get it too: safe only as long as nothing from the
-# pull request runs (main is checked out, the title comes in through env).
+# It runs once "Pull request" is done (opened, title edited, a push: a push may add a word
+# to CSpell's list), with the repository's rights, so forks get it too: safe only as long
+# as nothing from the pull request runs. main is checked out, and the pull request, its
+# title and author come from the API, found by the commit that run checked.
+# (Not pull_request_target: GitHub blocks it on public repositories from 2026-12-02.)
 name: Pull request title help
-run-name: Title help for #${{ github.event.pull_request.number }}
+run-name: "Title help: ${{ github.event.workflow_run.display_title }}"
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] runs main's code only, see above
-    types: [opened, edited, reopened, synchronize] # a push may add a word to CSpell's list
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs main's code only, see above
+    workflows: [Pull request]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: pr-title-help-${{ github.event.pull_request.number }}
+  group: pr-title-help-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
   comment:
     name: Explain the title
-    # Its titles are fine, and it gets no write access here
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -39,12 +42,25 @@ jobs:
       - name: Comment
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: ${{ github.event.pull_request.title }}
-          PR: ${{ github.event.pull_request.number }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
-          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
+          # The open pull request of the commit that run checked; none when it was closed or
+          # a newer push came (that one's run comments then)
+          PR=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$HEAD_REPO\") | .number" \
+            | head -n 1)
+          if [ -z "$PR" ]; then
+            echo "No open pull request at $HEAD_SHA: nothing to explain"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
+          TITLE=$(jq -r .title pr.json)
+          AUTHOR=$(jq -r .user.login pr.json)
+          AUTHOR_TYPE=$(jq -r .user.type pr.json)
+          # Its titles are fine, and it gets no write access here
+          [ "$AUTHOR" = "dependabot[bot]" ] && exit 0
+
           marker='<!-- trayward:pr-title -->'
           comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
           # Our own comment: the marker alone could be in anyone's

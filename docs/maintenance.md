@@ -138,8 +138,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     CHANGELOG.md line, which CSpell checks; on failure the run summary explains it),
     and "Release notes" on release pull requests (see the release flow above).
     The commit-msg hook spell-checks the first line too.
-  - `pr-title-help.yaml` (`pull_request_target`, so forks too): a comment on the pull
-    request when the title fails (`scripts/pr_title.py`: commitlint's rules in plain
+  - `pr-title-help.yaml` (`workflow_run` after `pull-request.yaml`, so forks too; not
+    `pull_request_target`, which GitHub blocks on public repositories from 2026-12-02,
+    and an Actions policy allowing it again would be one more setting to keep): a
+    comment on the pull request when the title fails (`scripts/pr_title.py`: commitlint's rules in plain
     words, types and their release-notes sections, scopes, unknown words; words in the
     pull request's own `cspell.config.yaml` and scopes in its `commitlint.config.mjs`
     count, both read as text through the API, never run), updated to "✅ fine now"
@@ -147,8 +149,9 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     `<!-- trayward:pr-title -->` marker, in a comment of `github-actions[bot]` only
     (anyone could write the marker). The title is quoted as code, so its Markdown,
     @mentions and #refs stay text. Never checks out or runs the pull request's
-    code (main's checkout, the title via env); zizmor's dangerous-triggers finding is
-    ignored with that reason.
+    code (main's checkout; the pull request found by the run's commit, its title and
+    author read through the API, no artifacts); zizmor's
+    dangerous-triggers finding is ignored with that reason.
   - `prepare-release.yaml`, `release.yaml`: see above.
   - Weekly, public repository only: `scorecard.yaml` (OpenSSF Scorecard, badge),
     `links.yaml` (lychee, `lychee.toml`). They test `github.repository_visibility`,
