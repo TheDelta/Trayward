@@ -150,7 +150,7 @@ All of it in detail below.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/flyout-dark.png">
-    <img src="docs/images/flyout-light.png" alt="The flyout: plan, the week's budget day by day, Fable's and the 5-hour limit, Codex's limits, the sessions with their merge requests and pipelines, and your open merge and pull requests" width="420">
+    <img src="docs/images/flyout-light.png" alt="The flyout: plan, the week's budget day by day, Fable's and the 5-hour limit, Codex's limits, the sessions with their merge requests and pipelines, the finished ones you haven't looked at tinted green or red, and your open merge and pull requests" width="420">
   </picture>
 </p>
 
@@ -158,9 +158,10 @@ All of it in detail below.
   budget: a day that used less leaves more for the days after it (adaptive, the
   default), once it's over. Each day shows how much of its budget it used, green within
   it and yellow over it (today also when it's ahead of its pace), red when the week
-  would run out before the reset; reset times
-  for both limits. Point at a day for its budget and use. (A second style, sized by the
-  budgets, can be tried in Settings → Limits.)
+  would run out before the reset, and darker for what it used beyond its budget; reset
+  times for both limits. Point at a day for its budget and use. Give any weekday a
+  budget of its own (Settings → Limits → Daily budget), the others share the rest. (A
+  second style, sized by the budgets, can be tried in Settings → Limits.)
 - **Fable's own limit:** on plans that give Fable a share of the weekly limit, its use
   and reset under Weekly, as Claude Desktop shows it. Today's limit (`D`) takes turns
   with the 5-hour limit in the taskbar. The flyout's title opens your usage page on
@@ -172,8 +173,9 @@ All of it in detail below.
 - 👀 **Watching:** a session that finished its turn but left something running in
   the background (a command, a monitor, a background agent, a scheduled wake-up) says
   so.
-- **Done until you look:** a finished session stays "Done" until you click it or
-  have its VS Code window in front for a moment, so you know where to look next.
+- **Done until you look:** a finished session stays "Done" until you click it,
+  right-click it or have its VS Code window in front for a moment, so you know where to
+  look next; then it stays listed for 65 minutes.
 - **Context getting full:** a session warns before Claude Code compacts its
   conversation automatically.
 - **Jump to a session:** a click opens its tab in VS Code, or brings its terminal to
@@ -211,8 +213,8 @@ All of it in detail below.
 - **Projects:** every project with its sessions, prompts, tokens and API value, sorted as you like; a
   project's own page has the overview of its sessions, and which models wrote how much
   (share, tokens written and read, API value).
-- **Weeks:** every week's prompts, tokens, API value and the time Claude worked, sorted as you
-  like, saved once the week is over. Or by reset periods: each week of the weekly limit, reset to reset, with
+- **Weeks:** every week's sessions, prompts, tokens, API value and the time Claude worked,
+  sorted as you like, saved once the week is over. Or by reset periods: each week of the weekly limit, reset to reset, with
   what it used and its days, which went over their budgets.
 - **Agent map:** a session and the subagents it started, which are still running,
   and what each one did.
@@ -277,7 +279,8 @@ All of it in detail below.
 - Step away from the PC and a session that needs you (or is done, or its cache runs
   out) goes to your phone too: through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net), a Discord or Slack
   webhook, or any address that takes JSON.
-- Only the session's name and state go out.
+- Only the session's name and state go out, with an emoji for the state ("shop needs
+  you ✋").
 - Switch it on in Settings → **Extensions** → **Away mode**; its page takes the push
   service.
 
