@@ -396,7 +396,9 @@ chooses how they look:
   its pace. A soft fill and a small marker show how much of today has passed.
 - **Budgets**: the bar is the weekly limit, filled to its percentage. Each day is as wide as its
   budget (the days before today as wide as what they used); the soft fill and the marker show where
-  today's budget, spread over the day, would be now.
+  today's budget, spread over the day, would be now. Each day is coloured by itself, as in Days
+  (`flyout::day_color`), not by the week's pace: a day after one that overspent is green while it
+  keeps to its own budget. The week's pace has its colour in the forecast line under the bar.
 
 The flyout's title, "Usage", opens claude.ai's usage page in the browser. That page also shows
 what the usage endpoint doesn't report, such as the limit resets that are available: the endpoint

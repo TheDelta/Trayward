@@ -304,8 +304,10 @@ How the flyout's weekly bar shows the days. For trying both; one of them may go 
   after it narrower. Today over its budget grows to what it used, and the days after it shrink to
   share what's left of the week.
 
-In both, what a day used over its budget is darker. A day too narrow for its name shows its first
-letter.
+In both, each day has its own colour: green within its budget, yellow over it (today also when it's
+ahead of its pace), red over it on a week that would run out before the reset. A day after one that
+used too much stays green while it keeps to its own budget. What a day used over its budget is
+darker. A day too narrow for its name shows its first letter.
 
 ### Pace
 

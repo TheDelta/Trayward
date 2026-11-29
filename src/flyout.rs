@@ -1188,7 +1188,6 @@ fn week_bar(
     // day before is still its own calendar day.
     let names: Vec<String> = plan.days.iter().map(|d| timefmt::weekday(d.begin + (d.end - d.begin) / 2)).collect();
     let label_h = g.text(&names[0], 10.5, SEMIBOLD, None)?.height;
-    let standing = plan.standing();
     let today_day = plan.today_day();
     let passed = today_day.passed(plan.now);
     let (places, fills, ghosts, marker): BarLayout = match style {
@@ -1279,17 +1278,7 @@ fn week_bar(
             if ghosts[i] > 0.0 {
                 c.fill_round_rect(x, y, (w * ghosts[i]).max(H), H, H / 2.0, pal.accent.with_alpha(0.22));
             }
-            let fill_color = match style {
-                // A day within its budget is green, over it (or today over its
-                // pace) yellow; red over it on a week that runs out.
-                WeekBar::Days if over && standing == forecast::Pace::Out => pal.crit,
-                WeekBar::Days if warn => pal.warn,
-                WeekBar::Days => pal.done,
-                // The week's pace: green on it, yellow over it, red when it runs out
-                // before the reset. Today over its budget is yellow on a week that's on pace.
-                WeekBar::Budgets if today && over && standing == forecast::Pace::Under => pal.warn,
-                WeekBar::Budgets => pace_color(pal, standing),
-            };
+            let fill_color = day_color(pal, plan, i);
             let fill = fills[i].clamp(0.0, 1.0);
             if fill > 0.0 {
                 c.fill_round_rect(x, y, (w * fill).max(H), H, H / 2.0, fill_color);
@@ -1336,6 +1325,21 @@ fn week_bar(
         c.fill_circle(marker, y - 4.0, 2.5, pal.accent);
     }
     Ok(y + H + 3.0 + label_h + 4.0)
+}
+
+/// The colour of day `i`'s part of the weekly bar, in both styles: the day by itself,
+/// green within its budget, yellow over it (or today ahead of its pace), red over
+/// it on a week that runs out. Not the week's pace for all of them: a day after
+/// one that overspent is still green while it keeps to its own budget.
+fn day_color(pal: &Palette, plan: &forecast::Plan, i: usize) -> crate::theme::Color {
+    let over = plan.days[i].over();
+    if over && plan.standing() == forecast::Pace::Out {
+        pal.crit
+    } else if over || (i == plan.today && plan.today_over_pace()) {
+        pal.warn
+    } else {
+        pal.done
+    }
 }
 
 /// Where in a day's part of the weekly bar its budget ends, 0 to 1, when it used more:
@@ -2755,6 +2759,31 @@ mod tests {
         assert_eq!(over_from(&day(0.0, Some(2.0))), Some(0.0));
         assert_eq!(over_from(&day(10.0, Some(9.0))), None);
         assert_eq!(over_from(&day(10.0, None)), None);
+    }
+
+    /// The day after one that overspent, on a week that runs out because of it:
+    /// green while it keeps to its own budget, in both styles.
+    #[test]
+    fn a_day_keeping_its_budget_is_green_on_a_week_running_out() {
+        let pal = theme::palette(true);
+        // A window from midnight (UTC, as `forecast::plan` has its days).
+        let reset = (NOW / 86_400 + 6) * 86_400;
+        let start = reset - forecast::WEEK;
+        // The first day used 40 %, the next one 1 % so far, a few hours in.
+        let h = [
+            forecast::Sample { at: start + 60, used: 0.0, resets_at: Some(reset), plan: None },
+            forecast::Sample { at: start + 86_400 - 60, used: 40.0, resets_at: Some(reset), plan: None },
+        ];
+        let now = start + 86_400 + 8 * 3600;
+        let plan = forecast::plan(&h, 41.0, reset, now);
+        assert_eq!((plan.today, plan.standing()), (1, forecast::Pace::Out));
+        assert!(!plan.days[1].over() && !plan.today_over_pace());
+        assert_eq!(day_color(pal, &plan, 1), pal.done);
+        assert_eq!(day_color(pal, &plan, 0), pal.crit);
+        // Today ahead of its own pace: yellow.
+        let ahead = forecast::plan(&h, 49.0, reset, now);
+        assert!(ahead.today_over_pace() && !ahead.days[1].over());
+        assert_eq!(day_color(pal, &ahead, 1), pal.warn);
     }
 
     /// A day too narrow for its name shows its first letter.

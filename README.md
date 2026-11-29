@@ -160,7 +160,7 @@ All of it in detail below.
   it and yellow over it (today also when it's ahead of its pace), red when the week
   would run out before the reset; reset times
   for both limits. Point at a day for its budget and use. (A second style, sized by the
-  budgets and coloured by the week's pace, can be tried in Settings → Limits.)
+  budgets, can be tried in Settings → Limits.)
 - **Fable's own limit:** on plans that give Fable a share of the weekly limit, its use
   and reset under Weekly, as Claude Desktop shows it. Today's limit (`D`) takes turns
   with the 5-hour limit in the taskbar. The flyout's title opens your usage page on
