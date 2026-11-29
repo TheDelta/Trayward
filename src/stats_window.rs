@@ -295,6 +295,33 @@ impl ProjectSort {
     }
 }
 
+/// What the list of weeks is sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeekSort {
+    Recent,
+    Sessions,
+    Prompts,
+    Tokens,
+    Cost,
+    Working,
+}
+
+impl WeekSort {
+    const ALL: [WeekSort; 6] =
+        [WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
+
+    fn label(self) -> &'static str {
+        t(match self {
+            WeekSort::Recent => "Recent",
+            WeekSort::Sessions => "Sessions",
+            WeekSort::Prompts => "Prompts",
+            WeekSort::Tokens => "Tokens",
+            WeekSort::Cost => "API value",
+            WeekSort::Working => "Claude worked",
+        })
+    }
+}
+
 /// How the lists are sorted; kept while the window is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Order {
@@ -304,6 +331,8 @@ struct Order {
     files_desc: bool,
     projects: ProjectSort,
     projects_desc: bool,
+    weeks: WeekSort,
+    weeks_desc: bool,
     calls_oldest_first: bool,
     /// The agent map shows all of a session's agents, not only the first few.
     all_agents: bool,
@@ -318,6 +347,8 @@ impl Default for Order {
             files_desc: true,
             projects: ProjectSort::Recent,
             projects_desc: true,
+            weeks: WeekSort::Recent,
+            weeks_desc: true,
             calls_oldest_first: false,
             all_agents: false,
         }
@@ -400,6 +431,7 @@ enum Action {
     SortSessions(SessionSort),
     SortFiles(FileSort),
     SortProjects(ProjectSort),
+    SortWeeks(WeekSort),
     CallsOldestFirst(bool),
     /// Show all of a session's agents, or only the first few.
     AllAgents(bool),
@@ -1859,14 +1891,37 @@ fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
     );
     ui.button(X0 + W, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let mut y = header(ui, y, W - 150.0, t("Weeks"), &subtitle)?;
+    let o = v.order;
+    let sorts = sort_items(&WeekSort::ALL, o.weeks, o.weeks_desc, WeekSort::label, Action::SortWeeks);
+    y = ui.sort_row(y, t("Sort by"), &sorts)?;
     let offsets = timefmt::offsets();
     let this_week = crate::alerts::week_of(v.m.now, &offsets);
     let most = l.iter().map(|w| w.tokens).max().unwrap_or(0).max(1);
-    for w in l {
+    let picked = memo(&("weeks", format!("{:?}", v.order)), || indices(l, &week_rows(l, &v.order)));
+    for w in picked.iter().filter_map(|i| l.get(*i)) {
         week_row(ui, X0, y, W, w, (this_week, most), &offsets)?;
         y += 50.0;
     }
     Ok(y)
+}
+
+/// The weeks in the order the list shows them (and the CSV has them). Equal ones:
+/// the latest first, whichever way the sort goes.
+fn week_rows<'a>(l: &'a [Week], order: &Order) -> Vec<&'a Week> {
+    let mut rows: Vec<&Week> = l.iter().collect();
+    rows.sort_by(|a, b| {
+        let o = match order.weeks {
+            WeekSort::Recent => a.start.cmp(&b.start),
+            WeekSort::Sessions => a.sessions.cmp(&b.sessions),
+            WeekSort::Prompts => a.prompts.cmp(&b.prompts),
+            WeekSort::Tokens => a.tokens.cmp(&b.tokens),
+            WeekSort::Cost => a.cost.total_cmp(&b.cost),
+            WeekSort::Working => a.working.cmp(&b.working),
+        };
+        let o = if order.weeks_desc { o.reverse() } else { o };
+        o.then(b.start.cmp(&a.start))
+    });
+    rows
 }
 
 /// The days of the week that starts at `start`, e.g. `9 Nov – 15 Nov`, with the
@@ -3128,7 +3183,7 @@ fn export(page: &Page, data: &Data, search: &str, order: &Order, now: i64) -> Op
             "weeks".to_string(),
             csv(
                 &["week_start", "sessions", "prompts", "tokens_written", "api_value_usd", "claude_worked_seconds"],
-                l.iter().map(|w| {
+                week_rows(l, order).into_iter().map(|w| {
                     vec![
                         t(w.start),
                         w.sessions.to_string(),
@@ -3644,6 +3699,13 @@ impl StatsWindow {
                 self.relayout();
                 None
             }
+            Action::SortWeeks(s) => {
+                let o = &mut self.order;
+                o.weeks_desc = if o.weeks == s { !o.weeks_desc } else { true };
+                o.weeks = s;
+                self.relayout();
+                None
+            }
             Action::CallsOldestFirst(oldest) => {
                 self.order.calls_oldest_first = oldest;
                 self.relayout();
@@ -3911,6 +3973,29 @@ mod tests {
         assert!(a.under(&Page::Session("s".into())));
         assert!(!a.under(&Page::Session("t".into())));
         assert!(Page::Files { session: None, period: Period::Week }.under(&Page::Overview(Period::Today)));
+    }
+
+    #[test]
+    fn sorts_weeks() {
+        let week = |start: i64, prompts: u32, cost: f64| Week { start, prompts, cost, ..Week::default() };
+        let l = [week(10, 5, 1.0), week(30, 9, 0.5), week(20, 5, 3.0)];
+        let starts = |weeks: WeekSort, desc: bool| {
+            week_rows(&l, &Order { weeks, weeks_desc: desc, ..Order::default() })
+                .iter()
+                .map(|w| w.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(WeekSort::Recent, true), [30, 20, 10]);
+        assert_eq!(starts(WeekSort::Recent, false), [10, 20, 30]);
+        // Equal prompts: the latest first, either way.
+        assert_eq!(starts(WeekSort::Prompts, true), [30, 20, 10]);
+        assert_eq!(starts(WeekSort::Prompts, false), [20, 10, 30]);
+        assert_eq!(starts(WeekSort::Cost, true), [20, 10, 30]);
+        // The CSV has them in the list's order.
+        let order = Order { weeks: WeekSort::Cost, ..Order::default() };
+        let (_, text) = export(&Page::Weeks, &Data::Weeks(l.to_vec()), "", &order, 0).unwrap();
+        let first = text.lines().nth(1).unwrap_or_default().to_string();
+        assert!(first.contains(",3.0000,"), "{first}");
     }
 
     #[test]
@@ -4699,6 +4784,15 @@ mod tests {
         let project = |a: &Action| matches!(a, Action::Go(Page::Project { .. }));
         for s in ProjectSort::ALL {
             assert_eq!(rows(&Page::Projects, &data, "", Order { projects: s, ..order }, &project), 3);
+        }
+        // Weeks: every sort, each way.
+        for s in WeekSort::ALL {
+            for desc in [true, false] {
+                exercise(&View {
+                    order: Order { weeks: s, weeks_desc: desc, ..order },
+                    ..view(&m, &Page::Weeks, &Data::Weeks(weeks()))
+                });
+            }
         }
         // Tool calls: by tool, failed, one kind of failure, a search, oldest first.
         let data = Data::Calls(Box::new(calls(true)));
