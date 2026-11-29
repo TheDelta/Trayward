@@ -35,7 +35,7 @@ flowchart LR
 | ----------------------- | -------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | CI                      | [ci.yaml](ci.yaml)                                       | pull requests, push to `main`, by hand | Lint and checks; Rust lint, docs, tests and build on Windows (oldest and newest Rust); the core on Linux; the crates (cargo-deny) |
 | Pull request            | [pull-request.yaml](pull-request.yaml)                   | pull requests (title, new pushes)      | Conventional Commits title (it becomes the changelog line); complete release notes                                                |
-| Pull request title help | [pr-title-help.yaml](pr-title-help.yaml)                 | pull requests (opened, title edited)   | A comment that explains a bad title and how to fix it                                                                             |
+| Pull request title help | [pr-title-help.yaml](pr-title-help.yaml)                 | after Pull request (`workflow_run`)    | A comment that explains a bad title and how to fix it                                                                             |
 | Dependabot auto-merge   | [dependabot-auto-merge.yaml](dependabot-auto-merge.yaml) | Dependabot's pull requests             | Auto-merge for safe updates (dev tools and actions, patch and minor) once approved and green                                      |
 | Prepare release         | [prepare-release.yaml](prepare-release.yaml)             | by hand                                | Version bump on a `release/vX.Y.Z` branch, opens the release pull request                                                         |
 | Release                 | [release.yaml](release.yaml)                             | push to `main`, a `v*.*.*` tag         | `trayward.exe`, tag, GitHub release (only for a release commit)                                                                   |
@@ -71,10 +71,15 @@ the title is fixed, showing the line the pull request will get in the release no
 good title from the start gets no comment. The failing run's summary has the same
 explanation.
 
-It runs on `pull_request_target`, so it can comment on pull requests from forks
-too. That trigger runs with the repository's rights, so it never runs code from
-the pull request: it checks out `main` and only reads the title. Keep it that way:
-no `ref:` to the pull request's branch in that workflow.
+It runs on `workflow_run`, once **Pull request** is done, so it can comment on pull
+requests from forks too. That trigger runs with the repository's rights, so it never
+runs code from the pull request: it checks out `main`, finds the open pull request by
+the commit that run checked, and reads its title and author through the API (no
+artifacts). Keep it that way: no `ref:` to the pull request's
+branch in that workflow. A change to it works only once it's on `main` (GitHub runs
+`workflow_run` workflows from the default branch), and a fork's first pull request
+gets its comment once its run is approved. It used to run on `pull_request_target`,
+which GitHub blocks on public repositories from December 2, 2026.
 
 ## Prepare release
 
