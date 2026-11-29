@@ -120,6 +120,22 @@ const GPG_ENDING_SECS: i64 = 5 * 60;
 /// How long a finished session stays with the active ones, seen or not: from when
 /// it finished, or from when it was seen, if that was later.
 const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
+
+/// What away mode pushes: "needs you" always, the others when the Away page says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Away {
+    NeedsYou,
+    Done,
+    /// A waiting session's cache runs out.
+    Cache,
+}
+
+impl Away {
+    /// A session's new state: it needs the user, or it's done.
+    fn of(status: Status) -> Away {
+        if status == Status::NeedsInput { Away::NeedsYou } else { Away::Done }
+    }
+}
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;
 const SHAKE_EVERY_SECS: f32 = 6.0;
@@ -1467,7 +1483,7 @@ impl App {
         });
         let (needs, done) = (needs.is_some(), done.is_some());
         if let Some(m) = &bubble {
-            self.push_away(&m.headline, m.status);
+            self.push_away(&m.headline, Away::of(m.status));
             let kind = if m.status == Status::NeedsInput { "needs_you" } else { "done" };
             let name = self.sessions.get(&m.session_id).map(crate::sessions::Session::display_name);
             self.mqtt_event(kind, name, &m.headline);
@@ -1485,11 +1501,17 @@ impl App {
     }
 
     /// Away mode: while nobody has touched mouse or keyboard for the chosen
-    /// time, a session that needs the user (or is done) goes to the phone too.
-    /// Snoozing stops it; presenting and Do not disturb don't (that's this PC).
-    fn push_away(&mut self, text: &str, status: Status) {
+    /// time, a session that needs the user goes to the phone too, and one that's
+    /// done or whose cache runs out when the settings say so. Snoozing stops it;
+    /// presenting and Do not disturb don't (that's this PC).
+    fn push_away(&mut self, text: &str, event: Away) {
         let p = &self.prefs;
-        if !p.away || (status == Status::Done && !p.away_done) || self.snoozed_until.is_some_and(|u| u > now()) {
+        let wanted = match event {
+            Away::NeedsYou => true,
+            Away::Done => p.away_done,
+            Away::Cache => p.away_cache,
+        };
+        if !p.away || !wanted || self.snoozed_until.is_some_and(|u| u > now()) {
             return;
         }
         let Some(config) = p.push.clone() else { return };
@@ -1676,7 +1698,7 @@ impl App {
             detail: s.title.clone(),
             badge: None,
         };
-        self.push_away(&model.headline, status);
+        self.push_away(&model.headline, Away::of(status));
         let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
         self.mqtt_event(kind, Some(format!("{name} · {}", s.project())), &model.headline);
         self.play(if status == Status::NeedsInput { sound::Kind::NeedsYou } else { sound::Kind::Done });
@@ -2345,6 +2367,7 @@ impl App {
             detail: s.description().unwrap_or_default().to_string(),
             badge: None,
         };
+        self.push_away(&model.headline, Away::Cache);
         self.play(sound::Kind::Cache);
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);
@@ -4471,6 +4494,10 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::AwayDone => {
             p.away_done = !p.away_done;
+            set(p);
+        }
+        Action::AwayCache => {
+            p.away_cache = !p.away_cache;
             set(p);
         }
         Action::TestPush => dispatch(Event::TestPush),

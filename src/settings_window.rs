@@ -109,6 +109,8 @@ const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 
 pub const SAME_SOUND: u8 = 5;
 /// The Notifications page's cards: up to seven.
 const NOTIFY_CARD_H: f32 = 56.0;
+/// The Away page's cards: four of them above the push service and its note.
+const AWAY_CARD_H: f32 = 56.0;
 
 /// Who made Trayward, and where.
 const AUTHOR: &str = "Alex 'Delta' Diller";
@@ -630,6 +632,7 @@ pub enum Action {
     Away,
     AwayAfter(u32),
     AwayDone,
+    AwayCache,
     TestPush,
     /// Forget the push setup (asks first).
     RemovePush,
@@ -1786,8 +1789,11 @@ fn render<'a>(
             }
         }
         page::AWAY => {
-            y += l.toggle_card(
+            // Lower cards than elsewhere: five of them, and the note under them.
+            const H: f32 = AWAY_CARD_H;
+            y += l.toggle_card_h(
                 y,
+                H,
                 "Away mode",
                 "While you're away, notifications go to your phone too",
                 p.away,
@@ -1810,9 +1816,18 @@ fn render<'a>(
                 } else {
                     "Without mouse or keyboard"
                 };
-                y += l.choice_card(y, "Away after", desc, &options)?;
+                y += l.choice_card_h(y, H, "Away after", desc, &options)?;
             }
-            y += l.toggle_card(y, "Done too", "Not only when a session needs you", p.away_done, Action::AwayDone)?;
+            y +=
+                l.toggle_card_h(y, H, "Push when done", "A session finished its turn", p.away_done, Action::AwayDone)?;
+            y += l.toggle_card_h(
+                y,
+                H,
+                "Push when a cache runs out",
+                "A session waiting for you, in its cache's last minutes",
+                p.away_cache,
+                Action::AwayCache,
+            )?;
             let target = p.push.as_ref();
             let (desc, tone) = match (&m.push_status, target) {
                 (Some(s), _) => (s.text.clone(), s.tone),

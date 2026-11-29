@@ -533,8 +533,8 @@ that installs it: `winget install --id GitHub.cli`.
 
 ### Away mode
 
-While you're away from the PC, a session that needs you (or is done, see [Done too](#done-too)) is
-pushed to your phone too, through the [push service](#push-service). Off by default, because it
+While you're away from the PC, a session that needs you (and, if you want, one that's done or whose
+cache runs out: see [Push when done](#push-when-done)) is pushed to your phone too, through the [push service](#push-service). Off by default, because it
 sends to an address outside your PC. Only the session's name and state go out, e.g. "shop needs
 you": no prompts, replies or paths. Snoozing notifications stops the pushes too; presenting and Do
 not disturb don't. Details: [Away mode](how-it-works.md#away-mode).
@@ -545,9 +545,16 @@ How long without mouse or keyboard counts as away: **5**, **10** (the default), 
 minutes, or **Custom**: any number of minutes from 0 to 600 (10 hours), shown on the choice then
 (`45m…`; a click changes it). **0** pushes every notification, also while you're at the PC. A locked PC gets there the same way.
 
-### Done too
+### Push when done
 
-On (the default): a session that's done is pushed too. Off: only a session that needs you.
+On (the default): a session that finished its turn is pushed too ("shop is done"). Off: only a
+session that needs you; that one is always pushed.
+
+### Push when a cache runs out
+
+Off by default. On: the warning that the prompt cache of a session waiting for you runs out in a few
+minutes ("shop: cache expires in 4m") is pushed too, the same one the bubble shows. It comes once per
+cache.
 
 ### Push service
 

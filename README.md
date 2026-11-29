@@ -273,8 +273,8 @@ All of it in detail below.
 
 ### Away mode
 
-- Step away from the PC and a session that needs you (or is done) goes to your phone
-  too: through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net), a Discord or Slack
+- Step away from the PC and a session that needs you (or is done, or its cache runs
+  out) goes to your phone too: through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net), a Discord or Slack
   webhook, or any address that takes JSON.
 - Only the session's name and state go out.
 - Switch it on in Settings → **Extensions** → **Away mode**; its page takes the push
@@ -440,7 +440,7 @@ cargo build --release
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                    |
 | Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · away mode · MQTT · mailbox · your own extensions                                                                                     |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                               |
-| Away              | Away mode · after 5 to 30 minutes without input, or any time up to 10 hours (0: always) · "done" too · the push service: ntfy, Gotify, Discord, Slack or a webhook (edit, paste, test, remove)                                                                                  |
+| Away              | Away mode · after 5 to 30 minutes without input, or any time up to 10 hours (0: always) · push when done, when a cache runs out · the push service: ntfy, Gotify, Discord, Slack or a webhook (edit, paste, test, remove)                                                       |
 | MQTT              | On or off · the broker (edit, test, remove); Home Assistant finds the entities by itself                                                                                                                                                                                        |
 | Mailbox           | Off by default · its folder: found, or pasted                                                                                                                                                                                                                                   |
 | Custom extensions | Off by default · the folder your programs write to · each extension found, switched on one by one                                                                                                                                                                               |
