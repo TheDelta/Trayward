@@ -34,6 +34,9 @@ pub struct Saved {
     /// The weeks that are over, as they were summed up, the latest first.
     #[serde(default)]
     pub weeks: Vec<crate::alerts::Week>,
+    /// The weekly limit's windows that are over, with their days, the latest first.
+    #[serde(default)]
+    pub limit_weeks: Vec<crate::forecast::LimitWeek>,
     /// When the update check last asked GitHub (unix seconds).
     #[serde(default)]
     pub update_checked: Option<i64>,
@@ -118,6 +121,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         pinned: field(&v, "pinned"),
         summary_week: field(&v, "summary_week"),
         weeks: field(&v, "weeks"),
+        limit_weeks: field(&v, "limit_weeks"),
         update_checked: field(&v, "update_checked"),
         update_announced: field(&v, "update_announced"),
         gpg_unlocked: field(&v, "gpg_unlocked"),

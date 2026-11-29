@@ -162,8 +162,9 @@ pub struct Plan {
     pub weekdays: [usize; 7],
 }
 
-/// One day of the weekly window.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// One day of the weekly window. Saved with a [`LimitWeek`]: a missing field is its default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Day {
     /// When it begins: local midnight, or the window's start (see [`day_spans`]).
     pub begin: i64,
@@ -279,6 +280,111 @@ impl Plan {
         let by_today = if self.today_over_pace() { Pace::Over } else { Pace::Under };
         by_pace.max(by_use).max(by_today)
     }
+}
+
+/// A weekly limit's window, from reset to reset: what it ended at (the current
+/// one: what it's at), and its days as the daily budget split it then. Saved in
+/// the state file once it's over: a missing field is its default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LimitWeek {
+    /// When it reset (unix seconds); it began a week before.
+    pub resets_at: i64,
+    /// Percent of the limit used at its end (its last reading).
+    pub used: f64,
+    pub days: [Day; 7],
+}
+
+impl LimitWeek {
+    /// The window a plan is for, as far as it is.
+    pub fn of(plan: &Plan) -> LimitWeek {
+        LimitWeek { resets_at: plan.days[6].end, used: plan.used, days: plan.days }
+    }
+
+    /// How many of its days used more than their budget.
+    pub fn days_over(&self) -> usize {
+        self.days.iter().filter(|d| d.over()).count()
+    }
+
+    /// The day that used the most, if the readings tell any.
+    pub fn busiest(&self) -> Option<&Day> {
+        self.days
+            .iter()
+            .filter(|d| d.used.is_some())
+            .max_by(|a, b| a.used.unwrap_or(0.0).total_cmp(&b.used.unwrap_or(0.0)))
+    }
+}
+
+/// How many windows are saved (ten years).
+const LIMIT_WEEKS_KEPT: usize = 520;
+
+/// The windows in the history that are over at `now`: each one's reset and its
+/// last reading's percentage, the oldest first.
+fn ended(history: &[Sample], now: i64) -> Vec<(i64, f64)> {
+    let mut out: Vec<(i64, f64)> = Vec::new();
+    for s in history {
+        let Some(r) = s.resets_at.filter(|r| *r <= now) else { continue };
+        match out.iter_mut().find(|(reset, _)| same_window(Some(*reset), Some(r))) {
+            Some(w) => w.1 = s.used,
+            None => out.push((r, s.used)),
+        }
+    }
+    out
+}
+
+/// The window ending at `resets_at` as the readings tell it, its days split as
+/// `split` says.
+fn limit_week(
+    history: &[Sample],
+    resets_at: i64,
+    used: f64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> LimitWeek {
+    LimitWeek::of(&plan_with(history, used, resets_at, resets_at - 1, split, offset))
+}
+
+/// Saves the windows of the history that are over and not saved yet into `saved`
+/// (the latest first), with their days as the budget splits them now. Returns
+/// whether anything changed.
+pub fn save_limit_weeks(
+    saved: &mut Vec<LimitWeek>,
+    history: &[Sample],
+    now: i64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> bool {
+    let new: Vec<LimitWeek> = ended(history, now)
+        .into_iter()
+        .filter(|(r, _)| !saved.iter().any(|w| same_window(Some(w.resets_at), Some(*r))))
+        .map(|(r, used)| limit_week(history, r, used, split, offset))
+        .collect();
+    if new.is_empty() {
+        return false;
+    }
+    saved.extend(new);
+    saved.sort_by_key(|w| std::cmp::Reverse(w.resets_at));
+    saved.truncate(LIMIT_WEEKS_KEPT);
+    true
+}
+
+/// Every window, the latest first: the current one (`current`, as far as it is),
+/// the saved ones, and ones of the history that are over but not saved (the
+/// demo saves nothing).
+pub fn all_limit_weeks(
+    saved: &[LimitWeek],
+    current: Option<LimitWeek>,
+    history: &[Sample],
+    now: i64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> Vec<LimitWeek> {
+    let mut all = saved.to_vec();
+    save_limit_weeks(&mut all, history, now, split, offset);
+    if let Some(c) = current.filter(|c| !all.iter().any(|w| same_window(Some(w.resets_at), Some(c.resets_at)))) {
+        all.insert(0, c);
+    }
+    all
 }
 
 /// Average percent per day over the history: the rise within each window,
@@ -569,6 +675,46 @@ mod tests {
         assert!(p.days[0].over());
         let adaptive = plan(&h, 31.0, RESET, now);
         assert!((adaptive.days[1].budget - 70.0 / 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn windows_that_are_over_are_saved_with_their_days() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let last = RESET - WEEK;
+        // Last week: 10 % a day for six days (a reading before each midnight), then
+        // nothing. This week: a reading.
+        let mut h: Vec<Sample> =
+            (1..=6).map(|d| on_window(last, last - WEEK + d * DAY - 60, 10.0 * d as f64)).collect();
+        h.push(on_window(last, last - 60, 60.0));
+        h.push(on_window(RESET, last + 3600, 2.0));
+        let mut saved = Vec::new();
+        let split = (Budget::Even, None);
+        assert!(save_limit_weeks(&mut saved, &h, last + 7200, split, &|_| 0));
+        assert_eq!(saved.len(), 1);
+        let w = &saved[0];
+        assert_eq!((w.resets_at, w.used), (last, 60.0));
+        assert!(close(w.days[0].used.unwrap(), 10.0) && close(w.days[6].used.unwrap(), 0.0));
+        assert!(w.days.iter().all(|d| close(d.budget, 100.0 / 7.0)));
+        assert_eq!(w.days_over(), 0);
+        assert!(close(w.busiest().unwrap().used.unwrap(), 10.0));
+        // Saved once: not again, and this week isn't over.
+        assert!(!save_limit_weeks(&mut saved, &h, last + 7200, split, &|_| 0));
+        // All of them: this week first, as far as it is, then the saved one.
+        let current = LimitWeek::of(&plan(&h, 2.0, RESET, last + 7200));
+        let all = all_limit_weeks(&saved, Some(current.clone()), &h, last + 7200, split, &|_| 0);
+        assert_eq!(all.iter().map(|w| w.resets_at).collect::<Vec<_>>(), [RESET, last]);
+        // Not saved (the demo): over ones come from the history all the same.
+        let all = all_limit_weeks(&[], Some(current), &h, last + 7200, split, &|_| 0);
+        assert_eq!(all.len(), 2);
+        // A saved one reads back; a missing field is its default.
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<LimitWeek>>(&json).unwrap(), saved);
+        let old: LimitWeek = serde_json::from_str(r#"{"resets_at":5}"#).unwrap();
+        assert_eq!((old.resets_at, old.used, old.days_over()), (5, 0.0, 0));
+    }
+
+    fn on_window(resets_at: i64, at: i64, used: f64) -> Sample {
+        Sample { at, used, resets_at: Some(resets_at), plan: None }
     }
 
     #[test]

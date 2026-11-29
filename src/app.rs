@@ -344,6 +344,8 @@ struct App {
     summary_week: Option<i64>,
     /// The weeks that are over, as they were summed up (`alerts::save_weeks`), the latest first.
     weeks: Vec<crate::alerts::Week>,
+    /// The weekly limit's windows that are over, with their days (`forecast::save_limit_weeks`).
+    limit_weeks: Vec<forecast::LimitWeek>,
     /// A weekly summary waiting for a quiet moment to end.
     week_bubble: Option<bubble::Model>,
     /// How the last test push went, or why a paste didn't take.
@@ -1166,6 +1168,17 @@ impl App {
                         &mut self.history,
                         forecast::Sample { at: now(), used: w.used, resets_at: w.resets_at, plan: self.plan.clone() },
                     );
+                    // A window that just ended: saved with its days, as they were split.
+                    let split = (self.prefs.daily_budget, self.prefs.day_budgets);
+                    if !crate::demo::active() {
+                        forecast::save_limit_weeks(
+                            &mut self.limit_weeks,
+                            &self.history,
+                            now(),
+                            split,
+                            &timefmt::utc_offset,
+                        );
+                    }
                 }
                 self.usage = Some(u);
                 self.fetched_at = Some(now());
@@ -3001,6 +3014,14 @@ impl App {
             sessions,
             history: self.history.clone(),
             weekly_reset: self.usage.and_then(|u| u.weekly).and_then(|w| w.resets_at),
+            limit_weeks: forecast::all_limit_weeks(
+                &self.limit_weeks,
+                self.week_plan().as_ref().map(forecast::LimitWeek::of),
+                &self.history,
+                now(),
+                (self.prefs.daily_budget, self.prefs.day_budgets),
+                &timefmt::utc_offset,
+            ),
         }
     }
 
@@ -3229,6 +3250,7 @@ impl App {
             pinned: self.pinned.clone(),
             summary_week: self.summary_week,
             weeks: self.weeks.clone(),
+            limit_weeks: self.limit_weeks.clone(),
             update_checked: self.update_checked,
             update_announced: self.update_announced.clone(),
             gpg_unlocked: self.gpg.saved,
@@ -3551,6 +3573,7 @@ pub fn run() {
             pinned: saved.pinned,
             summary_week: saved.summary_week,
             weeks: saved.weeks,
+            limit_weeks: saved.limit_weeks,
             week_bubble: None,
             push_status: None,
             update: None,
