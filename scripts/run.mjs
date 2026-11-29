@@ -5,17 +5,67 @@
 //   node scripts/run.mjs build   build the release
 // Stopping is the same as Exit in its menu: its hidden control window is asked to close, and it
 // saves its state. (taskkill without /F doesn't reach that window: it would wait for nothing.)
+// In WSL it does the same with Windows' own tools: cargo and the exe run on Windows, through
+// Windows PowerShell. Elsewhere (Linux, macOS) Trayward can't run, and it says so.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { root } from "./tools.mjs";
 
+/** In WSL: Linux, with Windows' programs reachable under /mnt. */
+const wsl =
+  process.platform === "linux" &&
+  (Boolean(process.env.WSL_DISTRO_NAME) ||
+    /microsoft/i.test(readFileSync("/proc/version", "utf8")));
+
+/** Windows' System32 folder: from Windows itself, or in WSL where its drive is mounted. */
+function findSystem32() {
+  if (process.platform === "win32") {
+    return join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32");
+  }
+  if (!wsl) {
+    return null;
+  }
+  // Usually /mnt/c/Windows/System32; Windows may be on another drive.
+  const drives = existsSync("/mnt") ? readdirSync("/mnt").filter((d) => /^[a-z]$/.test(d)) : [];
+  return (
+    ["c", ...drives]
+      .map((d) => `/mnt/${d}/Windows/System32`)
+      .find((dir) => existsSync(join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"))) ?? null
+  );
+}
+
 const release = join(root, "target", "release", "trayward.exe");
 // Windows' own programs by their full path, not whatever of that name PATH finds first
-const system32 = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32");
-const powershell = join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
-const taskkill = join(system32, "taskkill.exe");
+const system32 = findSystem32();
+const powershell = system32 && join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+const taskkill = system32 && join(system32, "taskkill.exe");
 const debug = join(root, "target", "debug", "trayward.exe");
+
+/** A WSL path as Windows sees it (`/mnt/w/dev` → `W:\dev`), or back; elsewhere as it is. */
+function wslPath(path, toWindows) {
+  if (!wsl) {
+    return path;
+  }
+  const r = spawnSync("wslpath", [toWindows ? "-w" : "-u", path], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : path;
+}
+/** A text as a single-quoted PowerShell string. */
+const quoted = (text) => `'${text.replaceAll("'", "''")}'`;
+
+/** Runs a PowerShell command and returns its output; ends the script when PowerShell can't start. */
+function powershellOut(command) {
+  const r = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", command], {
+    encoding: "utf8",
+  });
+  if (r.error || typeof r.stdout !== "string") {
+    console.error(
+      `\n✗ Couldn't run Windows PowerShell (${powershell}): ${r.error?.message ?? "no output"}.`,
+    );
+    process.exit(1);
+  }
+  return r.stdout;
+}
 
 const started = Date.now();
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
@@ -26,11 +76,19 @@ const say = (text) => console.log(`\n[${++step}/${steps}] ${text}`);
 const info = (text) => console.log(`      ${text}`);
 const shown = (path) => relative(process.cwd(), path) || path;
 
-/** Runs a command in the repository, showing it and its output; ends the script if it fails. */
+/**
+ * Runs a command in the repository, showing it and its output; ends the script if it fails.
+ * In WSL it runs on Windows (Windows' cargo builds the exe), through PowerShell.
+ */
 function run(cmd, args) {
-  info(`> ${cmd} ${args.join(" ")}`);
+  info(`> ${cmd} ${args.join(" ")}${wsl ? "   (on Windows)" : ""}`);
   const begin = Date.now();
-  const r = spawnSync(cmd, args, { cwd: root, stdio: "inherit" });
+  const onWindows = `Set-Location -LiteralPath ${quoted(wslPath(root, true))}; & ${cmd} ${args.join(" ")}; exit $LASTEXITCODE`;
+  const r = wsl
+    ? spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", onWindows], {
+        stdio: "inherit",
+      })
+    : spawnSync(cmd, args, { cwd: root, stdio: "inherit" });
   if (r.status !== 0) {
     console.error(`\n✗ ${cmd} ${args.join(" ")} failed (exit code ${r.status ?? "none"}).`);
     process.exit(r.status ?? 1);
@@ -40,24 +98,17 @@ function run(cmd, args) {
 
 /** The running Trayward processes (not the demo, not a hook): id and exe. */
 function running() {
-  const ps = spawnSync(
-    powershell,
-    [
-      "-NoProfile",
-      "-Command",
-      "Get-CimInstance Win32_Process -Filter \"Name='trayward.exe'\" | " +
-        "Where-Object { $_.CommandLine -notmatch '--demo|trayward-hook' } | " +
-        'ForEach-Object { "$($_.ProcessId)`t$($_.ExecutablePath)" }',
-    ],
-    { encoding: "utf8" },
-  );
-  return ps.stdout
+  return powershellOut(
+    "Get-CimInstance Win32_Process -Filter \"Name='trayward.exe'\" | " +
+      "Where-Object { $_.CommandLine -notmatch '--demo|trayward-hook' } | " +
+      'ForEach-Object { "$($_.ProcessId)`t$($_.ExecutablePath)" }',
+  )
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
       const [id, exe] = line.split("\t");
-      return { id, exe };
+      return { id, exe: exe && wslPath(exe, false) };
     });
 }
 
@@ -66,20 +117,14 @@ function running() {
  * Returns whether the window was there.
  */
 function askToClose() {
-  const ps = spawnSync(
-    powershell,
-    [
-      "-NoProfile",
-      "-Command",
-      "Add-Type -Namespace Trayward -Name Win -MemberDefinition '" +
-        '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);' +
-        '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);' +
-        "'; $h = [Trayward.Win]::FindWindowW('Trayward.Control', [NullString]::Value); " +
-        "if ($h -eq [IntPtr]::Zero) { 'none' } else { [void][Trayward.Win]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); 'sent' }",
-    ],
-    { encoding: "utf8" },
+  const out = powershellOut(
+    "Add-Type -Namespace Trayward -Name Win -MemberDefinition '" +
+      '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);' +
+      '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);' +
+      "'; $h = [Trayward.Win]::FindWindowW('Trayward.Control', [NullString]::Value); " +
+      "if ($h -eq [IntPtr]::Zero) { 'none' } else { [void][Trayward.Win]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); 'sent' }",
   );
-  return ps.stdout.trim() === "sent";
+  return out.trim() === "sent";
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -148,13 +193,31 @@ function launch(exe, args = []) {
     console.error(`\n✗ ${shown(exe)} doesn't exist.`);
     process.exit(1);
   }
+  if (wsl) {
+    // A Windows process of its own, not one tied to this WSL shell.
+    const argList = args.length ? ` -ArgumentList ${args.map(quoted).join(",")}` : "";
+    const pid = powershellOut(
+      `(Start-Process -PassThru -FilePath ${quoted(wslPath(exe, true))}` +
+        ` -WorkingDirectory ${quoted(wslPath(root, true))}${argList}).Id`,
+    ).trim();
+    info(`running on Windows as process ${pid}; it stays when this window closes`);
+    return;
+  }
   const child = spawn(exe, args, { cwd: root, detached: true, stdio: "ignore" });
   child.unref();
   info(`running as process ${child.pid}; it stays when this window closes`);
 }
 
 const command = process.argv[2] ?? "start";
-console.log(`Trayward: ${command}`);
+console.log(`Trayward: ${command}${wsl ? " (from WSL, on Windows)" : ""}`);
+if (!powershell) {
+  console.error(
+    `\n✗ Trayward runs on Windows; it can't be built or started on ${process.platform}.` +
+      "\n  Here the core builds and its tests run: cargo test -p trayward-core" +
+      "\n  In WSL, npm start builds and starts it on Windows, with Windows' cargo.",
+  );
+  process.exit(1);
+}
 switch (command) {
   case "start":
     steps = 3;

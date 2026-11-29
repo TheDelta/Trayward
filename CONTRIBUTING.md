@@ -50,6 +50,10 @@ npm run stop     # closes the running Trayward (as Exit in its menu: it saves it
 npm run build    # builds the release only
 ```
 
+In WSL, with the repository on a Windows drive (`/mnt/w/…`), the same commands build and start it
+on Windows: Windows' cargo and PowerShell, reached from WSL. On other systems Trayward can't run,
+and they say so; there the core builds and its tests run (`cargo test -p trayward-core`).
+
 The tools are found in `node_modules` and `.venv` automatically; nothing needs to be
 activated. In VS Code, accept the recommended extensions (`.vscode/extensions.json`)
 to see the same findings while you type.

@@ -159,6 +159,9 @@ cargo build --release
 .\target\release\trayward.exe --demo   # made-up data in %TEMP%\trayward-demo; its own mutex
 ```
 
+In WSL (the repository on a Windows drive) `scripts/run.mjs` does the same with Windows' cargo and
+PowerShell; elsewhere it says that Trayward runs on Windows only.
+
 Exit the running Trayward (right-click → Exit, or `npm run stop`) before replacing its exe.
 Posting `WM_CLOSE` to its hidden control window (class `Trayward.Control`; what `npm run stop`
 does) is the same as Exit; `taskkill` without `/F` doesn't reach that window. The demo
