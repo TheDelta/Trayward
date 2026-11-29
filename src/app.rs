@@ -135,6 +135,17 @@ impl Away {
     fn of(status: Status) -> Away {
         if status == Status::NeedsInput { Away::NeedsYou } else { Away::Done }
     }
+
+    /// The push's text: the bubble's headline, and at its end an emoji for the
+    /// state, to tell them apart at a glance on the phone's lock screen.
+    fn text(self, headline: &str) -> String {
+        let emoji = match self {
+            Away::NeedsYou => "✋",
+            Away::Done => "✅",
+            Away::Cache => "⏳",
+        };
+        format!("{headline} {emoji}")
+    }
 }
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;
@@ -1518,7 +1529,7 @@ impl App {
         if win::idle_secs() < u64::from(p.away_minutes) * 60 {
             return;
         }
-        self.send_push(config, text.to_string(), false);
+        self.send_push(config, event.text(text), false);
     }
 
     /// The update check: once a day (unless switched off), or now when asked,
@@ -4655,6 +4666,13 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_push_ends_with_its_states_emoji() {
+        assert_eq!(Away::of(Status::NeedsInput).text("shop needs you"), "shop needs you ✋");
+        assert_eq!(Away::of(Status::Done).text("shop is done"), "shop is done ✅");
+        assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
+    }
 
     #[test]
     fn waits_longer_after_rate_limits() {
