@@ -322,7 +322,7 @@ impl WeekSort {
     }
 }
 
-/// What the list of the limit's weeks (reset to reset) is sorted by.
+/// What the list of the limit's reset periods is sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitSort {
     Recent,
@@ -1938,7 +1938,7 @@ fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
     let mut y = header(ui, y, W - 150.0, t("Weeks"), &subtitle)?;
     let chips = [
         (t("Monday to Sunday").to_string(), !by_reset, Action::WeeksByReset(false)),
-        (t("Reset to reset").to_string(), by_reset, Action::WeeksByReset(true)),
+        (t("Reset periods").to_string(), by_reset, Action::WeeksByReset(true)),
     ];
     y = ui.chips(X0, y, W, &chips)?;
     if by_reset {
@@ -1972,7 +1972,7 @@ fn limit_weeks_list(ui: &Ui, v: &View, mut y: f32) -> Result<f32> {
         return Ok(y + 8.0 + note.height);
     }
     for w in limit_rows(l, &o) {
-        limit_week_row(ui, X0, y, W, w, v.m.now)?;
+        limit_week_row(ui, (X0, y, W), w, v.m.now, o.limits)?;
         y += 50.0;
     }
     Ok(y)
@@ -2004,7 +2004,13 @@ fn pct(v: f64) -> String {
 /// One of the limit's weeks: its dates, then its days as segments, each filled by
 /// what its day used of its budget (green within it, yellow over it, darker
 /// beyond it; pointing at one says how much), then its numbers.
-fn limit_week_row(ui: &Ui, x: f32, y: f32, w: f32, week: &forecast::LimitWeek, now: i64) -> Result<()> {
+fn limit_week_row(
+    ui: &Ui,
+    (x, y, w): (f32, f32, f32),
+    week: &forecast::LimitWeek,
+    now: i64,
+    sort: LimitSort,
+) -> Result<()> {
     let h = 48.0;
     let col_w = 96.0;
     let (seg_w, seg_gap, seg_h) = (24.0, 3.0, 6.0);
@@ -2020,15 +2026,16 @@ fn limit_week_row(ui: &Ui, x: f32, y: f32, w: f32, week: &forecast::LimitWeek, n
     let pal = ui.pal;
     let busiest = week.busiest().filter(|d| d.used.is_some_and(|u| u > 0.0));
     let cols = [
-        (t("used"), format!("{:.0}%", week.used)),
+        (LimitSort::Used, t("used"), format!("{:.0}%", week.used)),
         (
+            LimitSort::Busiest,
             t("busiest day"),
             busiest.map_or_else(
                 || "–".to_string(),
                 |d| format!("{} {}", timefmt::weekday(d.begin + (d.end - d.begin) / 2), pct(d.used.unwrap_or(0.0))),
             ),
         ),
-        (t("days over"), week.days_over().to_string()),
+        (LimitSort::DaysOver, t("days over"), week.days_over().to_string()),
     ];
     let start = week.resets_at - forecast::WEEK;
     let dates = format!("{} – {}", timefmt::local_date(start), timefmt::local_date(week.resets_at));
@@ -2087,12 +2094,12 @@ fn limit_week_row(ui: &Ui, x: f32, y: f32, w: f32, week: &forecast::LimitWeek, n
             ui.tip(sx + seg_w / 2.0, y + h, title, vec![line]);
         }
     }
-    for (i, (label, value)) in cols.iter().enumerate() {
+    for (i, (by, label, value)) in cols.iter().enumerate() {
         let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;
         let vt = ui.text(value, 13.0, true, None)?;
         let lt = ui.text(label, 11.0, false, None)?;
         c.text(&vt, right - vt.width, y + 7.0, pal.text);
-        c.text(&lt, right - lt.width, y + 9.0 + vt.height, pal.text_dim);
+        c.text(&lt, right - lt.width, y + 9.0 + vt.height, if *by == sort { pal.accent } else { pal.text_dim });
     }
     Ok(())
 }

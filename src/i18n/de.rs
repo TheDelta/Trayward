@@ -608,7 +608,7 @@ pub const DE: Table = &[
     ("Claude worked", "Claude arbeitete"),
     ("from reset to reset: the weekly limit's use, day by day", "von Reset zu Reset: der Verbrauch des Wochenlimits, Tag für Tag"),
     ("Monday to Sunday", "Montag bis Sonntag"),
-    ("Reset to reset", "Reset zu Reset"),
+    ("Reset periods", "Reset-Zeiträume"),
     ("Used", "Verbrauch"),
     ("Busiest day", "Stärkster Tag"),
     ("Days over", "Tage drüber"),

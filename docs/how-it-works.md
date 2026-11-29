@@ -257,7 +257,7 @@ each moment: over a range with a clock change, a day still starts at its own mid
   520 of them) when the summary is made or the page first shows it, so it stays as it was even
   when its transcripts and kept statistics are gone. A later count replaces what was saved only
   when it found more (a WSL distribution that wasn't running the first time). A week starts at
-  its own Monday midnight, also when the clocks changed during it. **Reset to reset** lists the
+  its own Monday midnight, also when the clocks changed during it. **Reset periods** lists the
   weekly limit's windows instead: what each used, its busiest day, how many of its days went over
   their budgets, and its seven days as segments, filled as the flyout's weekly bar does (pointing
   at one shows what it used of its budget). The current window comes from the readings as far as
