@@ -188,6 +188,9 @@ All of it in detail below.
 - **Cache about to run out:** a bubble and a sound (the "needs you" one, or its own)
   when the prompt cache of a session that waits for you or has finished enters its
   last 10 minutes, so you can go on while it's still cheap.
+- **What you missed:** in the flyout, a session that's done and you haven't looked at
+  yet has a faint green background, one whose cache runs out or ran out while it
+  waited for you a faint red.
 - **Countdown:** once a limit is nearly used up, the widget shows the time until it
   resets instead of the percentage; and when it resets, a bubble says it's free again.
 - **Your week:** on Monday morning a bubble sums up the week before: prompts, tokens
