@@ -85,6 +85,21 @@ pub enum Budget {
     Even,
 }
 
+/// The user's own budgets: a percentage of the week for any weekday, Monday to
+/// Sunday; the days without one share what the others leave, adaptive or even.
+pub type DayBudgets = [Option<u8>; 7];
+
+/// Budgets as typed: none when no day has one.
+pub fn own_budgets(typed: DayBudgets) -> Option<DayBudgets> {
+    typed.iter().any(Option::is_some).then_some(typed)
+}
+
+/// The weekday of `t` in local time, 0 (Monday) to 6.
+fn weekday_of(t: i64, offset: Offset) -> usize {
+    // 1 January 1970 was a Thursday.
+    ((t + offset(t)).div_euclid(DAY) + 3).rem_euclid(7) as usize
+}
+
 /// Whether two reset times belong to the same weekly window. The API's
 /// reset time wobbles by a second or so between requests.
 fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
@@ -141,6 +156,10 @@ pub struct Plan {
     pub now: i64,
     /// How the days' budgets were set.
     pub budget: Budget,
+    /// The user's own budgets, if any.
+    pub day_budgets: Option<DayBudgets>,
+    /// Each day's weekday, 0 (Monday) to 6: the one of its middle, as its name.
+    pub weekdays: [usize; 7],
 }
 
 /// One day of the weekly window.
@@ -315,10 +334,21 @@ pub fn day_spans(start: i64, end: i64, offset: Offset) -> [(i64, i64); 7] {
 /// The plan with days from UTC midnight and adaptive budgets: for what doesn't
 /// depend on the days (the pace, when the limit runs out), and for tests.
 pub fn plan(history: &[Sample], used: f64, resets_at: i64, now: i64) -> Plan {
-    plan_with(history, used, resets_at, now, Budget::Adaptive, &|_| 0)
+    plan_with(history, used, resets_at, now, (Budget::Adaptive, None), &|_| 0)
 }
 
-pub fn plan_with(history: &[Sample], used: f64, resets_at: i64, now: i64, budget: Budget, offset: Offset) -> Plan {
+/// The plan with the days' budgets set as `split` says: adaptive or even, and the
+/// user's own budgets (a day with one gets that percentage of the week; the others
+/// share what's left by their hours).
+pub fn plan_with(
+    history: &[Sample],
+    used: f64,
+    resets_at: i64,
+    now: i64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> Plan {
+    let (budget, day_budgets) = split;
     let start = resets_at - WEEK;
     let spans = day_spans(start, resets_at, offset);
     let today = spans.iter().position(|(_, end)| now < *end).unwrap_or(6);
@@ -358,24 +388,35 @@ pub fn plan_with(history: &[Sample], used: f64, resets_at: i64, now: i64, budget
             .or_else(|| readings.iter().find(|s| s.at > begin && s.at < begin + DAY))
             .map(|s| s.used)
     };
-    // A day's share of the week by its hours: an even spread.
-    let even = |(begin, end): (i64, i64)| 100.0 * (end - begin) as f64 / WEEK as f64;
-    // Adaptive, when the readings tell: what was left when day `i` began, per
-    // second until the reset.
+    // Each day's weekday (the one of its middle, as its name), and the budget the
+    // user set for it, if any. The others share what's left by their hours.
+    let weekdays: [usize; 7] = std::array::from_fn(|i| weekday_of(spans[i].0 + (spans[i].1 - spans[i].0) / 2, offset));
+    let fixed: [Option<f64>; 7] = std::array::from_fn(|i| day_budgets.and_then(|b| b[weekdays[i]]).map(f64::from));
+    let hours = |i: usize| if fixed[i].is_some() { 0.0 } else { (spans[i].1 - spans[i].0) as f64 };
+    // From day `i` on: the hours of the days that share, and the budgets set.
+    let shared_from = |i: usize| (i..7).map(hours).sum::<f64>();
+    let fixed_from = |i: usize| (i..7).filter_map(|j| fixed[j]).sum::<f64>();
+    // What's left to share from day `i` on, per hour of the days that share it.
+    let per_hour = |i: usize, left: f64| {
+        let pool = (left - fixed_from(i)).max(0.0);
+        if shared_from(i) > 0.0 { pool / shared_from(i) } else { 0.0 }
+    };
+    // Even: what the set budgets leave of the week, spread by the hours.
+    let even = |i: usize| fixed[i].unwrap_or_else(|| per_hour(0, 100.0) * hours(i));
+    // Adaptive, when the readings tell: what was left when day `i` began.
     let rate = |i: usize, before: Option<f64>| match (budget, before) {
-        (Budget::Adaptive, Some(b)) => Some((100.0 - b).max(0.0) / (resets_at - spans[i].0).max(1) as f64),
+        (Budget::Adaptive, Some(b)) => Some(per_hour(i, (100.0 - b).max(0.0))),
         _ => None,
     };
     let today_rate = rate(today, began_with(spans[today].0));
     let days = std::array::from_fn(|i| {
         let (begin, end) = spans[i];
-        let length = (end - begin) as f64;
         if i > today {
-            let budget = today_rate.map_or_else(|| even(spans[i]), |r| r * length);
+            let budget = fixed[i].or(today_rate.map(|r| r * hours(i))).unwrap_or_else(|| even(i));
             return Day { begin, end, budget, used: None, before: None };
         }
         let before = began_with(begin);
-        let budget = rate(i, before).map_or_else(|| even(spans[i]), |r| r * length);
+        let budget = fixed[i].or(rate(i, before).map(|r| r * hours(i))).unwrap_or_else(|| even(i));
         // Today: until now; a day before: until the next began.
         let after = if i == today { Some(used) } else { began_with(end) };
         let spent = before.zip(after).map(|(b, e)| (e - b).max(0.0));
@@ -397,6 +438,8 @@ pub fn plan_with(history: &[Sample], used: f64, resets_at: i64, now: i64, budget
         days,
         now,
         budget,
+        day_budgets,
+        weekdays,
     }
 }
 
@@ -520,12 +563,46 @@ mod tests {
         let start = RESET - WEEK;
         let h = [s(start + 3600, 2.0), s(start + DAY - 60, 30.0)];
         let now = start + DAY + 3600;
-        let p = plan_with(&h, 31.0, RESET, now, Budget::Even, &|_| 0);
+        let p = plan_with(&h, 31.0, RESET, now, (Budget::Even, None), &|_| 0);
         assert!(p.days.iter().all(|d| (d.budget - 100.0 / 7.0).abs() < 1e-9));
         // Day 0 used 30 %: over its seventh; adaptive, day 1 gets less than a seventh.
         assert!(p.days[0].over());
         let adaptive = plan(&h, 31.0, RESET, now);
         assert!((adaptive.days[1].budget - 70.0 / 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn days_with_their_own_budget_keep_it() {
+        let start = RESET - WEEK;
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // Saturday 5 %, Sunday nothing, the other days share the rest. The window
+        // runs from a Wednesday: Wed Thu Fri Sat Sun Mon Tue.
+        let own = Some([None, None, None, None, None, Some(5), Some(0)]);
+        let now = start + DAY + 3600;
+        let p = plan_with(&[], 0.0, RESET, now, (Budget::Even, own), &|_| 0);
+        assert_eq!(p.weekdays, [2, 3, 4, 5, 6, 0, 1]);
+        let b: Vec<f64> = p.days.iter().map(|d| d.budget).collect();
+        assert!(close(b[3], 5.0) && close(b[4], 0.0));
+        assert!([0, 1, 2, 5, 6].iter().all(|&i| close(b[i], 95.0 / 5.0)), "{b:?}");
+        // Adaptive: Wednesday used 30 %, so the four days left that share get what
+        // Saturday's 5 % leaves of the 70 %.
+        let h = [s(start + 3600, 2.0), s(start + DAY - 60, 30.0)];
+        let p = plan_with(&h, 31.0, RESET, now, (Budget::Adaptive, own), &|_| 0);
+        assert!(close(p.days[1].budget, 65.0 / 4.0) && close(p.days[3].budget, 5.0));
+        assert!(close(p.days[6].budget, 65.0 / 4.0));
+        // No day set: no budgets of its own; the days go by their hours.
+        assert_eq!(own_budgets([None; 7]), None);
+        assert_eq!(own_budgets([None, None, None, None, None, Some(5), Some(0)]), own);
+        let by_hours = plan_with(&h, 31.0, RESET, now, (Budget::Adaptive, None), &|_| 0);
+        assert!(close(by_hours.days[1].budget, 70.0 / 6.0));
+        // Every day set: each keeps its own, whatever is left; more than the week
+        // leaves nothing to share, and nothing goes below 0.
+        let all = plan_with(&h, 31.0, RESET, now, (Budget::Adaptive, Some([Some(30); 7])), &|_| 0);
+        assert!(all.days.iter().all(|d| close(d.budget, 30.0)));
+        let most = Some([Some(60), Some(60), None, None, None, None, None]);
+        let p = plan_with(&[], 0.0, RESET, now, (Budget::Even, most), &|_| 0);
+        assert!(p.days.iter().all(|d| d.budget >= 0.0 && d.budget.is_finite()));
+        assert!(close(p.days[0].budget, 0.0) && close(p.days[5].budget, 60.0));
     }
 
     #[test]
@@ -568,14 +645,14 @@ mod tests {
 
         // Budgets go by hours: the 22-hour Saturday gets 22/168 of the week.
         let reset = RESET + H;
-        let p = plan_with(&[], 0.0, reset, reset - WEEK + H, Budget::Even, &offset);
+        let p = plan_with(&[], 0.0, reset, reset - WEEK + H, (Budget::Even, None), &offset);
         assert!((p.days[0].budget - 100.0 * 22.0 / 168.0).abs() < 1e-9);
         assert!((p.days[6].budget - 100.0 * 26.0 / 168.0).abs() < 1e-9);
         assert!((p.days.iter().map(|d| d.budget).sum::<f64>() - 100.0).abs() < 1e-9);
         // Adaptive: what's left when a day begins, by its hours until the reset.
         let r = |at, used| Sample { resets_at: Some(reset), ..s(at, used) };
         let h = [r(reset - WEEK + 60, 0.0), r(spans_end(reset, &offset) - 60, 30.0)];
-        let p = plan_with(&h, 31.0, reset, spans_end(reset, &offset) + H, Budget::Adaptive, &offset);
+        let p = plan_with(&h, 31.0, reset, spans_end(reset, &offset) + H, (Budget::Adaptive, None), &offset);
         assert_eq!(p.today, 1);
         assert!((p.today_day().budget - 70.0 * 24.0 / 146.0).abs() < 1e-9);
         assert!((p.days[6].budget - 70.0 * 26.0 / 146.0).abs() < 1e-9);

@@ -2796,7 +2796,8 @@ impl App {
         let t = now();
         let w = u.weekly?;
         let reset = w.resets_at.filter(|r| *r > t)?;
-        Some(forecast::plan_with(&self.history, w.used_at(t), reset, t, self.prefs.daily_budget, &timefmt::utc_offset))
+        let split = (self.prefs.daily_budget, self.prefs.day_budgets);
+        Some(forecast::plan_with(&self.history, w.used_at(t), reset, t, split, &timefmt::utc_offset))
     }
 
     fn flyout_model(&self) -> flyout::Model {
@@ -3142,6 +3143,7 @@ impl App {
             extensions: self.extensions.clone(),
             // Without a snooze that's over: the window shows the change at the next tick.
             snoozed_until: self.snoozed_until.filter(|u| *u > now()),
+            week_plan: self.week_plan(),
             mqtt_line: self.mqtt_line(),
             mqtt_password_set: settings::mqtt_password_set(),
         }
@@ -4223,8 +4225,8 @@ fn paste_into_form() {
                 dispatch(Event::PushStatus(Some(settings_window::Status::bad(why))));
             }
         },
-        // Its form has no Paste: there's nothing to take from an address.
-        Form::AwayMinutes => {}
+        // Their forms have no Paste: there's nothing to take from an address.
+        Form::AwayMinutes | Form::DayBudgets => {}
     }
 }
 
@@ -4260,6 +4262,15 @@ fn save_form(mut p: settings::Prefs) {
             if let Ok(minutes) = text(Field::AwayMinutes).trim().parse::<u64>() {
                 p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
             }
+            done(p);
+        }
+        Form::DayBudgets => {
+            // Digits only, each up to the most; an empty field (or not a number) shares the rest.
+            let typed: crate::forecast::DayBudgets = std::array::from_fn(|d| {
+                let n = text(Field::DayBudget(d)).trim().parse::<u64>().ok()?;
+                Some(u8::try_from(n.min(u64::from(settings::DAY_BUDGET_MAX))).unwrap_or(settings::DAY_BUDGET_MAX))
+            });
+            p.day_budgets = crate::forecast::own_budgets(typed);
             done(p);
         }
         Form::Push { service } => {
@@ -4510,6 +4521,11 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         Action::AwayCache => {
             p.away_cache = !p.away_cache;
             set(p);
+        }
+        Action::DayBudgetsAuto => {
+            p.day_budgets = None;
+            set(p);
+            dispatch(Event::SettingsForm(None));
         }
         Action::TestPush => dispatch(Event::TestPush),
         Action::RemovePush => {

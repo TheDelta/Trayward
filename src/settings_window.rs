@@ -109,6 +109,11 @@ const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 
 pub const SAME_SOUND: u8 = 5;
 /// The Notifications page's cards: up to seven.
 const NOTIFY_CARD_H: f32 = 56.0;
+/// The daily budget's card while its days' budgets are edited.
+const DAY_BUDGETS_FORM_H: f32 = 150.0;
+/// Monday 2026-11-09, noon UTC: for weekday names.
+const A_MONDAY: i64 = 1_794_225_600;
+
 /// The Away page's cards: four of them above the push service and its note.
 const AWAY_CARD_H: f32 = 56.0;
 
@@ -192,6 +197,8 @@ pub struct Model {
     pub extensions: crate::extensions::Snapshot,
     /// Notifications are snoozed until then (unix seconds).
     pub snoozed_until: Option<i64>,
+    /// This week's plan, for the daily budget's card.
+    pub week_plan: Option<crate::forecast::Plan>,
 }
 
 impl Model {
@@ -489,6 +496,8 @@ pub enum Field {
     PushAddress,
     /// Away mode's own time (minutes).
     AwayMinutes,
+    /// A weekday's own budget, Monday (0) to Sunday (6).
+    DayBudget(usize),
 }
 
 /// A drop-down list of the settings.
@@ -508,6 +517,8 @@ pub enum Form {
     Push { service: crate::push::Service },
     /// Away mode's own time, in minutes.
     AwayMinutes,
+    /// The days' own budgets.
+    DayBudgets,
 }
 
 /// An action that forgets something saved: its button is red.
@@ -633,6 +644,8 @@ pub enum Action {
     AwayAfter(u32),
     AwayDone,
     AwayCache,
+    /// No day has a budget of its own any more: all of them share.
+    DayBudgetsAuto,
     TestPush,
     /// Forget the push setup (asks first).
     RemovePush,
@@ -696,6 +709,9 @@ struct Layout<'a> {
     desc_tip: Option<(Rect, String, Color)>,
     /// The drop-down list that's open.
     select: Option<Select>,
+    /// Pointing at the daily budget's card: the card's place and this week's plan,
+    /// drawn last (over everything).
+    budget_tip: Option<(Rect, Option<crate::forecast::Plan>)>,
     /// Its box and its options, drawn last (over everything).
     popup: Option<(Rect, Vec<Choice>)>,
 }
@@ -834,6 +850,9 @@ impl Layout<'_> {
                 }
                 self.push(ix, iy, iw, ih, action);
             }
+        }
+        if let (Some(c), Some((card, plan)), None) = (self.c, self.budget_tip.take(), self.help_tip) {
+            budget_tip(c, &self.g, self.pal, card, plan.as_ref())?;
         }
         if let (Some(c), Some((x, y, tip))) = (self.c, self.help_tip) {
             let pal = self.pal;
@@ -1255,6 +1274,7 @@ fn render<'a>(
         desc_tip: None,
         select,
         popup: None,
+        budget_tip: None,
     };
 
     // Navigation.
@@ -1996,54 +2016,242 @@ fn render<'a>(
                 .map(|&v| (label(v), Action::WarnFiveHour(v), v == p.warn_five_hour))
                 .collect();
             y += l.choice_card_h(y, H, "5-hour limit", "A bubble at this level", &options)?;
-            use crate::forecast::Budget;
-            let options = [
-                ("Adaptive".to_string(), Action::DailyBudget(Budget::Adaptive), p.daily_budget == Budget::Adaptive),
-                ("Even".to_string(), Action::DailyBudget(Budget::Even), p.daily_budget == Budget::Even),
-            ];
-            y += l.choice_card_h(y, H, "Daily budget", "Adaptive: what a day leaves goes to the next", &options)?;
+            let editing = form == Some(Form::DayBudgets);
+            if editing {
+                y += day_budgets_form(&mut l, y, p.day_budgets, m.week_plan.as_ref())?;
+            } else {
+                y += daily_budget_card(&mut l, y, H, p, m.week_plan)?;
+            }
+            // While the sizes are edited, the cards that no longer fit under them wait.
+            let room = |y: f32| !editing || y + H <= HEIGHT - 8.0;
             use crate::flyout::WeekBar;
             let options = [
                 ("Days".to_string(), Action::WeekBar(WeekBar::Days), p.week_bar == WeekBar::Days),
                 ("Budgets".to_string(), Action::WeekBar(WeekBar::Budgets), p.week_bar == WeekBar::Budgets),
             ];
-            y +=
-                l.choice_card_h(y, H, "Weekly bar", "Each day's use of its budget, or the budgets' sizes", &options)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Pace",
-                "A bubble when your pace would use up the week before it resets",
-                p.warn_pace,
-                Action::WarnPace,
-            )?;
+            if room(y) {
+                y += l.choice_card_h(
+                    y,
+                    H,
+                    "Weekly bar",
+                    "Each day's use of its budget, or the budgets' sizes",
+                    &options,
+                )?;
+            }
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Pace",
+                    "A bubble when your pace would use up the week before it resets",
+                    p.warn_pace,
+                    Action::WarnPace,
+                )?;
+            }
             let options: Vec<_> = settings::COUNTDOWN_AT
                 .iter()
                 .map(|&v| {
                     (if v == 100 { "Full".to_string() } else { label(v) }, Action::CountdownAt(v), v == p.countdown_at)
                 })
                 .collect();
-            y += l.choice_card_h(y, H, "Countdown", "Time until the reset instead of %, from", &options)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Free again",
-                "A bubble when a limit that was at 80 % or more resets",
-                p.notify_free,
-                Action::NotifyFree,
-            )?;
-            l.toggle_card_h(
-                y,
-                H,
-                "Weekly summary",
-                "A bubble on Monday morning about last week",
-                p.week_summary,
-                Action::WeekSummary,
-            )?;
+            if room(y) {
+                y += l.choice_card_h(y, H, "Countdown", "Time until the reset instead of %, from", &options)?;
+            }
+            if room(y) {
+                y += l.toggle_card_h(
+                    y,
+                    H,
+                    "Free again",
+                    "A bubble when a limit that was at 80 % or more resets",
+                    p.notify_free,
+                    Action::NotifyFree,
+                )?;
+            }
+            if room(y) {
+                l.toggle_card_h(
+                    y,
+                    H,
+                    "Weekly summary",
+                    "A bubble on Monday morning about last week",
+                    p.week_summary,
+                    Action::WeekSummary,
+                )?;
+            }
         }
         _ => {}
     }
     l.finish()
+}
+
+/// The weekdays' short names, Monday first, in the current language.
+fn weekday_names() -> [String; 7] {
+    std::array::from_fn(|d| crate::timefmt::weekday(A_MONDAY + d as i64 * 86_400))
+}
+
+/// The daily budget's card: Adaptive or Even, and Edit for the days' own budgets.
+/// Pointing at it shows this week's budgets and what's still available.
+fn daily_budget_card(l: &mut Layout, y: f32, h: f32, p: &Prefs, plan: Option<crate::forecast::Plan>) -> Result<f32> {
+    use crate::forecast::Budget;
+    let options = [
+        ("Adaptive".to_string(), Action::DailyBudget(Budget::Adaptive), p.daily_budget == Budget::Adaptive),
+        ("Even".to_string(), Action::DailyBudget(Budget::Even), p.daily_budget == Budget::Even),
+    ];
+    let edit = Action::Edit(Form::DayBudgets);
+    let mut segments_w = 0.0;
+    for (o, _, _) in &options {
+        segments_w += l.g.text(&tr(o), 13.0, NORMAL, None)?.width + 22.0;
+    }
+    let button_w = l.button_w("Edit", &edit)?;
+    let set: Vec<u8> = p.day_budgets.map(|b| b.iter().flatten().copied().collect()).unwrap_or_default();
+    let total: u32 = set.iter().map(|&v| u32::from(v)).sum();
+    let desc = match set.len() {
+        0 => t("Adaptive: a day's rest goes on").to_string(),
+        _ if total > 100 => {
+            l.desc_style = Some(DescStyle { color: tone_color(l.pal, Tone::Warn), spin: None });
+            f("Set days: {0} %, too much", &[&total])
+        }
+        7 => t("Every day set").to_string(),
+        n => plural(n as u64, "{0} day set, the rest auto", "{0} days set, the rest auto"),
+    };
+    let hovered = l.mouse.is_some_and(|m| inside((NAV_W + PAD, y, WIDTH - NAV_W - 2.0 * PAD, h), m));
+    let (x, y, w) = l.card(y, h, "Daily budget", &desc, false, segments_w + BUTTON_SPACE + button_w)?;
+    // Pointing at it: this week's budgets, over everything (the window repaints on the way in and out).
+    l.tips.push((x, y, w, h));
+    if hovered {
+        l.budget_tip = Some(((x, y, w, h), plan));
+    }
+    let right = x + w - 18.0;
+    l.button(right, true, y + h / 2.0, "Edit", false, edit)?;
+    l.segments(None, right - button_w - BUTTON_SPACE, y + h / 2.0, &options)?;
+    Ok(h + GAP)
+}
+
+/// "1 day", "2 days": `one` or `many` with the number.
+fn plural(n: u64, one: &'static str, many: &'static str) -> String {
+    f(if n == 1 { one } else { many }, &[&n])
+}
+
+/// This week's budgets under the daily budget's card (above it when there's no
+/// room): the days as parts of a bar as wide as their budgets, each filled by
+/// what it used (yellow over it, darker beyond it), today outlined, each day's
+/// name and budget under it; then what today and the week have left.
+fn budget_tip(c: &Canvas, g: &gfx::Gfx, pal: &Palette, card: Rect, plan: Option<&crate::forecast::Plan>) -> Result<()> {
+    let (x, cy, w, ch) = card;
+    let Some(plan) = plan else {
+        let note = g.text(t("No weekly limit data yet."), 12.0, NORMAL, None)?;
+        let h = note.height + 24.0;
+        let y = cy + ch + 4.0;
+        c.fill_round_rect(x, y, w, h, 6.0, pal.window);
+        c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+        c.text(&note, x + 16.0, y + 12.0, pal.text_dim);
+        return Ok(());
+    };
+    const BAR_H: f32 = 8.0;
+    const GAP_W: f32 = 3.0;
+    let h = 122.0;
+    let y = if cy + ch + 4.0 + h <= HEIGHT - 8.0 { cy + ch + 4.0 } else { cy - 4.0 - h };
+    c.fill_round_rect(x, y, w, h, 6.0, pal.window);
+    c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+    let (ix, iw) = (x + 16.0, w - 32.0);
+    let title = g.text(t("This week"), 13.0, SEMIBOLD, None)?;
+    c.text(&title, ix, y + 12.0, pal.text);
+    let reset = plan.days[6].end;
+    let resets = g.text(&f("resets {0}", &[&crate::timefmt::local_time(reset, true)]), 12.0, NORMAL, None)?;
+    c.text(&resets, ix + iw - resets.width, y + 13.0, pal.text_dim);
+    // The parts: as wide as their budgets (a day without one still a sliver).
+    let total: f64 = plan.days.iter().map(|d| d.budget.max(0.0)).sum::<f64>().max(1e-9);
+    let room = iw - 6.0 * GAP_W;
+    let widths: Vec<f32> = plan.days.iter().map(|d| (d.budget.max(0.0) / total) as f32 * room).collect();
+    let by = y + 42.0;
+    let mut bx = ix;
+    for (i, (d, &dw)) in plan.days.iter().zip(&widths).enumerate() {
+        let dw = dw.max(BAR_H);
+        c.fill_round_rect(bx, by, dw, BAR_H, BAR_H / 2.0, pal.track);
+        let over = d.over();
+        let fill = match (d.used, d.budget > 0.0) {
+            (Some(u), true) => (u / d.budget) as f32,
+            (Some(u), false) if u > 0.0 => 1.0,
+            _ => 0.0,
+        };
+        let color = if over { pal.warn } else { pal.done };
+        if fill > 0.0 {
+            c.fill_round_rect(bx, by, (dw * fill.min(1.0)).max(BAR_H), BAR_H, BAR_H / 2.0, color);
+        }
+        if over && fill > 1.0 {
+            let from = bx + dw / fill;
+            c.push_clip(from, by, bx + dw - from + 1.0, BAR_H);
+            c.fill_round_rect(bx, by, dw, BAR_H, BAR_H / 2.0, color.darker(0.35));
+            c.pop_clip();
+        }
+        let today = i == plan.today;
+        if today {
+            let ring = if over { pal.warn } else { pal.accent };
+            c.stroke_round_rect(bx - 1.5, by - 1.5, dw + 3.0, BAR_H + 3.0, (BAR_H + 3.0) / 2.0, 1.0, ring);
+        }
+        // Its name and budget under it, or its first letter where they don't fit.
+        let name = crate::timefmt::weekday(d.begin + (d.end - d.begin) / 2);
+        let weight = if today { SEMIBOLD } else { NORMAL };
+        let color = if today { pal.text } else { pal.text_dim };
+        let label = g.text(&name, 11.0, weight, None)?;
+        let budget = g.text(&format!("{:.0}%", d.budget), 11.0, NORMAL, None)?;
+        if label.width <= dw + GAP_W {
+            c.text(&label, bx + (dw - label.width) / 2.0, by + BAR_H + 4.0, color);
+        } else if let Some(first) = name.chars().next() {
+            let s = g.text(&first.to_string(), 11.0, weight, None)?;
+            c.text(&s, bx + (dw - s.width) / 2.0, by + BAR_H + 4.0, color);
+        }
+        if budget.width <= dw + GAP_W {
+            c.text(&budget, bx + (dw - budget.width) / 2.0, by + BAR_H + 4.0 + label.height, pal.text_dim);
+        }
+        bx += dw + GAP_W;
+    }
+    // What's left: today of its budget, the week of its limit.
+    let d = plan.today_day();
+    let today_left = (d.budget - d.used.unwrap_or(0.0)).max(0.0);
+    let line = f(
+        "Today {0} of {1} used, {2} left · the week {3} used, {4} left",
+        &[
+            &format!("{:.1}%", d.used.unwrap_or(0.0)),
+            &format!("{:.1}%", d.budget),
+            &format!("{today_left:.1}%"),
+            &format!("{:.0}%", plan.used),
+            &format!("{:.0}%", (100.0 - plan.used).max(0.0)),
+        ],
+    );
+    let line = g.text(&line, 12.0, NORMAL, Some(iw))?;
+    c.text(&line, ix, y + h - 12.0 - line.height, pal.text);
+    Ok(())
+}
+
+/// The daily budget's card while the days' budgets are edited: a percentage of
+/// the week for each weekday, empty where it shares the rest (its field then
+/// shows what it gets now), then Save, Cancel, and All automatic.
+fn day_budgets_form(
+    l: &mut Layout,
+    y: f32,
+    budgets: Option<crate::forecast::DayBudgets>,
+    plan: Option<&crate::forecast::Plan>,
+) -> Result<f32> {
+    let desc = t("Percent of the week for any weekday; empty: shares the rest");
+    let (x, y, w) = l.card(y, DAY_BUDGETS_FORM_H, "Daily budget", desc, false, 0.0)?;
+    let (cx, cw) = (x + 18.0, w - 36.0);
+    let ry = y + 52.0;
+    let gap = 10.0;
+    let field_w = (cw - 6.0 * gap) / 7.0;
+    for (d, name) in weekday_names().iter().enumerate() {
+        let fx = cx + d as f32 * (field_w + gap);
+        let text = budgets.and_then(|b| b[d]).map(|v| v.to_string()).unwrap_or_default();
+        // An empty field shows what the day gets this week.
+        let now = plan
+            .and_then(|p| p.weekdays.iter().position(|&wd| wd == d).map(|i| p.days[i].budget))
+            .map_or_else(|| t("auto").to_string(), |b| format!("{b:.0}"));
+        l.field(fx, ry, field_w, name, Field::DayBudget(d), crate::edit::Kind::Number, &now, &text)?;
+    }
+    let cy = ry + FIELD_LABEL_H + FIELD_H + 12.0 + 15.0;
+    let save = l.button(cx, false, cy, "Save", true, Action::SaveForm)?;
+    l.button(cx + save + 8.0, false, cy, "Cancel", false, Action::CancelForm)?;
+    l.button(cx + cw, true, cy, "All automatic", false, Action::DayBudgetsAuto)?;
+    Ok(DAY_BUDGETS_FORM_H + GAP)
 }
 
 /// The broker's card while it's edited: the protocol, address and port, user
@@ -2611,6 +2819,8 @@ mod tests {
                 .collect(),
             // As many files as are read, one of them wrong, and more not read.
             snoozed_until: None,
+            // A week 46 % used, a day and a bit before the reset.
+            week_plan: Some(crate::forecast::plan(&[], 46.0, 1_800_000_000 + 30 * 3600, 1_800_000_000)),
             extensions: crate::extensions::Snapshot {
                 dir: Some(r"C:\Users\someone\AppData\Local\Trayward\extensions".into()),
                 files: (0..crate::extensions::MAX_FILES)
@@ -2838,6 +3048,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Limits: the daily budget's Edit, with and without days of their own, and its
+    /// form: a field for each weekday, empty where the day shares the rest (showing
+    /// what it gets), the cards under it that still fit.
+    #[test]
+    fn the_daily_budget_takes_days_of_their_own() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let own = [None, None, None, None, None, Some(5), Some(0)];
+            for budgets in [None, Some(own), Some([Some(20); 7]), Some([Some(30); 7])] {
+                let m = Model { prefs: Prefs { day_budgets: budgets, ..model().prefs }, ..model() };
+                let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
+                assert!(drawn.hits.iter().any(|h| h.action == Action::Edit(Form::DayBudgets)));
+                assert!(drawn.hits.iter().any(|h| h.action == Action::WeekSummary), "{lang:?}: all cards");
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {budgets:?}: cut off");
+                let drawn = render(None, &m, page::LIMITS, None, Some(Form::DayBudgets), None, None).unwrap();
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {budgets:?}: cut off");
+                let field = |d: usize| drawn.fields.iter().find(|f| f.id == Field::DayBudget(d)).unwrap();
+                let typed: Vec<String> = (0..7).map(|d| field(d).text.clone()).collect();
+                let expected: Vec<String> =
+                    (0..7).map(|d| budgets.and_then(|b| b[d]).map(|v| v.to_string()).unwrap_or_default()).collect();
+                assert_eq!(typed, expected);
+                // An empty field shows what its day gets now.
+                assert!((0..7).all(|d| field(d).hint.parse::<u32>().is_ok()), "{:?}", field(0).hint);
+                for action in [Action::SaveForm, Action::CancelForm, Action::DayBudgetsAuto, Action::WarnPace] {
+                    assert!(drawn.hits.iter().any(|h| h.action == action), "{action:?}");
+                }
+                // Every card stays within the window; the last ones wait until the form closes.
+                assert!(drawn.hits.iter().all(|h| h.y + h.h <= HEIGHT), "{lang:?}: past the bottom");
+                assert!(!drawn.hits.iter().any(|h| h.action == Action::WeekSummary));
+            }
+        }
+    }
+
+    /// Pointing at the daily budget's card shows this week's budgets over the cards
+    /// under it; without a plan, that there's nothing yet.
+    #[test]
+    fn pointing_at_the_daily_budget_shows_the_week() {
+        i18n::set(Choice::English);
+        let m = model();
+        let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
+        let edit = drawn.hits.iter().find(|h| h.action == Action::Edit(Form::DayBudgets)).unwrap();
+        // On the card's left, on its title.
+        let on = (NAV_W + PAD + 30.0, edit.y + edit.h / 2.0);
+        assert!(drawn.tips.iter().any(|r| inside(*r, on)));
+        let px = |m: &Model, mouse| {
+            gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+                render(Some(c), m, page::LIMITS, None, None, None, mouse).unwrap();
+            })
+            .unwrap()
+        };
+        let plain = px(&m, None);
+        assert_ne!(px(&m, Some(on)), plain);
+        let none = Model { week_plan: None, ..m.clone() };
+        assert_ne!(px(&none, Some(on)), px(&none, None));
+        gfx::take_cut();
     }
 
     /// Notifications: the sounds' lists, Mute among the volumes, Snooze; muted or

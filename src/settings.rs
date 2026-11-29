@@ -471,6 +471,9 @@ pub struct Prefs {
     pub turn_secs: u8,
     /// How each day's share of the weekly limit is set.
     pub daily_budget: crate::forecast::Budget,
+    /// The user's own budgets for some weekdays (Monday to Sunday, percent of the
+    /// week); the others share the rest. None: all of them share.
+    pub day_budgets: Option<crate::forecast::DayBudgets>,
     /// How the flyout's weekly bar shows the days.
     pub week_bar: crate::flyout::WeekBar,
     /// Read transcripts for titles, tokens and cache timers.
@@ -609,6 +612,27 @@ pub const COUNTDOWN_AT: [u8; 4] = [0, 90, 95, 100];
 /// Choices for how long each limit is shown when they take turns (0: off).
 pub const TURN_SECS: [u8; 5] = [0, 5, 10, 20, 30];
 
+/// The most a day's own budget can be (percent of the week).
+pub const DAY_BUDGET_MAX: u8 = 100;
+
+/// Day budgets as stored: seven fields, Monday first, empty where the day shares
+/// the rest, e.g. `,,,,,5,0`.
+fn budgets_text(b: &crate::forecast::DayBudgets) -> String {
+    b.map(|v| v.map(|v| v.to_string()).unwrap_or_default()).join(",")
+}
+
+/// Day budgets as stored; anything else (or no day set) is none.
+fn parse_budgets(s: &str) -> Option<crate::forecast::DayBudgets> {
+    let v: Vec<Option<u8>> = s
+        .split(',')
+        .map(|n| match n.trim() {
+            "" => Some(None),
+            n => n.parse().ok().filter(|n| *n <= DAY_BUDGET_MAX).map(Some),
+        })
+        .collect::<Option<_>>()?;
+    crate::forecast::own_budgets(v.try_into().ok()?)
+}
+
 /// Choices for the weekly and 5-hour warnings (0: off).
 pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
 pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
@@ -653,6 +677,7 @@ impl Prefs {
             slim: false,
             turn_secs: 10,
             daily_budget: crate::forecast::Budget::Adaptive,
+            day_budgets: None,
             week_bar: crate::flyout::WeekBar::Days,
             transcripts: true,
             wsl: true,
@@ -722,6 +747,7 @@ pub fn prefs() -> Prefs {
             Some(1) => crate::forecast::Budget::Even,
             _ => crate::forecast::Budget::Adaptive,
         },
+        day_budgets: read_string("DayBudgets").and_then(|s| parse_budgets(&s)),
         week_bar: match read_dword("WeekBar") {
             Some(1) => crate::flyout::WeekBar::Budgets,
             _ => crate::flyout::WeekBar::Days,
@@ -820,6 +846,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("TurnSeconds", u32::from(p.turn_secs));
     write_dword("DailyBudget", u32::from(p.daily_budget == crate::forecast::Budget::Even));
     write_dword("WeekBar", u32::from(p.week_bar == crate::flyout::WeekBar::Budgets));
+    write_string("DayBudgets", &p.day_budgets.map(|b| budgets_text(&b)).unwrap_or_default());
     write_dword("Transcripts", u32::from(p.transcripts));
     write_dword("WslSessions", u32::from(p.wsl));
     write_dword("SessionPollSeconds", p.session_poll_secs);
@@ -938,6 +965,14 @@ mod tests {
         assert_eq!(read_secret(NOT_STORED), None);
         assert_eq!(reg_string(KEY, &HSTRING::from(NOT_STORED)), None);
         assert_eq!(warn_level(NOT_STORED, &WARN_WEEKLY, 80), 80);
+        let own = [None, None, None, None, None, Some(5), Some(0)];
+        assert_eq!(parse_budgets(",,,,,5,0"), Some(own));
+        assert_eq!(parse_budgets(" , ,,,, 5, 0 "), Some(own));
+        assert_eq!(budgets_text(&own), ",,,,,5,0");
+        // Not seven, not numbers, too big, or no day set: none.
+        for bad in ["", ",,,", ",,,,,5,0,4", "a,,,,,5,0", "200,,,,,,", "-1,,,,,,", ",,,,,,"] {
+            assert_eq!(parse_budgets(bad), None, "{bad}");
+        }
         assert_eq!(read_sound(NOT_STORED, 2), SoundChoice::Builtin(2));
         assert_eq!(read_sound(NOT_STORED, 0), SoundChoice::Off);
         // Outside the demo, nothing is kept in memory: a write would go to the registry.

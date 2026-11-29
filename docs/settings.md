@@ -275,6 +275,21 @@ hours.
   budget comes off them. The days still to come get today's budget until today ends.
 - **Even**: a seventh of the week, every day.
 
+**Edit** sets your own budget for any weekday: a percentage of the week, from 0 to 100. A day
+left empty shares the rest with the other empty ones, adaptive or even as chosen; its field shows in
+grey what it gets this week. Saturday `5` and Sunday `0`, the others empty: with **Even**, each of
+the five others gets 19 % of the week; with **Adaptive**, they share what's left after Saturday's 5
+%, by their hours, as the week goes. A day keeps its own budget whatever the days before it used.
+**All automatic** empties them all. The card says how many days are set ("2 days set, the rest
+auto"), and in yellow when the set days come to more than the week.
+
+A weekday's budget goes to the day of the week that carries its name: with a reset on Saturday at
+02:00, Friday's runs until the reset (its 26 hours) and Saturday's from 02:00 (22 hours).
+
+Pointing at the card shows this week's budgets: the days as parts of a bar as wide as their budgets,
+each filled by what it used, today outlined, each with its name and budget; and what today and the
+week have left.
+
 Details: [Weekly budget and pace](how-it-works.md#weekly-budget-and-pace).
 
 ### Weekly bar
