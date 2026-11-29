@@ -197,7 +197,7 @@ All of it in detail below.
   screen or have Windows' **Do not disturb** on, or for as long as you snooze them
   (Settings → Notifications, or right-click → **Snooze notifications**: 30 minutes, 1 or
   2 hours, or until tomorrow morning). Limit warnings wait until then; the widget's dots
-  still tell you.
+  still tell you. Muted or snoozed, a small sign in the widget and the flyout says so.
 
 ### Statistics
 

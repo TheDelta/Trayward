@@ -227,6 +227,10 @@ pub struct Model {
     pub extensions: Vec<crate::extensions::Extension>,
     /// The GPG key for signing commits, if shown.
     pub gpg: Option<Gpg>,
+    /// Sounds muted or notifications snoozed: a sign in the header.
+    pub hush: crate::settings::Hush,
+    /// Until when notifications are snoozed (unix seconds), for the sign's tooltip.
+    pub snoozed_until: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,6 +254,8 @@ pub enum Action {
     Day(usize),
     /// Open a folder in Explorer (a mailbox inbox).
     Folder(std::path::PathBuf),
+    /// Resume snoozed notifications, or unmute sounds (the header's sign).
+    EndHush,
 }
 
 /// How the session list is shown: the flyout's own state, not the app's.
@@ -421,6 +427,40 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
         }
     }
     hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()));
+    // Muted or snoozed: its sign before "Updated …"; a click ends it.
+    if let Some(glyph) = m.hush.glyph() {
+        let sign = g.glyph(glyph, 13.0)?;
+        let hw = sign.width + 12.0;
+        let hx = rx - 4.0 - note.width - 4.0 - hw;
+        let hovered = hits.next_hovered();
+        if hovered {
+            let (title, line) = match m.hush {
+                crate::settings::Hush::Snoozed => (
+                    m.snoozed_until.map_or_else(
+                        || t("Notifications snoozed").to_string(),
+                        |u| f("Notifications snoozed until {0}", &[&timefmt::local_time(u, true)]),
+                    ),
+                    t("No bubbles, sounds or pushes. Click to resume them."),
+                ),
+                _ => (t("Sounds muted").to_string(), t("Bubbles still come. Click to unmute.")),
+            };
+            hits.tip = Some(Tip {
+                x: hx + hw / 2.0,
+                y: y + rh,
+                above: y - 3.0,
+                title,
+                note: String::new(),
+                lines: vec![(line.to_string(), Ink::Dim)],
+            });
+        }
+        if let Some(c) = c {
+            if hovered {
+                c.fill_round_rect(hx, y - 3.0, hw, rh, 4.0, pal.row_hover);
+            }
+            c.text(&sign, hx + 6.0, y + (title.height - sign.height) / 2.0, pal.accent);
+        }
+        hits.push(hx, y - 3.0, hw, rh, 1998, Action::EndHush);
+    }
     y += title.height + 10.0;
 
     // Limits. Plans without a 5-hour limit (e.g. Ultra) show only the weekly
@@ -1961,6 +2001,8 @@ mod tests {
             gpg: Some(Gpg { unlocked: true, left: Some(1200), total: 3600, at_least: false }),
             mailbox: None,
             extensions: Vec::new(),
+            hush: crate::settings::Hush::None,
+            snoozed_until: None,
             mine: vec![forge::Change {
                 forge: forge::Forge::GitLab,
                 number: 42,
@@ -2458,6 +2500,21 @@ mod tests {
         assert!(over[1].1 < within[1].1, "{within:?} {over:?}");
         let end = |d: &[(f32, f32)]| d.last().map(|(x, w)| x + w).unwrap_or_default();
         assert!((end(&within) - end(&over)).abs() < 1.0);
+    }
+
+    /// Muted or snoozed: a sign in the header, its tooltip, a click to end it.
+    #[test]
+    fn the_header_says_when_notifications_are_held_back() {
+        use crate::settings::Hush;
+        i18n::set(Choice::English);
+        for (hush, until) in [(Hush::Muted, None), (Hush::Snoozed, Some(NOW + 3600)), (Hush::Snoozed, None)] {
+            let m = Model { hush, snoozed_until: until, ..model() };
+            let l = drawn(&m, None, &View::default());
+            let (i, h) = l.hits.iter().enumerate().find(|(_, h)| h.action == Action::EndHush).unwrap();
+            drawn(&m, Some((i, h.tag)), &View::default());
+        }
+        let l = drawn(&model(), None, &View::default());
+        assert!(!l.hits.iter().any(|h| h.action == Action::EndHush));
     }
 
     /// The part over a day's budget starts where the budget ends.

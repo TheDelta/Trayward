@@ -106,6 +106,8 @@ pub struct Model {
     /// Today is over its pace (its budget spread over its hours), for today's
     /// limit's colour.
     pub day_over_pace: bool,
+    /// Sounds muted or notifications snoozed: a small sign in front of the session dots.
+    pub hush: crate::settings::Hush,
 }
 
 /// The label of today's limit.
@@ -258,6 +260,8 @@ const DOT_R: f32 = 3.0;
 const DOT_GAP: f32 = 5.0;
 /// Size of a provider's mark.
 const MARK_FONT: f32 = 10.0;
+/// The muted or snoozed sign.
+const HUSH_FONT: f32 = 9.0;
 
 enum Row {
     /// Label, used percent, the countdown to show instead, and how the
@@ -287,6 +291,15 @@ pub fn render(c: Option<&Canvas>, m: &Model, height: f32) -> windows::core::Resu
             c.fill_rect(x, top + 3.0, 1.0, 2.0 * ROW_H + ROW_GAP - 6.0, pal.divider);
         }
         x += 1.0 + DOT_GAP;
+    }
+
+    // Muted or snoozed: its sign, small, in front of the sessions.
+    if let Some(glyph) = m.hush.glyph() {
+        let sign = g.glyph(glyph, HUSH_FONT)?;
+        if let Some(c) = c {
+            c.text(&sign, x, (height - sign.height) / 2.0, pal.text_dim);
+        }
+        x += sign.width + DOT_GAP;
     }
 
     // Sessions: one row per state, with its count.
@@ -662,8 +675,11 @@ fn slim(
             dots.push((*status, g.text(&n.to_string(), STATE_FONT, SEMIBOLD, None)?));
         }
     }
+    let sign = m.hush.glyph().map(|glyph| g.glyph(glyph, HUSH_FONT)).transpose()?;
+    let sign_w = sign.as_ref().map_or(0.0, |s| s.width + DOT_GAP);
     let dots_w = dots.iter().map(|(_, t)| 2.0 * DOT_R + 3.0 + t.width).sum::<f32>()
-        + DOT_GAP * dots.len().saturating_sub(1) as f32;
+        + DOT_GAP * dots.len().saturating_sub(1) as f32
+        + sign_w;
 
     // Bottom: one limit, measured against all of them.
     let limits = slim_limits(m);
@@ -684,8 +700,13 @@ fn slim(
 
     if let Some(c) = c {
         // Without sessions, the limit sits in the middle.
-        let limit_mid = if dots.is_empty() { height / 2.0 } else { row_mid[1] };
+        let top_row = !dots.is_empty() || sign.is_some();
+        let limit_mid = if top_row { row_mid[1] } else { height / 2.0 };
         let mut dx = x;
+        if let Some(s) = &sign {
+            c.text(s, dx, row_mid[0] - s.height / 2.0, pal.text_dim);
+            dx += sign_w;
+        }
         for (status, count) in &dots {
             state_dot(c, pal, m, *status, dx + DOT_R, row_mid[0]);
             c.text(count, dx + 2.0 * DOT_R + 3.0, row_mid[0] - count.height / 2.0, pal.text_dim);
@@ -1597,6 +1618,7 @@ mod tests {
             day_turn: false,
             weekly_pace: None,
             day_over_pace: false,
+            hush: crate::settings::Hush::None,
         }
     }
 
@@ -1779,7 +1801,23 @@ mod tests {
             Model { codex: Some(codex.clone()), copilot: Some(copilot.clone()), stale: true, ..max.clone() },
             Model { claude: false, copilot: Some(copilot), ..model() },
             Model { claude: false, codex: Some(codex), ..model() },
+            Model { hush: crate::settings::Hush::Snoozed, ..model() },
+            Model { hush: crate::settings::Hush::Muted, sessions: [0, 0, 0], ..model() },
         ]
+    }
+
+    /// Muted or snoozed: a sign in front of the sessions, a little wider.
+    #[test]
+    fn shows_when_notifications_are_held_back() {
+        use crate::settings::Hush;
+        // Slim: on the dots' row, which is narrower than the limit below it.
+        for (m, wider) in [(model(), true), (Model { slim: Some(0), ..model() }, false)] {
+            let plain = drawn(&m);
+            for hush in [Hush::Muted, Hush::Snoozed] {
+                let w = drawn(&Model { hush, ..m.clone() });
+                assert!(if wider { w > plain } else { w >= plain });
+            }
+        }
     }
 
     #[test]
