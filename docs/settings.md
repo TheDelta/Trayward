@@ -540,7 +540,8 @@ not disturb don't. Details: [Away mode](how-it-works.md#away-mode).
 ### Away after
 
 How long without mouse or keyboard counts as away: **5**, **10** (the default), **15** or **30**
-minutes. A locked PC gets there the same way.
+minutes, or **Custom**: any number of minutes from 0 to 600 (10 hours), shown on the choice then
+(`45m…`; a click changes it). **0** pushes every notification, also while you're at the PC. A locked PC gets there the same way.
 
 ### Done too
 

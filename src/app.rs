@@ -4137,6 +4137,8 @@ fn paste_into_form() {
                 dispatch(Event::PushStatus(Some(settings_window::Status::bad(why))));
             }
         },
+        // Its form has no Paste: there's nothing to take from an address.
+        Form::AwayMinutes => {}
     }
 }
 
@@ -4166,6 +4168,13 @@ fn save_form(mut p: settings::Prefs) {
                 }
                 Err(e) => dispatch(Event::MqttNote(Some(e.text().into()))),
             }
+        }
+        Form::AwayMinutes => {
+            // Digits only; more than the most is the most, nothing typed keeps it as it was.
+            if let Ok(minutes) = text(Field::AwayMinutes).trim().parse::<u64>() {
+                p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
+            }
+            done(p);
         }
         Form::Push { service } => {
             let fields = crate::push::Fields {

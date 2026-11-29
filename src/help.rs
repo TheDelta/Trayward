@@ -187,7 +187,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "In the flyout (each session's MR or PR, your own open ones), as bubbles when a pipeline ends or a request is merged, or both.",
     ),
     ("Away mode", "Pushes go to your push service. Only the session's name and state go out, never prompts or paths."),
-    ("Away after", "A locked PC counts as away the same way. Snoozed notifications stop the pushes too."),
+    (
+        "Away after",
+        "A locked PC counts as away the same way. Custom: 0 to 600 minutes; 0 pushes always. Snoozed notifications stop the pushes too.",
+    ),
     ("Done too", "Off: only sessions that need you are pushed. On: finished ones too."),
     (
         "Push service",

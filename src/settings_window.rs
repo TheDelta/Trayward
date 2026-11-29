@@ -485,6 +485,8 @@ pub enum Field {
     PushTopic,
     PushToken,
     PushAddress,
+    /// Away mode's own time (minutes).
+    AwayMinutes,
 }
 
 /// A drop-down list of the settings.
@@ -502,6 +504,8 @@ pub enum Form {
     Broker { tls: bool },
     /// Away mode's push setup, for this service.
     Push { service: crate::push::Service },
+    /// Away mode's own time, in minutes.
+    AwayMinutes,
 }
 
 /// An action that forgets something saved: its button is red.
@@ -1189,6 +1193,36 @@ impl Layout<'_> {
     }
 }
 
+/// Away mode's own time, edited in its card: the minutes in a field, Save and Cancel.
+fn away_minutes_form(l: &mut Layout, y: f32, minutes: u32) -> Result<f32> {
+    let desc = f("Minutes, 0 to {0}; 0: always", &[&settings::AWAY_MAX]);
+    let save_w = l.button_w("Save", &Action::SaveForm)?;
+    let cancel_w = l.button_w("Cancel", &Action::CancelForm)?;
+    let field_w = 64.0;
+    let control_w = field_w + 2.0 * BUTTON_SPACE + save_w + cancel_w;
+    let (x, y, w) = l.card(y, CARD_H, "Away after", &desc, false, control_w)?;
+    let cy = y + CARD_H / 2.0;
+    let mut bx = x + w - 18.0 - control_w;
+    // The box without a label above it, centred on the card.
+    let by = cy - FIELD_H / 2.0;
+    if let Some(c) = l.c {
+        c.fill_round_rect(bx, by, field_w, FIELD_H, 4.0, l.pal.window);
+        c.stroke_round_rect(bx + 0.5, by + 0.5, field_w - 1.0, FIELD_H - 1.0, 4.0, 1.0, l.pal.divider.with_alpha(2.5));
+    }
+    let line = 18.0;
+    l.fields.push(crate::edit::Want {
+        id: Field::AwayMinutes,
+        rect: (bx + 9.0, cy - line / 2.0, field_w - 18.0, line),
+        kind: crate::edit::Kind::Number,
+        hint: "10".to_string(),
+        text: minutes.to_string(),
+    });
+    bx += field_w + BUTTON_SPACE;
+    bx += l.button(bx, false, cy, "Save", true, Action::SaveForm)? + BUTTON_SPACE;
+    l.button(bx, false, cy, "Cancel", false, Action::CancelForm)?;
+    Ok(CARD_H + GAP)
+}
+
 /// Lays out the window (and draws it, with a canvas), with `form` open on its
 /// page. Returns the clickable areas and the text fields.
 fn render<'a>(
@@ -1759,11 +1793,25 @@ fn render<'a>(
                 p.away,
                 Action::Away,
             )?;
-            let options: Vec<_> = settings::AWAY_MINUTES
-                .iter()
-                .map(|&m| (format!("{m}m"), Action::AwayAfter(m), m == p.away_minutes))
-                .collect();
-            y += l.choice_card(y, "Away after", "Minutes without mouse or keyboard", &options)?;
+            if form == Some(Form::AwayMinutes) {
+                y += away_minutes_form(&mut l, y, p.away_minutes)?;
+            } else {
+                let mut options: Vec<_> = settings::AWAY_MINUTES
+                    .iter()
+                    .map(|&m| (format!("{m}m"), Action::AwayAfter(m), m == p.away_minutes))
+                    .collect();
+                // Any other time: Custom shows it ("45m…"), and a click edits it again.
+                let custom = !settings::AWAY_MINUTES.contains(&p.away_minutes);
+                let label = if custom { format!("{}m…", p.away_minutes) } else { "Custom".to_string() };
+                options.push((label, Action::Edit(Form::AwayMinutes), custom));
+                let desc = if p.away_minutes == 0 {
+                    l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Info), spin: None });
+                    "0: always, even at the PC"
+                } else {
+                    "Without mouse or keyboard"
+                };
+                y += l.choice_card(y, "Away after", desc, &options)?;
+            }
             y += l.toggle_card(y, "Done too", "Not only when a session needs you", p.away_done, Action::AwayDone)?;
             let target = p.push.as_ref();
             let (desc, tone) = match (&m.push_status, target) {
@@ -2741,6 +2789,27 @@ mod tests {
             assert_eq!(text(Field::MqttPort).as_deref(), Some(""));
             assert_eq!(text(Field::MqttUser).as_deref(), Some("ha"));
             assert_eq!(text(Field::MqttPassword).as_deref(), Some(""));
+        }
+    }
+
+    /// Away after: Custom with its minutes, and its form in the card: the field, Save and Cancel.
+    #[test]
+    fn away_takes_any_minutes() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            for minutes in [0, 45, settings::AWAY_MAX] {
+                let m = Model { prefs: Prefs { away_minutes: minutes, ..model().prefs }, ..model() };
+                let drawn = render(None, &m, page::AWAY, None, None, None, None).unwrap();
+                assert!(drawn.hits.iter().any(|h| h.action == Action::Edit(Form::AwayMinutes)));
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {minutes}: cut off");
+                let drawn = render(None, &m, page::AWAY, None, Some(Form::AwayMinutes), None, None).unwrap();
+                assert!(gfx::take_cut().is_empty(), "{lang:?}, {minutes}: cut off");
+                let field = drawn.fields.iter().find(|f| f.id == Field::AwayMinutes).unwrap();
+                assert_eq!((field.text.clone(), field.kind), (minutes.to_string(), crate::edit::Kind::Number));
+                for action in [Action::SaveForm, Action::CancelForm] {
+                    assert!(drawn.hits.iter().any(|h| h.action == action), "{action:?}");
+                }
+            }
         }
     }
 
