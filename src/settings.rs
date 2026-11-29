@@ -530,6 +530,8 @@ pub struct Prefs {
     pub away_minutes: u32,
     /// Push "done" too, not only "needs you".
     pub away_done: bool,
+    /// Push the warning that a waiting session's cache runs out.
+    pub away_cache: bool,
     /// Where pushes go: the service and what it needs (see `push`).
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
@@ -682,6 +684,7 @@ impl Prefs {
             away: false,
             away_minutes: 10,
             away_done: true,
+            away_cache: false,
             push: None,
             update_check: true,
             keep_stats: true,
@@ -762,6 +765,7 @@ pub fn prefs() -> Prefs {
         away: read_dword("Away") == Some(1),
         away_minutes: read_dword("AwayMinutes").filter(|m| *m <= AWAY_MAX).unwrap_or(10),
         away_done: on("AwayDone"),
+        away_cache: read_dword("AwayCache") == Some(1),
         push: push_config(),
         update_check: on("UpdateCheck"),
         keep_stats: on("KeepStats"),
@@ -846,6 +850,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("Away", u32::from(p.away));
     write_dword("AwayMinutes", p.away_minutes);
     write_dword("AwayDone", u32::from(p.away_done));
+    write_dword("AwayCache", u32::from(p.away_cache));
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
     write_dword("KeepStats", u32::from(p.keep_stats));
