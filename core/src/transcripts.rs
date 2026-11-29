@@ -251,7 +251,8 @@ impl Parser {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         if user_prompt(&v).is_some() {
             let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
-            self.last_prompt_at = at.or(self.last_prompt_at);
+            // The latest: a prompt written again later is an earlier one.
+            self.last_prompt_at = self.last_prompt_at.max(at);
         }
     }
 
@@ -291,7 +292,11 @@ impl Parser {
             return;
         }
         let m = &v["message"];
-        if let Some(at) = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339) {
+        let stamp = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
+        // A line written again later is older than what came before it: it doesn't
+        // turn the context, the model or the cache's lifetime back.
+        let newest = stamp.is_none_or(|at| self.last_request.is_none_or(|t| at >= t));
+        if let Some(at) = stamp {
             self.last_request = Some(self.last_request.map_or(at, |t| t.max(at)));
             self.latest = self.latest.max(at);
         }
@@ -305,16 +310,19 @@ impl Parser {
                 None
             }
         });
-        if ttl.is_some() {
+        if ttl.is_some() && newest {
             self.cache_ttl = ttl;
         }
-        if let Some(model) = m["model"].as_str().filter(|s| s.starts_with("claude")) {
+        if let Some(model) = m["model"].as_str().filter(|s| s.starts_with("claude") && newest) {
             self.model = Some(model.to_string());
         }
         let u = &m["usage"];
         if u.is_object() {
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
-            self.context_tokens = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+            if newest {
+                self.context_tokens =
+                    n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+            }
             // One reply is written as several lines carrying the same usage,
             // and lines can be written again later: each reply counts once.
             if m["id"].as_str().is_none_or(|id| self.counted.insert(once_key(b'm', id))) {
@@ -775,6 +783,33 @@ mod tests {
         p.line(r#"{"type":"user","timestamp":"2026-11-11T14:30:00Z","message":{"content":[{"type":"text","text":"And now this"}]}}"#);
         assert_eq!(p.stats().last_prompt_at, Some(1_794_407_400));
         assert!(!is_user_text("Another Claude session sent a message: hi") && is_user_text("hi"));
+    }
+
+    #[test]
+    fn lines_written_again_later_turn_nothing_back() {
+        let reply = |id: &str, at: &str, ctx: u64, model: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","promptCacheRequested":"5m","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":{ctx},"output_tokens":10}},"content":[]}}}}"#
+            )
+        };
+        let prompt = |at: &str| format!(r#"{{"type":"user","timestamp":"{at}","message":{{"content":"Go on"}}}}"#);
+        let mut p = Parser::default();
+        p.line(&prompt("2026-11-11T14:00:00Z"));
+        p.line(&reply("m1", "2026-11-11T14:01:00Z", 500_000, "claude-opus-5-5"));
+        // Compacted, another model, the cache asked for an hour now.
+        p.line(&prompt("2026-11-11T14:30:00Z"));
+        p.line(&reply("m2", "2026-11-11T14:31:00Z", 20_000, "claude-sonnet-5-5").replace("\"5m\"", "\"1h\""));
+        // Claude Code writes the earlier lines again.
+        p.line(&prompt("2026-11-11T14:00:00Z"));
+        p.line(&reply("m1", "2026-11-11T14:01:00Z", 500_000, "claude-opus-5-5"));
+        let s = p.stats();
+        assert_eq!((s.context_tokens, s.model.as_deref()), (20_000, Some("claude-sonnet-5-5")));
+        assert_eq!(s.last_prompt_at, Some(1_794_407_400));
+        assert_eq!(s.output_tokens, 20, "each reply once");
+        assert_eq!(p.cache_ttl, Some(3600));
+        // A line without a time still counts as the newest.
+        p.line(&reply("m3", "", 30_000, "claude-sonnet-5-5").replace(r#""timestamp":"","#, ""));
+        assert_eq!(p.stats().context_tokens, 30_000);
     }
 
     #[test]
