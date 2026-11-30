@@ -4334,6 +4334,10 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
     let Some(Some(m)) = with(|a| a.settings.model().cloned()) else { return };
     let mut p = m.prefs.clone();
     let set = |p: settings::Prefs| dispatch(Event::SetPrefs(Box::new(p)));
+    // The settings as they are after a question or the file picker: while it was
+    // open, the widget's menu may have changed some (Mute, Slim), and the copy from
+    // before would undo that.
+    let after_dialog = |p: settings::Prefs| with(|a| a.prefs.clone()).unwrap_or(p);
     let sound_of = |p: &settings::Prefs, kind: sound::Kind| p.sound(kind).1;
     let set_sound = |p: &mut settings::Prefs, kind: sound::Kind, choice: Option<SoundChoice>| match (kind, choice) {
         (sound::Kind::Cache, choice) => p.cache_sound = choice,
@@ -4565,6 +4569,7 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
             let ask =
                 i18n::t("Remove the push service? Its token or address is forgotten; to use it again, enter it again.");
             if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
                 p.push = None;
                 set(p);
                 dispatch(Event::PushStatus(None));
@@ -4574,6 +4579,7 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
             let ask = i18n::t("Remove the MQTT broker? Its address and password are forgotten; Trayward disconnects.");
             if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
                 settings::set_mqtt_password(None);
+                let mut p = after_dialog(p);
                 p.mqtt_broker = None;
                 set(p);
                 dispatch(Event::MqttNote(None));
@@ -4696,6 +4702,7 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
                 },
             };
             if let Some(choice) = choice {
+                let mut p = after_dialog(p);
                 set_sound(&mut p, kind, choice);
                 preview(&p, kind);
                 set(p);
@@ -4703,6 +4710,7 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::ChooseFile(kind) => {
             if let Some(path) = settings_window::pick_wav(hwnd) {
+                let mut p = after_dialog(p);
                 set_sound(&mut p, kind, Some(SoundChoice::File(path)));
                 preview(&p, kind);
                 set(p);
