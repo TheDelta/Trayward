@@ -222,7 +222,7 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   file is written by its own thread (`store::Writer`), half a minute after a change (and at once
   on exit and shutdown): `App::save` only hands it over.
 - **Other programs** (`gh`, `glab`, `git`, `gpg`, `wsl`) are started through `os::run`: no
-  console window, a time limit, their output read while they run (and kept when the time
+  console window, a time limit (that also stops what they started, in a job object), their output read while they run (and kept when the time
   runs out, see `Output::complete`). Always by full path (`os::find_program` searches PATH
   without the exe's own folder, `os::system_program` the Windows folder): Windows would
   otherwise run a file of that name next to `trayward.exe` first.

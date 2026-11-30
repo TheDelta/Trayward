@@ -58,6 +58,17 @@ impl DirWatch {
     }
 }
 
+/// A program and what it starts: here only the program itself is stopped.
+pub struct ProcessTree;
+
+impl ProcessTree {
+    pub fn of(_child: &std::process::Child) -> Option<Self> {
+        None
+    }
+
+    pub fn stop(&self) {}
+}
+
 pub fn background_thread() {}
 
 /// UTC.
