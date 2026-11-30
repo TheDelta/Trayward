@@ -2770,6 +2770,8 @@ impl App {
         let t = now();
         let used = |l: Option<usage::Limit>| l.map(|l| l.used_at(t).round() as u8);
         let (u, _) = self.shown_usage();
+        // Once per frame (up to 30 a second while the dot pulses), for all that uses it.
+        let week = self.week_plan();
         let mut m = widget::Model {
             dark: self.dark,
             // Set per widget.
@@ -2801,8 +2803,8 @@ impl App {
             side: false,
             day: None,
             day_turn: false,
-            weekly_pace: self.week_plan().map(|p| p.standing()),
-            day_over_pace: self.week_plan().is_some_and(|p| p.today_over_pace()),
+            weekly_pace: week.as_ref().map(forecast::Plan::standing),
+            day_over_pace: week.as_ref().is_some_and(forecast::Plan::today_over_pace),
             hush: self.hush(),
         };
         // Limits take turns: today's limit with the 5-hour one (slim: all of
@@ -2811,7 +2813,7 @@ impl App {
         let turn = if secs > 0 { (t / secs) as usize } else { 0 };
         m.turn = turn;
         if secs > 0 {
-            m.day = self.week_plan().and_then(|p| p.today_day().share()).map(|s| s.round().clamp(0.0, 255.0) as u8);
+            m.day = week.as_ref().and_then(|p| p.today_day().share()).map(|s| s.round().clamp(0.0, 255.0) as u8);
         }
         if self.prefs.slim {
             // Within the limits there are, so one limit alone never changes.
