@@ -1,6 +1,7 @@
 //! TLS over a TCP connection with Windows' own SChannel (no TLS crate), for
 //! `mqtts://`. TLS 1.2; the server's certificate is checked by Windows: its
-//! chain against the certificate store, its name against the host.
+//! chain against the certificate store, its name against the host, and whether it
+//! was revoked (where that can be found out).
 
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -13,10 +14,11 @@ use windows::Win32::Security::Authentication::Identity::{
     AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext, EncryptMessage, FreeContextBuffer,
     FreeCredentialsHandle, ISC_REQ_ALLOCATE_MEMORY, ISC_REQ_CONFIDENTIALITY, ISC_REQ_EXTENDED_ERROR,
     ISC_REQ_REPLAY_DETECT, ISC_REQ_SEQUENCE_DETECT, ISC_REQ_STREAM, InitializeSecurityContextW,
-    QueryContextAttributesW, SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_NO_DEFAULT_CREDS, SCH_USE_STRONG_CRYPTO,
-    SCHANNEL_CRED, SCHANNEL_CRED_VERSION, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA, SECBUFFER_STREAM_HEADER,
-    SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECBUFFER_VERSION, SECPKG_ATTR_STREAM_SIZES, SECPKG_CRED_OUTBOUND,
-    SP_PROT_TLS1_2_CLIENT, SecBuffer, SecBufferDesc, SecPkgContext_StreamSizes, UNISP_NAME_W,
+    QueryContextAttributesW, SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_IGNORE_NO_REVOCATION_CHECK,
+    SCH_CRED_IGNORE_REVOCATION_OFFLINE, SCH_CRED_NO_DEFAULT_CREDS, SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+    SCH_USE_STRONG_CRYPTO, SCHANNEL_CRED, SCHANNEL_CRED_VERSION, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
+    SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECBUFFER_VERSION, SECPKG_ATTR_STREAM_SIZES,
+    SECPKG_CRED_OUTBOUND, SP_PROT_TLS1_2_CLIENT, SecBuffer, SecBufferDesc, SecPkgContext_StreamSizes, UNISP_NAME_W,
 };
 use windows::Win32::Security::Credentials::SecHandle;
 use windows::core::{HRESULT, HSTRING};
@@ -56,7 +58,14 @@ impl TlsStream {
         let auth = SCHANNEL_CRED {
             dwVersion: SCHANNEL_CRED_VERSION,
             grbitEnabledProtocols: SP_PROT_TLS1_2_CLIENT,
-            dwFlags: SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_AUTO_CRED_VALIDATION | SCH_USE_STRONG_CRYPTO,
+            // A revoked certificate is refused; one whose revocation can't be checked
+            // (offline, or a broker's own certificate authority without lists) isn't.
+            dwFlags: SCH_CRED_NO_DEFAULT_CREDS
+                | SCH_CRED_AUTO_CRED_VALIDATION
+                | SCH_USE_STRONG_CRYPTO
+                | SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+                | SCH_CRED_IGNORE_NO_REVOCATION_CHECK
+                | SCH_CRED_IGNORE_REVOCATION_OFFLINE,
             ..Default::default()
         };
         // SAFETY: `auth` and `cred` outlive the call.

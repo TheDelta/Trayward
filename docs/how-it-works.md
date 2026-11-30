@@ -760,8 +760,9 @@ Off until switched on (Settings → Extensions → MQTT, which adds the MQTT pag
 to a broker. Trayward has its own small
 MQTT 3.1.1 client (no extra library): TCP (`mqtt://`, port 1883 by default) or TLS (`mqtts://`, port
 8883 by default) through Windows' own SChannel (`os::tls`, TLS 1.2). Windows checks the broker's
-certificate: its chain against the certificate store and its name against the host, so a
-self-signed certificate works once its CA is in Windows' trusted root certificates. QoS 0, a clean session, a ping every 30 seconds, and after a failure a new try after
+certificate: its chain against the certificate store, its name against the host, and whether it was
+revoked (as browsers do: one whose revocation can't be checked, offline or without revocation lists,
+isn't refused), so a self-signed certificate works once its CA is in Windows' trusted root certificates. QoS 0, a clean session, a ping every 30 seconds, and after a failure a new try after
 5, 10, 30, 60 and then every 300 seconds. The broker is typed into the settings in parts (protocol, host, port, user name, password) or
 pasted as one address; the address with the user name is kept in the registry (`MqttBroker`), the password encrypted with DPAPI for the Windows account
 (`MqttPassword`). The demo never connects.
