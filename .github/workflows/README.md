@@ -76,7 +76,9 @@ requests from forks too. That trigger runs with the repository's rights, so it n
 runs code from the pull request: it checks out `main`, finds the open pull request by
 the commit that run checked, and reads its title and author through the API (no
 artifacts). Keep it that way: no `ref:` to the pull request's
-branch in that workflow. A change to it works only once it's on `main` (GitHub runs
+branch in that workflow. The checks (commitlint, CSpell) run in a job whose token only
+reads; the comment is written by a second job with gh and jq alone, which finds the pull
+request again itself. A change to it works only once it's on `main` (GitHub runs
 `workflow_run` workflows from the default branch), and a fork's first pull request
 gets its comment once its run is approved. It used to run on `pull_request_target`,
 which GitHub blocks on public repositories from December 2, 2026.

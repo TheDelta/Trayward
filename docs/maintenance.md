@@ -154,7 +154,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     (anyone could write the marker). The title is quoted as code, so its Markdown,
     @mentions and #refs stay text. Never checks out or runs the pull request's
     code (main's checkout; the pull request found by the run's commit, its title and
-    author read through the API, no artifacts); zizmor's
+    author read through the API, no artifacts; the checks in a job that only reads, the
+    comment written by a job where nothing from npm runs); zizmor's
     dangerous-triggers finding is ignored with that reason.
   - `prepare-release.yaml`, `release.yaml`: see above.
   - Weekly, public repository only: `scorecard.yaml` (OpenSSF Scorecard, badge),
