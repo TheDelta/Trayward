@@ -16,9 +16,10 @@ use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, ES_PASSWORD, GetNextDlgTabItem, GetWindowTextLengthW,
-    GetWindowTextW, PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, WM_APP,
-    WM_CHAR, WM_KEYDOWN, WM_SETFONT, WS_CHILD, WS_EX_LEFT, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, ES_PASSWORD, GWL_STYLE, GetNextDlgTabItem,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetWindowPos, SetWindowTextW, WM_APP, WM_CHAR, WM_KEYDOWN, WM_PASTE, WM_SETFONT, WS_CHILD, WS_EX_LEFT, WS_TABSTOP,
+    WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -26,6 +27,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 pub const SUBMIT: u32 = WM_APP + 0x51;
 
 const EM_SETCUEBANNER: u32 = 0x1501;
+const EM_REPLACESEL: u32 = 0x00C2;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 /// The subclass's id.
 const SUBCLASS: usize = 0x7472_6177;
@@ -267,6 +269,11 @@ pub fn focus(hwnd: HWND) {
 
 /// The fields' keys: Enter saves, Escape cancels (both told to the window), Tab
 /// moves to the next field (Shift+Tab: the one before).
+/// The digits of `text`, the rest left out.
+fn digits(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+
 unsafe extern "system" fn keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     let key = wp.0 as u16;
     match msg {
@@ -292,7 +299,30 @@ unsafe extern "system" fn keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: 
         }
         // No beep for the keys handled above.
         WM_CHAR if matches!(key, 0x0D | 0x1B | 0x09) => LRESULT(0),
+        // A number field takes only digits when typed into, but Windows pastes anything:
+        // here, only the digits of what's pasted ("1,000" is 1000; "abc" is nothing).
+        // SAFETY: plain query of the field's own style.
+        WM_PASTE if unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & ES_NUMBER as u32 != 0 => {
+            let pasted = digits(&crate::win::clipboard_text().unwrap_or_default());
+            if !pasted.is_empty() {
+                let text = HSTRING::from(pasted);
+                // SAFETY: our field; the text is copied before the call returns.
+                unsafe { SendMessageW(hwnd, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(text.as_ptr() as isize))) };
+            }
+            LRESULT(0)
+        }
         // SAFETY: default handling of the edit control.
         _ => unsafe { DefSubclassProc(hwnd, msg, wp, lp) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pastes_only_digits_into_a_number() {
+        assert_eq!(super::digits("1,000"), "1000");
+        assert_eq!(super::digits(" 25 % "), "25");
+        assert_eq!(super::digits("abc"), "");
+        assert_eq!(super::digits("٣"), "", "only 0 to 9");
     }
 }
