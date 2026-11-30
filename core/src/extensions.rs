@@ -35,6 +35,8 @@ const EVERY: Duration = Duration::from_secs(60);
 const EVERY_UNWATCHED: Duration = Duration::from_secs(5);
 /// After a change, a moment for the writer to finish.
 const SETTLE: Duration = Duration::from_millis(200);
+/// But no longer than this: a file written all the time is read all the same.
+const SETTLE_MAX: Duration = Duration::from_secs(2);
 
 /// What a row's value means for its colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -379,7 +381,8 @@ impl Reader {
         if self.changed {
             // More changes while the writer finishes: one read after them.
             std::thread::sleep(SETTLE);
-            while self.watch.as_ref().is_some_and(|w| w.wait(SETTLE)) {}
+            let start = std::time::Instant::now();
+            while start.elapsed() < SETTLE_MAX && self.told(SETTLE) {}
         }
         if asked || self.changed || self.since >= every || self.last.is_none() {
             self.since = Duration::ZERO;
@@ -393,13 +396,26 @@ impl Reader {
     fn wait(&mut self) {
         let step = Duration::from_millis(250);
         self.changed = match &self.watch {
-            Some(w) => w.wait(step),
+            Some(_) => self.told(step),
             None => {
                 std::thread::sleep(step);
                 false
             }
         };
         self.since = self.since.saturating_add(step);
+    }
+
+    /// Whether a change is told within `timeout`. A watch that broke is given up (and
+    /// made anew with the next look), and counts as a change: the folder is read.
+    fn told(&mut self, timeout: Duration) -> bool {
+        match self.watch.as_ref().map(|w| w.wait(timeout)) {
+            Some(Some(changed)) => changed,
+            Some(None) => {
+                self.watch = None;
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -602,6 +618,34 @@ mod tests {
         // Switched off: nothing kept, nothing watched.
         assert_eq!(reader.snapshot(None, false), Snapshot::default());
         assert!(reader.known.is_empty() && reader.watch.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file written all the time is read all the same, a moment after the change.
+    #[test]
+    fn a_folder_that_keeps_changing_is_read() {
+        let dir = std::env::temp_dir().join(format!("trayward-extensions-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut reader = Reader::default();
+        reader.snapshot(Some(dir.clone()), false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (dir, stop) = (dir.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(20) {
+                    let _ = std::fs::write(dir.join("a.json"), r#"{"version":1,"id":"a","label":"A"}"#);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+        };
+        reader.changed = true;
+        let start = std::time::Instant::now();
+        reader.snapshot(Some(dir.clone()), false);
+        let took = start.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(took < SETTLE_MAX + Duration::from_secs(2), "took {took:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
