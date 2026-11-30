@@ -70,7 +70,7 @@ function install(cmd) {
   if (name === "cargo-deny") return "install it with `cargo install --locked cargo-deny@0.21.0`";
   if (["python", "python3"].includes(name)) return "install Python 3.11 or newer";
   if (["ruff", "actionlint", "zizmor", "shellcheck"].includes(name))
-    return "install the Python tools with `pip install --require-hashes -r requirements-dev.txt`";
+    return "install the Python tools with `pip install --require-hashes --only-binary :all: --no-binary actionlint-py -r requirements-dev.txt`";
   return "install the Node tools with `npm ci`";
 }
 
