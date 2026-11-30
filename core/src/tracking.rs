@@ -181,8 +181,16 @@ pub fn set(config_dir: &Path, on: bool) -> Result<(), String> {
     let path = settings_path(config_dir);
     // The file itself, where the settings are a link to it (dotfiles): the
     // rename would otherwise put a plain file in the link's place.
+    // A link to nothing (its dotfiles not there yet) is left alone too.
     let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-    let path = if linked { std::fs::canonicalize(&path).unwrap_or(path) } else { path };
+    let path = if linked {
+        std::fs::canonicalize(&path).map_err(|_| {
+            let to = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
+            crate::i18n::f("{0} links to {1}, which isn't there; it was left unchanged.", &[&path.display(), &to])
+        })?
+    } else {
+        path
+    };
     std::fs::create_dir_all(config_dir).map_err(|e| e.to_string())?;
     // Read, change, write; again if something else changed the file meanwhile.
     for _ in 0..3 {
@@ -420,6 +428,11 @@ mod tests {
             set(&dir, true).unwrap();
             assert!(std::fs::symlink_metadata(settings_path(&dir)).unwrap().file_type().is_symlink());
             assert!(std::fs::read_to_string(&real).unwrap().contains(hook::ARG));
+            // A link to a file that isn't there stays a link, and nothing is made.
+            std::fs::remove_file(&real).unwrap();
+            assert!(set(&dir, false).unwrap_err().contains("isn't there"));
+            assert!(std::fs::symlink_metadata(settings_path(&dir)).unwrap().file_type().is_symlink());
+            assert!(!real.exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
