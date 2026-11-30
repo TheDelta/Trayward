@@ -219,8 +219,8 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   (`store.rs`). Every settings card has help: a `### <card title>` section in
   `docs/settings.md` and its short text in `help.rs` (its German in `i18n/de.rs`); a test
   checks that both match. New settings get a default that keeps today's behaviour. The state
-  file is written by its own thread (`store::Writer`), a moment after the last change:
-  `App::save` only hands it over.
+  file is written by its own thread (`store::Writer`), half a minute after a change (and at once
+  on exit and shutdown): `App::save` only hands it over.
 - **Other programs** (`gh`, `glab`, `git`, `gpg`, `wsl`) are started through `os::run`: no
   console window, a time limit, their output read while they run (and kept when the time
   runs out, see `Output::complete`). Always by full path (`os::find_program` searches PATH

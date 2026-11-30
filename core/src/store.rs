@@ -131,8 +131,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
 }
 
 /// Saves the state on its own thread, so the UI thread never waits for the
-/// disk. Saves that follow each other closely (every hook event asks for one)
-/// become one: the newest state is written a moment after the first request.
+/// disk. Saves that follow each other closely (every hook event and every
+/// reading of the sessions asks for one) become one: the newest state is written
+/// half a minute after the first request. Exiting, and Windows shutting down,
+/// write it at once (`flush`).
+#[derive(Clone)]
 pub struct Writer(std::sync::mpsc::Sender<Request>);
 
 enum Request {
@@ -141,8 +144,10 @@ enum Request {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-/// How long a save waits for newer ones.
-const SAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a save waits for newer ones: while sessions work, the state changes
+/// every second or two, and the whole file (with its weeks of readings) would be
+/// written as often.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Writer {
     pub fn spawn() -> Self {

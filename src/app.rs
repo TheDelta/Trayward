@@ -559,6 +559,9 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     /// The settings' text field that had the focus when the window was left
     /// (Alt+Tab): it gets it back on return, as in a dialog.
+    /// The state's writer, also when App is busy (Windows shutting down can ask
+    /// in the middle of an event): what it was handed last goes to disk then.
+    static STATE_WRITER: RefCell<Option<store::Writer>> = const { RefCell::new(None) };
     static SETTINGS_FOCUS: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
 }
 
@@ -3627,7 +3630,11 @@ pub fn run() {
             mailbox_search: None,
             mailbox_found: mailbox_found.clone(),
             autostart: false,
-            writer: store::Writer::spawn(),
+            writer: {
+                let w = store::Writer::spawn();
+                STATE_WRITER.with(|s| *s.borrow_mut() = Some(w.clone()));
+                w
+            },
             fetch_not_before: None,
             forge: forge::Snapshot::default(),
             forge_on: forge_on.clone(),
@@ -3712,9 +3719,12 @@ fn needs_uia(o: &widget::Options) -> bool {
 }
 
 fn flush_state() {
-    with(|a| {
-        a.save();
-        a.writer.flush();
+    // Busy: its latest save (half a minute old at most) is written all the same.
+    with(|a| a.save());
+    STATE_WRITER.with(|s| {
+        if let Some(w) = s.borrow().as_ref() {
+            w.flush();
+        }
     });
 }
 
