@@ -9,7 +9,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
 };
@@ -146,6 +146,9 @@ pub struct Display {
     pub detail: String,
     pub main: bool,
     pub taskbar: HWND,
+    /// Its device path was found (else `id` is the GDI name for now: the displays were
+    /// still being set up, say).
+    pub known: bool,
 }
 
 /// The taskbars shown now: the main one first, then the others left to right.
@@ -208,7 +211,8 @@ pub fn describe(taskbars: &[Taskbar]) -> Vec<Display> {
                 main.map_or_else(String::new, |m| side(&b, &m))
             };
             let detail = if place.is_empty() { size } else { format!("{place} · {size}") };
-            Display { id, name, detail, main: t.main, taskbar: t.hwnd }
+            let known_path = known.is_some_and(|n| !n.path.is_empty());
+            Display { id, name, detail, main: t.main, taskbar: t.hwnd, known: known_path }
         })
         .collect();
     // Same model twice: number them so they can be told apart.
@@ -268,18 +272,33 @@ fn monitor_names() -> Vec<MonitorName> {
     // SAFETY: buffers sized by GetDisplayConfigBufferSizes; each info packet
     // carries its own size in its header.
     unsafe {
-        let (mut np, mut nm) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != ERROR_SUCCESS {
-            return out;
+        // The displays can change between the two calls (one waking up after another):
+        // then the buffers are too small, and Windows says to ask again.
+        let mut paths = Vec::new();
+        for _ in 0..3 {
+            let (mut np, mut nm) = (0u32, 0u32);
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != ERROR_SUCCESS {
+                return out;
+            }
+            paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            let got = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut np,
+                paths.as_mut_ptr(),
+                &mut nm,
+                modes.as_mut_ptr(),
+                None,
+            );
+            if got == ERROR_SUCCESS {
+                paths.truncate(np as usize);
+                break;
+            }
+            paths.clear();
+            if got != ERROR_INSUFFICIENT_BUFFER {
+                return out;
+            }
         }
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None)
-            != ERROR_SUCCESS
-        {
-            return out;
-        }
-        paths.truncate(np as usize);
         for p in &paths {
             let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
                 header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
@@ -382,7 +401,7 @@ mod tests {
     use crate::settings::Taskbars;
 
     fn display(id: &str, main: bool) -> Display {
-        Display { id: id.into(), name: id.into(), detail: String::new(), main, taskbar: HWND::default() }
+        Display { id: id.into(), name: id.into(), detail: String::new(), main, taskbar: HWND::default(), known: true }
     }
 
     #[test]
