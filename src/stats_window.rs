@@ -1015,13 +1015,27 @@ impl Ui<'_> {
 /// Fits `points` into 0..1 on both axes; `y_max` is the top of the scale.
 fn normalize(points: &[(i64, f64)], x_min: i64, x_max: i64, y_max: f64) -> Vec<(f32, f32)> {
     let span = (x_max - x_min).max(1) as f64;
-    // At most a few hundred points: more don't show at this size.
+    let at =
+        |&(t, v): &(i64, f64)| ((((t - x_min) as f64) / span) as f32, (v / y_max.max(1e-9)).clamp(0.0, 1.0) as f32);
+    // At most a few hundred stretches: more don't show at this size. Of each, its
+    // lowest and highest point, in their order (a peak, a compaction's drop), and
+    // the very last point, so the line reaches the end.
     let step = (points.len() / 300).max(1);
-    points
-        .iter()
-        .step_by(step)
-        .map(|&(t, v)| ((((t - x_min) as f64) / span) as f32, (v / y_max.max(1e-9)).clamp(0.0, 1.0) as f32))
-        .collect()
+    let by_value = |a: &(usize, &(i64, f64)), b: &(usize, &(i64, f64))| a.1.1.total_cmp(&b.1.1);
+    let mut keep = Vec::new();
+    for (n, stretch) in points.chunks(step).enumerate() {
+        let lowest = stretch.iter().enumerate().min_by(by_value);
+        let highest = stretch.iter().enumerate().max_by(by_value);
+        let (Some((low, _)), Some((high, _))) = (lowest, highest) else { continue };
+        keep.push(n * step + low.min(high));
+        if low != high {
+            keep.push(n * step + low.max(high));
+        }
+    }
+    if let Some(end) = points.len().checked_sub(1).filter(|end| keep.last() != Some(end)) {
+        keep.push(end);
+    }
+    keep.iter().filter_map(|&i| points.get(i)).map(at).collect()
 }
 
 fn duration(secs: i64) -> String {
@@ -4195,6 +4209,16 @@ mod tests {
     fn normalizes_points() {
         let pts = normalize(&[(0, 0.0), (50, 50.0), (100, 200.0)], 0, 100, 100.0);
         assert_eq!(pts, vec![(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]);
+        // 900 replies: thinned, but the peak, the drop after it and the end stay.
+        let mut many: Vec<(i64, f64)> = (0..900).map(|i| (i, 10.0)).collect();
+        many[301] = (301, 90.0);
+        many[302] = (302, 1.0);
+        let pts = normalize(&many, 0, 899, 100.0);
+        assert!(pts.len() <= 601, "{}", pts.len());
+        assert!(pts.contains(&(301.0 / 899.0, 0.9)));
+        assert!(pts.contains(&(302.0 / 899.0, 0.01)));
+        assert_eq!(pts.last(), Some(&(1.0, 0.1)));
+        assert!(pts.windows(2).all(|w| w[0].0 <= w[1].0), "in order");
     }
 
     #[test]
