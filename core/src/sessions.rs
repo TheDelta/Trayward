@@ -259,6 +259,16 @@ const NEEDS_INPUT: &[&str] = &["permission_prompt", "elicitation_dialog", "agent
 const STOP_GRACE_MS: i64 = 4_000;
 
 impl Sessions {
+    /// Saved sessions, each one that can be read: one that can't (damaged, or from a
+    /// newer version) is left out, not all of them (`store::parse`).
+    pub(crate) fn readable(v: &serde_json::Value) -> Sessions {
+        serde_json::from_value(v.clone()).unwrap_or_else(|_| Sessions {
+            list: crate::store::items(&v["list"]),
+            hidden: serde_json::from_value(v["hidden"].clone()).unwrap_or_default(),
+            archived: HashSet::new(),
+        })
+    }
+
     pub fn get(&self, id: &str) -> Option<&Session> {
         self.list.iter().find(|s| s.id == id)
     }

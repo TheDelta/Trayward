@@ -99,9 +99,10 @@ pub fn load() -> Saved {
     }
 }
 
-/// Reads a state file: whole, or else field by field, so one unreadable part
-/// (a session's numbers) doesn't lose the rest (the history of the weekly
-/// limit). `None` if it isn't JSON at all; the flag says whether all was read.
+/// Reads a state file: whole, or else field by field and the lists item by item,
+/// so one unreadable part (a session's numbers, one reading) doesn't lose the rest
+/// (the other sessions, the history of the weekly limit). `None` if it isn't JSON
+/// at all; the flag says whether all was read.
 pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
     if let Ok(saved) = serde_json::from_slice::<Saved>(bytes) {
         return Some((saved, true));
@@ -114,20 +115,26 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         usage: field(&v, "usage"),
         fetched_at: field(&v, "fetched_at"),
         plan: field(&v, "plan"),
-        history: field(&v, "history"),
-        sessions: field(&v, "sessions"),
-        warned: field(&v, "warned"),
+        history: items(&v["history"]),
+        sessions: Sessions::readable(&v["sessions"]),
+        warned: items(&v["warned"]),
         snoozed_until: field(&v, "snoozed_until"),
         pinned: field(&v, "pinned"),
         summary_week: field(&v, "summary_week"),
-        weeks: field(&v, "weeks"),
-        limit_weeks: field(&v, "limit_weeks"),
+        weeks: items(&v["weeks"]),
+        limit_weeks: items(&v["limit_weeks"]),
         update_checked: field(&v, "update_checked"),
         update_announced: field(&v, "update_announced"),
         gpg_unlocked: field(&v, "gpg_unlocked"),
         mailbox_found: field(&v, "mailbox_found"),
     };
     Some((saved, false))
+}
+
+/// The items of a saved list that can be read; the others are left out.
+pub(crate) fn items<T: serde::de::DeserializeOwned>(list: &serde_json::Value) -> Vec<T> {
+    let all = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    all.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()
 }
 
 /// Saves the state on its own thread, so the UI thread never waits for the
@@ -227,6 +234,21 @@ mod tests {
         let (saved, whole) = parse(bad).unwrap();
         assert!(!whole);
         assert_eq!(saved.history.len(), 1);
+        // One session or reading it can't read: the others stay.
+        let good = serde_json::json!({"id": "a", "cwd": "x", "status": "Working", "since_ms": 1, "updated_ms": 1, "agents": []});
+        let session: crate::sessions::Session = serde_json::from_value(good.clone()).unwrap();
+        let bad =
+            serde_json::json!({"id": "b", "cwd": "x", "status": "Newer", "since_ms": 1, "updated_ms": 1, "agents": []});
+        let v = serde_json::json!({"list": [good, bad], "hidden": {"b": 3}});
+        let state = serde_json::json!({
+            "history": [{"at": 1, "used": 5.0, "resets_at": null}, {"at": "two"}],
+            "sessions": v,
+        });
+        let (saved, whole) = parse(state.to_string().as_bytes()).unwrap();
+        assert!(!whole);
+        assert_eq!(saved.history.len(), 1);
+        assert_eq!(saved.sessions.iter().collect::<Vec<_>>(), [&session]);
+        assert!(saved.sessions.is_hidden("b"));
         assert_eq!(parse(b"cut off {").map(|(_, w)| w), None);
     }
 
