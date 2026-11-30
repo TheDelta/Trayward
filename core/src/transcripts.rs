@@ -129,6 +129,21 @@ pub enum WatchKind {
     Wakeup,
 }
 
+impl WatchKind {
+    /// What the first line of its call's result says when it really started
+    /// ("Command running in background with ID: …"). Only there: an agent that ran to
+    /// its end may say anything in its report, "running in background" too.
+    fn started(self, result: &str) -> bool {
+        let marker = match self {
+            WatchKind::Command => "running in background",
+            WatchKind::Monitor => "Monitor started",
+            WatchKind::Agent => "Async agent launched",
+            WatchKind::Wakeup => "wakeup scheduled",
+        };
+        result.trim_start().lines().next().is_some_and(|first| first.contains(marker))
+    }
+}
+
 /// How long a monitor runs when its result doesn't say.
 const MONITOR_DEFAULT_SECS: i64 = 30 * 60;
 
@@ -255,7 +270,7 @@ impl Parser {
             let waited_for = item["tool_use_id"].as_str().is_some_and(|id| self.pending_agents.remove(id).is_some());
             // A result that isn't a launch: the agent has ended.
             let text = if waited_for { result_text(item) } else { continue };
-            if let Some(agent) = agent_id_in(&text).filter(|_| !text.contains("Async agent launched")) {
+            if let Some(agent) = agent_id_in(&text).filter(|_| !WatchKind::Agent.started(&text)) {
                 self.agent_ended(agent, at);
             }
         }
@@ -366,19 +381,23 @@ impl Parser {
 
     /// The immediate result of such a call: did it really start?
     fn background_result(&mut self, line: &str) {
-        let ids: Vec<String> =
-            self.background.iter().map(|(id, _)| id.clone()).filter(|id| line.contains(id.as_str())).collect();
+        let ids: Vec<(String, WatchKind)> = self
+            .background
+            .iter()
+            .filter(|(id, _)| line.contains(id.as_str()))
+            .map(|(id, w)| (id.clone(), w.kind))
+            .collect();
         if ids.is_empty() {
             return;
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         for item in v["message"]["content"].as_array().into_iter().flatten() {
-            let Some(id) = item["tool_use_id"].as_str().filter(|id| ids.iter().any(|i| i == id)) else { continue };
+            let Some((id, kind)) = item["tool_use_id"].as_str().and_then(|id| ids.iter().find(|(i, _)| i == id)) else {
+                continue;
+            };
+            let id = id.as_str();
             let text = result_text(item);
-            let started = ["running in background", "Async agent launched", "Monitor started", "wakeup scheduled"]
-                .iter()
-                .any(|m| text.contains(m));
-            if item["is_error"] == true || !started {
+            if item["is_error"] == true || !kind.started(&text) {
                 self.background.retain(|(b, _)| b != id);
                 continue;
             }
@@ -803,6 +822,21 @@ mod tests {
         let s = p.stats();
         assert_eq!((s.agent_calls.len(), s.watchers.len()), (0, 0));
         assert_eq!(ended(&s), ["a5c1"]);
+    }
+
+    #[test]
+    fn an_agent_that_ran_to_its_end_is_no_background_work_whatever_it_reports() {
+        let mut p = Parser::default();
+        p.line(&tool("t1", "Agent", r#"{"subagent_type":"general-purpose","description":"Build it"}"#));
+        p.line(&tool("t2", "Agent", r#"{"subagent_type":"Explore","description":"Look around"}"#));
+        // Its report quotes what started background work, and another agent's launch.
+        p.line(&result("t1", "Done. I left the dev server running in background (Monitor started too).", false));
+        p.line(&result("t2", "Found it.\nIts log said: Async agent launched successfully. agentId: a77", false));
+        assert!(p.stats().watchers.is_empty());
+        // A command's start says so on its first line, as before.
+        p.line(&tool("t3", "Bash", r#"{"command":"npm run dev","run_in_background":true}"#));
+        p.line(&result("t3", "Async agent launched successfully.", false));
+        assert!(p.stats().watchers.is_empty(), "a command isn't started by an agent's marker");
     }
 
     #[test]
