@@ -557,6 +557,9 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    /// The settings' text field that had the focus when the window was left
+    /// (Alt+Tab): it gets it back on return, as in a dialog.
+    static SETTINGS_FOCUS: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
 }
 
 /// Queues `ev` and, unless an outer call is already doing so, handles the queue.
@@ -4173,8 +4176,29 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             LRESULT(0)
         }
         WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
-            dispatch(Event::SettingsEscape);
+            // An open form is cancelled first, as Escape in its fields does: the
+            // window closes with the next one.
+            if with(|a| a.settings.form.is_some()) == Some(true) {
+                settings_click(hwnd, settings_window::Action::CancelForm);
+            } else {
+                dispatch(Event::SettingsEscape);
+            }
             LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+            use windows::Win32::UI::WindowsAndMessaging::IsChild;
+            // SAFETY: plain queries and a focus change among our own windows.
+            unsafe {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    let focused = GetFocus();
+                    SETTINGS_FOCUS.set(IsChild(hwnd, focused).as_bool().then_some(focused));
+                } else if let Some(field) = SETTINGS_FOCUS.take().filter(|f| IsChild(hwnd, *f).as_bool()) {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(field));
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
         // A text field's colours.
         windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLOREDIT => {
