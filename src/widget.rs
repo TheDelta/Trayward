@@ -39,7 +39,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowExW, GW_CHILD, GetForegroundWindow, GetWindow, GetWindowRect, HWND_TOP,
     IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -1191,9 +1191,11 @@ fn fit(m: &mut Model, room: i32, need: impl Fn(&Model) -> i32) -> Fit {
 impl Bar {
     fn create(taskbar: HWND, main: bool) -> Option<Bar> {
         // SAFETY: a child window of the (checked) taskbar with our registered class.
+        // WS_EX_NOPARENTNOTIFY: creating and destroying it doesn't wait for Explorer
+        // (the taskbar is in its process), even when Explorer is slow or hung.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
                 CLASS,
                 w!("Trayward"),
                 WS_CHILD | WS_CLIPSIBLINGS,
