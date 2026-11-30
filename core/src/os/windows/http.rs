@@ -2,11 +2,11 @@
 
 use std::ffi::c_void;
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-    WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -87,6 +87,16 @@ fn request(
         // goes to the host it was meant for and nowhere else. A 3xx is an error.
         WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))
             .map_err(net_err)?;
+        // A revoked certificate is refused. When the revocation lists can't be reached
+        // (offline, a proxy that blocks them), the request goes on, as in a browser:
+        // checked only where that can be set too.
+        if secure
+            && WinHttpSetOption(Some(req.0), WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, Some(&1u32.to_ne_bytes()))
+                .is_ok()
+        {
+            let revocation = WINHTTP_ENABLE_SSL_REVOCATION.to_ne_bytes();
+            let _ = WinHttpSetOption(Some(req.0), WINHTTP_OPTION_ENABLE_FEATURE, Some(&revocation));
+        }
         let len = payload.len() as u32;
         let optional = (!payload.is_empty()).then_some(payload.as_ptr() as *const c_void);
         WinHttpSendRequest(req.0, Some(&header_block), optional, len, len, 0).map_err(net_err)?;
