@@ -30,7 +30,7 @@ const WEEK: i64 = 7 * DAY;
 /// transcript count differently (a fix, or something new that's read from it).
 /// Kept statistics say which number made them; ones from another number are
 /// made again from their transcript, as long as it exists.
-pub const PARSER: u32 = 1;
+pub const PARSER: u32 = 2;
 
 /// A pause in activity this long ends a turn.
 const TURN_PAUSE: i64 = 30 * 60;
@@ -1015,8 +1015,7 @@ pub fn mark(path: &Path, offset: u64) -> Option<u64> {
     file.seek(SeekFrom::Start(offset - n)).ok()?;
     let mut bytes = vec![0u8; n as usize];
     file.read_exact(&mut bytes).ok()?;
-    // FNV-1a.
-    Some(bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)))
+    Some(crate::transcripts::fnv1a(bytes))
 }
 
 /// Where reading the transcript `path` of session `id` goes on: its kept

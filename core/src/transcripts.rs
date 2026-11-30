@@ -165,11 +165,15 @@ fn short(s: &str, max: usize) -> String {
 /// A short key for something a transcript names by an id (a reply, a tool
 /// call, a prompt), to count it once: Claude Code sometimes writes earlier
 /// lines again later in the file. `kind` keeps the kinds apart.
+/// The same in every build: kept statistics save these keys (`DefaultHasher` may
+/// change with Rust's next release, and the lines would count again).
 pub(crate) fn once_key(kind: u8, id: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (kind, id).hash(&mut h);
-    h.finish()
+    fnv1a(std::iter::once(kind).chain(id.bytes()))
+}
+
+/// FNV-1a, a hash that never changes.
+pub(crate) fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Incremental parser state for one transcript.

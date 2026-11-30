@@ -85,14 +85,16 @@ pub struct Setup {
     /// Auto memory's index (MEMORY.md) was loaded.
     pub memory: bool,
     pub chars: Chars,
-    #[serde(skip)]
+    // Kept too: the counts above are made from them again with every new line,
+    // also when reading goes on from kept statistics.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     skill_names: BTreeSet<String>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     tools: BTreeSet<String>,
     /// Servers named by their instructions (others only by their tools).
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     servers: BTreeSet<String>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     agent_types: BTreeSet<String>,
 }
 
@@ -262,6 +264,21 @@ mod tests {
         s.line(&attachment(r#"{"type":"skill_listing","content":"1234","skillCount":1,"names":["c"]}"#), false);
         assert_eq!((s.skills, s.mcp_servers, s.mcp_tools), (3, 3, 3));
         assert_eq!(s.chars.mcp, 20);
+    }
+
+    #[test]
+    fn counts_go_on_from_kept_statistics() {
+        let mut s = Setup::default();
+        s.line(&attachment(r#"{"type":"deferred_tools_delta","addedNames":["mcp__tracker__search","mcp__tracker__get","mcp__sonar__scan"],"addedLines":["1","1","1"],"removedNames":[]}"#), true);
+        s.line(&attachment(r#"{"type":"agent_listing_delta","addedTypes":["Explore","Plan"],"addedLines":["1","1"],"isInitial":true}"#), true);
+        // Kept, and read on from there: one more tool and one more agent type.
+        let mut s: Setup = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.line(&attachment(r#"{"type":"deferred_tools_delta","addedNames":["mcp__git__log"],"addedLines":["1"],"removedNames":[]}"#), false);
+        s.line(&attachment(r#"{"type":"agent_listing_delta","addedTypes":["fork"],"addedLines":["1"]}"#), false);
+        assert_eq!((s.mcp_servers, s.mcp_tools, s.agents), (3, 4, 3));
+        // An older kept file without the lists reads as before.
+        let old: Setup = serde_json::from_str(r#"{"known":true,"mcp_tools":3}"#).unwrap();
+        assert_eq!(old.mcp_tools, 3);
     }
 
     #[test]
