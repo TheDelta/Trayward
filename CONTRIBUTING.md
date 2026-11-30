@@ -128,7 +128,7 @@ them in the demo, in light and dark mode, and say so in the pull request.
 ```sh
 cargo install cargo-fuzz --locked
 cargo +nightly fuzz list
-cargo +nightly fuzz run transcript fuzz/corpus/transcript fuzz/seeds/transcript -- -max_total_time=60
+cargo +nightly fuzz run --debug-assertions transcript fuzz/corpus/transcript fuzz/seeds/transcript -- -max_total_time=60
 ```
 
 A crash leaves its input in `fuzz/artifacts/<target>/`: add it as a test with a sample line

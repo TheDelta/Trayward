@@ -233,7 +233,7 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
 
 /// The whole lines in `buf`; a cut-off first line (`skip_first`) and an
 /// unfinished last line are left out.
-fn complete_lines(buf: &[u8], skip_first: bool) -> impl Iterator<Item = &str> {
+pub(crate) fn complete_lines(buf: &[u8], skip_first: bool) -> impl Iterator<Item = &str> {
     let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let whole = buf.get(..end).unwrap_or_default();
     // Cut at the bytes, not the text: a read can start inside a character,

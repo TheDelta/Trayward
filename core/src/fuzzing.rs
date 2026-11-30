@@ -12,21 +12,32 @@ fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
 }
 
 /// Claude Code's transcript lines: the session tracker's parser, the statistics (also
-/// as Copilot's events) and what a session loads before its first reply.
+/// as Copilot's events) and what a session loads before its first reply; a subagent's
+/// `meta.json` and gh's answer for Copilot's limit. Cut into lines as the reader cuts a
+/// growing file (`jsonl`): in parts of a size the first byte says, so lines and
+/// characters are cut where a read ends.
 pub fn transcript(data: &[u8]) {
-    let text = text(data);
     let mut parser = crate::transcripts::Parser::default();
     let mut stats = crate::stats::Stats::default();
     let mut copilot = crate::stats::Stats::default();
     let mut setup = crate::setup::Setup::default();
-    for (i, line) in text.lines().enumerate() {
+    let mut i = 0;
+    let mut each = |line: &str| {
         parser.line(line);
         stats.line(line);
         copilot.copilot_line(line);
         setup.line(line, i < 8);
+        i += 1;
         if let Ok(v) = serde_json::from_str::<Value>(line) {
             let _ = crate::transcripts::user_prompt(&v);
+            let _ = crate::copilot::quota(&v, 0);
         }
+        let _ = crate::stats::agent_meta(line);
+    };
+    let part = usize::from(data.first().copied().unwrap_or(0)).max(1);
+    let mut carry = Vec::new();
+    for chunk in data.chunks(part) {
+        crate::jsonl::whole_lines(&mut carry, chunk, &mut each);
     }
 }
 
@@ -51,15 +62,24 @@ pub fn extension(data: &[u8]) {
     let _ = crate::extensions::parse(&text(data), 0);
 }
 
-/// Codex's and Copilot's session files, line by line.
+/// Codex's and Copilot's session files, line by line (Codex's from the bytes, as a read
+/// of its head or tail cuts them); Copilot's `workspace.yaml`; and what `wsl --list` and
+/// a Linux process's `stat` say.
 pub fn agent_lines(data: &[u8]) {
     let text = text(data);
     let mut codex = crate::codex::Parsed::default();
     let mut copilot = crate::copilot::Parsed::default();
-    for (i, line) in text.lines().enumerate() {
-        crate::codex::parse_line(&mut codex, line, i == 0);
+    for skip_first in [false, true] {
+        for (i, line) in crate::codex::complete_lines(data, skip_first).enumerate() {
+            crate::codex::parse_line(&mut codex, line, i == 0);
+        }
+    }
+    for line in text.lines() {
         crate::copilot::parse_line(&mut copilot, line);
     }
+    let _ = crate::copilot::yaml_value(&text, "summary");
+    let _ = crate::registry::parse_wsl_list(data);
+    let _ = crate::registry::linux_start_time(&text);
 }
 
 /// The state file (`state.json`), damaged or not.

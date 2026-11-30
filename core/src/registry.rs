@@ -93,7 +93,7 @@ pub fn wsl_path(distro: &str, linux: &str) -> PathBuf {
 
 /// Start time (clock ticks after boot) of a Linux process: field 22 of
 /// `/proc/<pid>/stat`, counted after the parenthesised command name.
-fn linux_start_time(stat: &str) -> Option<u64> {
+pub(crate) fn linux_start_time(stat: &str) -> Option<u64> {
     let (_, after) = stat.rsplit_once(')')?;
     after.split_whitespace().nth(19)?.parse().ok()
 }
@@ -117,7 +117,7 @@ pub fn wsl_running() -> Option<Vec<String>> {
 }
 
 /// `wsl.exe` writes UTF-16; Docker Desktop's internal distributions are skipped.
-fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
     let utf16: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     String::from_utf16_lossy(&utf16)
         .lines()
