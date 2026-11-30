@@ -45,6 +45,7 @@ words:
   - Authenticode
   - availabilityoffline
   - availabilityonline
+  - badssl
   - bdemo
   - Bezier
   - bitbucket
@@ -190,6 +191,7 @@ words:
   - sarif
   - SChannel
   - Schannel
+  - schannel
   - seerr
   - Segoe
   - segs
