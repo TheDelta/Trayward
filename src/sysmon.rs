@@ -150,7 +150,8 @@ pub fn spawn(report: impl Fn(Sample) + Send + 'static) -> Arc<AtomicU8> {
 #[derive(Default)]
 struct Sampler {
     cpu: Option<(u64, u64)>,
-    net: Option<(Instant, u64, u64)>,
+    /// When the adapters were last read, and what each had received and sent then.
+    net: Option<(Instant, Adapters)>,
     /// The counters' query, and whether it was opened for the disk and the GPU.
     pdh: Option<((bool, bool), pdh::Query)>,
     /// The graphics cards (LUID, dedicated memory), read once.
@@ -174,17 +175,15 @@ impl Sampler {
             }
         }
         if bits & NET != 0 {
-            if let Some((down, up)) = net_bytes() {
+            if let Some(adapters) = net_bytes() {
                 let now = Instant::now();
-                if let Some((then, d0, u0)) = self.net {
-                    let secs = now.duration_since(then).as_secs_f64().max(0.1);
-                    // Counters restart when an adapter does: skip that second.
-                    if down >= d0 && up >= u0 {
-                        out.down = Some((down - d0) as f64 / secs);
-                        out.up = Some((up - u0) as f64 / secs);
-                    }
+                if let Some((then, before)) = &self.net {
+                    let secs = now.duration_since(*then).as_secs_f64().max(0.1);
+                    let (down, up) = traffic(before, &adapters);
+                    out.down = Some(down as f64 / secs);
+                    out.up = Some(up as f64 / secs);
                 }
-                self.net = Some((now, down, up));
+                self.net = Some((now, adapters));
             }
         }
         if bits & (GPU | DISK) != 0 {
@@ -281,8 +280,25 @@ fn video_cards() -> Vec<((u32, u32), u64)> {
     cards
 }
 
-/// Bytes received and sent so far by the hardware adapters that are up.
-fn net_bytes() -> Option<(u64, u64)> {
+/// What each network adapter (by its LUID) has received and sent so far.
+type Adapters = std::collections::HashMap<u64, (u64, u64)>;
+
+/// Bytes received and sent between two readings: by the adapters in both. One that came
+/// up since brings its whole count since Windows started, and one whose counter restarted
+/// counts nothing, not as a second of traffic.
+fn traffic(before: &Adapters, now: &Adapters) -> (u64, u64) {
+    let mut sum = (0u64, 0u64);
+    for (luid, (down, up)) in now {
+        if let Some((d0, u0)) = before.get(luid) {
+            sum.0 = sum.0.saturating_add(down.checked_sub(*d0).unwrap_or(0));
+            sum.1 = sum.1.saturating_add(up.checked_sub(*u0).unwrap_or(0));
+        }
+    }
+    sum
+}
+
+/// Bytes received and sent so far by each hardware adapter that is up.
+fn net_bytes() -> Option<Adapters> {
     use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     const HARDWARE: u8 = 1;
@@ -303,16 +319,15 @@ fn net_bytes() -> Option<(u64, u64)> {
         let first =
             std::ptr::addr_of!((*table).Table).cast::<windows::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2>();
         let rows = std::slice::from_raw_parts(first, (*table).NumEntries as usize);
-        let (mut down, mut up) = (0u64, 0u64);
+        let mut adapters = Adapters::new();
         for r in rows {
             let flags = r.InterfaceAndOperStatusFlags._bitfield;
             if flags & HARDWARE != 0 && flags & FILTER == 0 && r.OperStatus == IfOperStatusUp {
-                down += r.InOctets;
-                up += r.OutOctets;
+                adapters.insert(r.InterfaceLuid.Value, (r.InOctets, r.OutOctets));
             }
         }
         FreeMibTable(table as *const _);
-        Some((down, up))
+        Some(adapters)
     }
 }
 
@@ -448,11 +463,21 @@ mod tests {
     /// Windows' table of network adapters reads, on any PC (CI's runner too).
     #[test]
     fn reads_the_network_table() {
-        let (down, up) = net_bytes().unwrap_or_default();
-        assert!(net_bytes().is_some(), "GetIfTable2 failed");
+        let before = net_bytes().expect("GetIfTable2 failed");
         // Counters only grow.
-        let (down2, up2) = net_bytes().unwrap_or_default();
-        assert!(down2 >= down && up2 >= up);
+        for (luid, (down, up)) in net_bytes().unwrap_or_default() {
+            assert!(before.get(&luid).is_none_or(|(d0, u0)| down >= *d0 && up >= *u0));
+        }
+    }
+
+    /// An adapter that comes up brings no spike; one whose counter restarted counts nothing.
+    #[test]
+    fn counts_only_what_adapters_did_meanwhile() {
+        let before = Adapters::from([(1, (1_000, 500)), (2, (7_000, 7_000))]);
+        // 1 went on, 2 restarted, 3 came up with what it had done since Windows started.
+        let now = Adapters::from([(1, (1_300, 600)), (2, (10, 10)), (3, (9_000_000_000, 5))]);
+        assert_eq!(traffic(&before, &now), (300, 100));
+        assert_eq!(traffic(&Adapters::new(), &now), (0, 0));
     }
 
     /// Samples this PC: `cargo test samples_this_pc -- --ignored --nocapture`.
