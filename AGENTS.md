@@ -137,6 +137,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
+  fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 .cargo/config.toml   the C runtime linked into the exe (no Visual C++ runtime to install)
