@@ -1,2 +1,12 @@
 echo "🐕 husky pre-push: Clippy and the tests (Rust, release scripts)..."
-cargo clippy --all-targets --locked -- -D warnings && npm test && echo "✅ husky pre-push: Clippy and tests passed"
+if [ "$OS" = "Windows_NT" ]; then
+  cargo clippy --all-targets --locked -- -D warnings && npm test && echo "✅ husky pre-push: Clippy and tests passed"
+else
+  # Elsewhere (Linux, WSL) only the core builds: the app needs the Windows SDK's rc.exe.
+  # CI checks the app on Windows.
+  echo "   (not on Windows: the core only)"
+  cargo clippy -p trayward-core --all-targets --locked -- -D warnings \
+    && cargo test -p trayward-core --locked \
+    && python3 -m unittest discover -s scripts/tests \
+    && echo "✅ husky pre-push: Clippy and tests of the core passed"
+fi

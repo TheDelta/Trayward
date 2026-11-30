@@ -111,7 +111,8 @@ workflow does, and what to do when one fails:
 - **pre-commit:** formats and lints only the staged files and stages the fixes
   (`lint-staged.config.mjs`).
 - **commit-msg:** the message follows Conventional Commits (below).
-- **pre-push:** Clippy, then the Rust and release script tests.
+- **pre-push:** Clippy, then the Rust and release script tests (off Windows those of the core only:
+  the app builds only there).
 
 CSpell knows the project's own words from `cspell.config.yaml`; add new ones there
 (keep the list sorted).
