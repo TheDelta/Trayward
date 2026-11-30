@@ -533,14 +533,15 @@ from then. Signatures it can't see (another repository, a tag) can make the key
 stay unlocked past the estimate; then it says "for now".
 
 Trayward only asks: it uses the GnuPG git is set up with, asks the agent every 30 seconds
-(`gpg-connect-agent --no-autostart`, so it never starts an agent), and stops any of GnuPG's tools that
+(with `--no-autostart`, as every GnuPG tool it runs, so it never starts an agent), and stops any of GnuPG's tools that
 take longer than 5 seconds, so a stuck agent can't hold up the rest of the app. It never signs and
 never asks for the passphrase.
 
 The setup is looked up in this order, and the card in Settings → Extensions names the first step
 that fails: git in `PATH`; `commit.gpgsign` true and `gpg.format` unset or `openpgp`; GnuPG's tools
 next to git's `gpg.program` or in `Program Files\GnuPG\bin`; the signing key's keygrip
-(`gpg --list-keys` for `user.signingkey`, else the first secret key that can sign); the agent's
+(`gpg --list-keys` for `user.signingkey`, else the first secret key that can sign, or, while no
+agent runs, the key of git's `user.email`); the agent's
 answer to `KEYINFO`. The setup is looked up again every 10 minutes, the agent asked every 30
 seconds. While the timer is off, nothing is run: git and GnuPG are only looked for, in `PATH` and
 `Program Files`, every 10 minutes.
