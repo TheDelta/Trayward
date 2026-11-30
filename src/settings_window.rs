@@ -2537,8 +2537,9 @@ impl SettingsWindow {
                 let _ = GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut mi);
                 let work = mi.rcWork;
                 let (w, h) = Self::window_size(dpi);
-                let x = work.left + ((work.right - work.left) - w) / 2;
-                let y = work.top + ((work.bottom - work.top) - h) / 2;
+                // On a work area smaller than the window: its title bar stays on the screen.
+                let x = (work.left + ((work.right - work.left) - w) / 2).max(work.left);
+                let y = (work.top + ((work.bottom - work.top) - h) / 2).max(work.top);
                 let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -2600,6 +2601,11 @@ impl SettingsWindow {
             self.hover = None;
             self.relayout();
         }
+    }
+
+    /// After a change of scaling (another display): the text fields follow.
+    pub fn rescale(&mut self) {
+        self.relayout();
     }
 
     /// Lays the page out again: its clickable areas and its text fields.
