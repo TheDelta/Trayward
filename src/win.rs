@@ -152,6 +152,36 @@ pub fn downloads_folder() -> PathBuf {
 }
 
 /// Whether Ctrl is held.
+/// Whether Trayward runs as administrator (elevated). Windows then drops messages from
+/// programs that don't (UIPI): the hooks of sessions started normally never arrive.
+pub fn elevated() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ELEVATED.get_or_init(|| {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        // SAFETY: our own process's token, closed below; `elevation` is the struct
+        // TokenElevation fills, with its size.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let got = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            );
+            let _ = CloseHandle(token);
+            got.is_ok() && elevation.TokenIsElevated != 0
+        }
+    })
+}
+
 pub fn ctrl_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
     // SAFETY: plain query.

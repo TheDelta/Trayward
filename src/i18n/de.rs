@@ -414,6 +414,7 @@ pub const DE: Table = &[
     ("With several displays", "Bei mehreren Bildschirmen"),
     ("Show on taskbars", "Auf Taskleisten zeigen"),
     ("Needs repair: switch on to fix", "Reparatur nötig: zum Beheben einschalten"),
+    ("Can't arrive: Trayward runs as administrator", "Kommen nicht an: Trayward läuft als Administrator"),
     ("Hooks: instant changes, agent counts", "Hooks: sofortige Änderungen, Agentenzahl"),
     ("Instant updates", "Sofort-Updates"),
     ("Session details", "Sitzungsdetails"),

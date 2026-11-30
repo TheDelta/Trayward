@@ -176,6 +176,8 @@ pub struct Model {
     /// How the GPG key timer's setup stands (none until it was looked at).
     pub gpg_check: Option<crate::gpg::Check>,
     pub tracking: tracking::State,
+    /// Trayward runs as administrator: hooks of sessions that don't can't reach it.
+    pub elevated: bool,
     pub autostart: bool,
     /// How the last test push went, or why a paste didn't take.
     pub push_status: Option<Status>,
@@ -1496,6 +1498,11 @@ fn render<'a>(
                     l.desc_style = Some(DescStyle { color: pal.warn, spin: None });
                     "Needs repair: switch on to fix"
                 }
+                // Windows keeps other programs' messages away from one run as administrator.
+                tracking::State::On if m.elevated => {
+                    l.desc_style = Some(DescStyle { color: pal.warn, spin: None });
+                    "Can't arrive: Trayward runs as administrator"
+                }
                 _ => "Hooks: instant changes, agent counts",
             };
             y += l.toggle_card(y, "Instant updates", hooks_desc, m.tracking == tracking::State::On, Action::Hooks)?;
@@ -2812,6 +2819,7 @@ mod tests {
             forge_note: None,
             gpg_check: None,
             tracking: tracking::State::Outdated,
+            elevated: false,
             autostart: true,
             push_status: Some(Status::bad("Not sent: The server answered 404")),
             update: Some(crate::update::Release { version: "0.12.0".into(), url: "https://example.com".into() }),
@@ -3492,8 +3500,9 @@ mod tests {
                     ..base.prefs.clone()
                 }),
             ),
-            // Sessions: the hooks on, and off.
+            // Sessions: the hooks on, on while Trayward runs as administrator, and off.
             (page::SESSIONS, Model { tracking: tracking::State::On, ..model() }),
+            (page::SESSIONS, Model { tracking: tracking::State::On, elevated: true, ..model() }),
             (
                 page::SESSIONS,
                 Model {
