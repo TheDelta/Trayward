@@ -263,7 +263,7 @@ fn read_new(path: &Path, cached: &mut Cached) {
 }
 
 /// The value of `key: value` in a simple YAML file, without its quotes.
-fn yaml_value(text: &str, key: &str) -> Option<String> {
+pub(crate) fn yaml_value(text: &str, key: &str) -> Option<String> {
     let value = text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?.trim();
     let unquoted = if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
         inner.replace("\\\"", "\"").replace("\\\\", "\\")
@@ -404,7 +404,7 @@ fn plan_name(v: &Value) -> Option<String> {
 
 /// The monthly limit in GitHub's answer: premium requests on a plan that has
 /// them, else the free plan's chat messages; none when neither is limited.
-fn quota(v: &Value, now: i64) -> Option<Quota> {
+pub(crate) fn quota(v: &Value, now: i64) -> Option<Quota> {
     let resets_at = v["quota_reset_date_utc"]
         .as_str()
         .and_then(parse_rfc3339)

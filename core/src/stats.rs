@@ -1181,7 +1181,7 @@ pub struct AgentRun {
 const AGENT_STALE_SECS: i64 = 10 * 60;
 
 /// What a subagent's `agent-<id>.meta.json` says: description, type, finished.
-fn agent_meta(text: &str) -> (Option<String>, Option<String>, bool) {
+pub(crate) fn agent_meta(text: &str) -> (Option<String>, Option<String>, bool) {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return (None, None, false) };
     let s = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     (s("description"), s("agentType"), v["finished"] == true)

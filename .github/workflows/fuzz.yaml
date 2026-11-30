@@ -56,7 +56,7 @@ jobs:
           for target in $(cargo +"$NIGHTLY" fuzz list --fuzz-dir fuzz); do
             echo "::group::$target"
             mkdir -p "fuzz/corpus/$target"
-            cargo +"$NIGHTLY" fuzz run --fuzz-dir fuzz "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" \
+            cargo +"$NIGHTLY" fuzz run --debug-assertions --fuzz-dir fuzz "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" \
               -- -max_total_time="$seconds" -rss_limit_mb=2048
             echo "::endgroup::"
           done

@@ -187,7 +187,9 @@ check.
   half a minute each on pull requests and pushes that touch the core or the fuzzer, ten
   minutes each on Sundays. Not a required check.
 - Each target starts from its seeds (`fuzz/seeds/<target>`), made-up examples of the format.
-- **When it fails:** a parser panicked on some input. The run's artifact `fuzz-artifacts`
+- With debug assertions (`--debug-assertions`): an overflow panics too, where the app's release
+  build would go on with a wrong number.
+- **When it fails:** a parser panicked on some input (or overflowed). The run's artifact `fuzz-artifacts`
   has the input. Add it as a test of that parser (a sample line), fix the parser so it skips
   what it doesn't understand, and run the target again locally (CONTRIBUTING.md).
 

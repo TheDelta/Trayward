@@ -58,19 +58,7 @@ impl Tail {
                     Err(_) => return Outcome::Unreadable,
                 };
                 self.offset += n as u64;
-                let new = part.get(..n).unwrap_or_default();
-                // Only the new bytes are looked at: the carry has no line end (a line of
-                // hundreds of megabytes would otherwise be searched again for every chunk).
-                let before = self.carry.len();
-                self.carry.extend_from_slice(new);
-                let complete = new.iter().rposition(|&b| b == b'\n').map_or(0, |i| before + i + 1);
-                for line in self.carry.get(..complete).unwrap_or_default().split(|&b| b == b'\n') {
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    if !line.is_empty() {
-                        each(&String::from_utf8_lossy(line));
-                    }
-                }
-                self.carry.drain(..complete);
+                whole_lines(&mut self.carry, part.get(..n).unwrap_or_default(), &mut each);
             }
             self.carry.shrink_to_fit();
         }
@@ -87,6 +75,23 @@ impl Tail {
     pub fn at(offset: u64) -> Tail {
         Tail { offset, carry: Vec::new() }
     }
+}
+
+/// Adds `new` to the line still being written (`carry`) and hands each line that's
+/// whole now to `each`, without its line end; what's left stays in `carry`.
+pub(crate) fn whole_lines(carry: &mut Vec<u8>, new: &[u8], each: &mut impl FnMut(&str)) {
+    // Only the new bytes are looked at: the carry has no line end (a line of
+    // hundreds of megabytes would otherwise be searched again for every chunk).
+    let before = carry.len();
+    carry.extend_from_slice(new);
+    let complete = new.iter().rposition(|&b| b == b'\n').map_or(0, |i| before + i + 1);
+    for line in carry.get(..complete).unwrap_or_default().split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if !line.is_empty() {
+            each(&String::from_utf8_lossy(line));
+        }
+    }
+    carry.drain(..complete);
 }
 
 #[cfg(test)]
