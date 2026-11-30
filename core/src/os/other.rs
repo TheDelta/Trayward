@@ -52,9 +52,9 @@ impl DirWatch {
     }
 
     /// Waits the whole time; nothing is told.
-    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<bool> {
         std::thread::sleep(timeout);
-        false
+        Some(false)
     }
 }
 

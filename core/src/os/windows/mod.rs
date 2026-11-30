@@ -179,19 +179,20 @@ impl DirWatch {
         unsafe { FindFirstChangeNotificationW(&path, false, what) }.ok().map(Self)
     }
 
-    /// Waits up to `timeout` for a change; true if one came.
-    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+    /// Waits up to `timeout` for a change: whether one came, or `None` once the folder
+    /// can't be watched any more (gone, say): watch it anew.
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<bool> {
         use windows::Win32::Foundation::WAIT_OBJECT_0;
         use windows::Win32::Storage::FileSystem::FindNextChangeNotification;
         use windows::Win32::System::Threading::WaitForSingleObject;
         let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
         // SAFETY: our own change handle, open until Drop.
         if unsafe { WaitForSingleObject(self.0, ms) } != WAIT_OBJECT_0 {
-            return false;
+            return Some(false);
         }
-        // SAFETY: as above; asks for the next change.
-        let _ = unsafe { FindNextChangeNotification(self.0) };
-        true
+        // SAFETY: as above; asks for the next change. Without it the handle stays
+        // signalled: every wait would end at once.
+        unsafe { FindNextChangeNotification(self.0) }.ok().map(|()| true)
     }
 }
 
@@ -359,9 +360,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let watch = DirWatch::new(&dir).unwrap();
-        assert!(!watch.wait(std::time::Duration::from_millis(20)));
+        assert_eq!(watch.wait(std::time::Duration::from_millis(20)), Some(false));
         std::fs::write(dir.join("new.txt"), b"x").unwrap();
-        assert!(watch.wait(std::time::Duration::from_secs(10)));
+        assert_eq!(watch.wait(std::time::Duration::from_secs(10)), Some(true));
         drop(watch);
         assert!(DirWatch::new(&dir.join("not-there")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
