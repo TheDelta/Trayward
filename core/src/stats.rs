@@ -30,7 +30,7 @@ const WEEK: i64 = 7 * DAY;
 /// transcript count differently (a fix, or something new that's read from it).
 /// Kept statistics say which number made them; ones from another number are
 /// made again from their transcript, as long as it exists.
-pub const PARSER: u32 = 2;
+pub const PARSER: u32 = 3;
 
 /// A pause in activity this long ends a turn.
 const TURN_PAUSE: i64 = 30 * 60;
@@ -500,15 +500,25 @@ impl Stats {
             // A tool result is often huge, so only failed ones are parsed.
             match (line.len() <= MAX_RESULT_LINE).then(|| serde_json::from_str::<Value>(line).ok()).flatten() {
                 Some(v) => self.tool_results(&v),
-                None => self.orphan_errors += 1,
-            }
-        } else {
-            // Answered without an error: no need to remember the call's id.
-            for rest in line.split("\"tool_use_id\":\"").skip(1) {
-                if let Some(id) = rest.split('"').next() {
-                    self.open.remove(id);
+                None => {
+                    // Too big (or damaged) to read: one error of no known call, counted once
+                    // however often the line is written again.
+                    let first = result_ids(line).next();
+                    if first.is_none_or(|id| self.counted.insert(crate::transcripts::once_key(b'E', id))) {
+                        self.orphan_errors += 1;
+                    }
+                    self.answered(line);
                 }
             }
+        } else {
+            self.answered(line);
+        }
+    }
+
+    /// The calls a line of results answers need no remembering any more.
+    fn answered(&mut self, line: &str) {
+        for id in result_ids(line) {
+            self.open.remove(id);
         }
     }
 
@@ -694,6 +704,10 @@ impl Stats {
     fn tool_results(&mut self, v: &Value) {
         for item in v["message"]["content"].as_array().into_iter().flatten() {
             if item["is_error"] != true {
+                // Answered without an error, next to one that failed.
+                if let Some(id) = item["tool_use_id"].as_str() {
+                    self.open.remove(id);
+                }
                 continue;
             }
             let text = match &item["content"] {
@@ -1035,6 +1049,11 @@ fn from_kept(source: &Source, id: &str, path: &Path) -> Option<FileState> {
         stats: Arc::new(saved.stats),
         kept: Some(KeptState { offset: saved.offset, agents: files }),
     })
+}
+
+/// The ids of the tool calls a line of results answers, found without reading the line as JSON.
+fn result_ids(line: &str) -> impl Iterator<Item = &str> {
+    line.split("\"tool_use_id\":\"").skip(1).filter_map(|rest| rest.split('"').next())
 }
 
 /// A session's statistics and its subagents' replies.
@@ -2647,6 +2666,33 @@ mod tests {
         assert_eq!((shop.sessions, shop.prompts, shop.output, shop.errors), (2, 5, 2000, 2));
         assert_eq!((shop.first_at, shop.last_at), (Some(100), Some(500)));
         assert!((shop.cost - 1.0).abs() < 1e-9);
+    }
+
+    /// Calls answered on a line with a failed one, or on one too big to read, aren't
+    /// remembered as open; the too big one is an error once, however often it's written.
+    #[test]
+    fn calls_answered_next_to_an_error_are_not_kept_open() {
+        let mut s = Stats::default();
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-11-11T10:00:00Z","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Read","input":{{}}}}]}}}}"#
+            )
+        };
+        for id in ["a", "b", "c", "d"] {
+            s.line(&call(id));
+        }
+        s.line(
+            r#"{"type":"user","timestamp":"2026-11-11T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok"},{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"boom"}]}}"#,
+        );
+        assert_eq!(s.calls[1].error.as_deref(), Some("boom"));
+        let big = format!(
+            r#"{{"type":"user","timestamp":"2026-11-11T10:00:02Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"c","content":"{}"}},{{"type":"tool_result","tool_use_id":"d","is_error":true,"content":"boom"}}]}}}}"#,
+            "x".repeat(MAX_RESULT_LINE)
+        );
+        s.line(&big);
+        s.line(&big);
+        assert_eq!(s.orphan_errors, 1);
+        assert!(s.open.is_empty(), "still open: {:?}", s.open);
     }
 
     #[test]
