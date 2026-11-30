@@ -1180,6 +1180,9 @@ impl App {
                         );
                     }
                 }
+                // A window that reset since the last tick: said now, while the old
+                // numbers still show it was nearly used up (the new ones are at 0).
+                self.announce_freed();
                 self.usage = Some(u);
                 self.fetched_at = Some(now());
                 self.error = None;
@@ -1827,13 +1830,20 @@ impl App {
     /// A bubble when a limit that was nearly used up resets (Settings → Limits),
     /// once per window; then fresh numbers.
     fn announce_resets(&mut self) {
-        let Some(u) = self.usage else { return };
+        if self.announce_freed() {
+            self.start_fetch();
+        }
+    }
+
+    /// The bubble of `announce_resets`, from the numbers shown now; whether it came.
+    fn announce_freed(&mut self) -> bool {
+        let Some(u) = self.usage else { return false };
         if !self.prefs.notify_free || self.started.elapsed() < STARTUP_QUIET {
-            return;
+            return false;
         }
         let free = crate::alerts::freed(&u, &self.warned, now());
         if free.is_empty() || self.quiet() {
-            return;
+            return false;
         }
         for f in &free {
             self.warned.push((f.key.to_string(), f.reset));
@@ -1852,7 +1862,7 @@ impl App {
             });
         }
         self.save();
-        self.start_fetch();
+        true
     }
 
     fn show_bubble(&mut self, model: bubble::Model) {
