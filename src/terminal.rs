@@ -45,7 +45,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_TabItemControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, IsIconic, IsWindow,
+    AllowSetForegroundWindow, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, IsIconic, IsWindow,
     IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING, Interface};
@@ -224,14 +224,16 @@ pub fn helper(args: &[String]) -> i32 {
 fn look(pid: u32, code: Option<u32>, folder: Option<&str>) -> Result<Looked, String> {
     let failed = |e: String| crate::i18n::f("Couldn't look at the terminal: {0}", &[&e]);
     let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
-    // The helper brings VS Code's window to the front itself. Trayward may (it was
-    // just clicked) and passes that on; without it, the window still comes to the
-    // front below, only the terminal in it might not get the focus.
-    // SAFETY: a plain call.
-    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     let (pid, code) = (pid.to_string(), code.unwrap_or(0).to_string());
     let args = [ARG, pid.as_str(), code.as_str(), folder.unwrap_or("")];
-    let out = trayward_core::os::run(exe.as_os_str(), &args, LOOK_TIMEOUT).map_err(failed)?;
+    // The helper brings VS Code's window to the front itself. Trayward may (it was
+    // just clicked) and passes that on, to the helper alone; without it, the window
+    // still comes to the front below, only the terminal in it might not get the focus.
+    let allow = |helper: u32| {
+        // SAFETY: a plain call.
+        let _ = unsafe { AllowSetForegroundWindow(helper) };
+    };
+    let out = trayward_core::os::run_started(exe.as_os_str(), &args, &[], LOOK_TIMEOUT, allow).map_err(failed)?;
     // Stopped because it took too long: nothing found, the terminal may well be there.
     Ok(if out.complete { Looked::parse(&out.stdout_text()) } else { Looked::Nothing })
 }
