@@ -23,6 +23,10 @@ fuzzing = []
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# TLS for MQTT over Windows' own SChannel (os/windows/tls.rs).
+[target.'cfg(windows)'.dependencies]
+schannel = "0.1.30"
+
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [

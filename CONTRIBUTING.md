@@ -85,7 +85,8 @@ before you start.
   decide, `npm run format` applies them.
 - **YAML files end in `.yaml`**, everywhere (workflows, Dependabot, issue forms, tool
   configs).
-- **New dependencies are rare.** Trayward is the `windows` crate and serde; a new
+- **New dependencies are rare.** Trayward is the `windows` crate, serde and
+  `schannel` (TLS for MQTT); a new
   crate needs a good reason, and its license must be MIT or Apache-2.0 (cargo-deny
   checks it, `deny.toml`).
 
