@@ -71,12 +71,8 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(14);
 /// When the helper started (see [`HELPER_DEADLINE`]).
 static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
-/// Whether the helper must stop looking.
-fn out_of_time() -> bool {
-    past_deadline(HELPER_START.get())
-}
-
-/// Whether [`HELPER_DEADLINE`] has passed since `start` (never without one: outside the helper).
+/// Whether the helper must stop looking: [`HELPER_DEADLINE`] has passed since `start`
+/// ([`HELPER_START`]; never without one: outside the helper).
 fn past_deadline(start: Option<&Instant>) -> bool {
     start.is_some_and(|t| t.elapsed() >= HELPER_DEADLINE)
 }
@@ -89,12 +85,11 @@ fn past_deadline(start: Option<&Instant>) -> bool {
 unsafe fn automation() -> windows::core::Result<IUIAutomation> {
     // SAFETY: creating the UI Automation object, and setting its limits.
     unsafe {
-        // The newer class: only it has the limits (IUIAutomation2).
+        // The newer class: only it has the limits (IUIAutomation2, there since Windows 8).
         let created: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        if let Ok(limits) = created.cast::<IUIAutomation2>() {
-            let _ = limits.SetConnectionTimeout(2_000);
-            let _ = limits.SetTransactionTimeout(3_000);
-        }
+        let limits: IUIAutomation2 = created.cast()?;
+        let _ = limits.SetConnectionTimeout(2_000);
+        let _ = limits.SetTransactionTimeout(3_000);
         Ok(created)
     }
 }
@@ -378,7 +373,7 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
                 &all
             };
             for (window, _) in windows.iter().cloned() {
-                if out_of_time() {
+                if past_deadline(HELPER_START.get()) {
                     return Ok(None);
                 }
                 let window = window.get();
@@ -583,7 +578,7 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
         cache.AddProperty(UIA_NamePropertyId)?;
         let all = automation.CreateTrueCondition()?;
         let start = Instant::now();
-        while start.elapsed() < TAB_WAIT && !out_of_time() {
+        while start.elapsed() < TAB_WAIT && !past_deadline(HELPER_START.get()) {
             let found = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache)?;
             for i in 0..found.Length()? {
                 let e = found.GetElement(i)?;
@@ -605,6 +600,7 @@ mod tests {
     use super::*;
     use crate::win::ProcEntry;
     use std::collections::HashMap;
+    use windows::Win32::System::Console::ATTACH_PARENT_PROCESS;
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
         rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
@@ -712,6 +708,39 @@ mod tests {
         assert!(!is_marker(&wide("✳ Fix the cart"), "Trayward 1a2b3c4d"));
         assert!(!is_marker(&wide("Trayward 1a2b3c4d9"), "Trayward 1a2b3c4d"));
         assert!(!is_marker(&[], "Trayward 1a2b3c4d"));
+    }
+
+    /// While looking, the console's title is the marker; after, the old one again, unless
+    /// the session set a title of its own meanwhile.
+    #[test]
+    fn the_marker_is_the_title_only_while_looking() {
+        let title = || {
+            let mut buf = vec![0u16; 1024];
+            // SAFETY: the buffer's length is passed with it.
+            let len = unsafe { GetConsoleTitleW(&mut buf) } as usize;
+            String::from_utf16_lossy(buf.get(..len).unwrap_or_default())
+        };
+        let set = |t: &str| {
+            // SAFETY: setting this process's console title.
+            unsafe { SetConsoleTitleW(&HSTRING::from(t)) }
+        };
+        // The test binary has no console of its own (it's a windows-subsystem program, as the
+        // app): it uses the one it was started from, if any (cargo's).
+        // SAFETY: attaching to the parent's console, freed at the end.
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+            return;
+        }
+        let before = title();
+        // SAFETY: the console attached above.
+        let (marker, seen) = unsafe { with_marker(|marker| Ok((marker.to_owned(), title()))) }.unwrap();
+        assert_eq!(seen, marker);
+        assert_eq!(title(), before);
+        // SAFETY: as above.
+        assert_eq!(unsafe { with_marker(|_| set("✳ Fix the cart")) }, Some(()));
+        assert_eq!(title(), "✳ Fix the cart");
+        let _ = set(&before);
+        // SAFETY: the console attached above.
+        let _ = unsafe { FreeConsole() };
     }
 
     /// The helper stops looking in time to put the title back; outside it, never.
