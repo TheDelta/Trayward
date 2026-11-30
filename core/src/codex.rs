@@ -301,8 +301,10 @@ fn rate_limits(v: &Value, at: i64) -> Option<Limits> {
     for (key, fallback_weekly) in [("primary", false), ("secondary", true)] {
         let w = &v[key];
         let Some(used) = w["used_percent"].as_f64() else { continue };
-        let resets_at =
-            w["resets_at"].as_i64().or_else(|| w["resets_in_seconds"].as_i64().map(|s| at + s)).filter(|t| *t > 0);
+        let resets_at = w["resets_at"]
+            .as_i64()
+            .or_else(|| w["resets_in_seconds"].as_i64().and_then(|s| at.checked_add(s)))
+            .filter(|t| *t > 0);
         let limit = Limit { used: used.clamp(0.0, 100.0), resets_at };
         // The window's length says which one it is; else primary is the 5-hour one.
         let weekly = w["window_minutes"].as_i64().map_or(fallback_weekly, |m| m > 10 * 60);

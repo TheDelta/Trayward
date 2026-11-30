@@ -212,8 +212,8 @@ fn ttl_secs(s: &str) -> Option<i64> {
     let n: i64 = n.parse().ok()?;
     match unit {
         "s" => Some(n),
-        "m" => Some(n * 60),
-        "h" => Some(n * 3600),
+        "m" => n.checked_mul(60),
+        "h" => n.checked_mul(3600),
         _ => None,
     }
 }
@@ -370,14 +370,16 @@ impl Parser {
             // their input. Its result tells ("Async agent launched"); until then
             // it counts as an agent the turn waits for (see `stats`).
             "Agent" | "Task" => watcher(WatchKind::Agent, text("description").or(text("subagent_type")), None),
-            "Monitor" => {
-                watcher(WatchKind::Monitor, text("description").or(text("command")), Some(at + MONITOR_DEFAULT_SECS))
-            }
+            "Monitor" => watcher(
+                WatchKind::Monitor,
+                text("description").or(text("command")),
+                Some(at.saturating_add(MONITOR_DEFAULT_SECS)),
+            ),
             "ScheduleWakeup" => {
                 // Only one wake-up is pending at a time; `stop` cancels it.
                 self.background.retain(|(_, w)| w.kind != WatchKind::Wakeup);
                 let Some(delay) = input["delaySeconds"].as_i64().filter(|_| input["stop"] != true) else { return };
-                watcher(WatchKind::Wakeup, text("reason").or(Some("Wakes up")), Some(at + delay))
+                watcher(WatchKind::Wakeup, text("reason").or(Some("Wakes up")), Some(at.saturating_add(delay)))
             }
             "TaskStop" | "KillShell" | "KillBash" => {
                 if let Some(task) = text("task_id").or(text("shell_id")) {
@@ -428,12 +430,12 @@ impl Parser {
                 let unit = rest.chars().nth(digits.len());
                 if let (Ok(n), Some(unit)) = (digits.parse::<i64>(), unit) {
                     let secs = match unit {
-                        'h' => n * 3600,
+                        'h' => n.saturating_mul(3600),
                         's' => n,
-                        _ => n * 60,
+                        _ => n.saturating_mul(60),
                     };
                     if let Some((_, w)) = self.background.iter_mut().find(|(b, _)| b == id) {
-                        w.until = Some(w.since + secs);
+                        w.until = Some(w.since.saturating_add(secs));
                     }
                 }
             }
@@ -1033,6 +1035,8 @@ mod tests {
         p.line(&assistant("m9", 1, (1, 0, 0), r#"{"type":"tool_use","name":"Agent"}"#));
         assert!(p.stats().agent_calls.is_empty());
         assert_eq!((ttl_secs("30s"), ttl_secs("5d")), (Some(30), None));
+        // Numbers too big for the time: none, not an overflow.
+        assert_eq!(ttl_secs("9223372036854775807h"), None);
     }
 
     #[test]
