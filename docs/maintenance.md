@@ -88,7 +88,11 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   the branch), not with `git push`: GitHub signs a commit a GitHub App creates that way,
   so it shows as Verified, which `main`'s ruleset needs (signed commits, no bypass). The
   workflow's own token only reads, the checkout keeps no credentials, and the bot's
-  token is made in the last step, for the commit and the pull request alone: the dev tools from npm that run before it (CSpell) are never near it. The release exe is built without a
+  token is made in the last step, for the commit and the pull request alone. The dev tools
+  from npm (CSpell, for the notes) run in a job of their own before it, which passes on only
+  the words it doesn't know: no npm package runs where the token is, or where the commit's
+  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock` and
+  `CHANGELOG.md`. The release exe is built without a
   cache (zizmor: cache poisoning), on Windows, and published from Linux, where the
   attestation and `gh` live. It has the C runtime linked in (`.cargo/config.toml`,
   `+crt-static`, for every build): `VCRUNTIME140.dll` isn't part of Windows, and "one
