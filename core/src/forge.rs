@@ -471,8 +471,12 @@ const GITHUB_PR: &str = "number title url state isDraft updatedAt headRefName re
      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(last: 30) { nodes { \
      ... on CheckRun { startedAt completedAt } ... on StatusContext { createdAt } } } } } } }";
 
-/// One query for a host: each branch (as `b0`, `b1`, …) and the user's own.
-fn query(forge: Forge, branches: &[(String, String)]) -> String {
+/// Branches asked in one query: the query goes on `glab`'s or `gh`'s command line, which
+/// has room for about 32,000 characters on Windows (a branch takes up to about 900).
+const PER_QUERY: usize = 20;
+
+/// One query for a host: each branch (as `b0`, `b1`, …) and, `with_mine`, the user's own.
+fn query(forge: Forge, branches: &[(String, String)], with_mine: bool) -> String {
     let mut q = String::from("query {");
     for (i, (path, branch)) in branches.iter().enumerate() {
         match forge {
@@ -497,17 +501,19 @@ fn query(forge: Forge, branches: &[(String, String)]) -> String {
             }
         }
     }
-    q += &match forge {
-        Forge::GitLab => format!(
-            " mine: currentUser {{ authoredMergeRequests(state: opened, first: {MINE}, sort: UPDATED_DESC) \
-             {{ nodes {{ {GITLAB_MR} }} }} }} }}"
-        ),
-        Forge::GitHub => format!(
-            " mine: viewer {{ pullRequests(states: OPEN, first: {MINE}, \
-             orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {GITHUB_PR} }} }} }} }}"
-        ),
-    };
-    q
+    if with_mine {
+        q += &match forge {
+            Forge::GitLab => format!(
+                " mine: currentUser {{ authoredMergeRequests(state: opened, first: {MINE}, sort: UPDATED_DESC) \
+                 {{ nodes {{ {GITLAB_MR} }} }} }}"
+            ),
+            Forge::GitHub => format!(
+                " mine: viewer {{ pullRequests(states: OPEN, first: {MINE}, \
+                 orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {GITHUB_PR} }} }} }}"
+            ),
+        };
+    }
+    q + " }"
 }
 
 fn checks_of(status: &str) -> Option<Checks> {
@@ -741,12 +747,9 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
                 asked.push((path.clone(), branch.clone()));
             }
         }
-        let q = format!("query={}", query(forge, &asked));
-        let answer = run_for(forge, &host, &["api", "graphql", "--hostname", &host, "-f", &q]);
-        let Ok(answer) = answer.and_then(|a| serde_json::from_str::<Value>(&a).map_err(|e| e.to_string())) else {
-            continue;
-        };
-        let (branches, mine) = parse(forge, &answer, asked.len());
+        let ask =
+            |q: &str| run_for(forge, &host, &["api", "graphql", "--hostname", &host, "-f", &format!("query={q}")]);
+        let Some((branches, mine)) = ask_in_parts(forge, &asked, ask) else { continue };
         for (folder, path, branch) in &list {
             let i = asked.iter().position(|(p, b)| p == path && b == branch).unwrap_or(0);
             if let Some(Some((change, checks))) = branches.get(i) {
@@ -765,6 +768,31 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
     }
     sort_mine(&mut snap.mine);
     snap
+}
+
+/// Asks a host (`ask` runs a query) for `asked`'s branches in parts: many sessions'
+/// branches don't fit one command line. The user's own requests come with the first part.
+/// A part that fails leaves its branches empty; `None` if no part was answered.
+fn ask_in_parts(
+    forge: Forge,
+    asked: &[(String, String)],
+    mut ask: impl FnMut(&str) -> Result<String, String>,
+) -> Option<(Vec<BranchState>, Vec<Change>)> {
+    let (mut branches, mut mine, mut answered) = (Vec::new(), Vec::new(), false);
+    for (n, part) in asked.chunks(PER_QUERY).enumerate() {
+        match ask(&query(forge, part, n == 0))
+            .and_then(|a| serde_json::from_str::<Value>(&a).map_err(|e| e.to_string()))
+        {
+            Ok(answer) => {
+                let (b, m) = parse(forge, &answer, part.len());
+                branches.extend(b);
+                mine.extend(m);
+                answered = true;
+            }
+            Err(_) => branches.extend(std::iter::repeat_n(None, part.len())),
+        }
+    }
+    answered.then_some((branches, mine))
 }
 
 /// Whether a request is in one of the projects (paths compared ignoring case:
@@ -981,11 +1009,63 @@ mod tests {
 
     #[test]
     fn asks_once_per_host() {
-        let q = query(Forge::GitLab, &[("g/p".into(), "main".into()), ("g/q".into(), "fix \"x\"".into())]);
+        let q = query(Forge::GitLab, &[("g/p".into(), "main".into()), ("g/q".into(), "fix \"x\"".into())], true);
         assert!(q.contains(r#"b0: project(fullPath: "g/p")"#) && q.contains(r#"sourceBranches: ["fix \"x\""]"#));
-        assert!(q.contains("mine: currentUser"));
-        let q = query(Forge::GitHub, &[("o/r".into(), "feat".into())]);
-        assert!(q.contains(r#"repository(owner: "o", name: "r")"#) && q.contains("mine: viewer"));
+        assert!(q.contains("mine: currentUser") && balanced(&q));
+        let q = query(Forge::GitHub, &[("o/r".into(), "feat".into())], true);
+        assert!(q.contains(r#"repository(owner: "o", name: "r")"#) && q.contains("mine: viewer") && balanced(&q));
+        // A later part of many branches: without the user's own.
+        let q = query(Forge::GitHub, &[("o/r".into(), "feat".into())], false);
+        assert!(!q.contains("mine") && balanced(&q));
+        // The longest part fits a Windows command line, with room for the rest of it.
+        let long = ("o".repeat(100) + "/" + &"r".repeat(100), "b".repeat(250));
+        for forge in [Forge::GitLab, Forge::GitHub] {
+            assert!(query(forge, &vec![long.clone(); PER_QUERY], true).len() < 30_000);
+        }
+    }
+
+    /// Every brace closed, none closed before it's opened.
+    fn balanced(q: &str) -> bool {
+        let mut depth = 0i32;
+        for c in q.chars() {
+            depth += match c {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            if depth < 0 {
+                return false;
+            }
+        }
+        depth == 0
+    }
+
+    /// Many branches go in parts; one that fails leaves only its own branches out.
+    #[test]
+    fn asks_many_branches_in_parts() {
+        let asked: Vec<(String, String)> = (0..45).map(|i| ("o/r".to_string(), format!("b{i}"))).collect();
+        let pr = json!({"number": 12, "title": "Feat", "url": "https://github.com/o/r/pull/12", "state": "OPEN",
+            "isDraft": false, "headRefName": "b0", "repository": {"nameWithOwner": "o/r"}});
+        let mut queries = Vec::new();
+        let answers = ask_in_parts(Forge::GitHub, &asked, |q| {
+            queries.push(q.to_string());
+            match queries.len() {
+                1 => Ok(json!({"data": {"b0": {"pullRequests": {"nodes": [pr]}}, "mine": {"pullRequests": {"nodes": [pr]}}}})
+                    .to_string()),
+                2 => Err("gh: timed out".into()),
+                _ => Ok(json!({"data": {"b4": {"pullRequests": {"nodes": [pr]}}}}).to_string()),
+            }
+        });
+        let (branches, mine) = answers.unwrap();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[0].contains("mine:") && !queries[1].contains("mine:") && !queries[2].contains("mine:"));
+        assert!(queries[0].contains(r#"headRefName: "b19""#) && !queries[0].contains(r#""b20""#));
+        assert_eq!(branches.len(), 45);
+        let found: Vec<usize> = branches.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(i, _)| i).collect();
+        assert_eq!(found, [0, 44]);
+        assert_eq!(mine.len(), 1);
+        // Nothing answered at all: nothing to show for the host.
+        assert!(ask_in_parts(Forge::GitHub, &asked, |_| Err("no login".into())).is_none());
     }
 
     #[test]
