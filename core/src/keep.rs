@@ -241,8 +241,11 @@ pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
     let placed = (|| {
         let json = serde_json::to_vec(&keeping).ok()?;
         std::fs::create_dir_all(target.parent()?).ok()?;
-        // Written next to it first, so a half-written file never counts.
-        let tmp = target.with_extension("tmp");
+        // Written next to it first, so a half-written file never counts. Each write has a
+        // name of its own: the statistics and `keep_all` may save a session at the same time.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = target.with_extension(format!("{}-{n}.tmp", std::process::id()));
         let placed = (|| {
             std::fs::write(&tmp, json).ok()?;
             let file = std::fs::File::options().write(true).open(&tmp).ok()?;
@@ -347,6 +350,35 @@ mod tests {
         assert_eq!((kept.stats.calls[0].tool.as_str(), kept.stats.calls[0].added), ("Read", 0));
         assert!(kept.agents.is_empty());
         assert_eq!((kept.parser, kept.offset), (0, 0));
+    }
+
+    /// The statistics and `keep_all` may keep the same session at the same time.
+    #[test]
+    fn a_session_kept_twice_at_once_is_kept() {
+        let dir = std::env::temp_dir().join(format!("trayward-keep-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = Source { distro: None, config_dir: PathBuf::new() };
+        let mut stats = Stats::default();
+        stats.title = Some("Fix".into());
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let (dir, source, stats) = (dir.clone(), source.clone(), stats.clone());
+                std::thread::spawn(move || {
+                    use_dir(&dir);
+                    set_enabled(true);
+                    let saving = Saving { stats: &stats, agents: &[], offset: 10, mark: 11 };
+                    (0..25).all(|_| store(&source, "a", 1_000, &saving))
+                })
+            })
+            .collect();
+        for w in writers {
+            assert!(w.join().unwrap(), "a write was lost");
+        }
+        let names: Vec<_> = std::fs::read_dir(dir.join("windows")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["a.json"], "only the kept file, no temporary ones");
+        let kept: Kept = serde_json::from_slice(&std::fs::read(dir.join("windows").join("a.json")).unwrap()).unwrap();
+        assert_eq!((kept.stats.title.as_deref(), kept.offset), (Some("Fix"), 10));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
