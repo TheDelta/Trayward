@@ -245,10 +245,15 @@ pub fn background_thread() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
 }
 
+/// `unix` (seconds) as a FILETIME (100 ns since 1601); out of its range, its first or last time.
+fn filetime(unix: i64) -> FILETIME {
+    let ticks = (unix.saturating_add(11_644_473_600).max(0) as u64).saturating_mul(10_000_000);
+    FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 }
+}
+
 /// Offset of local time from UTC at `unix`, in seconds (e.g. 3600 in CET).
 pub fn utc_offset(unix: i64) -> i64 {
-    let ticks = (unix + 11_644_473_600).max(0) as u64 * 10_000_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = filetime(unix);
     let mut utc = SYSTEMTIME::default();
     let mut local = SYSTEMTIME::default();
     // SAFETY: pointers refer to live stack values.
@@ -264,13 +269,12 @@ pub fn utc_offset(unix: i64) -> i64 {
         + l(local.wHour) * 3600
         + l(local.wMinute) * 60
         + l(local.wSecond);
-    local_secs - unix
+    local_secs.saturating_sub(unix)
 }
 
 /// The local date as `d MMM`, e.g. `11 Nov` (month names in the user's language).
 pub fn local_date(unix: i64) -> String {
-    let ticks = (unix + 11_644_473_600).max(0) as u64 * 10_000_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = filetime(unix);
     let mut utc = SYSTEMTIME::default();
     let mut local = SYSTEMTIME::default();
     let mut buf = [0u16; 64];
@@ -296,8 +300,7 @@ fn written(buf: &[u16], n: i32) -> String {
 /// Local wall-clock time in the user's format, optionally with the weekday:
 /// `14:10` or `Thu 14:10`.
 pub fn local_time(unix: i64, with_day: bool) -> String {
-    let ticks = (unix + 11_644_473_600).max(0) as u64 * 10_000_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = filetime(unix);
     let mut utc = SYSTEMTIME::default();
     let mut local = SYSTEMTIME::default();
     let mut buf = [0u16; 64];
@@ -398,6 +401,14 @@ mod tests {
         drop(watch);
         assert!(DirWatch::new(&dir.join("not-there")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Times from outside (a transcript, an answer) can be anything: no overflow.
+    #[test]
+    fn times_out_of_range_are_no_overflow() {
+        for unix in [i64::MIN, -11_644_473_601, i64::MAX] {
+            let _ = (utc_offset(unix), local_date(unix), local_time(unix, true));
+        }
     }
 
     #[test]
