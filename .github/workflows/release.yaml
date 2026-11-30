@@ -99,6 +99,9 @@ jobs:
     needs: version
     if: needs.version.outputs.release == 'true'
     runs-on: windows-2025
+    # A hanging test would hold release-build (and the next release) for GitHub's 6 hours. More
+    # than CI's 30 minutes: this build has no cache.
+    timeout-minutes: 45
     concurrency:
       group: release-build
       cancel-in-progress: false
