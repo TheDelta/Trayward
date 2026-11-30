@@ -22,8 +22,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # CSpell (from npm) on the notes, in a job of its own: no dev tool from npm runs where
+  # the release bot's token is, or where the release commit's files are made. Only the
+  # words it doesn't know go on, as text.
+  spelling:
+    name: Spell-check the notes
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      words: ${{ steps.spell.outputs.words }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags: the notes since the last release
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        env:
+          HUSKY: "0"
+
+      # The same notes the next job makes. The release PR checks fail on a word CSpell
+      # doesn't know (lines from squash descriptions aren't checked before).
+      - name: Spell-check the notes
+        id: spell
+        env:
+          HOW: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/release.py prepare "$HOW" > /dev/null
+          npx --no -- cspell --no-progress --no-summary --no-color CHANGELOG.md > spell.txt || true
+          # shellcheck disable=SC2016 # the backticks are Markdown, not a command
+          words=$(sed -nE 's/^[^:]*:([0-9]+):[0-9]+ - Unknown word \(([^)]+)\).*/`\2` (line \1)/p' spell.txt \
+            | paste -sd, - | sed 's/,/, /g')
+          echo "words=$words" >> "$GITHUB_OUTPUT"
+
   prepare:
     name: Release branch and pull request
+    needs: spelling
     runs-on: ubuntu-24.04
     if: github.ref == 'refs/heads/main'
     environment: release # the bot's key; limit the environment to main
@@ -33,18 +76,10 @@ jobs:
           fetch-depth: 0 # with the tags, to refuse a version that's taken
           persist-credentials: false # the bot's token comes last, for the push alone
 
+      # The scripts use Python's standard library only: nothing is installed in this job
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-
-      # CSpell, for the notes
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: package.json
-
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-        env:
-          HUSKY: "0"
 
       # The token reads authors and closed issues for the changelog
       # Cargo.toml, Cargo.lock and CHANGELOG.md
@@ -85,13 +120,21 @@ jobs:
             echo "::warning file=CHANGELOG.md::The version bump looks too small for these notes: see the summary"
           fi
 
-      # The release PR checks fail on a word CSpell doesn't know (lines from squash descriptions aren't checked before)
-      - name: Spell-check the notes
+      # Only what a release changes goes into its commit
+      - name: Only the version and the notes changed
         run: |
-          npx --no -- cspell --no-progress --no-summary --no-color CHANGELOG.md > spell.txt || true
-          # shellcheck disable=SC2016 # the backticks are Markdown, not a command
-          words=$(sed -nE 's/^[^:]*:([0-9]+):[0-9]+ - Unknown word \(([^)]+)\).*/`\2` (line \1)/p' spell.txt \
-            | paste -sd, - | sed 's/,/, /g')
+          # (The first release may keep Cargo.toml's version: fewer is fine.)
+          other=$(git diff --name-only | grep -vxE 'Cargo\.toml|Cargo\.lock|CHANGELOG\.md' | paste -sd' ' - || true)
+          if [ -n "$other" ]; then
+            echo "::error::The release would change more than Cargo.toml, Cargo.lock and CHANGELOG.md: $other"
+            exit 1
+          fi
+
+      - name: Words CSpell doesn't know
+        env:
+          WORDS: ${{ needs.spelling.outputs.words }}
+        run: |
+          words=$WORDS
           [ -n "$words" ] || exit 0
           {
             echo "> [!WARNING]"
@@ -103,8 +146,8 @@ jobs:
           cat spelling.md >> "$GITHUB_STEP_SUMMARY"
           echo "::warning file=CHANGELOG.md::Words CSpell doesn't know: $words"
 
-      # The release bot's token (a GitHub App): made only now, after the dev tools from
-      # npm ran, so none of them is ever near it
+      # The release bot's token (a GitHub App): made only now, in a job where no dev tool
+      # from npm runs, so none of them is ever near it
       - name: Bot token
         id: bot
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
