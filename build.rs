@@ -13,11 +13,15 @@ fn find_rc() -> Option<PathBuf> {
     if let Some(rc) = std::env::var_os("RC").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(rc);
     }
-    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64",
-        Ok("x86") => "x86",
+    // rc.exe runs on the machine that builds: its own kind (the SDK's x64 one runs on
+    // ARM64 too, emulated), whatever the exe is built for.
+    let host = std::env::var("HOST").unwrap_or_default();
+    let arch = match host.split('-').next() {
+        Some("aarch64") => "arm64",
+        Some("i686" | "i586") => "x86",
         _ => "x64",
     };
+    let arches = if arch == "x64" { vec!["x64"] } else { vec![arch, "x64"] };
     let program_files = std::env::var_os("ProgramFiles(x86)").unwrap_or_else(|| r"C:\Program Files (x86)".into());
     let bin = Path::new(&program_files).join(r"Windows Kits\10\bin");
     let mut versions: Vec<PathBuf> = std::fs::read_dir(&bin)
@@ -30,7 +34,7 @@ fn find_rc() -> Option<PathBuf> {
     versions.sort_by_key(|p| {
         p.file_name().map(|n| n.to_string_lossy().split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())
     });
-    versions.iter().rev().map(|v| v.join(arch).join("rc.exe")).find(|p| p.is_file())
+    versions.iter().rev().flat_map(|v| arches.iter().map(move |a| v.join(a).join("rc.exe"))).find(|p| p.is_file())
 }
 
 /// A string for a resource script: in quotes, quotes doubled.
