@@ -188,14 +188,23 @@ fn signing_grip(listing: &str) -> Option<String> {
 pub fn detect() -> Result<Setup, Missing> {
     signing()?;
     let bin = find_bin().ok_or(Missing::GnuPg)?;
-    // A configured key is looked up among the public keys, which needs no
-    // agent; otherwise git signs with the first secret key.
-    let listing = match git_config("user.signingkey") {
+    // A configured key is looked up among the public keys, which needs no agent;
+    // otherwise the first secret key, or, with no agent running to tell the secret
+    // keys, the key of git's user.email (whom git signs as then). No GnuPG tool may
+    // start an agent: only the user does.
+    let gpg = bin.join("gpg.exe");
+    let public = |who: &str| {
         // After "--": a value starting with "-" is a key, not an option.
-        Some(k) => run(&bin.join("gpg.exe"), &["--list-keys", "--with-keygrip", "--with-colons", "--", &k]),
-        None => run(&bin.join("gpg.exe"), &["--list-secret-keys", "--with-keygrip", "--with-colons"]),
+        run(&gpg, &["--no-autostart", "--list-keys", "--with-keygrip", "--with-colons", "--", who])
     };
-    let grip = listing.as_deref().and_then(signing_grip).ok_or(Missing::Key)?;
+    let grip = match git_config("user.signingkey") {
+        Some(k) => public(&k).as_deref().and_then(signing_grip),
+        None => run(&gpg, &["--no-autostart", "--list-secret-keys", "--with-keygrip", "--with-colons"])
+            .as_deref()
+            .and_then(signing_grip)
+            .or_else(|| public(&git_config("user.email")?).as_deref().and_then(signing_grip)),
+    }
+    .ok_or(Missing::Key)?;
     let options = run(&bin.join("gpgconf.exe"), &["--list-options", "gpg-agent"]).unwrap_or_default();
     Ok(Setup {
         default_ttl: agent_option(&options, "default-cache-ttl").unwrap_or(DEFAULT_CACHE_TTL),
