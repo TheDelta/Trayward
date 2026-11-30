@@ -942,6 +942,9 @@ pub struct Widgets {
     /// The taskbars last seen, and their displays (looked up when they change).
     seen: Vec<Taskbar>,
     displays: Vec<Display>,
+    /// Looks at the displays again this many more times while one of them isn't known
+    /// yet (its id only the GDI name): they may still be being set up.
+    unsettled: u8,
     /// Button and clock positions per taskbar, from UI Automation.
     edges: Vec<uia::Edges>,
     hover: Option<HWND>,
@@ -955,6 +958,7 @@ impl Widgets {
             bars: Vec::new(),
             seen: Vec::new(),
             displays: Vec::new(),
+            unsettled: 0,
             edges: Vec::new(),
             hover: None,
             active: None,
@@ -1085,9 +1089,16 @@ impl Widgets {
 
     pub fn update(&mut self, model: &Model, opts: &Options) {
         let now = taskbars::list();
-        if now != self.seen {
+        if now != self.seen || self.unsettled > 0 {
+            let changed = now != self.seen;
             self.displays = taskbars::describe(&now);
             self.seen = now;
+            // A display not known yet: looked at again every second, for half a minute.
+            self.unsettled = match (self.displays.iter().all(|d| d.known), changed) {
+                (true, _) => 0,
+                (false, true) => 30,
+                (false, false) => self.unsettled.saturating_sub(1),
+            };
         }
         let wanted: Vec<HWND> =
             taskbars::pick(&self.displays, opts.taskbars, &opts.chosen).iter().map(|d| d.taskbar).collect();
