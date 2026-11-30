@@ -353,6 +353,9 @@ struct App {
     limit_weeks: Vec<forecast::LimitWeek>,
     /// A weekly summary waiting for a quiet moment to end.
     week_bubble: Option<bubble::Model>,
+    /// The week (its Monday) whose summary is being counted or waits to show; it
+    /// becomes `summary_week` once shown, so quitting before that doesn't lose it.
+    week_pending: Option<i64>,
     /// How the last test push went, or why a paste didn't take.
     push_status: Option<settings_window::Status>,
     /// A newer release of Trayward.
@@ -741,6 +744,9 @@ impl App {
                         badge: None,
                     });
                     self.summarize_week();
+                } else {
+                    // Nothing to say about that week: it's done all the same.
+                    self.week_done();
                 }
             }
             Event::Forge(snap) => {
@@ -1888,6 +1894,15 @@ impl App {
         true
     }
 
+    /// The weekly summary that was counted has been shown (or had nothing to say):
+    /// saved as done, so it doesn't come again.
+    fn week_done(&mut self) {
+        if let Some(monday) = self.week_pending.take() {
+            self.summary_week = Some(monday);
+            self.save();
+        }
+    }
+
     fn show_bubble(&mut self, model: bubble::Model) {
         self.hide_tip();
         let Some((anchor, dpi)) = self.widgets.anchor_in_front() else { return };
@@ -2498,8 +2513,13 @@ impl App {
             if !self.quiet() && !self.bubble.visible() && !self.flyout.visible() {
                 if let Some(model) = self.week_bubble.take() {
                     self.show_bubble(model);
+                    self.week_done();
                 }
             }
+            return;
+        }
+        if self.week_pending.is_some() {
+            // Still being counted.
             return;
         }
         let t = now();
@@ -2513,8 +2533,7 @@ impl App {
         if !due || self.summary_week == Some(monday) {
             return;
         }
-        self.summary_week = Some(monday);
-        self.save();
+        self.week_pending = Some(monday);
         let ctl = SendHwnd::new(self.ctl);
         let config_dir = self.config_dir.clone();
         let wsl = self.prefs.wsl && !crate::demo::active();
@@ -3611,6 +3630,7 @@ pub fn run() {
             weeks: saved.weeks,
             limit_weeks: saved.limit_weeks,
             week_bubble: None,
+            week_pending: None,
             push_status: None,
             update: None,
             kept_at: None,
