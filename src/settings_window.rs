@@ -2616,6 +2616,9 @@ impl SettingsWindow {
         self.top = drawn.top;
         self.tips = drawn.tips;
         self.tip = self.mouse.and_then(|m| self.tips.iter().position(|r| inside(*r, m)));
+        // The areas may have moved (a page shown or hidden in the sidebar): what's
+        // under the pointer now, not the index it had before.
+        self.hover = self.mouse.and_then(|(x, y)| self.find_at(x, y));
         let s = scale_of(hwnd);
         let wanted: Vec<_> = drawn
             .fields
@@ -2654,7 +2657,11 @@ impl SettingsWindow {
 
     fn find(&self, x: i32, y: i32) -> Option<usize> {
         let s = scale_of(self.hwnd?);
-        let (x, y) = (x as f32 / s, y as f32 / s);
+        self.find_at(x as f32 / s, y as f32 / s)
+    }
+
+    /// The same at (`x`, `y`) in DIPs.
+    fn find_at(&self, x: f32, y: f32) -> Option<usize> {
         match self.top {
             // An open list: only its options.
             Some(top) => crate::hits::find(self.hits.get(top..).unwrap_or_default(), x, y).map(|i| top + i),
