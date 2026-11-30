@@ -281,6 +281,8 @@ pub enum Event {
     SettingsMouse(Option<(i32, i32)>),
     SettingsEscape,
     SettingsPaint,
+    /// The settings window moved to a display with another scaling.
+    SettingsRescale,
     SettingsClose,
     /// "Start with Windows" was switched: how it is now.
     AutostartChanged(bool),
@@ -1065,6 +1067,7 @@ impl App {
                     let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false) };
                 }
             }
+            Event::SettingsRescale => self.settings.rescale(),
             Event::SettingsClose => self.settings.close(),
             // Escape closes an open drop-down list, else the window.
             Event::SettingsEscape => {
@@ -4206,7 +4209,8 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 )
             };
-            dispatch(Event::SettingsPaint);
+            // Its text fields too: they are windows of their own, at the old size.
+            dispatch(Event::SettingsRescale);
             LRESULT(0)
         }
         // SAFETY: default handling.
