@@ -576,10 +576,14 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
         let cache = automation.CreateCacheRequest()?;
         cache.AddProperty(UIA_ControlTypePropertyId)?;
         cache.AddProperty(UIA_NamePropertyId)?;
-        let all = automation.CreateTrueCondition()?;
+        // Only the tabs, filtered in Windows Terminal (asked every 40 ms).
+        let tabs = automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &windows::Win32::System::Variant::VARIANT::from(UIA_TabItemControlTypeId.0),
+        )?;
         let start = Instant::now();
         while start.elapsed() < TAB_WAIT && !past_deadline(HELPER_START.get()) {
-            let found = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache)?;
+            let found = root.FindAllBuildCache(TreeScope_Descendants, &tabs, &cache)?;
             for i in 0..found.Length()? {
                 let e = found.GetElement(i)?;
                 if e.CachedControlType()? == UIA_TabItemControlTypeId && e.CachedName()? == name {
