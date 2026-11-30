@@ -705,13 +705,15 @@ doesn't talk to them itself: it runs their command-line tools, `glab` and `gh`.
   because Copilot's monthly limit is read there). A login is asked for once and remembered, a
   missing one again after half an hour. While merge and pull requests are switched off, neither
   tool is run: only whether they are found is shown.
-- **One request per host, every minute** (and when the flyout opens): a GraphQL query through
+- **One request per host (per 20 branches), every minute** (and when the flyout opens): a GraphQL query through
   `glab api graphql --hostname <host>` or `gh api graphql` asks for the newest merge or pull
   request of each session's branch with its pipeline (or checks), the branch's own latest
   pipeline (GitLab), and the user's own open requests, each with its source branch and when its
   pipeline started and ended (GitLab's `startedAt` and `finishedAt`; on GitHub the latest 30 checks'
   `startedAt` and `completedAt`, or a status's `createdAt`). Of those, only the ones in a project a
-  session works in are kept: a host without a session isn't asked.
+  session works in are kept: a host without a session isn't asked. More than 20 branches on a host
+  are asked in parts of 20 (the query goes on the command line, which has room for about 32,000
+  characters).
 - **Shown:** a pill under the session (`!37 · Pipeline running`, `main · Pipeline passed`), with the request's title cut to about 24 characters when it says something the session's own title doesn't (`!37 Fix login · Pipeline running`), and
   "Your MRs and PRs" in the flyout, the first six: failed pipelines first, then running ones, then the most
   recently updated. A click opens the page in the browser (https links only). Pointing at one shows
