@@ -162,7 +162,9 @@ pub fn warnings(u: &Usage, levels: Levels, history: &[Sample], t: i64) -> Vec<Wa
                 }
             }
             let plan = forecast::plan(history, used, reset, t);
-            if let (Some(full), true) = (plan.full_at, used < 95.0 && levels.pace) {
+            // Only by the week's own pace, as `Plan::standing`: right after a reset the
+            // forecast is the past weeks', and the warning comes once per window.
+            if let (Some(full), true) = (plan.full_at, plan.this_week && used < 95.0 && levels.pace) {
                 due.push(Warning {
                     key: "pace".into(),
                     reset,
@@ -310,6 +312,27 @@ mod tests {
         assert!(warnings(&u, LEVELS, &history, T).is_empty()); // pace warnings off
         let on = Levels { pace: true, ..LEVELS };
         assert_eq!(keys(&warnings(&u, on, &history, T)), ["pace"]);
+    }
+
+    #[test]
+    fn the_pace_warning_waits_for_the_weeks_own_pace() {
+        // Past weeks used 25 % a day; this one reset an hour ago, 2 % used so far.
+        let before = T - HOUR;
+        let mut history: Vec<Sample> = (0..=96)
+            .map(|h| Sample {
+                at: before - (96 - h) * HOUR,
+                used: 100.0 * h as f64 / 96.0,
+                resets_at: Some(before),
+                plan: None,
+            })
+            .collect();
+        let reset = before + 7 * 24 * HOUR;
+        history.push(Sample { at: T - 30 * 60, used: 1.0, resets_at: Some(reset), plan: None });
+        history.push(Sample { at: T, used: 2.0, resets_at: Some(reset), plan: None });
+        let u = Usage { weekly: Some(Limit { used: 2.0, resets_at: Some(reset) }), five_hour: None, fable: None };
+        let on = Levels { pace: true, ..LEVELS };
+        assert!(crate::forecast::plan(&history, 2.0, reset, T).full_at.is_some(), "the past weeks' pace runs out");
+        assert!(warnings(&u, on, &history, T).is_empty(), "but that's not this week's");
     }
 
     #[test]

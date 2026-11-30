@@ -426,8 +426,9 @@ Below the bar, after the reset time, the **prediction**: this week's average use
 used since it began, or since a change of plan, over the time since), where it leads (about how
 much will be used at the reset, or when 100 % is reached, in amber, if that comes first) and the
 past weeks' pace to compare with: "Prediction: 7.3%/day · ~55% at the reset (past weeks: ~6%/day)".
-In the week's first hours it goes by the past weeks instead, and says so. The pace warning goes by
-the same.
+In the week's first hours it goes by the past weeks instead, and says so. The pace warning
+("The weekly limit could run out early", once per window) waits for the week's own pace: the past
+weeks' alone never set it off.
 
 **Each day's budget** (Settings → Limits → **Daily budget**), by the day's hours. _Adaptive_, the
 default: a day may use what was left of the week when it began, spread over it and the days after
