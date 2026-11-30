@@ -153,6 +153,9 @@ restart.
 **Needs repair** means some of Trayward's entries are missing or point to another copy of the exe:
 switch it on to fix them. Details: [Instant updates (hooks)](how-it-works.md#instant-updates-hooks).
 
+**Can't arrive** means Trayward runs as administrator: Windows keeps the messages of programs that
+don't (the hooks of sessions started normally) away from it. Start Trayward normally again.
+
 ### Session details
 
 Reads each session's transcript for its title, model, context size, tokens written and the timer of
