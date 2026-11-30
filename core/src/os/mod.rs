@@ -107,6 +107,16 @@ pub fn run_env(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().map_err(|e| format!("{name}: {e}"))?;
+    // What it starts goes with it when it's stopped (a `.cmd` wrapper's program, which
+    // would otherwise run on, holding the pipes).
+    let tree = platform::ProcessTree::of(&child);
+    let stop = |child: &mut std::process::Child| {
+        if let Some(tree) = &tree {
+            tree.stop();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     type Pipe = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
     // What a pipe gave so far, and a signal once it's closed.
     fn reader(pipe: Option<impl Read + Send + 'static>) -> Pipe {
@@ -137,15 +147,13 @@ pub fn run_env(
             Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => break None,
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return Err(format!("{name}: {e}"));
             }
         }
     };
     if status.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
+        stop(&mut child);
     }
     // Ended: its output is all there once the pipes close (unless something it started holds them).
     let left = || match status {
@@ -251,6 +259,28 @@ mod tests {
         let out = run(program.as_os_str(), &args, Duration::from_millis(300)).unwrap();
         assert!(!out.success && !out.complete);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A program a wrapper started (cmd.exe here, as for a `.cmd` file) is stopped with it.
+    #[cfg(windows)]
+    #[test]
+    fn stops_what_a_program_started_too() {
+        let pings = || -> std::collections::HashSet<u32> {
+            let table = process_table();
+            // Not the ones other tests start themselves.
+            table
+                .into_iter()
+                .filter(|(_, p)| p.exe.eq_ignore_ascii_case("ping.exe") && p.parent != std::process::id())
+                .map(|(pid, _)| pid)
+                .collect()
+        };
+        let before = pings();
+        let cmd = system_program("cmd.exe").unwrap();
+        let out = run(cmd.as_os_str(), &["/C", "ping -n 30 127.0.0.1"], Duration::from_millis(500)).unwrap();
+        assert!(!out.complete);
+        std::thread::sleep(Duration::from_millis(500));
+        let left: Vec<u32> = pings().difference(&before).copied().collect();
+        assert!(left.is_empty(), "still running: {left:?}");
     }
 
     #[test]

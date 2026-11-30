@@ -207,6 +207,38 @@ impl Drop for DirWatch {
 // SAFETY: a change handle may be waited on and closed from any thread.
 unsafe impl Send for DirWatch {}
 
+/// A program and what it starts (the program a `.cmd` wrapper runs, say), in a job
+/// object: stopped together when it takes too long. What it started before it was
+/// put in isn't in it: it's put in right after it starts.
+pub struct ProcessTree(HANDLE);
+
+impl ProcessTree {
+    /// `child` and what it starts from now on; `None` if Windows won't.
+    pub fn of(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: an unnamed job with default security; closed in Drop.
+        let tree = Self(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.ok()?);
+        // SAFETY: both handles are open: the job's ours, the child's until it's waited for.
+        unsafe { AssignProcessToJobObject(tree.0, HANDLE(child.as_raw_handle())) }.ok()?;
+        Some(tree)
+    }
+
+    /// Ends every process in it.
+    pub fn stop(&self) {
+        use windows::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: our own job handle, open until Drop.
+        let _ = unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        // SAFETY: our own job handle, closed exactly once. Closing it ends nothing.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
 /// Lowers the calling thread's CPU and disk priority, for long background work.
 pub fn background_thread() {
     // SAFETY: the pseudo handle of the calling thread.
