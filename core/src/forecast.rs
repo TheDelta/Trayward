@@ -389,18 +389,19 @@ pub fn all_limit_weeks(
 
 /// Average percent per day over the history: the rise within each window,
 /// divided by the time observed.
-fn pace(history: &[Sample]) -> Option<f64> {
+fn pace<S: std::borrow::Borrow<Sample>>(history: &[S]) -> Option<f64> {
+    let at = |i: usize| history[i].borrow();
     let mut rise = 0.0;
     let mut span = 0;
     let mut i = 0;
     while i < history.len() {
         // A stretch of comparable readings: one window, one plan, no fall.
         let mut j = i;
-        while j + 1 < history.len() && comparable(&history[j], &history[j + 1]) {
+        while j + 1 < history.len() && comparable(at(j), at(j + 1)) {
             j += 1;
         }
-        rise += (history[j].used - history[i].used).max(0.0);
-        span += history[j].at - history[i].at;
+        rise += (at(j).used - at(i).used).max(0.0);
+        span += at(j).at - at(i).at;
         i = j + 1;
     }
     (span >= MIN_SPAN).then(|| rise / (span as f64 / DAY as f64))
@@ -471,7 +472,8 @@ pub fn plan_with(
     }
     .filter(|(_, span)| *span >= MIN_SPAN)
     .map(|(rise, span)| rise.max(0.0) / (span as f64 / DAY as f64));
-    let past: Vec<Sample> = history.iter().filter(|s| !same_window(s.resets_at, Some(resets_at))).cloned().collect();
+    // (References: the plan is worked out for every frame of the widget.)
+    let past: Vec<&Sample> = history.iter().filter(|s| !same_window(s.resets_at, Some(resets_at))).collect();
     let past_pace = pace(&past);
     let this_week = week_pace.is_some();
     let pace = week_pace.or(past_pace);
