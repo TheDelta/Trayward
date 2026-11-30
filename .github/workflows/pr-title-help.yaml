@@ -2,7 +2,8 @@
 # It runs once "Pull request" is done (opened, title edited, a push: a push may add a word
 # to CSpell's list), with the repository's rights, so forks get it too: safe only as long
 # as nothing from the pull request runs. main is checked out, and the pull request, its
-# title and author come from the API, found by the commit that run checked.
+# title and author come from the API, found by the commit that run checked. Only the
+# second job writes, and nothing from npm runs there.
 # (Not pull_request_target: GitHub blocks it on public repositories from 2026-12-02.)
 name: Pull request title help
 run-name: "Title help: ${{ github.event.workflow_run.display_title }}"
@@ -19,13 +20,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  comment:
+  # The checks (commitlint and CSpell, from npm) with a token that only reads: the
+  # comment's text is their only result. Writing is the next job's, where nothing from
+  # npm runs (a step could change the PATH of the steps after it).
+  explain:
     name: Explain the title
     if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: write # the comment
+      pull-requests: read
+    outputs:
+      body: ${{ steps.explain.outputs.body }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +45,8 @@ jobs:
         env:
           HUSKY: "0"
 
-      - name: Comment
+      - name: Explain
+        id: explain
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -62,9 +69,8 @@ jobs:
           [ "$AUTHOR" = "dependabot[bot]" ] && exit 0
 
           marker='<!-- trayward:pr-title -->'
-          comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
           # Our own comment: the marker alone could be in anyone's
-          id=$(gh api --paginate "$comments" \
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" \
             | head -n 1)
           bot=()
@@ -93,14 +99,53 @@ jobs:
             [ "$lint_ok" = true ] && args+=(--lint-ok)
             python3 scripts/pr_title.py fail "${args[@]}" --words unknown.txt < lint.txt > comment.md
           fi
+          # A delimiter no title can guess
+          end="END_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          {
+            echo "body<<$end"
+            cat comment.md
+            echo
+            echo "$end"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Title help"
+            cat comment.md
+          } >> "$GITHUB_STEP_SUMMARY"
 
+  # Posts the comment, or updates it: gh and jq only, nothing installed or checked out.
+  # It finds the pull request again itself, so the first job can't point it elsewhere.
+  comment:
+    name: Comment
+    needs: explain
+    if: needs.explain.outputs.body != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write # the comment
+    steps:
+      - name: Comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ needs.explain.outputs.body }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          PR=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$HEAD_REPO\") | .number" \
+            | head -n 1)
+          [ -n "$PR" ] || exit 0 # closed meanwhile
+          marker='<!-- trayward:pr-title -->'
+          case "$BODY" in
+            "$marker"*) ;;
+            *) echo "::error::The comment doesn't start with its marker"; exit 1 ;;
+          esac
+          printf '%s\n' "$BODY" > comment.md
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
+          id=$(gh api --paginate "$comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" \
+            | head -n 1)
           if [ -n "$id" ]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" \
               -F body=@comment.md > /dev/null
           else
             gh api --method POST "$comments" -F body=@comment.md > /dev/null
           fi
-          {
-            echo "### Title help"
-            cat comment.md
-          } >> "$GITHUB_STEP_SUMMARY"
