@@ -89,6 +89,10 @@ jobs:
       - name: Clippy
         run: cargo clippy -p trayward-core --all-targets --locked -- -D warnings
 
+      # Its fallbacks (os/other.rs) and paths are only tested here
+      - name: Tests
+        run: cargo test -p trayward-core --locked
+
   # The crates against RustSec's advisories, the allowed licenses and sources (deny.toml)
   dependencies:
     name: Rust dependencies
