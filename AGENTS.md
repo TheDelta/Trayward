@@ -17,8 +17,8 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 
 ## Hard constraints
 
-- **One native exe.** On Windows 11, the one platform today: the `windows` crate and
-  serde; no runtime, no installer, no other process running alongside (the exe starts itself for a
+- **One native exe.** On Windows 11, the one platform today: the `windows` crate,
+  serde and `schannel` (TLS for MQTT); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). A new crate needs a good reason and
   an MIT or Apache-2.0 license.
