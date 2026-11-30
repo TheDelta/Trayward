@@ -759,7 +759,7 @@ to an address outside the PC.
 Off until switched on (Settings → Extensions → MQTT, which adds the MQTT page), because it connects
 to a broker. Trayward has its own small
 MQTT 3.1.1 client (no extra library): TCP (`mqtt://`, port 1883 by default) or TLS (`mqtts://`, port
-8883 by default) through Windows' own SChannel (`os::tls`, TLS 1.2). Windows checks the broker's
+8883 by default) through Windows' own SChannel (`os::tls`, TLS 1.2 or 1.3). Windows checks the broker's
 certificate: its chain against the certificate store, its name against the host, and whether it was
 revoked (as browsers do: one whose revocation can't be checked, offline or without revocation lists,
 isn't refused), so a self-signed certificate works once its CA is in Windows' trusted root certificates. QoS 0, a clean session, a ping every 30 seconds, and after a failure a new try after

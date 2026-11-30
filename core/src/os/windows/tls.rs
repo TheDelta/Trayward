@@ -1,5 +1,5 @@
 //! TLS over a TCP connection with Windows' own SChannel (no TLS crate), for
-//! `mqtts://`. TLS 1.2; the server's certificate is checked by Windows: its
+//! `mqtts://`. TLS 1.2 or 1.3; the server's certificate is checked by Windows: its
 //! chain against the certificate store, its name against the host, and whether it
 //! was revoked (where that can be found out).
 
@@ -16,9 +16,10 @@ use windows::Win32::Security::Authentication::Identity::{
     ISC_REQ_REPLAY_DETECT, ISC_REQ_SEQUENCE_DETECT, ISC_REQ_STREAM, InitializeSecurityContextW,
     QueryContextAttributesW, SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_IGNORE_NO_REVOCATION_CHECK,
     SCH_CRED_IGNORE_REVOCATION_OFFLINE, SCH_CRED_NO_DEFAULT_CREDS, SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
-    SCH_USE_STRONG_CRYPTO, SCHANNEL_CRED, SCHANNEL_CRED_VERSION, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
+    SCH_CREDENTIALS, SCH_CREDENTIALS_VERSION, SCH_USE_STRONG_CRYPTO, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
     SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECBUFFER_VERSION, SECPKG_ATTR_STREAM_SIZES,
-    SECPKG_CRED_OUTBOUND, SP_PROT_TLS1_2_CLIENT, SecBuffer, SecBufferDesc, SecPkgContext_StreamSizes, UNISP_NAME_W,
+    SECPKG_CRED_OUTBOUND, SP_PROT_TLS1_2_CLIENT, SP_PROT_TLS1_3_CLIENT, SecBuffer, SecBufferDesc,
+    SecPkgContext_StreamSizes, TLS_PARAMETERS, UNISP_NAME_W,
 };
 use windows::Win32::Security::Credentials::SecHandle;
 use windows::core::{HRESULT, HSTRING};
@@ -28,6 +29,8 @@ pub struct TlsStream {
     tcp: TcpStream,
     cred: SecHandle,
     ctx: SecHandle,
+    /// The server's name, which its certificate must have.
+    host: HSTRING,
     sizes: SecPkgContext_StreamSizes,
     /// Received from the server, not yet decrypted.
     incoming: Vec<u8>,
@@ -51,24 +54,29 @@ fn buffer(kind: u32, data: *mut u8, len: usize) -> SecBuffer {
 
 impl TlsStream {
     /// Makes the TLS handshake with `host` over `tcp` and checks its certificate.
-    pub fn connect(mut tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
-        // First: once the credentials exist, only the stream frees them.
-        let reader = tcp.try_clone()?;
+    pub fn connect(tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
         let mut cred = SecHandle::default();
-        let auth = SCHANNEL_CRED {
-            dwVersion: SCHANNEL_CRED_VERSION,
-            grbitEnabledProtocols: SP_PROT_TLS1_2_CLIENT,
+        // TLS 1.2 or 1.3, whichever the server takes.
+        let mut tls_params = TLS_PARAMETERS {
+            grbitDisabledProtocols: !(SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT),
+            ..Default::default()
+        };
+        let auth = SCH_CREDENTIALS {
+            dwVersion: SCH_CREDENTIALS_VERSION,
             // A revoked certificate is refused; one whose revocation can't be checked
             // (offline, or a broker's own certificate authority without lists) isn't.
-            dwFlags: SCH_CRED_NO_DEFAULT_CREDS
+            dwFlags: (SCH_CRED_NO_DEFAULT_CREDS
                 | SCH_CRED_AUTO_CRED_VALIDATION
                 | SCH_USE_STRONG_CRYPTO
                 | SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
                 | SCH_CRED_IGNORE_NO_REVOCATION_CHECK
-                | SCH_CRED_IGNORE_REVOCATION_OFFLINE,
+                | SCH_CRED_IGNORE_REVOCATION_OFFLINE)
+                .0,
+            cTlsParameters: 1,
+            pTlsParameters: &mut tls_params,
             ..Default::default()
         };
-        // SAFETY: `auth` and `cred` outlive the call.
+        // SAFETY: `auth`, the parameters it points to and `cred` outlive the call.
         unsafe {
             AcquireCredentialsHandleW(
                 None,
@@ -83,53 +91,69 @@ impl TlsStream {
             )
         }
         .map_err(io::Error::other)?;
+        // From here on, only the stream frees the credentials.
         let mut tls = TlsStream {
-            tcp: reader,
+            tcp,
             cred,
             ctx: SecHandle::default(),
+            host: HSTRING::from(host),
             sizes: SecPkgContext_StreamSizes::default(),
             incoming: Vec::new(),
             plain: Vec::new(),
             plain_at: 0,
             closed: false,
         };
-        let target = HSTRING::from(host);
+        tls.handshake(true)?;
+        // SAFETY: the context is established; `sizes` is the documented struct for this attribute.
+        unsafe {
+            QueryContextAttributesW(
+                &tls.ctx,
+                SECPKG_ATTR_STREAM_SIZES,
+                &mut tls.sizes as *mut SecPkgContext_StreamSizes as *mut c_void,
+            )
+        }
+        .map_err(io::Error::other)?;
+        Ok(tls)
+    }
+
+    /// The handshake (`first`), or what the server sends after it (TLS 1.3: session
+    /// tickets, new keys), from what's in `incoming` and what comes in.
+    fn handshake(&mut self, mut first: bool) -> io::Result<()> {
         let flags = ISC_REQ_SEQUENCE_DETECT
             | ISC_REQ_REPLAY_DETECT
             | ISC_REQ_CONFIDENTIALITY
             | ISC_REQ_EXTENDED_ERROR
             | ISC_REQ_ALLOCATE_MEMORY
             | ISC_REQ_STREAM;
-        let mut first = true;
-        let mut need_more = false;
+        let mut need_more = !first && self.incoming.is_empty();
         let mut asked_for_certificate = false;
         loop {
             if need_more {
                 let mut chunk = [0u8; 16 * 1024];
-                let n = tcp.read(&mut chunk)?;
+                let n = self.tcp.read(&mut chunk)?;
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                tls.incoming.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                self.incoming.extend_from_slice(chunk.get(..n).unwrap_or_default());
             }
             let mut out = [buffer(SECBUFFER_TOKEN, std::ptr::null_mut(), 0)];
             let mut out_desc = SecBufferDesc { ulVersion: SECBUFFER_VERSION, cBuffers: 1, pBuffers: out.as_mut_ptr() };
-            let len = tls.incoming.len();
+            let len = self.incoming.len();
             let mut input = [
-                buffer(SECBUFFER_TOKEN, tls.incoming.as_mut_ptr(), len),
+                buffer(SECBUFFER_TOKEN, self.incoming.as_mut_ptr(), len),
                 buffer(SECBUFFER_EMPTY, std::ptr::null_mut(), 0),
             ];
             let in_desc = SecBufferDesc { ulVersion: SECBUFFER_VERSION, cBuffers: 2, pBuffers: input.as_mut_ptr() };
             let mut attrs = 0u32;
-            let ctx: *mut SecHandle = &mut tls.ctx;
+            let ctx: *mut SecHandle = &mut self.ctx;
             // SAFETY: the buffers point into `incoming` (or are filled by
             // SChannel, ISC_REQ_ALLOCATE_MEMORY) and outlive the call; the
             // context is read and written in place, as the API intends.
             let status = unsafe {
                 InitializeSecurityContextW(
-                    Some(&tls.cred),
+                    Some(&self.cred),
                     (!first).then_some(ctx as *const SecHandle),
-                    Some(target.as_ptr()),
+                    Some(self.host.as_ptr()),
                     flags,
                     0,
                     0,
@@ -145,7 +169,7 @@ impl TlsStream {
                 // SAFETY: SChannel allocated this token; it's sent, then freed.
                 let token =
                     unsafe { std::slice::from_raw_parts(out[0].pvBuffer as *const u8, out[0].cbBuffer as usize) };
-                let sent = tcp.write_all(token);
+                let sent = self.tcp.write_all(token);
                 // SAFETY: allocated by SChannel for us.
                 let _ = unsafe { FreeContextBuffer(out[0].pvBuffer) };
                 sent?;
@@ -167,23 +191,13 @@ impl TlsStream {
             first = false;
             // What SChannel didn't use yet stays for the next round.
             let extra = if input[1].BufferType == SECBUFFER_EXTRA { input[1].cbBuffer as usize } else { 0 };
-            let used = tls.incoming.len() - extra.min(tls.incoming.len());
-            tls.incoming.drain(..used);
+            let used = self.incoming.len() - extra.min(self.incoming.len());
+            self.incoming.drain(..used);
             if status == SEC_E_OK {
-                break;
+                return Ok(());
             }
-            need_more = tls.incoming.is_empty();
+            need_more = self.incoming.is_empty();
         }
-        // SAFETY: the context is established; `sizes` is the documented struct for this attribute.
-        unsafe {
-            QueryContextAttributesW(
-                &tls.ctx,
-                SECPKG_ATTR_STREAM_SIZES,
-                &mut tls.sizes as *mut SecPkgContext_StreamSizes as *mut c_void,
-            )
-        }
-        .map_err(io::Error::other)?;
-        Ok(tls)
     }
 
     /// Decrypts what has come in, if it's a whole record. Ok(false): more is needed.
@@ -206,14 +220,21 @@ impl TlsStream {
             self.closed = true;
             return Ok(true);
         }
-        if status == SEC_I_RENEGOTIATE {
-            return Err(io::Error::other("the server wants to renegotiate TLS"));
-        }
-        if status != SEC_E_OK {
+        if status != SEC_E_OK && status != SEC_I_RENEGOTIATE {
             return Err(err(status));
         }
         self.plain.clear();
         self.plain_at = 0;
+        if status == SEC_I_RENEGOTIATE {
+            // TLS 1.3 after the handshake (a session ticket, new keys): what follows goes to
+            // the handshake, which answers if it must. (TLS 1.2 servers don't ask: SChannel
+            // refuses renegotiation there.)
+            let extra = bufs.iter().find(|b| b.BufferType == SECBUFFER_EXTRA).map_or(0, |b| b.cbBuffer as usize);
+            let used = self.incoming.len() - extra.min(self.incoming.len());
+            self.incoming.drain(..used);
+            self.handshake(false)?;
+            return Ok(true);
+        }
         let mut extra = 0;
         for b in &bufs {
             if b.BufferType == SECBUFFER_DATA && !b.pvBuffer.is_null() {
@@ -343,6 +364,18 @@ mod tests {
         let tcp = TcpStream::connect(("api.github.com", 443)).unwrap();
         tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
         let mut tls = TlsStream::connect(tcp, "api.github.com").unwrap();
+        // GitHub speaks TLS 1.3, which sends session tickets after the handshake.
+        let mut info = windows::Win32::Security::Authentication::Identity::SecPkgContext_ConnectionInfo::default();
+        // SAFETY: an established context; `info` is the documented struct for this attribute.
+        unsafe {
+            QueryContextAttributesW(
+                &tls.ctx,
+                windows::Win32::Security::Authentication::Identity::SECPKG_ATTR_CONNECTION_INFO,
+                &mut info as *mut _ as *mut c_void,
+            )
+        }
+        .unwrap();
+        assert_eq!(info.dwProtocol, SP_PROT_TLS1_3_CLIENT);
         tls.write_all(
             b"GET /zen HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: trayward-test\r\nConnection: close\r\n\r\n",
         )
