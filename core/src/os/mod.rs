@@ -93,6 +93,18 @@ pub fn run_env(
     env: &[(&str, &str)],
     timeout: std::time::Duration,
 ) -> Result<Output, String> {
+    run_started(program, args, env, timeout, |_| {})
+}
+
+/// [`run_env`], telling `started` the program's process id as soon as it runs (to let
+/// that one process, and no other, do something).
+pub fn run_started(
+    program: &std::ffi::OsStr,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: std::time::Duration,
+    started: impl FnOnce(u32),
+) -> Result<Output, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
@@ -110,6 +122,7 @@ pub fn run_env(
     // What it starts goes with it when it's stopped (a `.cmd` wrapper's program, which
     // would otherwise run on, holding the pipes).
     let tree = platform::ProcessTree::of(&child);
+    started(child.id());
     let stop = |child: &mut std::process::Child| {
         if let Some(tree) = &tree {
             tree.stop();
