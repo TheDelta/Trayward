@@ -56,6 +56,7 @@ pub const DE: Table = &[
     ("Can't read {0}: {1}", "{0} lässt sich nicht lesen: {1}"),
     ("Can't write {0}: {1}", "{0} lässt sich nicht schreiben: {1}"),
     ("Can't find this app's exe: {0}", "Die Programmdatei dieser App wurde nicht gefunden: {0}"),
+    ("{0} links to {1}, which isn't there; it was left unchanged.", "{0} verweist auf {1}, das es nicht gibt; die Datei blieb unverändert."),
     // From update.rs:
     ("GitHub answered {0}", "GitHub antwortete {0}"),
     // From usage.rs:
