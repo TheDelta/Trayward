@@ -58,8 +58,12 @@ impl Tail {
                     Err(_) => return Outcome::Unreadable,
                 };
                 self.offset += n as u64;
-                self.carry.extend_from_slice(part.get(..n).unwrap_or_default());
-                let complete = self.carry.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                let new = part.get(..n).unwrap_or_default();
+                // Only the new bytes are looked at: the carry has no line end (a line of
+                // hundreds of megabytes would otherwise be searched again for every chunk).
+                let before = self.carry.len();
+                self.carry.extend_from_slice(new);
+                let complete = new.iter().rposition(|&b| b == b'\n').map_or(0, |i| before + i + 1);
                 for line in self.carry.get(..complete).unwrap_or_default().split(|&b| b == b'\n') {
                     let line = line.strip_suffix(b"\r").unwrap_or(line);
                     if !line.is_empty() {
@@ -132,5 +136,19 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(tail.read(&path, None, |_| {}), Outcome::Unreadable);
         assert_eq!(tail.lines_end(), 4);
+    }
+
+    /// A line longer than a few reads at once, and lines around it.
+    #[test]
+    fn reads_a_line_longer_than_a_read() {
+        let path = std::env::temp_dir().join(format!("trayward-jsonl-long-{}.jsonl", std::process::id()));
+        let long = "x".repeat(READ_CHUNK * 2 + 7);
+        std::fs::write(&path, format!("a\n{long}\nb\nc")).unwrap();
+        let mut tail = Tail::default();
+        let mut lines = Vec::new();
+        assert_eq!(tail.read(&path, None, |l| lines.push(l.len())), Outcome::UpToDate);
+        assert_eq!(lines, [1, long.len(), 1]);
+        assert_eq!(tail.lines_end(), (long.len() + 5) as u64);
+        std::fs::remove_file(&path).unwrap();
     }
 }
