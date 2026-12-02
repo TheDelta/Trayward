@@ -215,9 +215,10 @@ mod tests {
         assert_eq!(palette(false).window, LIGHT.window);
     }
 
-    /// The taskbar's theme is read, read only (either answer is fine).
+    /// Both parts of the theme are read, read only (either answer is fine).
     #[test]
-    fn reads_the_taskbar_theme() {
+    fn reads_the_theme() {
         assert_eq!(system_dark(), system_dark());
+        assert_eq!(apps_dark(), apps_dark());
     }
 }
