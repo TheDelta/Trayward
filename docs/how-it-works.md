@@ -927,7 +927,7 @@ The app:
 | `src/taskbars.rs`        | The taskbars, the displays they're on, and which ones show the widget                |
 | `src/flyout.rs`          | The flyout with limits and sessions                                                  |
 | `src/menu.rs`            | Right-click menu                                                                     |
-| `src/settings_window.rs` | The settings window                                                                  |
+| `src/settings_window/**` | The settings window: its window, cards and controls, pages, forms, status lines      |
 | `src/edit.rs`            | The settings' text fields: Windows' edit controls over the drawn boxes               |
 | `src/help.rs`            | The settings' "?": short help on hover, its section of docs/settings.md on click     |
 | `src/i18n.rs`            | The app's translations (all its German in `i18n/de.rs`), on top of the core's        |

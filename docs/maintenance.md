@@ -308,7 +308,7 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   with their reasons (`sonar.issue.ignore.multicriteria`), not clicked away on the website:
   the release scripts taking file names from their command line, the dev scripts
   starting tools from PATH, and the complexity limit (30) in the files that draw the
-  windows and handle their events (`app/`, `flyout.rs`, `settings_window.rs`,
+  windows and handle their events (`app/`, `flyout.rs`, `settings_window/`,
   `stats_window.rs`, `widget.rs`, `tip.rs`), where one function per window is the design. Everywhere
   else the limit holds: a function over it is split. Clippy's `redundant_closure_for_method_calls` is on because
   Sonar asks for the same.

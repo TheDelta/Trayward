@@ -1,0 +1,674 @@
+//! The settings window's cards and controls: switches, segmented choices, buttons,
+//! drop-down lists and text fields, laid out (and drawn, with a canvas) by `Layout`.
+
+use super::forms::budget_tip;
+use super::{Action, CARD_H, Field, GAP, HEIGHT, NAV_W, PAD, SAME_SOUND, Select, WIDTH, destructive};
+use crate::gfx::{self, Canvas, NORMAL};
+use crate::i18n::{t, tr};
+use crate::settings::{Prefs, SoundChoice};
+use crate::sound::{self, Kind};
+use crate::theme::{Color, Palette};
+use windows::core::Result;
+
+/// A card with its buttons under the description.
+const BUTTONS_CARD_H: f32 = 100.0;
+
+/// A text field's box.
+pub(super) const FIELD_H: f32 = 30.0;
+/// A field's label above its box, and the gap between them.
+pub(super) const FIELD_LABEL_H: f32 = 17.0;
+
+const PLAY: char = '\u{E768}';
+/// The "?" after a card's title that leads to its help.
+const HELP: char = '\u{E9CE}';
+/// How wide the help's hover box is.
+const HELP_TIP_W: f32 = 300.0;
+const FOLDER: char = '\u{E8B7}';
+/// The icons of the Edit and Paste buttons.
+const PENCIL: char = '\u{E70F}';
+const CLIPBOARD: char = '\u{E77F}';
+/// Segoe MDL2's waste bin, on Remove.
+const BIN: char = '\u{E74D}';
+/// The arrow of a drop-down list.
+const CHEVRON: char = '\u{E70D}';
+/// The space between buttons side by side.
+pub(super) const BUTTON_SPACE: f32 = 8.0;
+
+/// The icon in front of a button's label, for the actions that have one.
+fn button_icon(action: &Action) -> Option<char> {
+    match action {
+        Action::Edit(_) => Some(PENCIL),
+        Action::PasteMailbox | Action::PasteForm | Action::PasteToken(..) => Some(CLIPBOARD),
+        Action::RemovePush | Action::RemoveBroker | Action::RemoveToken(..) => Some(BIN),
+        _ => None,
+    }
+}
+
+/// What a layout gives: the clickable areas, the text fields, and the
+/// descriptions cut short, which show all of themselves on hover (DIPs).
+#[derive(Default)]
+pub(super) struct Drawn {
+    pub(super) hits: Vec<Hit>,
+    pub(super) fields: Vec<crate::edit::Want<Field>>,
+    pub(super) tips: Vec<Rect>,
+    /// Where the open drop-down list's options start in `hits`: over
+    /// everything else, the only ones a click reaches while it's open.
+    pub(super) top: Option<usize>,
+}
+
+/// x, y, width, height (DIPs).
+pub(super) type Rect = (f32, f32, f32, f32);
+
+/// An option of a set of choices or a list: its label, what it does, whether it's chosen.
+pub(super) type Choice = (String, Action, bool);
+
+pub(super) fn inside((x, y, w, h): Rect, (px, py): (f32, f32)) -> bool {
+    px >= x && px < x + w && py >= y && py < y + h
+}
+
+/// How a card's description is drawn when it says how something stands.
+#[derive(Clone, Copy)]
+pub(super) struct DescStyle {
+    pub(super) color: Color,
+    /// A turning arrow in front of it (the angle): something is being looked for.
+    pub(super) spin: Option<u16>,
+}
+
+pub(super) type Hit = crate::hits::Hit<Action>;
+
+pub(super) struct Layout<'a> {
+    pub(super) c: Option<&'a Canvas<'a>>,
+    pub(super) g: std::rc::Rc<gfx::Gfx>,
+    pub(super) pal: &'static Palette,
+    pub(super) hits: Vec<Hit>,
+    /// Hovered hit index from the previous layout.
+    pub(super) hover: Option<usize>,
+    /// Cards go into this column (x, width) instead of the page's whole width.
+    pub(super) column: Option<(f32, f32)>,
+    /// The next card's description, drawn this way (taken by `card`).
+    pub(super) desc_style: Option<DescStyle>,
+    /// The next card's title and description are the user's: not translated, no help.
+    pub(super) verbatim: bool,
+    /// The next card's "?" is this topic's, not its title's (a card titled with a name).
+    pub(super) help_topic: Option<&'static str>,
+    /// The hovered "?": where it is and its short help, drawn last (on top).
+    pub(super) help_tip: Option<(f32, f32, &'static str)>,
+    /// The text fields laid out so far.
+    pub(super) fields: Vec<crate::edit::Want<Field>>,
+    /// Where the mouse is (DIPs), for the tooltips of descriptions cut short.
+    pub(super) mouse: Option<(f32, f32)>,
+    /// The descriptions cut short so far.
+    pub(super) tips: Vec<Rect>,
+    /// The hovered one: where it is and all of it, in its colour; drawn last.
+    pub(super) desc_tip: Option<(Rect, String, Color)>,
+    /// The drop-down list that's open.
+    pub(super) select: Option<Select>,
+    /// Pointing at the daily budget's card: the card's place and this week's plan,
+    /// drawn last (over everything).
+    pub(super) budget_tip: Option<(Rect, Option<crate::forecast::Plan>)>,
+    /// Its box and its options, drawn last (over everything).
+    pub(super) popup: Option<(Rect, Vec<Choice>)>,
+}
+
+impl Layout<'_> {
+    pub(super) fn next_hovered(&self) -> bool {
+        self.hover == Some(self.hits.len())
+    }
+
+    pub(super) fn push(&mut self, x: f32, y: f32, w: f32, h: f32, action: Action) {
+        self.hits.push(Hit { x, y, w, h, action, tag: () });
+    }
+
+    /// Whether the card titled `title`, whose own area comes after its "?"
+    /// (if it has help), is hovered.
+    fn card_hovered(&self, title: &str) -> bool {
+        let help = !self.verbatim && crate::help::tip(title).is_some();
+        self.hover == Some(self.hits.len() + usize::from(help))
+    }
+
+    /// A text field `w` wide with its label above it, from `y`; returns its height.
+    /// The field itself is a child window over the box drawn here (see `edit.rs`).
+    #[allow(clippy::too_many_arguments, reason = "a text field's position, size, text, state and action")]
+    pub(super) fn field(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        label: &str,
+        id: Field,
+        kind: crate::edit::Kind,
+        hint: &str,
+        text: &str,
+    ) -> Result<f32> {
+        let label = self.g.text(&tr(label), 12.0, NORMAL, Some(w))?;
+        let by = y + FIELD_LABEL_H;
+        if let Some(c) = self.c {
+            c.text(&label, x + 2.0, y, self.pal.text_dim);
+            c.fill_round_rect(x, by, w, FIELD_H, 4.0, self.pal.window);
+            c.stroke_round_rect(x + 0.5, by + 0.5, w - 1.0, FIELD_H - 1.0, 4.0, 1.0, self.pal.divider.with_alpha(2.5));
+        }
+        // The edit control inside the box, its line centred (13 px text).
+        let line = 18.0;
+        self.fields.push(crate::edit::Want {
+            id,
+            rect: (x + 9.0, by + (FIELD_H - line) / 2.0, w - 18.0, line),
+            kind,
+            hint: hint.to_string(),
+            text: text.to_string(),
+        });
+        Ok(FIELD_LABEL_H + FIELD_H)
+    }
+
+    /// How wide the button for `label` and `action` is: its label, and its
+    /// icon in front when it has one.
+    pub(super) fn button_w(&self, label: &str, action: &Action) -> Result<f32> {
+        let icon = button_icon(action).map(|i| self.g.glyph(i, 13.0)).transpose()?;
+        Ok(self.g.text(&tr(label), 13.0, NORMAL, None)?.width + 24.0 + icon.map_or(0.0, |i| i.width + 7.0))
+    }
+
+    /// A button from `x` (or ending at `x` when `right`), centred on `cy`:
+    /// primary (the main action, in the accent colour) or secondary (a quiet
+    /// fill with an outline). Returns its width.
+    pub(super) fn button(
+        &mut self,
+        x: f32,
+        right: bool,
+        cy: f32,
+        label: &str,
+        primary: bool,
+        action: Action,
+    ) -> Result<f32> {
+        let text = self.g.text(&tr(label), 13.0, NORMAL, None)?;
+        let icon = button_icon(&action).map(|i| self.g.glyph(i, 13.0)).transpose()?;
+        let (w, h) = (self.button_w(label, &action)?, 30.0);
+        let x = if right { x - w } else { x };
+        let y = cy - h / 2.0;
+        let hovered = self.next_hovered();
+        if let Some(c) = self.c {
+            let pal = self.pal;
+            // Removing something: red, so it doesn't look like the others.
+            let destructive = destructive(&action);
+            if primary {
+                c.fill_round_rect(x, y, w, h, 5.0, pal.accent.with_alpha(if hovered { 0.85 } else { 1.0 }));
+            } else if destructive {
+                c.fill_round_rect(x, y, w, h, 5.0, pal.crit.with_alpha(if hovered { 0.16 } else { 0.06 }));
+                c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.0, 1.0, pal.crit);
+            } else {
+                c.fill_round_rect(x, y, w, h, 5.0, pal.row_hover.with_alpha(if hovered { 2.6 } else { 1.6 }));
+                c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.0, 1.0, pal.divider.with_alpha(2.0));
+            }
+            let color = match (primary, destructive) {
+                (true, _) => pal.on_accent,
+                (false, true) => pal.crit,
+                (false, false) => pal.text,
+            };
+            let mut tx = x + 12.0;
+            if let Some(i) = &icon {
+                c.text(i, tx, cy - i.height / 2.0, color);
+                tx += i.width + 7.0;
+            }
+            c.text(&text, tx, cy - text.height / 2.0, color);
+        }
+        self.push(x, y, w, h, action);
+        Ok(w)
+    }
+
+    /// The buttons under a form: Save and Cancel on the left, Paste on the right.
+    pub(super) fn form_buttons(&mut self, x: f32, w: f32, cy: f32, paste: &str) -> Result<()> {
+        let save = self.button(x, false, cy, "Save", true, Action::SaveForm)?;
+        self.button(x + save + 8.0, false, cy, "Cancel", false, Action::CancelForm)?;
+        self.button(x + w, true, cy, paste, false, Action::PasteForm)?;
+        Ok(())
+    }
+
+    /// The hits, after drawing the open drop-down list and the hovered help's
+    /// box on top of everything.
+    pub(super) fn finish(mut self) -> Result<Drawn> {
+        let mut top = None;
+        if let Some(((bx, by, bw, bh), options)) = self.popup.take() {
+            let (ih, pad) = (30.0, 4.0);
+            let h = options.len() as f32 * ih + 2.0 * pad;
+            // Under the box, or above it when there's no room.
+            let ly = if by + bh + 4.0 + h <= HEIGHT - 8.0 { by + bh + 4.0 } else { (by - 4.0 - h).max(8.0) };
+            let pal = self.pal;
+            if let Some(c) = self.c {
+                c.fill_round_rect(bx, ly, bw, h, 6.0, pal.window);
+                c.stroke_round_rect(bx + 0.5, ly + 0.5, bw - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+            }
+            top = Some(self.hits.len());
+            for (i, (label, action, chosen)) in options.into_iter().enumerate() {
+                let iy = ly + pad + i as f32 * ih;
+                let (ix, iw) = (bx + pad, bw - 2.0 * pad);
+                let hovered = self.next_hovered();
+                if let Some(c) = self.c {
+                    if chosen {
+                        c.fill_round_rect(ix, iy, iw, ih, 4.0, pal.row_hover.with_alpha(1.6));
+                        c.fill_round_rect(ix, iy + 9.0, 3.0, ih - 18.0, 1.5, pal.accent);
+                    } else if hovered {
+                        c.fill_round_rect(ix, iy, iw, ih, 4.0, pal.row_hover);
+                    }
+                    let text = self.g.text(&tr(&label), 13.0, NORMAL, None)?;
+                    c.text(&text, bx + 12.0, iy + (ih - text.height) / 2.0, pal.text);
+                }
+                self.push(ix, iy, iw, ih, action);
+            }
+        }
+        if let (Some(c), Some((card, plan)), None) = (self.c, self.budget_tip.take(), self.help_tip) {
+            budget_tip(c, &self.g, self.pal, card, plan.as_ref())?;
+        }
+        if let (Some(c), Some((x, y, tip))) = (self.c, self.help_tip) {
+            let pal = self.pal;
+            let text = self.g.wrapped(&tr(tip), 12.0, NORMAL, HELP_TIP_W - 24.0)?;
+            let more = self.g.text(t("Click for the full help"), 11.0, NORMAL, None)?;
+            let h = 12.0 + text.height + 6.0 + more.height + 10.0;
+            // Below the "?", or above it when there's no room; inside the window.
+            let bx = (x - 12.0).clamp(8.0, WIDTH - HELP_TIP_W - 8.0);
+            let by = if y + 14.0 + h <= HEIGHT - 8.0 { y + 14.0 } else { (y - 10.0 - h).max(8.0) };
+            c.fill_round_rect(bx, by, HELP_TIP_W, h, 6.0, pal.window);
+            c.stroke_round_rect(bx + 0.5, by + 0.5, HELP_TIP_W - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+            c.text(&text, bx + 12.0, by + 12.0, pal.text);
+            c.text(&more, bx + 12.0, by + 12.0 + text.height + 6.0, pal.accent);
+        }
+        // A description cut short, in full: under it, or above it when there's no
+        // room or a text field is there (the fields are windows: they'd cover it).
+        if let (Some(c), Some(((ax, ay, aw, ah), full, color))) = (self.c, &self.desc_tip) {
+            let pal = self.pal;
+            let w = (self.g.text(full, 12.0, NORMAL, None)?.width + 24.0).min(aw.max(HELP_TIP_W)).min(WIDTH - 16.0);
+            let text = self.g.wrapped(full, 12.0, NORMAL, w - 24.0)?;
+            let h = text.height + 20.0;
+            let bx = (ax - 12.0).clamp(8.0, WIDTH - w - 8.0);
+            let below = ay + ah + 6.0;
+            let covered = self.fields.iter().any(|f| {
+                let (fx, fy, fw, fh) = f.rect;
+                fx < bx + w && bx < fx + fw && fy - 8.0 < below + h && below < fy + fh + 8.0
+            });
+            let by = if below + h <= HEIGHT - 8.0 && !covered { below } else { (ay - 6.0 - h).max(8.0) };
+            c.fill_round_rect(bx, by, w, h, 6.0, pal.window);
+            c.stroke_round_rect(bx + 0.5, by + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+            c.text(&text, bx + 12.0, by + 10.0, *color);
+        }
+        Ok(Drawn { hits: self.hits, fields: self.fields, tips: self.tips, top })
+    }
+
+    /// A card with a title and a description, leaving `control_w` on the
+    /// right for its control; returns its content box.
+    pub(super) fn card(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        hovered: bool,
+        control_w: f32,
+    ) -> Result<(f32, f32, f32)> {
+        let (x, w) = self.column.unwrap_or((NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD));
+        let text_w = w - 36.0 - control_w;
+        // The user's own text (an extension's label): as written, without help.
+        let verbatim = std::mem::take(&mut self.verbatim);
+        let tr = |s: &str| if verbatim { s.to_string() } else { tr(s) };
+        let topic = self.help_topic.take();
+        let help = match topic {
+            Some(topic) => crate::help::tip(topic),
+            None if verbatim => None,
+            None => crate::help::tip(title),
+        };
+        let help_title = topic.unwrap_or(title);
+        // Room for the "?" after the title.
+        let title_w = text_w - if help.is_some() { 22.0 } else { 0.0 };
+        let title = self.g.text(&tr(title), 14.0, NORMAL, Some(title_w))?;
+        let style = self.desc_style.take();
+        let spin =
+            style.and_then(|s| s.spin).map(|a| self.g.text("↻", 12.0, NORMAL, None).map(|t| (t, a))).transpose()?;
+        let indent = spin.as_ref().map_or(0.0, |(t, _)| t.width + 5.0);
+        let full = tr(desc);
+        let desc_w = text_w - indent;
+        let desc = (!desc.is_empty()).then(|| self.g.text(&full, 12.0, NORMAL, Some(desc_w))).transpose()?;
+        let block = title.height + desc.as_ref().map_or(0.0, |d| d.height + 1.0);
+        let top = if h > CARD_H { y + 14.0 } else { y + (h - block) / 2.0 };
+        // Cut short: all of it on hover.
+        let cut_short = match &desc {
+            Some(_) => self.g.text(&full, 12.0, NORMAL, None)?.width > desc_w + 0.5,
+            None => false,
+        };
+        if let Some(d) = desc.as_ref().filter(|_| cut_short) {
+            let area = (x + 18.0 + indent, top + title.height + 1.0, desc_w, d.height);
+            self.tips.push(area);
+            if self.mouse.is_some_and(|m| inside(area, m)) {
+                let color = style.map_or(self.pal.text, |s| s.color);
+                self.desc_tip = Some((area, full.to_string(), color));
+            }
+        }
+        if let Some(c) = self.c {
+            c.fill_round_rect(x, y, w, h, 6.0, if hovered { self.pal.card_hover } else { self.pal.card });
+            c.text(&title, x + 18.0, top, self.pal.text);
+            if let Some(d) = &desc {
+                let color = style.map_or(self.pal.text_dim, |s| s.color);
+                let dy = top + title.height + 1.0;
+                if let Some((arrow, angle)) = &spin {
+                    c.text_rotated(arrow, x + 18.0, dy + (d.height - arrow.height) / 2.0, color, f32::from(*angle));
+                }
+                c.text(d, x + 18.0 + indent, dy, color);
+            }
+        }
+        if let Some(tip) = help {
+            let url = crate::help::url(help_title);
+            self.help_icon(url, tip, 12.0, x + 18.0 + title.width + 6.0, top + title.height / 2.0)?;
+        }
+        Ok((x, y, w))
+    }
+
+    /// The "?" from `x`, `size` high, centred on `cy`: its help on hover, its
+    /// section of the help page (`url`) on click.
+    pub(super) fn help_icon(&mut self, url: String, tip: &'static str, size: f32, x: f32, cy: f32) -> Result<()> {
+        let hovered = self.next_hovered();
+        let glyph = self.g.glyph(HELP, size)?;
+        if let Some(c) = self.c {
+            let color = if hovered { self.pal.accent } else { self.pal.text_dim };
+            c.text(&glyph, x, cy - glyph.height / 2.0, color);
+        }
+        if hovered {
+            self.help_tip = Some((x, cy, tip));
+        }
+        self.push(x - 4.0, cy - 10.0, glyph.width + 8.0, 20.0, Action::Open(url));
+        Ok(())
+    }
+
+    /// A card whose whole area toggles a switch.
+    pub(super) fn toggle_card(&mut self, y: f32, title: &str, desc: &str, on: bool, action: Action) -> Result<f32> {
+        self.toggle_card_h(y, CARD_H, title, desc, on, action)
+    }
+
+    /// A toggle card `h` high.
+    pub(super) fn toggle_card_h(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        on: bool,
+        action: Action,
+    ) -> Result<f32> {
+        let hovered = self.card_hovered(title);
+        // Room for the switch and its On/Off label.
+        let (x, y, w) = self.card(y, h, title, desc, hovered, 80.0)?;
+        let label = self.g.text(if on { t("On") } else { t("Off") }, 13.0, NORMAL, None)?;
+        if let Some(c) = self.c {
+            let (tw, th) = (40.0, 20.0);
+            let tx = x + w - 18.0 - tw;
+            let ty = y + (h - th) / 2.0;
+            if on {
+                c.fill_round_rect(tx, ty, tw, th, th / 2.0, self.pal.accent);
+                c.fill_circle(tx + tw - th / 2.0, ty + th / 2.0, 6.0, self.pal.on_accent);
+            } else {
+                c.stroke_round_rect(tx + 0.5, ty + 0.5, tw - 1.0, th - 1.0, th / 2.0, 1.0, self.pal.stroke);
+                c.fill_circle(tx + th / 2.0, ty + th / 2.0, 5.0, self.pal.stroke);
+            }
+            c.text(&label, tx - 10.0 - label.width, y + (h - label.height) / 2.0, self.pal.text);
+        }
+        self.push(x, y, w, h, action);
+        Ok(h + GAP)
+    }
+
+    /// Segmented choices, right-aligned at `right` (or left-aligned at `left`),
+    /// centred on `cy`. Returns the width used.
+    pub(super) fn segments(
+        &mut self,
+        left: Option<f32>,
+        right: f32,
+        cy: f32,
+        options: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        let texts =
+            options.iter().map(|(o, _, _)| self.g.text(&tr(o), 13.0, NORMAL, None)).collect::<Result<Vec<_>>>()?;
+        let widths: Vec<f32> = texts.iter().map(|t| t.width + 22.0).collect();
+        let total: f32 = widths.iter().sum();
+        let h = 30.0;
+        let mut x = left.unwrap_or(right - total);
+        let y = cy - h / 2.0;
+        if let Some(c) = self.c {
+            c.stroke_round_rect(x + 0.5, y + 0.5, total - 1.0, h - 1.0, 5.0, 1.0, self.pal.divider.with_alpha(2.5));
+        }
+        for ((t, w), (_, action, selected)) in texts.iter().zip(&widths).zip(options) {
+            let hovered = self.next_hovered();
+            if let Some(c) = self.c {
+                if *selected {
+                    c.fill_round_rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0, 4.0, self.pal.accent);
+                } else if hovered {
+                    c.fill_round_rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0, 4.0, self.pal.row_hover);
+                }
+                let color = if *selected { self.pal.on_accent } else { self.pal.text };
+                c.text(t, x + (w - t.width) / 2.0, cy - t.height / 2.0, color);
+            }
+            self.push(x, y, *w, h, action.clone());
+            x += w;
+        }
+        Ok(total)
+    }
+
+    /// A card with segmented choices on the right.
+    pub(super) fn choice_card(
+        &mut self,
+        y: f32,
+        title: &str,
+        desc: &str,
+        options: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        self.choice_card_h(y, CARD_H, title, desc, options)
+    }
+
+    /// A choice card `h` high.
+    pub(super) fn choice_card_h(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        options: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        let mut control_w = 0.0;
+        for (o, _, _) in options {
+            control_w += self.g.text(&tr(o), 13.0, NORMAL, None)?.width + 22.0;
+        }
+        let (x, y, w) = self.card(y, h, title, desc, false, control_w)?;
+        self.segments(None, x + w - 18.0, y + h / 2.0, options)?;
+        Ok(h + GAP)
+    }
+
+    /// A card with buttons on the right, each on its own; the ones marked
+    /// `true` filled (the main one).
+    pub(super) fn buttons_card(
+        &mut self,
+        y: f32,
+        title: &str,
+        desc: &str,
+        buttons: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        self.buttons_card_h(y, CARD_H, title, desc, buttons)
+    }
+
+    /// A buttons card `h` high.
+    pub(super) fn buttons_card_h(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        buttons: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        let mut control_w = BUTTON_SPACE * buttons.len().saturating_sub(1) as f32;
+        for (label, action, _) in buttons {
+            control_w += self.button_w(label, action)?;
+        }
+        let (x, y, w) = self.card(y, h, title, desc, false, control_w)?;
+        self.buttons(x + w - 18.0 - control_w, y + h / 2.0, buttons)?;
+        Ok(h + GAP)
+    }
+
+    /// A card with its buttons on a line of their own, under the description:
+    /// for a description that needs the whole width (an address, a status).
+    pub(super) fn buttons_below_card(
+        &mut self,
+        y: f32,
+        title: &str,
+        desc: &str,
+        buttons: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        let (x, y, _) = self.card(y, BUTTONS_CARD_H, title, desc, false, 0.0)?;
+        self.buttons(x + 18.0, y + BUTTONS_CARD_H - 30.0, buttons)?;
+        Ok(BUTTONS_CARD_H + GAP)
+    }
+
+    /// Buttons side by side from `x`, centred on `cy`.
+    fn buttons(&mut self, mut x: f32, cy: f32, buttons: &[(String, Action, bool)]) -> Result<()> {
+        for (label, action, primary) in buttons {
+            x += self.button(x, false, cy, label, *primary, action.clone())? + BUTTON_SPACE;
+        }
+        Ok(())
+    }
+
+    /// A card with a drop-down list on the right: the chosen option in a box,
+    /// all of them under it (over everything else) while it's open.
+    pub(super) fn select_card(
+        &mut self,
+        y: f32,
+        title: &str,
+        desc: &str,
+        select: Select,
+        options: &[(String, Action, bool)],
+    ) -> Result<f32> {
+        let bw = self.select_w(options)?;
+        let (x, y, w) = self.card(y, CARD_H, title, desc, false, bw)?;
+        self.select_box(x + w - 18.0 - bw, y + CARD_H / 2.0, bw, select, options)?;
+        Ok(CARD_H + GAP)
+    }
+
+    /// How wide a drop-down list's box is: its longest option and the arrow.
+    fn select_w(&self, options: &[(String, Action, bool)]) -> Result<f32> {
+        let mut widest = 0.0f32;
+        for (label, _, _) in options {
+            widest = widest.max(self.g.text(&tr(label), 13.0, NORMAL, None)?.width);
+        }
+        let chevron = self.g.glyph(CHEVRON, 10.0)?;
+        Ok((widest + chevron.width + 44.0).max(120.0))
+    }
+
+    /// A drop-down list's box from `bx`, `bw` wide, centred on `cy`.
+    fn select_box(
+        &mut self,
+        bx: f32,
+        cy: f32,
+        bw: f32,
+        select: Select,
+        options: &[(String, Action, bool)],
+    ) -> Result<()> {
+        let chevron = self.g.glyph(CHEVRON, 10.0)?;
+        let bh = 30.0;
+        let by = cy - bh / 2.0;
+        let open = self.select == Some(select);
+        let hovered = self.next_hovered();
+        let chosen = options.iter().find(|o| o.2).map(|o| tr(&o.0)).unwrap_or_default();
+        let label = self.g.text(&chosen, 13.0, NORMAL, None)?;
+        if let Some(c) = self.c {
+            let pal = self.pal;
+            c.fill_round_rect(bx, by, bw, bh, 4.0, if hovered { pal.row_hover } else { pal.window });
+            let border = if open { pal.accent } else { pal.divider.with_alpha(2.5) };
+            c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 4.0, 1.0, border);
+            c.text(&label, bx + 12.0, by + (bh - label.height) / 2.0, pal.text);
+            c.text(&chevron, bx + bw - 14.0 - chevron.width, by + (bh - chevron.height) / 2.0, pal.text_dim);
+        }
+        self.push(bx, by, bw, bh, Action::Select(select));
+        if open {
+            self.popup = Some(((bx, by, bw, bh), options.to_vec()));
+        }
+        Ok(())
+    }
+
+    /// A small round icon button.
+    fn icon_button(&mut self, cx: f32, cy: f32, glyph: char, action: Action) -> Result<()> {
+        let hovered = self.next_hovered();
+        let t = self.g.glyph(glyph, 14.0)?;
+        let r = 15.0;
+        if let Some(c) = self.c {
+            if hovered {
+                c.fill_circle(cx, cy, r, self.pal.row_hover);
+            }
+            c.stroke_circle(cx, cy, r - 0.5, 1.0, self.pal.divider.with_alpha(2.5));
+            c.text(&t, cx - t.width / 2.0, cy - t.height / 2.0, self.pal.text);
+        }
+        self.push(cx - r, cy - r, 2.0 * r, 2.0 * r, action);
+        Ok(())
+    }
+
+    /// A sound's card, `h` high: what it is on the left; its sound in a drop-down
+    /// list on the right, with Play in front (and the folder, for a file of the user's).
+    pub(super) fn sound_card(&mut self, y: f32, h: f32, title: &str, kind: Kind, p: &Prefs) -> Result<f32> {
+        // The cache's sound can be the "needs you" one.
+        let same = kind == Kind::Cache && p.cache_sound.is_none();
+        let (from, choice) = p.sound(kind);
+        let desc = match &choice {
+            // In English: the card translates it.
+            _ if same => "Same as when a session needs you".to_string(),
+            SoundChoice::Off => "No sound".to_string(),
+            SoundChoice::Builtin(n) => {
+                sound::descriptions(from).get(usize::from(n.saturating_sub(1))).copied().unwrap_or_default().to_string()
+            }
+            SoundChoice::File(path) => path.rsplit(['\\', '/']).next().unwrap_or(path).to_string(),
+        };
+        let mut options = Vec::new();
+        if kind == Kind::Cache {
+            options.push(("Same as \"needs you\"".to_string(), Action::Sound(kind, SAME_SOUND), same));
+        }
+        options.push(("Off".to_string(), Action::Sound(kind, 0), !same && choice == SoundChoice::Off));
+        for (i, name) in sound::names(kind).iter().enumerate() {
+            let n = i as u8 + 1;
+            options.push((name.to_string(), Action::Sound(kind, n), !same && choice == SoundChoice::Builtin(n)));
+        }
+        let file = !same && matches!(choice, SoundChoice::File(_));
+        options.push(("Custom".into(), Action::Sound(kind, 4), file));
+        let bw = self.select_w(&options)?;
+        let icons = 38.0 * (f32::from(u8::from(choice != SoundChoice::Off)) + f32::from(u8::from(file)));
+        let (x, y, w) = self.card(y, h, title, &desc, false, bw + icons)?;
+        let cy = y + h / 2.0;
+        let bx = x + w - 18.0 - bw;
+        let mut ix = bx - 8.0 - 15.0;
+        if file {
+            self.icon_button(ix, cy, FOLDER, Action::ChooseFile(kind))?;
+            ix -= 38.0;
+        }
+        if choice != SoundChoice::Off {
+            self.icon_button(ix, cy, PLAY, Action::Play(kind))?;
+        }
+        self.select_box(bx, cy, bw, Select::Sound(kind), &options)?;
+        Ok(h + GAP)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_window::status::tone_color;
+    use crate::settings_window::{Form, Status, Tone};
+    use crate::theme;
+
+    #[test]
+    fn each_tone_has_its_colour_and_removing_is_red() {
+        let pal = theme::palette(true);
+        let colors: Vec<Color> =
+            [Tone::Plain, Tone::Busy, Tone::Good, Tone::Warn, Tone::Bad].iter().map(|&t| tone_color(pal, t)).collect();
+        assert_eq!(colors, [pal.text_dim, pal.accent, pal.done, pal.warn, pal.crit]);
+        use crate::forge::Forge;
+        for action in
+            [Action::RemovePush, Action::RemoveBroker, Action::RemoveToken(Forge::GitHub, "github.com".into())]
+        {
+            assert!(destructive(&action));
+            assert_eq!(button_icon(&action), Some(BIN));
+        }
+        assert!(!destructive(&Action::TestPush));
+        assert_eq!(button_icon(&Action::TestPush), None);
+        assert_eq!(button_icon(&Action::Edit(Form::Broker { tls: true })), Some(PENCIL));
+        for action in [Action::PasteMailbox, Action::PasteForm, Action::PasteToken(Forge::GitLab, "x".into())] {
+            assert_eq!(button_icon(&action), Some(CLIPBOARD));
+        }
+        assert_eq!(Status::bad("x"), Status::new(Tone::Bad, "x"));
+    }
+}
