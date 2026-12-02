@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_focus_ring_is_drawn_just_outside_its_area() {
-        let hit = Hit { x: 10.0, y: 10.0, w: 20.0, h: 10.0, action: (), tag: () };
+        let hit = Hit::new(10.0, 10.0, 20.0, 10.0, (), ());
         let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
         let px = gfx::testing::offscreen(40, 30, 96.0, |c| focus_ring(c, &hit, white)).unwrap();
         let alpha = |x: usize, y: usize| px[(y * 40 + x) * 4 + 3];

@@ -18,6 +18,10 @@ page and Up and Down to the other pages. The flyout and the statistics window wo
 in the flyout Up and Down go from row to row, and in the statistics window the page scrolls to
 what has the focus (Space is typed into a search instead).
 
+**Screen readers:** Narrator, NVDA and other screen readers read the settings, the statistics
+window and the flyout: each button, switch, choice, list and row by what it shows, a switch's or
+choice's state, and where the keyboard's focus is. They can press, switch or choose what they read.
+
 Trayward's colours follow Windows: light or dark mode, and a contrast theme (Windows' Settings →
 Accessibility → **Contrast themes**). With a contrast theme on, everything Trayward draws takes the
 theme's colours, and colours that tell things apart (a limit's warning, a session's state) become

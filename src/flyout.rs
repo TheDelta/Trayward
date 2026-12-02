@@ -2,6 +2,7 @@
 //! Clicking a session switches to it; the × on a row hides it. Long lists
 //! expand on request and scroll when the flyout would not fit on the screen.
 
+use crate::a11y;
 use crate::forecast;
 use crate::forge;
 use crate::frame;
@@ -425,8 +426,30 @@ impl Hits<'_> {
     fn next_hovered(&self) -> bool {
         self.hover.is_some_and(|(i, _)| i == self.list.len())
     }
-    fn push(&mut self, x: f32, y: f32, w: f32, h: f32, group: usize, action: Action) {
-        self.list.push(Hit { x, y, w, h, action, tag: group });
+    /// Adds an area named `name` (what it shows, translated): its kind follows from what it does.
+    #[allow(clippy::too_many_arguments, reason = "the area, its group, what it does and its name")]
+    fn push(&mut self, x: f32, y: f32, w: f32, h: f32, group: usize, action: Action, name: impl Into<String>) {
+        let kind = kind_of(&action);
+        let mut hit = Hit::new(x, y, w, h, action, group).named(name);
+        hit.desc.kind = kind;
+        self.list.push(hit);
+    }
+    /// More about the area pushed last, read after its name: its tooltip, a row's details.
+    fn help(&mut self, help: impl Into<String>) {
+        if let Some(h) = self.list.last_mut() {
+            h.desc.help = help.into();
+        }
+    }
+}
+
+/// What kind of control an area that does `action` is, for screen readers.
+fn kind_of(action: &Action) -> hits::Kind {
+    match action {
+        Action::Session(_) => hits::Kind::Row,
+        Action::Open(_) | Action::Folder(_) => hits::Kind::Link,
+        Action::Day(_) | Action::Note => hits::Kind::Info,
+        Action::Pin(_) => hits::Kind::Switch,
+        _ => hits::Kind::Button,
     }
 }
 
@@ -441,7 +464,7 @@ fn link(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, label: &str, y: f32, actio
         }
         c.text(&t, PAD, y + 4.0, pal.accent);
     }
-    hits.push(x, y, w, h, group, action);
+    hits.push(x, y, w, h, group, action, label);
     Ok(h)
 }
 
@@ -476,7 +499,8 @@ pub fn render<'a>(
             None => t("Not updated yet").into(),
         },
     };
-    let note = g.text(&note, 12.0, NORMAL, None)?;
+    let note_text = note;
+    let note = g.text(&note_text, 12.0, NORMAL, None)?;
     let glyph = g.text("↻", 15.0, NORMAL, None)?;
     let gear = g.glyph('\u{E713}', 14.0)?;
     let (rw, rh) = (glyph.width + 12.0, title.height + 6.0);
@@ -498,21 +522,22 @@ pub fn render<'a>(
             Refresh::Ready => c.text(&glyph, rx + 6.0, gy, pal.text_dim),
         }
     }
-    hits.push(rx, y - 3.0, rw, rh, 0, Action::Refresh);
+    hits.push(rx, y - 3.0, rw, rh, 0, Action::Refresh, t("Update usage and sessions now"));
+    hits.help(note_text);
     if let Some(c) = c {
         if hits.next_hovered() {
             c.fill_round_rect(sx, y - 3.0, chart_w, rh, 4.0, pal.row_hover);
         }
         c.text(&chart, sx + 6.0, y + (title.height - chart.height) / 2.0, pal.text_dim);
     }
-    hits.push(sx, y - 3.0, chart_w, rh, 2001, Action::Stats(None));
+    hits.push(sx, y - 3.0, chart_w, rh, 2001, Action::Stats(None), t("Statistics"));
     if let Some(c) = c {
         if hits.next_hovered() {
             c.fill_round_rect(gx, y - 3.0, gear_w, rh, 4.0, pal.row_hover);
         }
         c.text(&gear, gx + 6.0, y + (title.height - gear.height) / 2.0, pal.text_dim);
     }
-    hits.push(gx, y - 3.0, gear_w, rh, 2000, Action::Settings);
+    hits.push(gx, y - 3.0, gear_w, rh, 2000, Action::Settings, t("Settings"));
     // The title opens the usage page on claude.ai (it also has what Trayward
     // can't read, such as limit resets).
     let (tx, tw) = (PAD - 6.0, title.width + 12.0);
@@ -537,29 +562,35 @@ pub fn render<'a>(
             crate::plan::draw(c, p, px, y + (title.height - p.height) / 2.0, name, pal, 1.0, m.shine);
         }
     }
-    hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()));
+    let usage = match &m.plan {
+        // The plan without its star: a screen reader would read the star out.
+        Some(p) => format!("{} · {}", t("Usage"), p.trim()),
+        None => t("Usage").to_string(),
+    };
+    hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()), usage);
+    hits.help(t("Opens your usage on claude.ai"));
     // Muted or snoozed: its sign before "Updated …"; a click ends it.
     if let Some(glyph) = m.hush.glyph() {
         let sign = g.glyph(glyph, 13.0)?;
         let hw = sign.width + 12.0;
         let hx = rx - 4.0 - note.width - 4.0 - hw;
         let hovered = hits.next_hovered();
-        if hovered {
-            let (title, line) = match m.hush {
-                crate::settings::Hush::Snoozed => (
-                    m.snoozed_until.map_or_else(
-                        || t("Notifications snoozed").to_string(),
-                        |u| f("Notifications snoozed until {0}", &[&timefmt::local_time(u, true)]),
-                    ),
-                    t("No bubbles, sounds or pushes. Click to resume them."),
+        let (name, line) = match m.hush {
+            crate::settings::Hush::Snoozed => (
+                m.snoozed_until.map_or_else(
+                    || t("Notifications snoozed").to_string(),
+                    |u| f("Notifications snoozed until {0}", &[&timefmt::local_time(u, true)]),
                 ),
-                _ => (t("Sounds muted").to_string(), t("Bubbles still come. Click to unmute.")),
-            };
+                t("No bubbles, sounds or pushes. Click to resume them."),
+            ),
+            _ => (t("Sounds muted").to_string(), t("Bubbles still come. Click to unmute.")),
+        };
+        if hovered {
             hits.tip = Some(Tip {
                 x: hx + hw / 2.0,
                 y: y + rh,
                 above: y - 3.0,
-                title,
+                title: name.clone(),
                 note: String::new(),
                 lines: vec![(line.to_string(), Ink::Dim)],
             });
@@ -570,7 +601,8 @@ pub fn render<'a>(
             }
             c.text(&sign, hx + 6.0, y + (title.height - sign.height) / 2.0, pal.accent);
         }
-        hits.push(hx, y - 3.0, hw, rh, 1998, Action::EndHush);
+        hits.push(hx, y - 3.0, hw, rh, 1998, Action::EndHush, name);
+        hits.help(line);
     }
     y += title.height + 10.0;
 
@@ -871,6 +903,14 @@ pub fn render<'a>(
     Ok(Layout { height, hits: hits.list, list_h, list_top, list_hits })
 }
 
+/// What a screen reader says a session's row is: its title, state, window and tag,
+/// as the row shows them.
+fn row_name(row: &SessionRow) -> String {
+    let tag = row.other.or_else(|| row.archived.then_some(t("archived"))).unwrap_or_default();
+    let parts = [row.title.as_str(), row.status_text.as_str(), row.workspace.as_str(), tag];
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
 /// One session row. Full rows: title and status, then the VS Code window and
 /// details. Compact rows (idle sessions): one line. Returns the row's height.
 #[allow(clippy::too_many_arguments, reason = "a row's session, icon, animation, position and group")]
@@ -909,22 +949,30 @@ fn session_row(
     let buttons = row.other.is_none();
     let stats_only = row.other == Some("Copilot");
     let close_hovered = buttons && hits.next_hovered();
+    // The row's buttons, for screen readers: their names say whose they are.
+    let whose = if row.title.is_empty() { &row.workspace } else { &row.title };
     // The buttons come first so they win over the row underneath.
     if buttons {
-        hits.push(close_x, y + 2.0, close_w, h - 4.0, group, Action::Hide(row.id.clone()));
+        let name = f("Hide {0}", &[whose]);
+        hits.push(close_x, y + 2.0, close_w, h - 4.0, group, Action::Hide(row.id.clone()), name);
     }
     let stats = g.glyph('\u{E9D2}', 12.0)?;
     let stats_x = if stats_only { close_x } else { close_x - close_w };
     let stats_hovered = (buttons || stats_only) && hits.next_hovered();
     if buttons || stats_only {
-        hits.push(stats_x, y + 2.0, close_w, h - 4.0, group, Action::Stats(Some(row.id.clone())));
+        let name = f("Statistics of {0}", &[whose]);
+        hits.push(stats_x, y + 2.0, close_w, h - 4.0, group, Action::Stats(Some(row.id.clone())), name);
     }
     // Pin (or unpin) to the taskbar.
     let pin = g.glyph(if row.pinned { '\u{E77A}' } else { '\u{E718}' }, 12.0)?;
     let pin_x = stats_x - close_w;
     let pin_hovered = buttons && hits.next_hovered();
     if buttons {
-        hits.push(pin_x, y + 2.0, close_w, h - 4.0, group, Action::Pin(row.id.clone()));
+        let name = f("Pin {0} to the taskbar", &[whose]);
+        hits.push(pin_x, y + 2.0, close_w, h - 4.0, group, Action::Pin(row.id.clone()), name);
+        if let Some(pin) = hits.list.last_mut() {
+            pin.desc.state = Some(row.pinned);
+        }
     }
 
     // Archived sessions are faded, unless they need the user; the buttons are not.
@@ -953,7 +1001,8 @@ fn session_row(
         let hovered = hits.next_hovered();
         // A click opens it; a branch's own pipeline has nothing to open, only its tooltip.
         let action = ch.url.clone().map_or(Action::Note, Action::Open);
-        hits.push(pill_x, line_y, w, h, group, action);
+        hits.push(pill_x, line_y, w, h, group, action, ch.text.clone());
+        hits.help(ch.tip.title.clone());
         if hovered {
             hits.tip = Some(Tip {
                 x: pill_x + w / 2.0,
@@ -1158,7 +1207,8 @@ fn session_row(
             button(&stats, stats_x, stats_hovered, pal.plan_to, false);
         }
     }
-    hits.push(x0, y, w, h, group, Action::Session(row.id.clone()));
+    hits.push(x0, y, w, h, group, Action::Session(row.id.clone()), row_name(row));
+    hits.help(row.details.clone());
     Ok(h)
 }
 
@@ -1281,9 +1331,12 @@ fn week_bar(
         let day = g.text(name, 10.5, if today { SEMIBOLD } else { NORMAL }, None)?;
         // The day and its name, a little more than the bar, to point at.
         let hovered = hits.next_hovered();
-        hits.push(x - GAP / 2.0, y - 5.0, w + GAP, H + 8.0 + label_h + 2.0, 2000 + i, Action::Day(i));
+        let (title, note, lines) = day_tip(plan, i, name);
+        let said = [note.clone()].into_iter().chain(lines.iter().map(|(l, _)| l.clone()));
+        let said: Vec<String> = said.filter(|l| !l.is_empty()).collect();
+        hits.push(x - GAP / 2.0, y - 5.0, w + GAP, H + 8.0 + label_h + 2.0, 2000 + i, Action::Day(i), title.clone());
+        hits.help(said.join(". "));
         if hovered {
-            let (title, note, lines) = day_tip(plan, i, name);
             hits.tip = Some(Tip { x: x + w / 2.0, y: y + H + 3.0 + label_h + 6.0, above: y - 6.0, title, note, lines });
         }
         if let Some(c) = c {
@@ -1565,7 +1618,8 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], no
         let title = g.text(&format!("{project} · {}", ch.title), 12.0, NORMAL, Some(room.max(40.0)))?;
         let h = reference.height + 8.0;
         let hovered = hits.next_hovered();
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 3000 + i, Action::Open(ch.url.clone()));
+        let name = format!("{} {project} · {}, {state_text}", ch.reference(), ch.title);
+        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 3000 + i, Action::Open(ch.url.clone()), name);
         if hovered {
             let tip = ChangeTip::of(ch, state_text);
             hits.tip = Some(Tip {
@@ -1700,10 +1754,13 @@ fn mailbox(
             Some(from) => f("{0}: {1}", &[from, &m.topic]),
             None => m.topic.clone(),
         });
+        let newest_text = newest.clone();
         let line = newest.map(|l| g.text(&l, 12.0, NORMAL, Some(inner - 14.0))).transpose()?;
         let h = name.height + line.as_ref().map_or(0.0, |l| l.height + 1.0) + 8.0;
         let hovered = hits.next_hovered();
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4000 + i, Action::Folder(inbox.path.clone()));
+        let said = f("{0} · {1} unread", &[&inbox.name, &inbox.unread_count]);
+        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4000 + i, Action::Folder(inbox.path.clone()), said);
+        hits.help(newest_text.clone().unwrap_or_default());
         if hovered {
             hits.tip = Some(Tip {
                 x: WIDTH / 2.0,
@@ -1735,7 +1792,7 @@ fn mailbox(
         let line = g.text(&text, 12.0, NORMAL, Some(inner - 14.0))?;
         let h = line.height + 8.0;
         let hovered = hits.next_hovered();
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4999, Action::Folder(root.clone()));
+        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4999, Action::Folder(root.clone()), text.clone());
         if let Some(c) = hits.canvas {
             if hovered {
                 c.fill_round_rect(PAD / 2.0, y, WIDTH - PAD, h, 6.0, pal.row_hover);
@@ -2085,6 +2142,34 @@ impl Flyout {
         self.focus.filter(|_| self.keyboard).and_then(|i| self.hits.get(i)).map(|h| h.action.clone())
     }
 
+    /// A screen reader's Invoke on the `i`th area (`key` says which it was): what a
+    /// click on it does, the focus there.
+    pub fn invoke(&mut self, i: usize, key: &str) -> Option<Action> {
+        let action = self.hits.get(i).filter(|h| a11y::same(&h.action, key))?.action.clone();
+        self.focus = Some(i);
+        Some(action)
+    }
+
+    /// A screen reader puts the keyboard's focus on the `i`th area (`key` says which it
+    /// was), as Tab would. Returns whether the list scrolls to show it: then the caller
+    /// lays it out again.
+    pub fn focus_on(&mut self, i: usize, key: &str) -> bool {
+        if !self.hits.get(i).is_some_and(|h| focusable(h) && a11y::same(&h.action, key)) {
+            return false;
+        }
+        self.focus = Some(i);
+        self.keyboard = true;
+        self.invalidate();
+        self.reveal = self.view.list_max.is_some();
+        self.reveal
+    }
+
+    /// What screen readers see of the flyout now.
+    fn nodes(&self) -> Vec<a11y::Node> {
+        // Rows scrolled out of view have no height: they count as hidden.
+        a11y::nodes(&self.hits, self.scale, |_| 0.0, f32::INFINITY)
+    }
+
     fn invalidate(&self) {
         if let Some(hwnd) = self.hwnd {
             // SAFETY: our own window.
@@ -2109,6 +2194,7 @@ impl Flyout {
         frame::paint(hwnd, self.scale, theme::palette(m.dark).surface, |c| {
             let _ = render(Some(c), m, hover, focus, &self.view);
         });
+        a11y::publish(hwnd, || self.nodes(), self.focus);
     }
 }
 
@@ -3224,6 +3310,86 @@ mod tests {
         let (_, hits, _) = f.layout(&m, 10_000.0).unwrap();
         f.focus = hits::keep(&f.hits, f.focus, &hits, focusable);
         assert_eq!(f.focus, Some(1));
+    }
+
+    /// What screen readers get from the flyout: each area named as it's drawn, of its
+    /// kind, in pixels (here at 150 %); rows scrolled out of view hidden.
+    #[test]
+    fn screen_readers_hear_each_area_as_it_is_drawn() {
+        use crate::hits::Kind;
+        i18n::set(Choice::English);
+        let m = model();
+        let mut f = Flyout::new();
+        let (_, hits, view) = f.layout(&m, 10_000.0).unwrap();
+        (f.hits, f.view, f.scale) = (hits, view, 1.5);
+        let heard = f.nodes();
+        assert_eq!(heard.len(), f.hits.len());
+        let said = |a: &Action| {
+            let i = f.hits.iter().position(|h| &h.action == a).unwrap();
+            (heard[i].desc.name.clone(), heard[i].desc.kind, heard[i].desc.state)
+        };
+        assert_eq!(said(&Action::Refresh), ("Update usage and sessions now".into(), Kind::Button, None));
+        assert_eq!(said(&Action::Settings).0, "Settings");
+        assert_eq!(said(&Action::Stats(None)).0, "Statistics");
+        let usage = said(&Action::Open(USAGE_PAGE.to_string()));
+        assert_eq!((usage.0.as_str(), usage.1), ("Usage · Ultra", Kind::Link));
+        // A session's row: its title, state and window; its buttons say whose they are.
+        let title = &m.sessions[1].title;
+        assert_eq!(said(&Action::Session("s1".into())), (format!("{title}, Working · 3m, project-1"), Kind::Row, None));
+        assert_eq!(said(&Action::Hide("s1".into())).0, format!("Hide {title}"));
+        assert_eq!(said(&Action::Stats(Some("s1".into()))).0, format!("Statistics of {title}"));
+        // Pinned or not: a switch.
+        assert_eq!(said(&Action::Pin("s1".into())).1, Kind::Switch);
+        assert_eq!((said(&Action::Pin("s1".into())).2, said(&Action::Pin("s0".into())).2), (Some(true), Some(false)));
+        // The archived one says so; the days of the weekly bar only tell (no click).
+        assert!(said(&Action::Session("s4".into())).0.ends_with(", archived"));
+        assert_eq!(said(&Action::Day(0)).1, Kind::Info);
+        assert!(heard.iter().all(|n| !n.desc.name.is_empty()), "{heard:?}");
+        // In pixels.
+        let i = f.hits.iter().position(|h| h.action == Action::Settings).unwrap();
+        let h = &f.hits[i];
+        assert_eq!(
+            heard[i].rect,
+            [
+                (h.x * 1.5).round() as i32,
+                (h.y * 1.5).round() as i32,
+                (h.w * 1.5).round() as i32,
+                (h.h * 1.5).round() as i32
+            ]
+        );
+        // A long list that scrolls: the rows out of view are hidden.
+        let mut long = model();
+        long.sessions = (0..20).map(|i| row(i % 4, Status::Working, false)).collect();
+        for (i, r) in long.sessions.iter_mut().enumerate() {
+            r.id = format!("s{i}");
+        }
+        f.view.expanded = true;
+        let (_, hits, view) = f.layout(&long, 500.0).unwrap();
+        (f.hits, f.view) = (hits, view);
+        let rows: Vec<bool> = f.nodes().iter().filter(|n| n.desc.kind == Kind::Row).map(|n| n.hidden).collect();
+        assert_eq!(rows.len(), 20);
+        assert!(!rows[0] && rows[19]);
+    }
+
+    /// A screen reader's Invoke does what a click does; its SetFocus moves the focus
+    /// as Tab does. Either only on the area it meant.
+    #[test]
+    fn a_screen_reader_clicks_and_focuses_the_area_it_meant() {
+        let mut f = Flyout::new();
+        let (_, hits, view) = f.layout(&model(), 10_000.0).unwrap();
+        (f.hits, f.view) = (hits, view);
+        let settings = f.hits.iter().position(|h| h.action == Action::Settings).unwrap();
+        assert_eq!(f.invoke(settings, "Refresh"), None, "another area by now");
+        assert_eq!(f.invoke(settings, "Settings"), Some(Action::Settings));
+        assert_eq!((f.focus, f.keyboard), (Some(settings), false));
+        assert!(!f.focus_on(0, "Settings"));
+        assert!(!f.focus_on(settings, "Settings"), "the list fits: nothing to scroll");
+        assert_eq!((f.focus, f.keyboard), (Some(settings), true));
+        assert_eq!(f.focused(), Some(Action::Settings));
+        // Not to what only shows a tooltip.
+        let day = f.hits.iter().position(|h| h.action == Action::Day(0)).unwrap();
+        f.focus_on(day, "Day(0)");
+        assert_eq!(f.focus, Some(settings));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use trayward_core::{
     sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage,
 };
 
+mod a11y;
 mod app;
 mod bubble;
 mod collector;

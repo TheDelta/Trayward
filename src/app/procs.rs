@@ -9,6 +9,7 @@ use super::{
     POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP,
     WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
+use crate::a11y;
 use crate::bubble::{self, Bubble};
 use crate::flyout::{self, Flyout};
 use crate::frame::key_repeats;
@@ -42,9 +43,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
-    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -572,7 +574,25 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             dispatch(Event::FlyoutHide);
             LRESULT(0)
         }
-        WM_DESTROY => LRESULT(0),
+        // Screen readers: the provider, and what they do with an area.
+        // SAFETY: default handling.
+        WM_GETOBJECT => a11y::answer(hwnd, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) }),
+        a11y::WM_INVOKE => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                dispatch(Event::FlyoutInvoke(i, key));
+            }
+            LRESULT(0)
+        }
+        a11y::WM_FOCUS => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                dispatch(Event::FlyoutFocusOn(i, key));
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            a11y::forget(hwnd);
+            LRESULT(0)
+        }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
@@ -736,6 +756,26 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             dispatch(Event::StatsClose);
             LRESULT(0)
         }
+        // Screen readers: the provider, and what they do with an area.
+        // SAFETY: default handling.
+        WM_GETOBJECT => a11y::answer(hwnd, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) }),
+        a11y::WM_INVOKE => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                dispatch(Event::StatsInvoke(i, key));
+            }
+            LRESULT(0)
+        }
+        a11y::WM_FOCUS => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                dispatch(Event::StatsFocusOn(i, key));
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            a11y::forget(hwnd);
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_DPICHANGED => {
             // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
             let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
@@ -866,6 +906,27 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             // Hide instead of destroying; the window is reused.
             dispatch(Event::SettingsClose);
             LRESULT(0)
+        }
+        // Screen readers: the provider, and what they do with an area.
+        // SAFETY: default handling.
+        WM_GETOBJECT => a11y::answer(hwnd, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) }),
+        a11y::WM_INVOKE => {
+            let posted = a11y::posted(hwnd, wp, lp);
+            if let Some(Some(action)) = posted.and_then(|(i, key)| with(|a| a.settings.invoke(i, &key))) {
+                settings_click(hwnd, action);
+            }
+            LRESULT(0)
+        }
+        a11y::WM_FOCUS => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                dispatch(Event::SettingsFocusOn(i, key));
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            a11y::forget(hwnd);
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
             // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.

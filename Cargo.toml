@@ -32,6 +32,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # Point/matrix types used by the Direct2D API of the `windows` crate.
 windows-numerics = "0.3.1"
+# The COM objects of the screen readers' provider (a11y.rs): `#[implement]` names this
+# crate (`windows` brings it in already, the same version).
+windows-core = "0.62.2"
 
 [dev-dependencies]
 # Its test behaviour in this crate's tests too: a language per test thread, no real data folders.
