@@ -38,10 +38,11 @@ use windows::Win32::System::Console::{
     SetConsoleCtrlHandler, SetConsoleTitleW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
-    UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
+    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId,
+    UIA_LegacyIAccessiblePatternId, UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+    UIA_TabItemControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, IsIconic, IsWindow,
@@ -63,6 +64,35 @@ pub const ARG: &str = "trayward-terminal";
 /// How long the helper gets: it waits for a tab's new name, and going through all
 /// of VS Code's windows takes seconds.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
+/// The helper's own limit, well before it's stopped: it gives up looking in time to
+/// put the console's title back.
+const HELPER_DEADLINE: Duration = Duration::from_secs(14);
+
+/// When the helper started (see [`HELPER_DEADLINE`]).
+static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Whether the helper must stop looking: [`HELPER_DEADLINE`] has passed since `start`
+/// ([`HELPER_START`]; never without one: outside the helper).
+fn past_deadline(start: Option<&Instant>) -> bool {
+    start.is_some_and(|t| t.elapsed() >= HELPER_DEADLINE)
+}
+
+/// UI Automation with short time limits: a window that doesn't answer (a hung VS Code)
+/// can't hold one call up for long.
+///
+/// # Safety
+/// COM must be initialised on this thread.
+unsafe fn automation() -> windows::core::Result<IUIAutomation> {
+    // SAFETY: creating the UI Automation object, and setting its limits.
+    unsafe {
+        // The newer class: only it has the limits (IUIAutomation2, there since Windows 8).
+        let created: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let limits: IUIAutomation2 = created.cast()?;
+        let _ = limits.SetConnectionTimeout(2_000);
+        let _ = limits.SetTransactionTimeout(3_000);
+        Ok(created)
+    }
+}
 
 /// Editors built on VS Code, by their exe: a terminal of theirs runs inside them.
 const VSCODE_EXES: [&str; 5] = ["Code.exe", "Code - Insiders.exe", "Cursor.exe", "Windsurf.exe", "VSCodium.exe"];
@@ -145,6 +175,7 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
+    let _ = HELPER_START.set(Instant::now());
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return 2 };
     let code = args.get(1).and_then(|a| a.parse::<u32>().ok()).filter(|&c| c != 0);
     let folder = args.get(2).map(String::as_str).filter(|f| !f.is_empty());
@@ -296,10 +327,21 @@ unsafe fn with_marker<T>(find: impl FnOnce(&str) -> windows::core::Result<T>) ->
         return None;
     }
     let found = find(&marker).ok();
-    old.push(0);
-    // SAFETY: a NUL-terminated title.
-    let _ = unsafe { SetConsoleTitleW(windows::core::PCWSTR(old.as_ptr())) };
+    // Put back, unless the session has set a title of its own meanwhile (newer than the old one).
+    let mut now = vec![0u16; 1024];
+    // SAFETY: as above.
+    let len = unsafe { GetConsoleTitleW(&mut now) } as usize;
+    if is_marker(now.get(..len).unwrap_or_default(), &marker) {
+        old.push(0);
+        // SAFETY: a NUL-terminated title.
+        let _ = unsafe { SetConsoleTitleW(windows::core::PCWSTR(old.as_ptr())) };
+    }
     found
+}
+
+/// Whether the console's `title` is still `marker`: only then is the old one put back.
+fn is_marker(title: &[u16], marker: &str) -> bool {
+    title.iter().copied().eq(marker.encode_utf16())
 }
 
 /// Waits for VS Code (process `code`) to name a terminal after `marker`: in
@@ -310,7 +352,7 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
     // calls on valid interfaces.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let automation = automation()?;
         let (cache, terminals) = terminal_query(&automation)?;
         // The window named after the session's folder most likely has the
         // terminal: only it at first (VS Code takes a moment to show the new
@@ -331,6 +373,9 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
                 &all
             };
             for (window, _) in windows.iter().cloned() {
+                if past_deadline(HELPER_START.get()) {
+                    return Ok(None);
+                }
                 let window = window.get();
                 let Ok(root) = automation.ElementFromHandle(window) else { continue };
                 let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &terminals, &cache) else { continue };
@@ -461,7 +506,7 @@ fn from_memory(code: u32, pid: u32) -> Option<HWND> {
     // SAFETY: COM on this thread, and UI Automation calls on valid interfaces.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let automation = automation().ok()?;
         let (cache, terminals) = terminal_query(&automation).ok()?;
         let root = automation.ElementFromHandle(window).ok()?;
         let found = root.FindAllBuildCache(TreeScope_Descendants, &terminals, &cache).ok()?;
@@ -526,14 +571,14 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
     // calls on valid interfaces.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let automation = automation()?;
         let root = automation.ElementFromHandle(window)?;
         let cache = automation.CreateCacheRequest()?;
         cache.AddProperty(UIA_ControlTypePropertyId)?;
         cache.AddProperty(UIA_NamePropertyId)?;
         let all = automation.CreateTrueCondition()?;
         let start = Instant::now();
-        while start.elapsed() < TAB_WAIT {
+        while start.elapsed() < TAB_WAIT && !past_deadline(HELPER_START.get()) {
             let found = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache)?;
             for i in 0..found.Length()? {
                 let e = found.GetElement(i)?;
@@ -555,6 +600,7 @@ mod tests {
     use super::*;
     use crate::win::ProcEntry;
     use std::collections::HashMap;
+    use windows::Win32::System::Console::ATTACH_PARENT_PROCESS;
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
         rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
@@ -651,6 +697,71 @@ mod tests {
         assert_eq!(folder_window(NO_PROCESS, None), None);
         assert_eq!(folder_window(NO_PROCESS, Some("my-app")), None);
         assert_eq!(find_in_vscode(NO_PROCESS, Some("my-app"), "Trayward 0").ok(), Some(None));
+    }
+
+    /// The old title comes back only while the marker is still there: a title the
+    /// session set meanwhile stays.
+    #[test]
+    fn puts_the_title_back_only_over_the_marker() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert!(is_marker(&wide("Trayward 1a2b3c4d"), "Trayward 1a2b3c4d"));
+        assert!(!is_marker(&wide("✳ Fix the cart"), "Trayward 1a2b3c4d"));
+        assert!(!is_marker(&wide("Trayward 1a2b3c4d9"), "Trayward 1a2b3c4d"));
+        assert!(!is_marker(&[], "Trayward 1a2b3c4d"));
+    }
+
+    /// While looking, the console's title is the marker; after, the old one again, unless
+    /// the session set a title of its own meanwhile.
+    #[test]
+    fn the_marker_is_the_title_only_while_looking() {
+        let title = || {
+            let mut buf = vec![0u16; 1024];
+            // SAFETY: the buffer's length is passed with it.
+            let len = unsafe { GetConsoleTitleW(&mut buf) } as usize;
+            String::from_utf16_lossy(buf.get(..len).unwrap_or_default())
+        };
+        let set = |t: &str| {
+            // SAFETY: setting this process's console title.
+            unsafe { SetConsoleTitleW(&HSTRING::from(t)) }
+        };
+        // The test binary has no console of its own (it's a windows-subsystem program, as the
+        // app): it uses the one it was started from, if any (cargo's).
+        // SAFETY: attaching to the parent's console, freed at the end.
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+            return;
+        }
+        let before = title();
+        // SAFETY: the console attached above.
+        let (marker, seen) = unsafe { with_marker(|marker| Ok((marker.to_owned(), title()))) }.unwrap();
+        assert_eq!(seen, marker);
+        assert_eq!(title(), before);
+        // SAFETY: as above.
+        assert_eq!(unsafe { with_marker(|_| set("✳ Fix the cart")) }, Some(()));
+        assert_eq!(title(), "✳ Fix the cart");
+        let _ = set(&before);
+        // SAFETY: the console attached above.
+        let _ = unsafe { FreeConsole() };
+    }
+
+    /// The helper stops looking in time to put the title back; outside it, never.
+    #[test]
+    fn the_helper_stops_in_time() {
+        let now = Instant::now();
+        assert!(!past_deadline(None));
+        assert!(!past_deadline(Some(&now)));
+        let long_ago = now.checked_sub(HELPER_DEADLINE).unwrap();
+        assert!(past_deadline(Some(&long_ago)));
+    }
+
+    /// Each UI Automation call has its short time limit.
+    #[test]
+    fn automation_has_short_limits() {
+        // SAFETY: COM on this test's thread, then calls on the object made.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let limits = automation().unwrap().cast::<IUIAutomation2>().unwrap();
+            assert_eq!((limits.ConnectionTimeout().unwrap(), limits.TransactionTimeout().unwrap()), (2_000, 3_000));
+        }
     }
 
     #[test]
