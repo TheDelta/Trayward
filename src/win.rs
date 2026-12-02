@@ -188,6 +188,12 @@ pub fn ctrl_down() -> bool {
     unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
 }
 
+pub fn shift_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+    // SAFETY: plain query.
+    unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
+}
+
 /// Seconds since the last mouse or keyboard input.
 pub fn idle_secs() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount;

@@ -158,6 +158,10 @@ pub enum Event {
     WidgetMenu(HWND),
     FlyoutMouse(Option<(i32, i32)>),
     FlyoutClick(i32, i32),
+    /// Tab, Shift+Tab (all areas), Up or Down (`true`: from row to row) in the flyout.
+    FlyoutFocus(crate::hits::Step, bool),
+    /// Enter or Space in the flyout: as a click on the focused area.
+    FlyoutEnter,
     /// A right-click in the flyout: a session's row there counts as looked at.
     FlyoutRightClick(i32, i32),
     /// Mouse-wheel delta over the flyout.
@@ -228,6 +232,12 @@ pub enum Event {
     OpenSettings,
     OpenStats(Option<String>),
     StatsClick(i32, i32),
+    /// Tab or Shift+Tab in the statistics window.
+    StatsFocus(crate::hits::Step),
+    /// Enter in the statistics window: as a click on the focused area.
+    StatsEnter,
+    /// Space: as Enter, or typed into the search.
+    StatsSpace,
     /// Text typed (or pasted) into the statistics window.
     StatsType(String),
     StatsBackspace,
@@ -248,6 +258,10 @@ pub enum Event {
     /// Put text into the settings' fields.
     SettingsFill(Vec<(settings_window::Field, String)>),
     SettingsMouse(Option<(i32, i32)>),
+    /// Tab or Shift+Tab (`true`), Up or Down (`false`) in the settings window, or Tab in a text field.
+    SettingsFocus(crate::hits::Step, bool),
+    /// A text field got the keyboard focus (clicked into, or a form opened).
+    SettingsFieldFocus,
     SettingsEscape,
     SettingsPaint,
     /// The settings window moved to a display with another scaling.
@@ -824,64 +838,19 @@ impl App {
                     }
                 }
             }
-            Event::FlyoutClick(x, y) => match self.flyout.hit(x, y) {
-                Some(flyout::Action::Session(id)) => self.open_session(&id),
-                Some(flyout::Action::Hide(id)) => {
-                    if self.sessions.hide(&id, now_ms()) {
-                        self.save();
-                        self.refresh_views();
-                    }
-                }
-                Some(flyout::Action::UnhideAll) => {
-                    if self.sessions.unhide_all() {
-                        self.save();
-                        self.refresh_views();
-                    }
-                }
-                Some(flyout::Action::Refresh) => dispatch(Event::Refresh),
-                Some(flyout::Action::Settings) => dispatch(Event::OpenSettings),
-                Some(flyout::Action::Stats(id)) => dispatch(Event::OpenStats(id)),
-                Some(flyout::Action::Pin(id)) => {
-                    self.pinned = if self.pinned.as_deref() == Some(id.as_str()) { None } else { Some(id) };
-                    self.save();
-                    self.refresh_views();
-                }
-                Some(flyout::Action::Open(url)) => {
-                    self.flyout.hide();
-                    open_url(&url);
-                }
-                Some(flyout::Action::MoreSessions) => {
-                    self.flyout.set_expanded(true);
+            Event::FlyoutClick(x, y) => {
+                let action = self.flyout.hit(x, y);
+                self.flyout_action(action);
+            }
+            Event::FlyoutFocus(step, rows) => {
+                if self.flyout.move_focus(step, rows) {
                     self.show_flyout(false);
                 }
-                Some(flyout::Action::FewerSessions) => {
-                    self.flyout.set_expanded(false);
-                    self.show_flyout(false);
-                }
-                Some(flyout::Action::EnableTracking) => {
-                    self.flyout.hide();
-                    // Asks for confirmation (a modal dialog), so it runs outside event handling.
-                    // SAFETY: posting to our own window.
-                    let _ = unsafe { PostMessageW(Some(self.ctl), WM_APP_ENABLE_TRACKING, WPARAM(0), LPARAM(0)) };
-                }
-                // Days of the weekly bar only show their numbers.
-                Some(flyout::Action::Folder(path)) => {
-                    self.flyout.hide();
-                    stats_window::explore(&path, false);
-                }
-                Some(flyout::Action::EndHush) => match self.hush() {
-                    settings::Hush::Snoozed => {
-                        self.snoozed_until = None;
-                        self.save();
-                        self.refresh_views();
-                    }
-                    settings::Hush::Muted => {
-                        self.set_prefs(settings::Prefs { muted: false, ..self.prefs.clone() });
-                    }
-                    settings::Hush::None => {}
-                },
-                Some(flyout::Action::Day(_) | flyout::Action::Note) | None => {}
-            },
+            }
+            Event::FlyoutEnter => {
+                let action = self.flyout.focused();
+                self.flyout_action(action);
+            }
             Event::FlyoutWheel(delta) => {
                 if self.flyout.wheel(delta) {
                     self.show_flyout(false);
@@ -985,6 +954,15 @@ impl App {
                 let cmd = self.stats.click(x, y);
                 self.stats_command(cmd);
             }
+            Event::StatsFocus(step) => self.stats.move_focus(step),
+            Event::StatsEnter => {
+                let cmd = self.stats.activate();
+                self.stats_command(cmd);
+            }
+            Event::StatsSpace => {
+                let cmd = self.stats.space();
+                self.stats_command(cmd);
+            }
             Event::StatsBack => {
                 let cmd = self.stats.back();
                 self.stats_command(cmd);
@@ -1046,6 +1024,8 @@ impl App {
             Event::SettingsForm(form) => self.settings.set_form(form),
             Event::SettingsFill(values) => self.settings.fill(&values),
             Event::SettingsMouse(pos) => self.settings.set_mouse(pos),
+            Event::SettingsFocus(step, tab) => self.settings.move_focus(step, tab),
+            Event::SettingsFieldFocus => self.settings.field_focused(),
             Event::SettingsPaint => {
                 if let Some(h) = self.settings.hwnd {
                     // SAFETY: our own window.
@@ -1090,6 +1070,68 @@ impl App {
                     let _ = DestroyWindow(self.ctl);
                 }
             }
+        }
+    }
+
+    /// Does what a click on a flyout's area does (or Enter on it).
+    fn flyout_action(&mut self, action: Option<flyout::Action>) {
+        match action {
+            Some(flyout::Action::Session(id)) => self.open_session(&id),
+            Some(flyout::Action::Hide(id)) => {
+                if self.sessions.hide(&id, now_ms()) {
+                    self.save();
+                    self.refresh_views();
+                }
+            }
+            Some(flyout::Action::UnhideAll) => {
+                if self.sessions.unhide_all() {
+                    self.save();
+                    self.refresh_views();
+                }
+            }
+            Some(flyout::Action::Refresh) => dispatch(Event::Refresh),
+            Some(flyout::Action::Settings) => dispatch(Event::OpenSettings),
+            Some(flyout::Action::Stats(id)) => dispatch(Event::OpenStats(id)),
+            Some(flyout::Action::Pin(id)) => {
+                self.pinned = if self.pinned.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+                self.save();
+                self.refresh_views();
+            }
+            Some(flyout::Action::Open(url)) => {
+                self.flyout.hide();
+                open_url(&url);
+            }
+            Some(flyout::Action::MoreSessions) => {
+                self.flyout.set_expanded(true);
+                self.show_flyout(false);
+            }
+            Some(flyout::Action::FewerSessions) => {
+                self.flyout.set_expanded(false);
+                self.show_flyout(false);
+            }
+            Some(flyout::Action::EnableTracking) => {
+                self.flyout.hide();
+                // Asks for confirmation (a modal dialog), so it runs outside event handling.
+                // SAFETY: posting to our own window.
+                let _ = unsafe { PostMessageW(Some(self.ctl), WM_APP_ENABLE_TRACKING, WPARAM(0), LPARAM(0)) };
+            }
+            // Days of the weekly bar only show their numbers.
+            Some(flyout::Action::Folder(path)) => {
+                self.flyout.hide();
+                stats_window::explore(&path, false);
+            }
+            Some(flyout::Action::EndHush) => match self.hush() {
+                settings::Hush::Snoozed => {
+                    self.snoozed_until = None;
+                    self.save();
+                    self.refresh_views();
+                }
+                settings::Hush::Muted => {
+                    self.set_prefs(settings::Prefs { muted: false, ..self.prefs.clone() });
+                }
+                settings::Hush::None => {}
+            },
+            Some(flyout::Action::Day(_) | flyout::Action::Note) | None => {}
         }
     }
 

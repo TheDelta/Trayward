@@ -3,8 +3,9 @@
 //! round corners, where a window opens and the WM_PAINT handling.
 
 use crate::gfx::{self, Canvas};
+use crate::hits::Hit;
 use crate::theme::Color;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
@@ -94,6 +95,20 @@ pub fn paint(hwnd: HWND, scale: f32, background: Color, draw: impl FnOnce(&Canva
         let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * scale, background, draw);
         let _ = EndPaint(hwnd, &ps);
     }
+}
+
+/// The keyboard focus's ring around `hit`: a 2-DIP rounded outline just outside it,
+/// in `color` (the palette's text colour, so it shows in light and dark). The
+/// windows draw it after their content, and only once the keyboard was used.
+pub fn focus_ring<A, T>(c: &Canvas, hit: &Hit<A, T>, color: Color) {
+    if hit.w > 0.0 && hit.h > 0.0 {
+        c.stroke_round_rect(hit.x - 1.0, hit.y - 1.0, hit.w + 2.0, hit.h + 2.0, 6.0, 2.0, color);
+    }
+}
+
+/// Whether a WM_KEYDOWN (its lParam) is the key held down and repeating, not pressed.
+pub fn key_repeats(lp: LPARAM) -> bool {
+    lp.0 & (1 << 30) != 0
 }
 
 /// Handles WM_PAINT with nothing to show (yet): the window counts as painted.
@@ -275,6 +290,23 @@ mod tests {
         assert_eq!(centred(&work, 1000, 800), (100, 50));
         // Too wide only: still centred top to bottom.
         assert_eq!(centred(&work, 1000, 400), (100, 150));
+    }
+
+    #[test]
+    fn the_focus_ring_is_drawn_just_outside_its_area() {
+        let hit = Hit { x: 10.0, y: 10.0, w: 20.0, h: 10.0, action: (), tag: () };
+        let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        let px = gfx::testing::offscreen(40, 30, 96.0, |c| focus_ring(c, &hit, white)).unwrap();
+        let alpha = |x: usize, y: usize| px[(y * 40 + x) * 4 + 3];
+        // Left of it and below it: the ring; inside it and further out: only the
+        // almost transparent background.
+        assert!(alpha(9, 15) > 2 && alpha(20, 20) > 2, "{} {}", alpha(9, 15), alpha(20, 20));
+        assert_eq!((alpha(20, 15), alpha(5, 15), alpha(20, 25)), (2, 2, 2));
+        // An area of no size (a row scrolled out of view) gets none.
+        let gone = Hit { h: 0.0, ..hit };
+        let px = gfx::testing::offscreen(40, 30, 96.0, |c| focus_ring(c, &gone, white)).unwrap();
+        assert!(!gfx::testing::drew(&px));
+        assert!(key_repeats(LPARAM(1 << 30)) && !key_repeats(LPARAM(1)));
     }
 
     #[test]

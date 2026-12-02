@@ -6,6 +6,7 @@ use crate::forecast;
 use crate::forge;
 use crate::frame;
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
+use crate::hits::{self, Step};
 use crate::i18n::{f, t};
 use crate::sessions::Status;
 use crate::theme::{self, Palette};
@@ -372,6 +373,9 @@ pub struct Layout {
     pub hits: Vec<Hit>,
     /// Height of the whole session list, scrolled or not.
     pub list_h: f32,
+    /// Where the session list starts, and its rows' hits.
+    pub list_top: f32,
+    pub list_hits: std::ops::Range<usize>,
 }
 
 pub type Hit = crate::hits::Hit<Action, usize>;
@@ -403,6 +407,9 @@ struct Hits<'a> {
     list: Vec<Hit>,
     /// Hovered hit (index, group), from the previous layout of the same model.
     hover: Option<(usize, usize)>,
+    /// The keyboard's focus (index, group), while it shows: its row shows its
+    /// buttons, as when hovered.
+    focus: Option<(usize, usize)>,
     canvas: Option<&'a Canvas<'a>>,
     /// A tooltip to draw over everything once the rest is drawn: where it
     /// points (x, y), its title and lines (`true`: a warning).
@@ -410,9 +417,9 @@ struct Hits<'a> {
 }
 
 impl Hits<'_> {
-    /// Whether the hovered hit belongs to `group`.
+    /// Whether the hovered hit (or the focused one) belongs to `group`.
     fn group_hovered(&self, group: usize) -> bool {
-        self.hover.is_some_and(|(_, g)| g == group)
+        self.hover.is_some_and(|(_, g)| g == group) || self.focus.is_some_and(|(_, g)| g == group)
     }
     /// Whether the hit about to be pushed (index `len`) is hovered itself.
     fn next_hovered(&self) -> bool {
@@ -439,12 +446,19 @@ fn link(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, label: &str, y: f32, actio
 }
 
 /// Lays out the flyout and returns its height and clickable areas.
-/// With a canvas it also draws, highlighting `hover` (hit index and group).
-pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, usize)>, v: &View) -> Result<Layout> {
+/// With a canvas it also draws, highlighting `hover` (hit index and group) and
+/// ringing `focus`, the keyboard's (the same).
+pub fn render<'a>(
+    c: Option<&'a Canvas<'a>>,
+    m: &Model,
+    hover: Option<(usize, usize)>,
+    focus: Option<(usize, usize)>,
+    v: &View,
+) -> Result<Layout> {
     let g = gfx::get()?;
     let pal: &Palette = theme::palette(m.dark);
     let inner = WIDTH - 2.0 * PAD;
-    let mut hits = Hits { list: Vec::new(), hover, canvas: c, tip: None };
+    let mut hits = Hits { list: Vec::new(), hover, focus, canvas: c, tip: None };
     let mut y = PAD;
     let icon = m.vscode_exe.as_deref().and_then(|exe| g.exe_icon(exe));
 
@@ -757,6 +771,7 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
         }
     }
     let list_h = y - (list_top - scroll);
+    let list_hits = first_hit..hits.list.len();
     y = list_top + v.list_max.map_or(list_h, |h| h.min(list_h));
     if let Some(h) = v.list_max {
         // Rows scrolled out of view can't be clicked; their hits shrink to
@@ -847,10 +862,13 @@ pub fn render<'a>(c: Option<&'a Canvas<'a>>, m: &Model, hover: Option<(usize, us
         y += link(&g, &mut hits, pal, t("Turn on instant updates (hooks)"), y, Action::EnableTracking)?;
     }
     let height = y + PAD - 4.0;
+    if let (Some(c), Some(hit)) = (c, focus.and_then(|(i, _)| hits.list.get(i))) {
+        frame::focus_ring(c, hit, pal.text);
+    }
     if let (Some(c), Some(tip)) = (c, hits.tip.take()) {
         draw_tip(&g, c, pal, &tip, height)?;
     }
-    Ok(Layout { height, hits: hits.list, list_h })
+    Ok(Layout { height, hits: hits.list, list_h, list_top, list_hits })
 }
 
 /// One session row. Full rows: title and status, then the VS Code window and
@@ -1844,6 +1862,12 @@ pub struct Flyout {
     pub model: Option<Model>,
     hits: Vec<Hit>,
     hover: Option<usize>,
+    /// The keyboard's focus: an index into `hits`, like `hover`.
+    focus: Option<usize>,
+    /// The keyboard was used (the focus ring shows) since the last click.
+    keyboard: bool,
+    /// The focus moved: the next layout scrolls the list to show it.
+    reveal: bool,
     /// The mouse in client pixels, to find the hovered hit again after a new layout.
     mouse: Option<(i32, i32)>,
     view: View,
@@ -1861,6 +1885,9 @@ impl Flyout {
             model: None,
             hits: Vec::new(),
             hover: None,
+            focus: None,
+            keyboard: false,
+            reveal: false,
             mouse: None,
             view: View { expanded: false, scroll: 0.0, list_max: None },
             scale: 1.0,
@@ -1914,6 +1941,7 @@ impl Flyout {
         self.scale = frame::scale(dpi);
         let room = (work.bottom - work.top) as f32 / self.scale - 2.0 * MARGIN;
         let Some((h_dip, hits, view)) = self.layout(&model, room) else { return };
+        self.reveal = false;
         frame::set_dark(hwnd, model.dark);
         // SAFETY: Win32 calls on our own window.
         unsafe {
@@ -1921,6 +1949,8 @@ impl Flyout {
             let margin = (MARGIN * self.scale) as i32;
             // Out of the taskbar's edge, whichever it is.
             let (x, y) = crate::taskbars::popup(&anchor, w, h, margin, false);
+            self.focus = if activate { None } else { hits::keep(&self.hits, self.focus, &hits, focusable) };
+            self.keyboard &= !activate;
             self.hits = hits;
             if self.model.as_ref() != Some(&model) || activate || self.view != view {
                 self.model = Some(model);
@@ -1945,15 +1975,21 @@ impl Flyout {
     /// scrolls when everything doesn't fit. Returns the height, the hits and the view.
     fn layout(&self, model: &Model, room: f32) -> Option<(f32, Vec<Hit>, View)> {
         let mut view = View { list_max: None, ..self.view };
-        let full = render(None, model, None, &view).ok()?;
+        let full = render(None, model, None, None, &view).ok()?;
         if full.height <= room {
             view.scroll = 0.0;
             return Some((full.height, full.hits, view));
         }
         let visible = (full.list_h - (full.height - room)).max(MIN_LIST_H.min(full.list_h));
         view.list_max = Some(visible);
+        // The keyboard moved the focus onto a row: scrolled to show it (laid out in
+        // full, the rows are where they are in the list).
+        let focused = self.focus.filter(|i| self.reveal && full.list_hits.contains(i)).and_then(|i| full.hits.get(i));
+        if let Some(h) = focused {
+            view.scroll = hits::reveal(h.y - full.list_top, h.h, view.scroll, visible);
+        }
         view.scroll = view.scroll.clamp(0.0, (full.list_h - visible).max(0.0));
-        let l = render(None, model, None, &view).ok()?;
+        let l = render(None, model, None, None, &view).ok()?;
         Some((l.height, l.hits, view))
     }
 
@@ -1984,6 +2020,8 @@ impl Flyout {
         if let (Some(hwnd), true) = (self.hwnd, self.visible()) {
             self.model = None;
             self.hover = None;
+            self.focus = None;
+            self.keyboard = false;
             self.mouse = None;
             // Opens collapsed and scrolled to the top next time.
             self.view = View::default();
@@ -2014,9 +2052,44 @@ impl Flyout {
         self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| !matches!(h.action, Action::Day(_)))
     }
 
-    pub fn hit(&self, x: i32, y: i32) -> Option<Action> {
+    /// What a click at (`x`, `y`) (pixels) does. The focus goes there, its ring
+    /// away (until the keyboard is used again).
+    pub fn hit(&mut self, x: i32, y: i32) -> Option<Action> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        crate::hits::find(&self.hits, x, y).map(|i| self.hits[i].action.clone())
+        let i = crate::hits::find(&self.hits, x, y);
+        if self.keyboard {
+            self.keyboard = false;
+            self.invalidate();
+        }
+        if i.is_some() {
+            self.focus = i;
+        }
+        i.and_then(|i| self.hits.get(i)).map(|h| h.action.clone())
+    }
+
+    /// Moves the keyboard's focus: Tab to every area, Up and Down (`rows`) from
+    /// row to row, over the buttons on them. Returns whether the list scrolls (it
+    /// may have to, to show the focus): then the caller lays it out again.
+    pub fn move_focus(&mut self, step: Step, rows: bool) -> bool {
+        let list = &self.hits;
+        self.focus = hits::step(list, self.focus, step, |h| focusable(h) && !(rows && on_row(list, h)));
+        self.keyboard = true;
+        self.invalidate();
+        self.reveal = self.view.list_max.is_some();
+        self.reveal
+    }
+
+    /// What Enter or Space does: what a click on the focused area does, while
+    /// its ring shows.
+    pub fn focused(&self) -> Option<Action> {
+        self.focus.filter(|_| self.keyboard).and_then(|i| self.hits.get(i)).map(|h| h.action.clone())
+    }
+
+    fn invalidate(&self) {
+        if let Some(hwnd) = self.hwnd {
+            // SAFETY: our own window.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
     }
 
     /// The session whose row is at (`x`, `y`) (pixels), anywhere on it, its buttons
@@ -2032,10 +2105,22 @@ impl Flyout {
             return;
         };
         let hover = self.hover.and_then(|i| self.hits.get(i).map(|h| (i, h.tag)));
+        let focus = self.focus.filter(|_| self.keyboard).and_then(|i| self.hits.get(i).map(|h| (i, h.tag)));
         frame::paint(hwnd, self.scale, theme::palette(m.dark).surface, |c| {
-            let _ = render(Some(c), m, hover, &self.view);
+            let _ = render(Some(c), m, hover, focus, &self.view);
         });
     }
+}
+
+/// Whether the keyboard's focus goes to `h`: not to what only shows a tooltip.
+fn focusable(h: &Hit) -> bool {
+    !matches!(h.action, Action::Day(_) | Action::Note)
+}
+
+/// Whether `h` is a button (or a pill) on a session's row: Up and Down go past it.
+fn on_row(hits: &[Hit], h: &Hit) -> bool {
+    !matches!(h.action, Action::Session(_))
+        && hits.iter().any(|row| row.tag == h.tag && matches!(row.action, Action::Session(_)))
 }
 
 #[cfg(test)]
@@ -2153,7 +2238,7 @@ mod tests {
         may_cut.extend(titles.iter().map(String::as_str));
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
-            let l = render(None, &m, None, &View::default()).unwrap();
+            let l = render(None, &m, None, None, &View::default()).unwrap();
             assert!(l.height > 400.0 && !l.hits.is_empty(), "{lang:?}: {}", l.height);
             let cut: Vec<String> = gfx::take_cut().into_iter().filter(|c| !may_cut.contains(&c.as_str())).collect();
             assert!(cut.is_empty(), "{lang:?}: cut off: {cut:?}");
@@ -2163,7 +2248,7 @@ mod tests {
     #[test]
     fn extensions_show_their_rows_with_nothing_to_click() {
         let mut m = model();
-        let without = render(None, &m, None, &View::default()).unwrap();
+        let without = render(None, &m, None, None, &View::default()).unwrap();
         let e = crate::extensions::parse(
             r#"{"version":1,"id":"a","label":"Backup","stale_after":60,"flyout":[
                 {"label":"Photos","type":"progress","value":40},
@@ -2176,7 +2261,7 @@ mod tests {
         m.extensions = vec![e.clone(), crate::extensions::Extension { changed: NOW - 3600, ..e }];
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
-            let with = render(None, &m, None, &View::default()).unwrap();
+            let with = render(None, &m, None, None, &View::default()).unwrap();
             assert!(with.height > without.height + 150.0, "{}", with.height - without.height);
             assert_eq!(with.hits.len(), without.hits.len());
         }
@@ -2265,7 +2350,7 @@ mod tests {
 
     #[test]
     fn the_title_opens_the_usage_page() {
-        let hits = render(None, &model(), None, &View::default()).unwrap().hits;
+        let hits = render(None, &model(), None, None, &View::default()).unwrap().hits;
         let usage = hits.iter().position(|h| matches!(&h.action, Action::Open(u) if u == USAGE_PAGE));
         // In the header, after its buttons (hover goes by the order of the hits).
         assert_eq!(usage, Some(3));
@@ -2276,7 +2361,7 @@ mod tests {
     #[test]
     fn codex_rows_have_no_buttons() {
         let m = model();
-        let hits = render(None, &m, None, &View::default()).unwrap().hits;
+        let hits = render(None, &m, None, None, &View::default()).unwrap().hits;
         let hide_or_stats =
             |id: &str| hits.iter().any(|h| matches!(&h.action, Action::Hide(x) | Action::Stats(Some(x)) if x == id));
         assert!(hide_or_stats("s1"));
@@ -2284,7 +2369,7 @@ mod tests {
         // Copilot's rows have statistics: that button, and no other.
         let mut m = model();
         m.sessions[5].other = Some("Copilot");
-        let hover_row = render(None, &m, None, &View::default()).unwrap().hits;
+        let hover_row = render(None, &m, None, None, &View::default()).unwrap().hits;
         let of = |a: fn(&Action) -> bool| hover_row.iter().filter(|h| a(&h.action)).count();
         assert_eq!(of(|a| matches!(a, Action::Stats(Some(x)) if x == "s5")), 1);
         assert_eq!(of(|a| matches!(a, Action::Hide(x) | Action::Pin(x) if x == "s5")), 0);
@@ -2300,24 +2385,24 @@ mod tests {
         let count = |hits: &[Hit], a: &Action| hits.iter().filter(|h| &h.action == a).count();
         let rows = |hits: &[Hit]| hits.iter().filter(|h| matches!(h.action, Action::Session(_)) && h.h > 0.0).count();
         // Collapsed: the first few rows and "+N more".
-        let collapsed = render(None, &m, None, &View::default()).unwrap();
+        let collapsed = render(None, &m, None, None, &View::default()).unwrap();
         assert_eq!(rows(&collapsed.hits), MAX_ROWS);
         assert_eq!(count(&collapsed.hits, &Action::MoreSessions), 1);
         // Expanded: all rows and "Show fewer".
         let open = View { expanded: true, ..View::default() };
-        let expanded = render(None, &m, None, &open).unwrap();
+        let expanded = render(None, &m, None, None, &open).unwrap();
         assert_eq!(rows(&expanded.hits), 20);
         assert_eq!(count(&expanded.hits, &Action::FewerSessions), 1);
         assert!(expanded.height > collapsed.height);
         // Limited to 200 DIPs: shorter, only the visible rows can be clicked.
         let limited = View { list_max: Some(200.0), ..open };
-        let top = render(None, &m, None, &limited).unwrap();
+        let top = render(None, &m, None, None, &limited).unwrap();
         assert!((expanded.height - top.height - (expanded.list_h - 200.0)).abs() < 0.5);
         assert!(rows(&top.hits) < 6);
         let first = |l: &Layout| {
             l.hits.iter().find(|h| h.h > 0.0 && matches!(h.action, Action::Session(_))).map(|h| h.action.clone())
         };
-        let scrolled = render(None, &m, None, &View { scroll: 400.0, ..limited }).unwrap();
+        let scrolled = render(None, &m, None, None, &View { scroll: 400.0, ..limited }).unwrap();
         assert_ne!(first(&top), first(&scrolled));
         // Hidden rows keep their place in the list (hover indices stay the same).
         assert_eq!(top.hits.len(), scrolled.hits.len());
@@ -2326,23 +2411,32 @@ mod tests {
     /// Lays `m` out, then draws it into memory: the drawing has the layout's
     /// height and hits, and shows something.
     fn drawn(m: &Model, hover: Option<(usize, usize)>, v: &View) -> Layout {
-        let laid = render(None, m, hover, v).unwrap();
+        drawn_with(m, hover, None, v)
+    }
+
+    /// The same with the keyboard's focus on an area: its ring drawn, the hits as without.
+    fn drawn_with(m: &Model, hover: Option<(usize, usize)>, focus: Option<(usize, usize)>, v: &View) -> Layout {
+        let laid = render(None, m, hover, None, v).unwrap();
         let mut out = None;
         let px = gfx::testing::offscreen(WIDTH as i32, laid.height.ceil() as i32, 96.0, |c| {
-            out = Some(render(Some(c), m, hover, v).unwrap());
+            out = Some(render(Some(c), m, hover, focus, v).unwrap());
         })
         .unwrap();
         assert!(gfx::testing::drew(&px));
         let out = out.unwrap();
         assert_eq!((out.height, out.hits.len()), (laid.height, laid.hits.len()));
+        let areas = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), [h.x, h.y, h.w, h.h])).collect::<Vec<_>>();
+        assert_eq!(areas(&out), areas(&laid));
         out
     }
 
-    /// Draws `m` with nothing hovered, then with each of its hits hovered in turn.
+    /// Draws `m` with nothing hovered, then with each of its hits hovered in turn,
+    /// and with the keyboard's focus on each.
     fn drawn_hovering_each(m: &Model, v: &View) -> Layout {
         let l = drawn(m, None, v);
         for (i, h) in l.hits.iter().enumerate() {
             drawn(m, Some((i, h.tag)), v);
+            drawn_with(m, None, Some((i, h.tag)), v);
         }
         l
     }
@@ -3080,5 +3174,84 @@ mod tests {
         (f.model, f.hits, f.view, f.hover) = (Some(m), hits, view, Some(0));
         f.paint(window.0);
         assert!(!crate::frame::testing::shown(window.0));
+    }
+
+    #[test]
+    fn the_keyboard_moves_the_focus_and_clicks_what_it_is_on() {
+        let mut f = Flyout::new();
+        let m = model();
+        let (_, hits, view) = f.layout(&m, 10_000.0).unwrap();
+        f.hits = hits;
+        f.view = view;
+        // Nothing focused yet: Enter does nothing.
+        assert_eq!(f.focused(), None);
+        // Tab: the first area (the refresh button), then the next ones in turn.
+        assert!(!f.move_focus(Step::Next, false), "the list fits: nothing to scroll");
+        assert_eq!(f.focused(), Some(Action::Refresh));
+        f.move_focus(Step::Next, false);
+        assert_eq!(f.focus, Some(1));
+        // Shift+Tab from the first: round to the last.
+        f.move_focus(Step::Back, false);
+        f.move_focus(Step::Back, false);
+        assert_eq!(f.focus, Some(f.hits.len() - 1));
+        // The days of the weekly bar only show tooltips: Tab goes past them.
+        f.focus = None;
+        for _ in 0..f.hits.len() {
+            f.move_focus(Step::Next, false);
+            assert!(!matches!(f.focused(), Some(Action::Day(_) | Action::Note)));
+        }
+        // Down goes from row to row, past the buttons on them; Tab stops at those too.
+        let rows: Vec<usize> =
+            f.hits.iter().enumerate().filter(|(_, h)| matches!(h.action, Action::Session(_))).map(|(i, _)| i).collect();
+        assert!(rows[1] > rows[0] + 1, "the second row has buttons");
+        f.focus = Some(rows[0]);
+        f.move_focus(Step::Next, true);
+        assert_eq!(f.focus, Some(rows[1]));
+        f.move_focus(Step::Back, true);
+        assert_eq!(f.focus, Some(rows[0]));
+        f.move_focus(Step::Next, false);
+        assert_eq!(f.focus, Some(rows[0] + 1));
+        assert!(matches!(f.focused(), Some(Action::Hide(_))), "{:?}", f.focused());
+        // A click moves the focus there and hides its ring: Enter does nothing until
+        // the keyboard is used again.
+        f.scale = 1.0;
+        let r = f.hits[0].clone();
+        assert_eq!(f.hit(r.x as i32 + 1, r.y as i32 + 1), Some(Action::Refresh));
+        assert_eq!((f.focus, f.focused()), (Some(0), None));
+        f.move_focus(Step::Next, false);
+        assert_eq!(f.focus, Some(1));
+        // A new layout keeps it on the same area.
+        let (_, hits, _) = f.layout(&m, 10_000.0).unwrap();
+        f.focus = hits::keep(&f.hits, f.focus, &hits, focusable);
+        assert_eq!(f.focus, Some(1));
+    }
+
+    #[test]
+    fn the_list_scrolls_to_show_the_focused_row() {
+        let mut m = model();
+        m.sessions = (0..20).map(|i| row(i % 4, Status::Working, false)).collect();
+        for (i, r) in m.sessions.iter_mut().enumerate() {
+            r.id = format!("s{i}");
+        }
+        let mut f = Flyout::new();
+        f.view.expanded = true;
+        let (_, hits, view) = f.layout(&m, 500.0).unwrap();
+        assert!(view.list_max.is_some() && view.scroll == 0.0);
+        f.hits = hits;
+        f.view = view;
+        // The last row, down below: the list must scroll to show it.
+        let last = f.hits.iter().rposition(|h| matches!(h.action, Action::Session(_))).unwrap();
+        assert_eq!(f.hits[last].h, 0.0, "scrolled out of view");
+        f.focus = Some(last - 1);
+        f.keyboard = true;
+        assert!(f.move_focus(Step::Next, true));
+        assert_eq!(f.focus, Some(last));
+        let (_, hits, view) = f.layout(&m, 500.0).unwrap();
+        assert!(view.scroll > 0.0);
+        assert!(hits[last].h > 0.0, "in view now");
+        // Without a key, a new layout doesn't scroll.
+        f.reveal = false;
+        let (_, _, again) = f.layout(&m, 500.0).unwrap();
+        assert_eq!(again.scroll, 0.0);
     }
 }

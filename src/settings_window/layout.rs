@@ -50,10 +50,14 @@ fn button_icon(action: &Action) -> Option<char> {
 pub(super) struct Drawn {
     pub(super) hits: Vec<Hit>,
     pub(super) fields: Vec<crate::edit::Want<Field>>,
+    /// Where each field comes in the Tab order: before the hit at this index.
+    pub(super) field_at: Vec<usize>,
     pub(super) tips: Vec<Rect>,
     /// Where the open drop-down list's options start in `hits`: over
     /// everything else, the only ones a click reaches while it's open.
     pub(super) top: Option<usize>,
+    /// Its chosen option's hit.
+    pub(super) chosen: Option<usize>,
 }
 
 /// x, y, width, height (DIPs).
@@ -93,8 +97,9 @@ pub(super) struct Layout<'a> {
     pub(super) help_topic: Option<&'static str>,
     /// The hovered "?": where it is and its short help, drawn last (on top).
     pub(super) help_tip: Option<(f32, f32, &'static str)>,
-    /// The text fields laid out so far.
+    /// The text fields laid out so far, and where each comes among the hits.
     pub(super) fields: Vec<crate::edit::Want<Field>>,
+    pub(super) field_at: Vec<usize>,
     /// Where the mouse is (DIPs), for the tooltips of descriptions cut short.
     pub(super) mouse: Option<(f32, f32)>,
     /// The descriptions cut short so far.
@@ -149,6 +154,7 @@ impl Layout<'_> {
         }
         // The edit control inside the box, its line centred (13 px text).
         let line = 18.0;
+        self.field_at.push(self.hits.len());
         self.fields.push(crate::edit::Want {
             id,
             rect: (x + 9.0, by + (FIELD_H - line) / 2.0, w - 18.0, line),
@@ -224,7 +230,7 @@ impl Layout<'_> {
     /// The hits, after drawing the open drop-down list and the hovered help's
     /// box on top of everything.
     pub(super) fn finish(mut self) -> Result<Drawn> {
-        let mut top = None;
+        let (mut top, mut chosen_at) = (None, None);
         if let Some(((bx, by, bw, bh), options)) = self.popup.take() {
             let (ih, pad) = (30.0, 4.0);
             let h = options.len() as f32 * ih + 2.0 * pad;
@@ -249,6 +255,9 @@ impl Layout<'_> {
                     }
                     let text = self.g.text(&tr(&label), 13.0, NORMAL, None)?;
                     c.text(&text, bx + 12.0, iy + (ih - text.height) / 2.0, pal.text);
+                }
+                if chosen {
+                    chosen_at = Some(self.hits.len());
                 }
                 self.push(ix, iy, iw, ih, action);
             }
@@ -287,7 +296,14 @@ impl Layout<'_> {
             c.stroke_round_rect(bx + 0.5, by + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
             c.text(&text, bx + 12.0, by + 10.0, *color);
         }
-        Ok(Drawn { hits: self.hits, fields: self.fields, tips: self.tips, top })
+        Ok(Drawn {
+            hits: self.hits,
+            fields: self.fields,
+            field_at: self.field_at,
+            tips: self.tips,
+            top,
+            chosen: chosen_at,
+        })
     }
 
     /// A card with a title and a description, leaving `control_w` on the
