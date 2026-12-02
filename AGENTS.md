@@ -96,7 +96,13 @@ src/                 the Windows app
   tip.rs             the widget's tooltip
   plan.rs            how each plan's name looks (Max, Ultra)
   bubble.rs, sound.rs  notifications
-  stats_window.rs    the statistics window: pages, charts, lists, CSV
+  stats_window/      the statistics window:
+    mod.rs           the window: navigation, pages, scrolling, Back, CSV
+    ui.rs            what its pages are drawn with: cards, tiles, charts, rows; numbers and times as text
+    overview.rs      the overview of a period or a project
+    session.rs       one session's page: charts, agents, setup, the command that resumes it
+    lists.rs         the lists of tool calls, files, sessions and projects; the storage page
+    weeks.rs         the weeks, Monday to Sunday or from reset to reset
   sysmon.rs          the optional system monitor: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
   settings_window/   the settings window:
