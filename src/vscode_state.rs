@@ -150,10 +150,15 @@ pub fn archived_sessions() -> Option<HashSet<String>> {
         return None;
     }
     let sqlite = Sqlite::load()?;
-    let sql = "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' COLLATE NOCASE";
+    archived_in_all(&sqlite, &dbs, "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' COLLATE NOCASE")
+}
+
+/// The archived session ids `sql` reads from every database in `dbs`, or `None` if one
+/// of them couldn't be read.
+fn archived_in_all(sqlite: &Sqlite, dbs: &[PathBuf], sql: &str) -> Option<HashSet<String>> {
     let mut all = HashSet::new();
     for db in dbs {
-        if let Some(json) = sqlite.query_one(&db, sql).ok()? {
+        if let Some(json) = sqlite.query_one(db, sql).ok()? {
             all.extend(archived_in(&json));
         }
     }
@@ -188,9 +193,22 @@ mod tests {
         // A statement that doesn't compile: not read.
         assert_eq!(sqlite.query_one(memory, "SELECT value FROM ItemTable"), Err(()));
         assert_eq!(sqlite.query_one(memory, "SELECT 1\0"), Err(()));
+        // One that compiles but fails as it runs (as a database busy beyond the wait): not read.
+        assert_eq!(sqlite.query_one(memory, "SELECT abs(-9223372036854775808)"), Err(()));
         // A database that isn't there isn't made (read only).
         let missing = std::env::temp_dir().join(format!("trayward-no-such-{}.vscdb", std::process::id()));
         assert_eq!(sqlite.query_one(&missing, "SELECT 1"), Err(()));
         assert!(!missing.exists());
+    }
+
+    /// Every database is read; one that can't be makes the whole answer unknown.
+    #[test]
+    fn reads_every_database() {
+        let sqlite = Sqlite::load().unwrap();
+        let two = [PathBuf::from(":memory:"), PathBuf::from(":memory:")];
+        let sql = r#"SELECT '{"hiddenSessionIds":["a1"]}'"#;
+        assert_eq!(archived_in_all(&sqlite, &two, sql), Some(HashSet::from(["a1".to_string()])));
+        assert_eq!(archived_in_all(&sqlite, &two, "SELECT 1 WHERE 0"), Some(HashSet::new()));
+        assert_eq!(archived_in_all(&sqlite, &two, "SELECT value FROM ItemTable"), None);
     }
 }
