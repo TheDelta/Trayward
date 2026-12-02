@@ -918,7 +918,11 @@ The app:
 | File                     | Contents                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------ |
 | `src/main.rs`            | Entry point: the app, the hook (`trayward-hook`) or the terminal helper              |
-| `src/app.rs`             | App state, event queue, timers, window procedures                                    |
+| `src/app/mod.rs`         | App state, event queue and its handling, timers, saving the state                    |
+| `src/app/procs.rs`       | Start-up, the message loop, window procedures                                        |
+| `src/app/actions.rs`     | What the settings and statistics windows' actions do; message boxes, links           |
+| `src/app/notify.rs`      | Notifications: bubbles, sounds, limit warnings, week summary, away mode, MQTT        |
+| `src/app/views.rs`       | The models the windows draw: widget, tooltip, flyout, statistics, settings           |
 | `src/widget.rs`          | The widget, one per taskbar it's shown on, and its placement                         |
 | `src/taskbars.rs`        | The taskbars, the displays they're on, and which ones show the widget                |
 | `src/flyout.rs`          | The flyout with limits and sessions                                                  |

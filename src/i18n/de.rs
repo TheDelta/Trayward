@@ -6,7 +6,7 @@ use trayward_core::i18n::Table;
 /// German, by the English the code holds.
 #[rustfmt::skip]
 pub const DE: Table = &[
-    // From app.rs:
+    // From app/:
     ("Sounds", "Töne"),
     ("Muted", "Stumm"),
     ("{0} of {1} · {2}", "{0} von {1} · {2}"),

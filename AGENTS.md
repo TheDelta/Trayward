@@ -38,7 +38,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   session's name and state to the push service the user set up (`push.rs`), and MQTT,
   which publishes limits, session names and states to the user's broker (`mqtt.rs`).
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
-  `App::handle` processes one at a time (`app.rs`). Network, transcripts, disk sizes,
+  `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
   back (`win::post_boxed`; the core's readers take a callback, `win::poster`).
 - **Claude Code's files are internal and change between versions.** Parse
@@ -69,7 +69,7 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   language, HTTPS, TLS) goes through `core/src/os/`, with Windows in `os/windows/` and
   fallbacks for any other system in `os/other.rs`, so the core builds and its tests run
   there too (CI's "Core on Linux"). The Windows app (`src/`) has the rest: windows and
-  drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app.rs`), the taskbar
+  drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app/procs.rs`), the taskbar
   (`taskbars.rs`, `uia.rs`, `widget.rs`'s placing), settings in the registry
   (`settings.rs`), DPAPI, VS Code and terminals. New logic goes into the core; another
   system gets its own `os/` module and its own app. Wording in the docs and the UI
@@ -84,7 +84,11 @@ core's modules under their own names (`crate::sessions`, `crate::usage`: see `ma
 ```text
 src/                 the Windows app
   main.rs            entry: the app, the hook mode (trayward-hook), the terminal helper (trayward-terminal), --demo
-  app.rs             App state, events, timers, window procedures
+  app/mod.rs         App state, events and their handling, timers, saving the state
+  app/procs.rs       start-up, the message loop, the window procedures
+  app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Instant updates
+  app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
+  app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
   widget.rs          the widget, one per taskbar, and where it sits
   taskbars.rs        the taskbars, their displays, which ones show the widget
   uia.rs             UI Automation: where buttons end, where other taskbars' clocks start

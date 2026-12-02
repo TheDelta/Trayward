@@ -75,7 +75,7 @@ before you start.
   Skip what you don't understand instead of failing, and add a unit test with a small
   sample line for every format you parse.
 - **One thread for the UI.** Window procedures turn messages into events and `App`
-  handles them one at a time (`app.rs`). Anything slow (network, reading transcripts,
+  handles them one at a time (`app/mod.rs`). Anything slow (network, reading transcripts,
   sizes on disk, UI Automation) runs on a background thread and posts its result back.
 - **No personal data in the repository**: no tokens, project names, paths or
   screenshots of your own sessions. Use the demo (`--demo`) for screenshots.

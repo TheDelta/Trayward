@@ -291,7 +291,7 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   again under coverage.py and uploads `coverage-python` (Cobertura XML) for it too.
   **Coverage** aims at 80 % overall, Sonar's bar for new code: the windows are laid out
   and drawn in tests into memory (`gfx::testing::offscreen`, no window). Left out of it,
-  with the reason in `sonar-project.properties`: `app.rs` (event handling and window
+  with the reason in `sonar-project.properties`: `app/` (event handling and window
   procedures), the Win32 glue that only runs with real windows (`win.rs`, `edit.rs`,
   `menu.rs`, `uia.rs`, `main.rs`). HTTP and TLS are tested against a server on 127.0.0.1. It runs for `main` and for pull
   requests from this repository only: a fork's pull request gets no secrets in its run,
@@ -307,8 +307,8 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   the release scripts' tests (`sonar.exclusions`). Findings that stay are listed in `sonar-project.properties`
   with their reasons (`sonar.issue.ignore.multicriteria`), not clicked away on the website:
   the release scripts taking file names from their command line, the dev scripts
-  starting tools from PATH, and the complexity limit (30) in the six files that draw the
-  windows and handle their events (`app.rs`, `flyout.rs`, `settings_window.rs`,
+  starting tools from PATH, and the complexity limit (30) in the files that draw the
+  windows and handle their events (`app/`, `flyout.rs`, `settings_window.rs`,
   `stats_window.rs`, `widget.rs`, `tip.rs`), where one function per window is the design. Everywhere
   else the limit holds: a function over it is split. Clippy's `redundant_closure_for_method_calls` is on because
   Sonar asks for the same.

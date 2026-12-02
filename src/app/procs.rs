@@ -1,0 +1,821 @@
+//! Start-up, the message loop and the window procedures: they turn messages into events.
+
+use super::actions::{message, set_tracking, settings_click};
+use super::views::spawn_stats;
+use super::{
+    APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
+    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS,
+    POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE,
+    POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP,
+    WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+};
+use crate::bubble::{self, Bubble};
+use crate::flyout::{self, Flyout};
+use crate::hook::{self, HookMessage};
+use crate::settings_window::{self, SettingsWindow};
+use crate::stats_window::{self, StatsWindow};
+use crate::widget::{self, Widgets};
+use crate::win::{self, SendHwnd, post_boxed};
+use crate::{
+    codex, collector, copilot, extensions, forge, i18n, mailbox, menu, settings, store, theme, tip, tracking, uia,
+    usage,
+};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT,
+    VK_PRIOR, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HTCLIENT, IDC_ARROW, IDC_HAND,
+    KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
+    SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+/// Whether this is the only Trayward (or the only demo: the demo may run
+/// next to the real app). Holds a mutex until the process ends.
+pub fn single_instance(demo: bool) -> bool {
+    let name = if demo { w!("Local\\Trayward.Demo") } else { w!("Local\\Trayward.Singleton") };
+    // SAFETY: a plain call; the handle is kept for the life of the process on purpose.
+    unsafe {
+        let mutex = CreateMutexW(None, false, name);
+        mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Message id Explorer broadcasts when the taskbar is (re)created.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+// ---------- startup and the message loop ----------
+
+pub fn run() {
+    // SAFETY: process start-up: single-instance mutex, COM, window classes, windows.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        for (class, proc_, style) in [
+            (control_class(), ctl_proc as WndProc, Default::default()),
+            (widget::CLASS, widget_proc as WndProc, Default::default()),
+            (flyout::CLASS, flyout_proc as WndProc, CS_DROPSHADOW),
+            (bubble::CLASS, bubble_proc as WndProc, CS_DROPSHADOW),
+            (tip::CLASS, tip_proc as WndProc, CS_DROPSHADOW),
+            (settings_window::CLASS, settings_proc as WndProc, Default::default()),
+            (stats_window::CLASS, stats_proc as WndProc, Default::default()),
+        ] {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc_),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                hCursor: arrow,
+                hIcon: LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default(),
+                style,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        }
+        let Ok(ctl) =
+            CreateWindowExW(WS_EX_TOOLWINDOW, control_class(), APP_NAME, WS_POPUP, 0, 0, 0, 0, None, None, None, None)
+        else {
+            return;
+        };
+
+        if !crate::demo::active() {
+            settings::repair_autostart();
+        }
+        let config_dir = usage::config_dir();
+        // Our hooks point at this exe; if it moved, point them at the new place.
+        if tracking::current(&config_dir) == tracking::State::Outdated {
+            let _ = tracking::set(&config_dir, true);
+        }
+        let saved = store::load();
+        let mailbox_found = saved.mailbox_found.clone();
+        let mut flyout = Flyout::new();
+        flyout.create();
+        let mut bubble = Bubble::new();
+        bubble.create();
+        let mut tip = tip::Tip::new();
+        tip.create();
+        let widget_options = widget::Options {
+            bars: settings::bars(),
+            solid: settings::solid_background(),
+            place: settings::place(),
+            taskbars: settings::taskbars(),
+            chosen: settings::chosen_displays(),
+        };
+        let uia_active = Arc::new(AtomicBool::new(
+            needs_uia(&widget_options) || widget_options.taskbars != settings::Taskbars::Main,
+        ));
+        let prefs = settings::prefs();
+        crate::i18n::set(prefs.language);
+        let codex_on = Arc::new(AtomicBool::new(prefs.codex));
+        let copilot_on = Arc::new(AtomicBool::new(prefs.copilot));
+        let mailbox_on = Arc::new(AtomicBool::new(prefs.mailbox));
+        let mailbox_dir = Arc::new(Mutex::new(prefs.mailbox_dir.clone()));
+        let mailbox_poke = Arc::new(AtomicBool::new(false));
+        let extensions_on = Arc::new(AtomicBool::new(prefs.own_extensions));
+        let extensions_poke = Arc::new(AtomicBool::new(false));
+        copilot::set_on(prefs.copilot);
+        let copilot_quota_on = Arc::new(AtomicBool::new(prefs.copilot && prefs.copilot_limit));
+        let copilot_poke = Arc::new(AtomicBool::new(false));
+        let forge_on = Arc::new(AtomicBool::new(prefs.forge));
+        let forge_poke = Arc::new(AtomicU64::new(0));
+        let forge_folders: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let poll_ms = prefs.session_poll_secs * 1000;
+        let mqtt_ctl = SendHwnd::new(ctl);
+        let monitor_ctl = SendHwnd::new(ctl);
+        let app = App {
+            ctl,
+            widgets: Widgets::new(),
+            flyout,
+            dark: theme::system_dark(),
+            apps_dark: theme::apps_dark(),
+            usage: saved.usage,
+            fetched_at: saved.fetched_at,
+            error: None,
+            fetching: false,
+            rate_limited: 0,
+            interval: settings::interval(),
+            plan: saved.plan,
+            history: saved.history,
+            warned: saved.warned,
+            snoozed_until: saved.snoozed_until,
+            pinned: saved.pinned,
+            summary_week: saved.summary_week,
+            weeks: saved.weeks,
+            limit_weeks: saved.limit_weeks,
+            week_bubble: None,
+            week_pending: None,
+            push_status: None,
+            update: None,
+            kept_at: None,
+            mqtt: crate::mqtt::spawn(move |s| post_boxed(mqtt_ctl, POSTED_MQTT, s)),
+            mqtt_broker: None,
+            mqtt_providers: None,
+            mqtt_status: None,
+            mqtt_note: None,
+            mqtt_sent: String::new(),
+            keeping: Arc::new(AtomicBool::new(false)),
+            update_checked: saved.update_checked,
+            update_announced: saved.update_announced,
+            update_checking: false,
+            update_error: None,
+            codex: codex::Snapshot::default(),
+            codex_on: codex_on.clone(),
+            copilot: Vec::new(),
+            copilot_on: copilot_on.clone(),
+            copilot_quota: None,
+            copilot_error: None,
+            copilot_quota_on: copilot_quota_on.clone(),
+            copilot_poke: copilot_poke.clone(),
+            providers_found: (false, false),
+            claude_absent: false,
+            extensions: extensions::Snapshot::default(),
+            extensions_on: extensions_on.clone(),
+            extensions_poke: extensions_poke.clone(),
+            mailbox: mailbox::Snapshot::default(),
+            mailbox_on: mailbox_on.clone(),
+            mailbox_dir: mailbox_dir.clone(),
+            mailbox_note: None,
+            forge_note: None,
+            mailbox_poke: mailbox_poke.clone(),
+            mailbox_search: None,
+            mailbox_found: mailbox_found.clone(),
+            autostart: false,
+            writer: {
+                let w = store::Writer::spawn();
+                STATE_WRITER.with(|s| *s.borrow_mut() = Some(w.clone()));
+                w
+            },
+            fetch_not_before: None,
+            forge: forge::Snapshot::default(),
+            forge_on: forge_on.clone(),
+            forge_poke: forge_poke.clone(),
+            forge_folders: forge_folders.clone(),
+            plan_checked: None,
+            sessions: saved.sessions,
+            tracking: tracking::current(&config_dir),
+            collector: collector::spawn(&config_dir, SendHwnd::new(ctl), POSTED_SNAPSHOT),
+            stats_jobs: spawn_stats(SendHwnd::new(ctl)),
+            config_dir,
+            widget_options,
+            vscode_exe: None,
+            refresh_started: None,
+            awaiting_snapshot: false,
+            animating: false,
+            focus: None,
+            vscode_pids: HashMap::new(),
+            monitor_on: {
+                let on = crate::sysmon::spawn(move |s| post_boxed(monitor_ctl, POSTED_SYSMON, s));
+                on.store(prefs.monitor.bits(), Ordering::Relaxed);
+                on
+            },
+            monitor: VecDeque::new(),
+            started: Instant::now(),
+            gpg: GpgTimer { saved: saved.gpg_unlocked, ..GpgTimer::default() },
+            gpg_check: None,
+            prefs,
+            bubble,
+            tip,
+            settings: SettingsWindow::new(),
+            stats: StatsWindow::new(),
+            stats_closed_at: None,
+            uia_active: uia_active.clone(),
+            last_sound: HashMap::new(),
+            cache_warned: HashMap::new(),
+        };
+        uia::spawn(SendHwnd::new(ctl), POSTED_BUTTONS, uia_active);
+        codex::spawn(win::poster(SendHwnd::new(ctl), POSTED_CODEX), codex_on);
+        copilot::spawn(win::poster(SendHwnd::new(ctl), POSTED_COPILOT), copilot_on);
+        // The sessions' folders (as for merge requests) say where the mailbox is.
+        mailbox::spawn(
+            win::poster(SendHwnd::new(ctl), POSTED_MAILBOX),
+            mailbox_on,
+            mailbox_poke,
+            mailbox_dir,
+            forge_folders.clone(),
+            mailbox_found.map(PathBuf::from),
+        );
+        extensions::spawn(win::poster(SendHwnd::new(ctl), POSTED_EXTENSIONS), extensions_on, extensions_poke);
+        copilot::spawn_quota(win::poster(SendHwnd::new(ctl), POSTED_COPILOT_QUOTA), copilot_quota_on, copilot_poke);
+        forge::spawn(win::poster(SendHwnd::new(ctl), POSTED_FORGE), forge_on, forge_poke, forge_folders);
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+        SetTimer(Some(ctl), T_LAYOUT, 1000, None);
+        SetTimer(Some(ctl), T_HOUSEKEEPING, poll_ms, None);
+        dispatch(Event::Housekeeping);
+        dispatch(Event::FetchDue);
+        // Connects to the MQTT broker, if one is set up.
+        dispatch(Event::MqttNote(None));
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        // However the loop ended (Exit, WM_CLOSE): what's waiting reaches the disk.
+        if let Some(app) = APP.with(|cell| cell.borrow_mut().take()) {
+            app.save();
+            app.writer.flush();
+        }
+    }
+}
+
+type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+/// Saves the state now and waits until it's on disk (Windows is ending the session).
+/// Whether the widget needs UI Automation for its own settings: the room for
+/// the bars, or the Widgets button's place.
+pub(super) fn needs_uia(o: &widget::Options) -> bool {
+    o.bars == settings::Bars::Auto || o.place == settings::Place::Widgets
+}
+
+fn flush_state() {
+    // Busy: its latest save (half a minute old at most) is written all the same.
+    with(|a| a.save());
+    STATE_WRITER.with(|s| {
+        if let Some(w) = s.borrow().as_ref() {
+            w.flush();
+        }
+    });
+}
+
+fn mouse_pos(lp: LPARAM) -> (i32, i32) {
+    ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: valid struct for our own window.
+    let _ = unsafe { TrackMouseEvent(&mut tme) };
+}
+
+unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            match wp.0 {
+                T_LAYOUT => dispatch(Event::LayoutTick),
+                T_HOUSEKEEPING => dispatch(Event::Housekeeping),
+                T_ANIMATION => dispatch(Event::AnimationTick),
+                T_BUBBLE => {
+                    // SAFETY: our own one-shot timer.
+                    let _ = unsafe { KillTimer(Some(hwnd), T_BUBBLE) };
+                    dispatch(Event::BubbleTimeout);
+                }
+                T_TIP => {
+                    // SAFETY: our own one-shot timer.
+                    let _ = unsafe { KillTimer(Some(hwnd), T_TIP) };
+                    dispatch(Event::TipDue);
+                }
+                T_FETCH => {
+                    // SAFETY: our own one-shot timer.
+                    let _ = unsafe { KillTimer(Some(hwnd), T_FETCH) };
+                    dispatch(Event::FetchDue);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COPYDATA => {
+            // Any program can send this message, and with nothing in it.
+            if lp.0 == 0 {
+                return LRESULT(0);
+            }
+            // SAFETY: for WM_COPYDATA, Windows copies the sender's COPYDATASTRUCT and its
+            // data into this process; lParam (checked above) points to it during this call.
+            let cds = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+            if cds.dwData != win::HOOK_COPYDATA_TAG || cds.cbData as usize > hook::MAX_MESSAGE || cds.lpData.is_null() {
+                return LRESULT(0);
+            }
+            // SAFETY: the sender guarantees cbData bytes at lpData for the duration of the call.
+            let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
+            match serde_json::from_slice::<HookMessage>(bytes) {
+                Ok(m) if !hook::valid_session_id(&m.session_id) => LRESULT(0),
+                Ok(m) => {
+                    dispatch(Event::Hook(Box::new(m)));
+                    LRESULT(1)
+                }
+                Err(_) => LRESULT(0),
+            }
+        }
+        win::WM_POSTED => {
+            if let Some((kind, value)) = win::take_posted(hwnd) {
+                posted(kind, value);
+            }
+            LRESULT(0)
+        }
+        WM_APP_ENABLE_TRACKING => {
+            set_tracking(true);
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            dispatch(Event::ThemeChanged);
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+                dispatch(Event::Resumed);
+            }
+            LRESULT(1)
+        }
+        // Windows shuts down, restarts or logs off: the state goes to disk now,
+        // the process may end without the message loop finishing.
+        WM_QUERYENDSESSION => {
+            flush_state();
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                flush_state();
+            }
+            LRESULT(0)
+        }
+        // Asked to close (`npm run stop` posts WM_CLOSE here): as Exit in the menu.
+        // taskkill without /F doesn't reach this hidden window.
+        WM_CLOSE => {
+            dispatch(Event::Exit);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: ends our message loop.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => {
+            let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
+            if taskbar_created != 0 && msg == taskbar_created {
+                dispatch(Event::TaskbarCreated);
+                return LRESULT(0);
+            }
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+    }
+}
+
+/// What a background thread sent with `post_boxed`, by its kind. A value of
+/// another type than its kind's is dropped.
+fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
+    fn boxed<T: 'static>(value: Box<dyn std::any::Any + Send>) -> Option<Box<T>> {
+        value.downcast().ok()
+    }
+    let event = match kind {
+        POSTED_FETCHED => boxed(value).map(Event::Fetched),
+        POSTED_SNAPSHOT => boxed(value).map(Event::Snapshot),
+        POSTED_STATS => boxed(value).map(Event::StatsData),
+        POSTED_MQTT => boxed(value).map(Event::MqttStatus),
+        POSTED_UPDATE => boxed(value).map(Event::Update),
+        POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),
+        POSTED_PUSH => boxed(value).map(Event::Pushed),
+        POSTED_WEEK => boxed(value).map(Event::Week),
+        POSTED_FORGE => boxed(value).map(Event::Forge),
+        POSTED_MAILBOX => boxed(value).map(Event::Mailbox),
+        POSTED_EXTENSIONS => boxed(value).map(Event::Extensions),
+        POSTED_MAILBOX_DIR => boxed::<Option<String>>(value).map(|path| Event::MailboxPasted(*path)),
+        POSTED_COPILOT => boxed(value).map(|s| Event::Copilot(*s)),
+        POSTED_COPILOT_QUOTA => boxed(value).map(|q| Event::CopilotQuota(*q)),
+        POSTED_CODEX => boxed(value).map(Event::Codex),
+        POSTED_BUTTONS => boxed(value).map(|e| Event::Edges(*e)),
+        POSTED_PROVIDERS => boxed::<(bool, bool)>(value).map(|found| Event::ProvidersFound(found.0, found.1)),
+        POSTED_TRACKING => boxed(value).map(|s| Event::TrackingChanged(*s)),
+        POSTED_SWITCHED => {
+            if let Some(Err(e)) = boxed::<Result<(), String>>(value).map(|r| *r) {
+                message(&i18n::f("Couldn't switch to the session.\n\n{0}", &[&e]), MB_OK | MB_ICONINFORMATION);
+            }
+            None
+        }
+        _ => None,
+    };
+    if let Some(event) = event {
+        dispatch(event);
+    }
+}
+
+unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            dispatch(Event::WidgetHover(hwnd, true));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch(Event::WidgetHover(hwnd, false));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            dispatch(Event::WidgetClick(hwnd));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            dispatch(Event::WidgetMenu(hwnd));
+            dispatch(Event::FlyoutHide);
+            if let Some((ctl, prefs, snoozed, update)) =
+                with(|a| (a.ctl, a.prefs.clone(), a.snoozed_until.filter(|u| *u > now()), a.update.clone()))
+            {
+                menu::show(ctl, &prefs, snoozed, update.as_ref());
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        // Alt+F4: hidden like any other way of closing it, never destroyed (it's made once).
+        WM_CLOSE => {
+            dispatch(Event::FlyoutHide);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            if with(|a| a.flyout.paint(hwnd)).is_none() {
+                // Busy: validate now, repaint once the current event is handled.
+                // SAFETY: our own window.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+                dispatch(Event::FlyoutPaint);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            dispatch(Event::FlyoutMouse(Some(mouse_pos(lp))));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch(Event::FlyoutMouse(None));
+            LRESULT(0)
+        }
+        WM_SETCURSOR if with(|a| a.flyout.hovering()) == Some(true) => {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            dispatch(Event::FlyoutClick(x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            dispatch(Event::FlyoutRightClick(x, y));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            dispatch(Event::FlyoutWheel((wp.0 >> 16) as u16 as i16));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
+            dispatch(Event::FlyoutHide);
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if u32::from(wp.0 as u16) == WA_INACTIVE {
+                // Activation changes arrive in the middle of other calls; hide afterwards.
+                // SAFETY: posting to our own window.
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_HIDE_FLYOUT, WPARAM(0), LPARAM(0)) };
+            }
+            LRESULT(0)
+        }
+        WM_APP_HIDE_FLYOUT => {
+            dispatch(Event::FlyoutHide);
+            LRESULT(0)
+        }
+        WM_DESTROY => LRESULT(0),
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.tip.paint(hwnd)).is_none() {
+                // SAFETY: our own window; it is repainted when shown again.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Asked to close (by another program): it stays, hidden when the pointer
+        // leaves; destroyed, no tooltip could show again until the next start.
+        WM_CLOSE => LRESULT(0),
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.bubble.paint(hwnd)).is_none() {
+                // SAFETY: our own window; it is repainted when shown again.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Asked to close (by another program): hidden, not destroyed, or no
+        // bubble could show again until the next start.
+        WM_CLOSE => {
+            dispatch(Event::BubbleTimeout);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            dispatch(Event::BubbleMouse);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            dispatch(Event::BubbleClick);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            dispatch(Event::BubbleDismiss);
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.stats.paint(hwnd)).is_none() {
+                // SAFETY: our own window.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+                dispatch(Event::StatsPaint);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            dispatch(Event::StatsMouse(Some(mouse_pos(lp))));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch(Event::StatsMouse(None));
+            LRESULT(0)
+        }
+        WM_SETCURSOR if with(|a| a.stats.hovering()) == Some(true) && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            dispatch(Event::StatsClick(x, y));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            dispatch(Event::StatsWheel((wp.0 >> 16) as u16 as i16));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == stats_window::SCROLL_TIMER => {
+            dispatch(Event::StatsTick);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == stats_window::LOAD_TIMER => {
+            dispatch(Event::StatsPaint);
+            LRESULT(0)
+        }
+        // The mouse's back button.
+        WM_XBUTTONUP if (wp.0 >> 16) & 0xFFFF == 1 => {
+            dispatch(Event::StatsBack);
+            LRESULT(1)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_BACK.0) => {
+            dispatch(Event::StatsBackspace);
+            LRESULT(0)
+        }
+        // Ctrl+V pastes into the search.
+        WM_KEYDOWN if wp.0 == usize::from(b'V') && win::ctrl_down() => {
+            if let Some(text) = win::clipboard_text() {
+                dispatch(Event::StatsType(text));
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
+                dispatch(Event::StatsType(ch.to_string()));
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if [VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_UP, VK_DOWN].iter().any(|k| wp.0 == usize::from(k.0)) => {
+            let page = stats_window::StatsWindow::page_height();
+            let dy = match VIRTUAL_KEY(wp.0 as u16) {
+                VK_PRIOR => -page,
+                VK_NEXT => page,
+                VK_HOME => -1e6,
+                VK_END => 1e6,
+                VK_UP => -40.0,
+                _ => 40.0,
+            };
+            dispatch(Event::StatsScroll(dy));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
+            dispatch(Event::StatsEscape);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            dispatch(Event::StatsClose);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
+            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+            // SAFETY: our own window.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            dispatch(Event::StatsPaint);
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.settings.paint(hwnd)).is_none() {
+                // Busy: validate now, repaint once the current event is handled.
+                // SAFETY: our own window.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+                dispatch(Event::SettingsPaint);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            dispatch(Event::SettingsMouse(Some(mouse_pos(lp))));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch(Event::SettingsMouse(None));
+            LRESULT(0)
+        }
+        // Over the window itself (a text field shows its own cursor).
+        WM_SETCURSOR
+            if wp.0 == hwnd.0 as usize
+                && with(|a| a.settings.hovering()) == Some(true)
+                && (lp.0 & 0xFFFF) as u32 == HTCLIENT =>
+        {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            if let Some(Some(action)) = with(|a| a.settings.click(x, y)) {
+                settings_click(hwnd, action);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
+            // An open form is cancelled first, as Escape in its fields does: the
+            // window closes with the next one.
+            if with(|a| a.settings.form.is_some()) == Some(true) {
+                settings_click(hwnd, settings_window::Action::CancelForm);
+            } else {
+                dispatch(Event::SettingsEscape);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+            use windows::Win32::UI::WindowsAndMessaging::IsChild;
+            // SAFETY: plain queries and a focus change among our own windows.
+            unsafe {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    let focused = GetFocus();
+                    SETTINGS_FOCUS.set(IsChild(hwnd, focused).as_bool().then_some(focused));
+                } else if let Some(field) = SETTINGS_FOCUS.take().filter(|f| IsChild(hwnd, *f).as_bool()) {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(field));
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        // A text field's colours.
+        windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLOREDIT => {
+            crate::edit::ctl_color(windows::Win32::Graphics::Gdi::HDC(wp.0 as *mut _))
+                // SAFETY: default handling.
+                .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+        }
+        // Enter or Escape in a text field: save or cancel.
+        crate::edit::SUBMIT => {
+            let action =
+                if wp.0 == 1 { settings_window::Action::SaveForm } else { settings_window::Action::CancelForm };
+            settings_click(hwnd, action);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // Hide instead of destroying; the window is reused.
+            dispatch(Event::SettingsClose);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
+            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+            // SAFETY: our own window.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            // Its text fields too: they are windows of their own, at the old size.
+            dispatch(Event::SettingsRescale);
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
