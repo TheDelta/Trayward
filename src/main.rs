@@ -22,6 +22,7 @@ mod bubble;
 mod collector;
 mod edit;
 mod flyout;
+mod frame;
 mod gfx;
 mod help;
 mod hits;

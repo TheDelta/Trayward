@@ -4,6 +4,7 @@
 
 use crate::forecast;
 use crate::forge;
+use crate::frame;
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{f, t};
 use crate::sessions::Status;
@@ -13,18 +14,12 @@ use crate::tracking;
 use crate::usage::Limit;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
-};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    PAINTSTRUCT,
-};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Flyout");
 
@@ -1893,16 +1888,7 @@ impl Flyout {
             )
         };
         if let Ok(hwnd) = hwnd {
-            let round = DWMWCP_ROUND;
-            // SAFETY: attribute value of the documented size.
-            let _ = unsafe {
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &round as *const _ as *const _,
-                    std::mem::size_of_val(&round) as u32,
-                )
-            };
+            frame::round_corners(hwnd);
             self.hwnd = Some(hwnd);
         }
     }
@@ -1919,25 +1905,13 @@ impl Flyout {
     /// Shows the flyout next to `anchor` (the widget, at `dpi`), or updates it in place.
     pub fn show(&mut self, model: Model, anchor: RECT, dpi: u32, activate: bool) {
         let Some(hwnd) = self.hwnd else { return };
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: Win32 calls with valid out-pointers.
-        unsafe {
-            let monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
-            let _ = GetMonitorInfoW(monitor, &mut mi);
-        }
-        let work = mi.rcWork;
-        self.scale = dpi.max(96) as f32 / 96.0;
+        let work = frame::work_area(&anchor);
+        self.scale = frame::scale(dpi);
         let room = (work.bottom - work.top) as f32 / self.scale - 2.0 * MARGIN;
         let Some((h_dip, hits, view)) = self.layout(&model, room) else { return };
-        // SAFETY: Win32 calls on our own window with valid pointers.
+        frame::set_dark(hwnd, model.dark);
+        // SAFETY: Win32 calls on our own window.
         unsafe {
-            let dark = BOOL::from(model.dark);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                std::mem::size_of::<BOOL>() as u32,
-            );
             let (w, h) = ((WIDTH * self.scale).ceil() as i32, (h_dip * self.scale).ceil() as i32);
             let margin = (MARGIN * self.scale) as i32;
             // Out of the taskbar's edge, whichever it is.
@@ -2048,21 +2022,14 @@ impl Flyout {
 
     /// Handles WM_PAINT.
     pub fn paint(&self, hwnd: HWND) {
-        // SAFETY: BeginPaint/EndPaint pair on our own window.
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            if let Some(m) = &self.model {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let pal = theme::palette(m.dark);
-                let hover = self.hover.and_then(|i| self.hits.get(i).map(|h| (i, h.tag)));
-                let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * self.scale, pal.surface, |c| {
-                    let _ = render(Some(c), m, hover, &self.view);
-                });
-            }
-            let _ = EndPaint(hwnd, &ps);
-        }
+        let Some(m) = &self.model else {
+            frame::paint_nothing(hwnd);
+            return;
+        };
+        let hover = self.hover.and_then(|i| self.hits.get(i).map(|h| (i, h.tag)));
+        frame::paint(hwnd, self.scale, theme::palette(m.dark).surface, |c| {
+            let _ = render(Some(c), m, hover, &self.view);
+        });
     }
 }
 

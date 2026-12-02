@@ -1,6 +1,7 @@
 //! The settings window, in the style of Windows 11 Settings: pages on the
 //! left, each setting a card on the right with a switch or a set of choices.
 
+use crate::frame::{self, scale_of};
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
 use crate::settings::{self, Bars, Prefs, SoundChoice, Taskbars, Volume};
@@ -8,18 +9,13 @@ use crate::sound::{self, Kind};
 use crate::theme::{self, Color, Palette};
 use crate::tracking;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    PAINTSTRUCT,
-};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_CLIPCHILDREN,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
-use windows::core::{BOOL, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Settings");
 
@@ -2455,11 +2451,6 @@ pub struct SettingsWindow {
     top: Option<usize>,
 }
 
-fn scale_of(hwnd: HWND) -> f32 {
-    // SAFETY: plain query on our own window.
-    unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
-}
-
 impl SettingsWindow {
     pub const fn new() -> SettingsWindow {
         SettingsWindow {
@@ -2485,14 +2476,9 @@ impl SettingsWindow {
 
     /// Window size for a client area of WIDTH × HEIGHT DIPs at `dpi`.
     fn window_size(dpi: u32) -> (i32, i32) {
-        let s = dpi as f32 / 96.0;
-        let mut r = RECT { left: 0, top: 0, right: (WIDTH * s).ceil() as i32, bottom: (HEIGHT * s).ceil() as i32 };
-        // SAFETY: valid rectangle.
-        let _ = unsafe { AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi) };
-        (r.right - r.left, r.bottom - r.top)
+        frame::outer_size(WIDTH, HEIGHT, dpi, STYLE)
     }
 
-    /// Opens the window (or brings it to the front), centred on the monitor of `anchor`.
     /// The language changed: the title follows it.
     pub fn retitle(&self) {
         if let Some(hwnd) = self.hwnd {
@@ -2506,6 +2492,7 @@ impl SettingsWindow {
         }
     }
 
+    /// Opens the window (or brings it to the front), centred on the monitor of `anchor`.
     pub fn open(&mut self, model: Model, anchor: RECT, dpi: u32) {
         if self.hwnd.is_none() {
             // SAFETY: plain window creation with a registered class.
@@ -2537,16 +2524,11 @@ impl SettingsWindow {
         };
         let was_visible = self.visible();
         self.set_model(model);
-        // SAFETY: Win32 calls on our own window with valid out-pointers.
+        // SAFETY: Win32 calls on our own window.
         unsafe {
             if !was_visible {
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut mi);
-                let work = mi.rcWork;
                 let (w, h) = Self::window_size(dpi);
-                // On a work area smaller than the window: its title bar stays on the screen.
-                let x = (work.left + ((work.right - work.left) - w) / 2).max(work.left);
-                let y = (work.top + ((work.bottom - work.top) - h) / 2).max(work.top);
+                let (x, y) = frame::centred(&frame::work_area(&anchor), w, h);
                 let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -2575,16 +2557,7 @@ impl SettingsWindow {
         if !page_shown(self.page, &model.prefs) {
             self.page = page::EXTENSIONS;
         }
-        // SAFETY: attribute value of the documented size; our own window.
-        unsafe {
-            let dark = BOOL::from(model.dark);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                std::mem::size_of::<BOOL>() as u32,
-            );
-        }
+        frame::set_dark(hwnd, model.dark);
         self.model = Some(model);
         self.relayout();
     }
@@ -2728,21 +2701,13 @@ impl SettingsWindow {
 
     /// Handles WM_PAINT.
     pub fn paint(&self, hwnd: HWND) {
-        // SAFETY: BeginPaint/EndPaint pair on our own window.
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            if let Some(m) = &self.model {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let pal = theme::palette(m.dark);
-                let bg: Color = pal.window;
-                let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * scale_of(hwnd), bg, |c| {
-                    let _ = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse);
-                });
-            }
-            let _ = EndPaint(hwnd, &ps);
-        }
+        let Some(m) = &self.model else {
+            frame::paint_nothing(hwnd);
+            return;
+        };
+        frame::paint(hwnd, scale_of(hwnd), theme::palette(m.dark).window, |c| {
+            let _ = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse);
+        });
     }
 }
 
