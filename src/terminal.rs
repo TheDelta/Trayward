@@ -215,10 +215,14 @@ pub fn helper(args: &[String]) -> i32 {
     0
 }
 
-/// Starts the helper for the console of process `pid` and reads what it found.
-fn look(pid: u32, code: Option<u32>, folder: Option<&str>) -> Result<Looked, String> {
-    let failed = |e: String| crate::i18n::f("Couldn't look at the terminal: {0}", &[&e]);
-    let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
+/// Why the terminal couldn't be looked at, for the user.
+fn look_failed(e: impl std::fmt::Display) -> String {
+    crate::i18n::f("Couldn't look at the terminal: {0}", &[&e.to_string()])
+}
+
+/// Starts the helper (`exe`: Trayward itself) for the console of process `pid` and
+/// reads what it found.
+fn look(exe: &std::path::Path, pid: u32, code: Option<u32>, folder: Option<&str>) -> Result<Looked, String> {
     let (pid, code) = (pid.to_string(), code.unwrap_or(0).to_string());
     let args = [ARG, pid.as_str(), code.as_str(), folder.unwrap_or("")];
     // The helper brings VS Code's window to the front itself. Trayward may (it was
@@ -228,7 +232,7 @@ fn look(pid: u32, code: Option<u32>, folder: Option<&str>) -> Result<Looked, Str
         // SAFETY: a plain call.
         let _ = unsafe { AllowSetForegroundWindow(helper) };
     };
-    let out = trayward_core::os::run_started(exe.as_os_str(), &args, &[], LOOK_TIMEOUT, allow).map_err(failed)?;
+    let out = trayward_core::os::run_started(exe.as_os_str(), &args, &[], LOOK_TIMEOUT, allow).map_err(look_failed)?;
     // Stopped because it took too long: nothing found, the terminal may well be there.
     Ok(if out.complete { Looked::parse(&out.stdout_text()) } else { Looked::Nothing })
 }
@@ -247,7 +251,8 @@ pub fn switch_to(pid: u32, cwd: &str) -> Result<(), String> {
     let folder = (!cwd.is_empty())
         .then(|| crate::vscode::window_name(std::path::Path::new(cwd), crate::vscode::user_window_title().as_deref()));
     let vscode = vscode_ancestor(&crate::win::process_table(), pid);
-    let window = match look(pid, vscode, folder.as_deref())? {
+    let exe = std::env::current_exe().map_err(look_failed)?;
+    let window = match look(&exe, pid, vscode, folder.as_deref())? {
         Looked::Gone => {
             return Err(crate::i18n::t("The terminal of this session is gone: the session has ended.").to_string());
         }
@@ -753,6 +758,16 @@ mod tests {
         let _ = set(&before);
         // SAFETY: the console attached above.
         let _ = unsafe { FreeConsole() };
+    }
+
+    /// The helper's answer is read; one that isn't understood (here from a program that
+    /// isn't the helper) means the terminal is gone, and a helper that can't start is an error.
+    #[test]
+    fn asks_the_helper() {
+        let other = crate::win::system_program("whoami.exe").unwrap();
+        assert_eq!(look(&other, NO_PROCESS, None, Some("my-app")), Ok(Looked::Gone));
+        let missing = std::env::temp_dir().join(format!("trayward-no-such-{}.exe", std::process::id()));
+        assert!(look(&missing, NO_PROCESS, Some(NO_PROCESS), None).is_err_and(|e| e.contains("terminal")));
     }
 
     /// A window without the tab: nothing is selected, once the wait is over (or, on a busy
