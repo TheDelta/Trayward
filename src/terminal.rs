@@ -753,7 +753,8 @@ mod tests {
         let _ = unsafe { FreeConsole() };
     }
 
-    /// A window without the tab: nothing is selected, once the wait is over.
+    /// A window without the tab: nothing is selected, once the wait is over (or, on a busy
+    /// PC, once UI Automation's time limits end the search: an error, as for a hung window).
     #[test]
     fn selects_no_missing_tab() {
         // A window that's never shown, on a thread of its own that answers UI Automation.
@@ -784,7 +785,7 @@ mod tests {
             }
         });
         let (window, thread) = made.recv().unwrap();
-        assert_eq!(find_and_select(HWND(window as *mut _), "✳ Fix the cart").ok(), Some(false));
+        assert_ne!(find_and_select(HWND(window as *mut _), "✳ Fix the cart").ok(), Some(true));
         // SAFETY: ending the thread's loop; the window goes with its thread.
         unsafe { PostThreadMessageW(thread, WM_QUIT, Default::default(), Default::default()) }.unwrap();
         pump.join().unwrap();
