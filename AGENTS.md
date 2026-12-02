@@ -220,7 +220,11 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 - **Light or dark:** the widget, the flyout, the tooltip and the bubbles follow the taskbar's
   theme (Windows' "system" mode, `theme::system_dark`); the settings and statistics windows are
   windows like any app's and follow the apps' theme (`theme::apps_dark`). With Windows' "Custom"
-  mode the two differ.
+  mode the two differ. With a contrast theme on, every window draws with its system colours
+  instead (`theme::contrast_palette`, which documents the mapping; no gradients, brand colours or
+  see-through overlays), and both say whether its background is dark. `theme::refresh` reads it
+  at the start and on `WM_SETTINGCHANGE`, `WM_THEMECHANGED` and `WM_SYSCOLORCHANGE`; a change
+  draws every window again.
 - **Drawing:** the widget is a layered window (per-pixel alpha, drawn into a DIB);
   the flyout, bubble, settings and statistics windows draw with Direct2D on an
   `ID2D1HwndRenderTarget` per window (`gfx::paint_window`), kept while the window is

@@ -59,7 +59,7 @@ const LOGO: f32 = 18.0;
 /// Lays out the bubble and returns its size in DIPs. With a canvas it also draws.
 fn render(c: Option<&Canvas>, m: &Model) -> Result<(f32, f32)> {
     let g = gfx::get()?;
-    let pal: &Palette = theme::palette(m.dark);
+    let pal: &Palette = &theme::palette(m.dark);
     if let Some(b) = &m.badge {
         return render_badge(c, m, b, pal);
     }

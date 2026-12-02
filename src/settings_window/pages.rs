@@ -50,11 +50,11 @@ pub(super) fn render<'a>(
     select: Option<Select>,
     mouse: Option<(f32, f32)>,
 ) -> Result<Drawn> {
-    let pal = theme::palette(m.dark);
+    let pal = &theme::palette(m.dark);
     let mut l = Layout {
         c,
         g: gfx::get()?,
-        pal,
+        pal: *pal,
         hits: Vec::new(),
         hover,
         column: None,

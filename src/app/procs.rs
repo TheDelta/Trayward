@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
     WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -140,6 +140,8 @@ pub fn run() {
         let poll_ms = prefs.session_poll_secs * 1000;
         let mqtt_ctl = SendHwnd::new(ctl);
         let monitor_ctl = SendHwnd::new(ctl);
+        // A contrast theme's colours, before anything is drawn.
+        theme::refresh();
         let app = App {
             ctl,
             widgets: Widgets::new(),
@@ -378,7 +380,8 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             set_tracking(true);
             LRESULT(0)
         }
-        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        // A contrast theme switched on or off, or its colours changed: WM_SYSCOLORCHANGE.
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
             dispatch(Event::ThemeChanged);
             LRESULT(0)
         }

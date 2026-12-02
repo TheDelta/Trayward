@@ -613,6 +613,16 @@ impl App {
                 }
             }
             Event::ThemeChanged => {
+                // A contrast theme on, off or other colours: the views' models don't show
+                // that, so what's drawn is drawn again.
+                if theme::refresh() {
+                    self.widgets.repaint();
+                    crate::frame::repaint_all();
+                    if self.settings.visible() {
+                        // Its text fields take their colours when laid out.
+                        self.settings.rescale();
+                    }
+                }
                 self.dark = theme::system_dark();
                 self.apps_dark = theme::apps_dark();
                 self.refresh_views();

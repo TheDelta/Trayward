@@ -18,6 +18,11 @@ page and Up and Down to the other pages. The flyout and the statistics window wo
 in the flyout Up and Down go from row to row, and in the statistics window the page scrolls to
 what has the focus (Space is typed into a search instead).
 
+Trayward's colours follow Windows: light or dark mode, and a contrast theme (Windows' Settings →
+Accessibility → **Contrast themes**). With a contrast theme on, everything Trayward draws takes the
+theme's colours, and colours that tell things apart (a limit's warning, a session's state) become
+the few the theme has: the text next to them says the rest.
+
 - [General](#general-page): starting with Windows, how often usage is read, animations, language
 - [Taskbar](#taskbar-page): where the widget sits and how it looks
 - [Sessions](#sessions-page): how sessions are found and what's read about them

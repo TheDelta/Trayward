@@ -158,7 +158,7 @@ mod tests {
     fn draws_each_plan() {
         let g = crate::gfx::get().unwrap();
         for dark in [true, false] {
-            let pal = crate::theme::palette(dark);
+            let pal = &crate::theme::palette(dark);
             for (plan, shine) in [("Max 20x", None), ("Ultra", None), ("Ultra", Some(0.4)), (" ultra ", Some(-0.2))] {
                 let t = g.text(&label(plan), 12.0, crate::gfx::SEMIBOLD, None).unwrap();
                 let pixels = crate::gfx::testing::offscreen(120, 30, 96.0, |c| {

@@ -276,7 +276,7 @@ enum Row {
 /// With a canvas it also draws.
 pub fn render(c: Option<&Canvas>, m: &Model, height: f32) -> windows::core::Result<f32> {
     let g = gfx::get()?;
-    let pal: &Palette = theme::palette(m.dark);
+    let pal: &Palette = &theme::palette(m.dark);
     let top = ((height - (2.0 * ROW_H + ROW_GAP)) / 2.0).round();
     let row_mid = [top + ROW_H / 2.0, top + ROW_H + ROW_GAP + ROW_H / 2.0];
     if let Some(turn) = m.slim {
@@ -427,7 +427,7 @@ const COL_ROW: f32 = 15.0;
 /// by side, the session dots next to the limits. Returns its height.
 fn column(c: Option<&Canvas>, m: &Model, width: f32) -> windows::core::Result<f32> {
     let g = gfx::get()?;
-    let pal: &Palette = theme::palette(m.dark);
+    let pal: &Palette = &theme::palette(m.dark);
     let inner = (width - 2.0 * (width * 0.1).clamp(COL_PAD.0, COL_PAD.1)).clamp(1.0, COL_MAX);
     let left = ((width - inner) / 2.0).round();
     let right = left + inner;
@@ -901,7 +901,7 @@ fn present(hwnd: HWND, m: &Model, w_px: i32, content_px: i32, h_px: i32, dpi: u3
     let scale = dpi as f32 / 96.0;
     let (w, h) = (w_px as f32 / scale, h_px as f32 / scale);
     let shift = ((w_px - content_px).max(0) / 2) as f32 / scale;
-    let pal = theme::palette(m.dark);
+    let pal = &theme::palette(m.dark);
     // Inset from the taskbar's long edges: top and bottom, or (a column) left and right.
     let inset = |by: f32| if m.column || m.side { (by, 0.0, w - 2.0 * by, h) } else { (0.0, by, w, h - 2.0 * by) };
     gfx::present_layered(hwnd, w_px, h_px, dpi as f32, |c| {
@@ -977,6 +977,15 @@ impl Widgets {
         }
         self.seen.clear();
         self.hover = None;
+    }
+
+    /// Draws every widget again at the next update, with the taskbar's colour read again:
+    /// after the colours changed in a way the model doesn't show (a contrast theme).
+    pub fn repaint(&mut self) {
+        for b in &mut self.bars {
+            b.drawn = None;
+            b.sampled = None;
+        }
     }
 
     /// New positions from UI Automation; true if anything moved.
@@ -1262,16 +1271,8 @@ impl Bar {
             ReleaseDC(None, dc);
             px
         };
-        let color = if c.0 == CLR_INVALID {
-            theme::palette(theme::system_dark()).surface
-        } else {
-            Color {
-                r: (c.0 & 0xFF) as f32 / 255.0,
-                g: ((c.0 >> 8) & 0xFF) as f32 / 255.0,
-                b: ((c.0 >> 16) & 0xFF) as f32 / 255.0,
-                a: 1.0,
-            }
-        };
+        let color =
+            if c.0 == CLR_INVALID { theme::palette(theme::system_dark()).surface } else { Color::from_gdi(c.0) };
         self.sampled = Some((std::time::Instant::now(), color));
         color
     }
@@ -1678,7 +1679,7 @@ mod tests {
             (0..3).map(|turn| render(None, &Model { slim: Some(turn), ..max.clone() }, 40.0).unwrap()).collect();
         assert!(widths.iter().all(|w| *w == widths[0]));
         // Over its budget, today's limit is yellow; the others go by their levels.
-        let pal = theme::palette(true);
+        let pal = &theme::palette(true);
         assert_eq!(limit_color(pal, DAY_LABEL, 130.0, None), pal.warn);
         assert_eq!(limit_color(pal, DAY_LABEL, 90.0, None), pal.bar);
         // Within its budget, but over today's pace.
@@ -1948,6 +1949,11 @@ mod tests {
         w.redraw(&model(), &opts);
         assert!(w.rect_of(HWND::default()).is_none() && w.anchor().is_none());
         assert_eq!(w.bars[0].dpi(), 96);
+        // New colours: drawn again, the taskbar's colour read again.
+        w.bars[0].drawn = Some((model(), 40, 96, 0));
+        w.bars[0].sampled = Some((std::time::Instant::now(), Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+        w.repaint();
+        assert!(w.bars[0].drawn.is_none() && w.bars[0].sampled.is_none());
         w.set_hover(a, true);
         w.reset();
         assert!(w.hwnds().is_empty() && w.hovered().is_none());
