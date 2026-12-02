@@ -16,6 +16,9 @@ use windows::core::{PCSTR, w};
 
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
+/// While VS Code writes its database (it locks the whole file), a read waits this long.
+const BUSY_WAIT_MS: c_int = 500;
 const SQLITE_OPEN_READONLY: c_int = 0x1;
 
 type Open = unsafe extern "system" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
@@ -26,6 +29,7 @@ type ColumnBlob = unsafe extern "system" fn(*mut c_void, c_int) -> *const c_void
 type ColumnBytes = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
 type Finalize = unsafe extern "system" fn(*mut c_void) -> c_int;
 type Close = unsafe extern "system" fn(*mut c_void) -> c_int;
+type BusyTimeout = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
 
 /// The system SQLite library, unloaded on drop.
 struct Sqlite {
@@ -37,6 +41,7 @@ struct Sqlite {
     column_bytes: ColumnBytes,
     finalize: Finalize,
     close: Close,
+    busy_timeout: BusyTimeout,
 }
 
 impl Sqlite {
@@ -64,33 +69,39 @@ impl Sqlite {
                 column_bytes: sym!("sqlite3_column_bytes", ColumnBytes),
                 finalize: sym!("sqlite3_finalize", Finalize),
                 close: sym!("sqlite3_close", Close),
+                busy_timeout: sym!("sqlite3_busy_timeout", BusyTimeout),
                 lib,
             })
         }
     }
 
-    /// The first column of the first row of `sql`, as bytes.
-    fn query_one(&self, db_path: &Path, sql: &str) -> Option<Vec<u8>> {
-        let path = CString::new(db_path.to_string_lossy().as_bytes()).ok()?;
-        let sql = CString::new(sql).ok()?;
+    /// The first column of the first row of `sql`, as bytes: `Ok(None)` if there's no row
+    /// (or it's empty), `Err` if the database couldn't be read (busy beyond the wait, say).
+    fn query_one(&self, db_path: &Path, sql: &str) -> Result<Option<Vec<u8>>, ()> {
+        let path = CString::new(db_path.to_string_lossy().as_bytes()).map_err(|_| ())?;
+        let sql = CString::new(sql).map_err(|_| ())?;
         // SAFETY: SQLite handles are closed/finalized before returning; the
         // column data is copied before the statement is finalized.
         unsafe {
             let mut db = std::ptr::null_mut();
             if (self.open)(path.as_ptr(), &mut db, SQLITE_OPEN_READONLY, std::ptr::null()) != SQLITE_OK {
                 (self.close)(db);
-                return None;
+                return Err(());
             }
+            (self.busy_timeout)(db, BUSY_WAIT_MS);
             let mut stmt = std::ptr::null_mut();
-            let mut result = None;
-            if (self.prepare)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == SQLITE_OK
-                && (self.step)(stmt) == SQLITE_ROW
-            {
-                let data = (self.column_blob)(stmt, 0) as *const u8;
-                let len = (self.column_bytes)(stmt, 0);
-                if !data.is_null() && len > 0 {
-                    result = Some(std::slice::from_raw_parts(data, len as usize).to_vec());
-                }
+            let mut result = Err(());
+            if (self.prepare)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == SQLITE_OK {
+                result = match (self.step)(stmt) {
+                    SQLITE_ROW => {
+                        let data = (self.column_blob)(stmt, 0) as *const u8;
+                        let len = (self.column_bytes)(stmt, 0);
+                        Ok((!data.is_null() && len > 0)
+                            .then(|| std::slice::from_raw_parts(data, len as usize).to_vec()))
+                    }
+                    SQLITE_DONE => Ok(None),
+                    _ => Err(()),
+                };
             }
             (self.finalize)(stmt);
             (self.close)(db);
@@ -128,7 +139,8 @@ fn archived_in(json: &[u8]) -> HashSet<String> {
 }
 
 /// Session ids archived in the Claude Code extension, or `None` if they
-/// couldn't be read (then nothing should change).
+/// couldn't be read, from every database there is (then nothing should change: one
+/// that was busy would leave its archived sessions out).
 pub fn archived_sessions() -> Option<HashSet<String>> {
     if crate::demo::active() {
         return Some(HashSet::new());
@@ -138,16 +150,19 @@ pub fn archived_sessions() -> Option<HashSet<String>> {
         return None;
     }
     let sqlite = Sqlite::load()?;
-    let sql = "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' COLLATE NOCASE";
+    archived_in_all(&sqlite, &dbs, "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' COLLATE NOCASE")
+}
+
+/// The archived session ids `sql` reads from every database in `dbs`, or `None` if one
+/// of them couldn't be read.
+fn archived_in_all(sqlite: &Sqlite, dbs: &[PathBuf], sql: &str) -> Option<HashSet<String>> {
     let mut all = HashSet::new();
-    let mut any = false;
     for db in dbs {
-        if let Some(json) = sqlite.query_one(&db, sql) {
-            any = true;
+        if let Some(json) = sqlite.query_one(db, sql).ok()? {
             all.extend(archived_in(&json));
         }
     }
-    any.then_some(all)
+    Some(all)
 }
 
 #[cfg(test)]
@@ -169,17 +184,31 @@ mod tests {
     fn reads_with_the_system_sqlite() {
         let sqlite = Sqlite::load().unwrap();
         let memory = Path::new(":memory:");
-        let json = sqlite.query_one(memory, r#"SELECT '{"hiddenSessionIds":["a1","b2"]}'"#).unwrap();
+        let json = sqlite.query_one(memory, r#"SELECT '{"hiddenSessionIds":["a1","b2"]}'"#).unwrap().unwrap();
         assert_eq!(archived_in(&json).len(), 2);
-        assert_eq!(sqlite.query_one(memory, "SELECT x'0102'"), Some(vec![1, 2]));
-        // An empty value, no row, a statement that doesn't compile: nothing.
-        assert_eq!(sqlite.query_one(memory, "SELECT ''"), None);
-        assert_eq!(sqlite.query_one(memory, "SELECT 1 WHERE 0"), None);
-        assert_eq!(sqlite.query_one(memory, "SELECT value FROM ItemTable"), None);
-        assert_eq!(sqlite.query_one(memory, "SELECT 1\0"), None);
+        assert_eq!(sqlite.query_one(memory, "SELECT x'0102'"), Ok(Some(vec![1, 2])));
+        // An empty value, no row: nothing.
+        assert_eq!(sqlite.query_one(memory, "SELECT ''"), Ok(None));
+        assert_eq!(sqlite.query_one(memory, "SELECT 1 WHERE 0"), Ok(None));
+        // A statement that doesn't compile: not read.
+        assert_eq!(sqlite.query_one(memory, "SELECT value FROM ItemTable"), Err(()));
+        assert_eq!(sqlite.query_one(memory, "SELECT 1\0"), Err(()));
+        // One that compiles but fails as it runs (as a database busy beyond the wait): not read.
+        assert_eq!(sqlite.query_one(memory, "SELECT abs(-9223372036854775808)"), Err(()));
         // A database that isn't there isn't made (read only).
         let missing = std::env::temp_dir().join(format!("trayward-no-such-{}.vscdb", std::process::id()));
-        assert_eq!(sqlite.query_one(&missing, "SELECT 1"), None);
+        assert_eq!(sqlite.query_one(&missing, "SELECT 1"), Err(()));
         assert!(!missing.exists());
+    }
+
+    /// Every database is read; one that can't be makes the whole answer unknown.
+    #[test]
+    fn reads_every_database() {
+        let sqlite = Sqlite::load().unwrap();
+        let two = [PathBuf::from(":memory:"), PathBuf::from(":memory:")];
+        let sql = r#"SELECT '{"hiddenSessionIds":["a1"]}'"#;
+        assert_eq!(archived_in_all(&sqlite, &two, sql), Some(HashSet::from(["a1".to_string()])));
+        assert_eq!(archived_in_all(&sqlite, &two, "SELECT 1 WHERE 0"), Some(HashSet::new()));
+        assert_eq!(archived_in_all(&sqlite, &two, "SELECT value FROM ItemTable"), None);
     }
 }
