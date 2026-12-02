@@ -5,10 +5,12 @@
 use crate::app::{self, Event};
 use crate::i18n::{f, t};
 use crate::settings::Prefs;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use crate::taskbars::Edge;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowRect, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, TPM_VERTICAL, TPMPARAMS, TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -40,6 +42,29 @@ const ID_DEMO_PLAN: usize = 100;
 
 /// Shows the menu at the mouse. `snoozed_until`: notifications are snoozed until then (unix seconds).
 /// `update`: a newer release.
+/// How the menu lines up with the point it opens at, and the taskbar the point is on (the
+/// menu stays off it): above a taskbar at the bottom, below one at the top, beside one at
+/// the left or right.
+fn placement(pt: POINT) -> (TRACK_POPUP_MENU_FLAGS, Option<RECT>) {
+    for t in crate::taskbars::list() {
+        let mut r = RECT::default();
+        // SAFETY: a valid out-pointer; a taskbar gone meanwhile just fails.
+        if unsafe { GetWindowRect(t.hwnd, &mut r) }.is_err() {
+            continue;
+        }
+        if (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y) {
+            let align = match crate::taskbars::edge(t.hwnd, &r) {
+                Edge::Bottom => TPM_BOTTOMALIGN | TPM_VERTICAL,
+                Edge::Top => TPM_TOPALIGN | TPM_VERTICAL,
+                Edge::Left => TPM_LEFTALIGN,
+                Edge::Right => TPM_RIGHTALIGN,
+            };
+            return (align, Some(r));
+        }
+    }
+    (TPM_BOTTOMALIGN, None)
+}
+
 pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Option<&crate::update::Release>) {
     let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     // SAFETY: the menu is created and destroyed here; TrackPopupMenu runs modally.
@@ -93,8 +118,11 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         let _ = GetCursorPos(&mut pt);
         // The owner must be in front, or the menu doesn't close when clicking elsewhere.
         let _ = SetForegroundWindow(owner);
-        let cmd =
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, owner, None);
+        // Away from the taskbar it was opened on, whichever edge that is: not over it.
+        let (align, taskbar) = placement(pt);
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | align;
+        let params = taskbar.map(|r| TPMPARAMS { cbSize: std::mem::size_of::<TPMPARAMS>() as u32, rcExclude: r });
+        let cmd = TrackPopupMenuEx(menu, flags.0, pt.x, pt.y, owner, params.as_ref().map(|p| p as *const TPMPARAMS));
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         cmd.0 as usize
