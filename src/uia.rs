@@ -15,12 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
     UIA_ClassNamePropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-use windows::core::Result;
+use windows::core::{BSTR, Result};
 
 const TASK_BUTTON: &str = "Taskbar.TaskListButtonAutomationPeer";
 /// The clock (with the date) on the taskbars of other displays.
@@ -55,7 +56,15 @@ fn edges(automation: &IUIAutomation, taskbar: HWND) -> Result<Edges> {
         cache.AddProperty(UIA_ClassNamePropertyId)?;
         cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
         cache.AddProperty(UIA_AutomationIdPropertyId)?;
-        let all = root.FindAllBuildCache(TreeScope_Descendants, &automation.CreateTrueCondition()?, &cache)?;
+        // Only the elements wanted, filtered in Explorer: not every element of the taskbar
+        // marshalled out every few seconds.
+        let class =
+            |name: &str| automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from(BSTR::from(name)));
+        let widgets =
+            automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(WIDGETS)))?;
+        let wanted = automation
+            .CreateOrCondition(&automation.CreateOrCondition(&class(TASK_BUTTON)?, &class(CLOCK)?)?, &widgets)?;
+        let all = root.FindAllBuildCache(TreeScope_Descendants, &wanted, &cache)?;
         let mut found = Edges {
             taskbar: taskbar.0 as isize,
             buttons_right: None,

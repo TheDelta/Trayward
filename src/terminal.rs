@@ -576,10 +576,14 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
         let cache = automation.CreateCacheRequest()?;
         cache.AddProperty(UIA_ControlTypePropertyId)?;
         cache.AddProperty(UIA_NamePropertyId)?;
-        let all = automation.CreateTrueCondition()?;
+        // Only the tabs, filtered in Windows Terminal (asked every 40 ms).
+        let tabs = automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &windows::Win32::System::Variant::VARIANT::from(UIA_TabItemControlTypeId.0),
+        )?;
         let start = Instant::now();
         while start.elapsed() < TAB_WAIT && !past_deadline(HELPER_START.get()) {
-            let found = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache)?;
+            let found = root.FindAllBuildCache(TreeScope_Descendants, &tabs, &cache)?;
             for i in 0..found.Length()? {
                 let e = found.GetElement(i)?;
                 if e.CachedControlType()? == UIA_TabItemControlTypeId && e.CachedName()? == name {
@@ -601,6 +605,12 @@ mod tests {
     use crate::win::ProcEntry;
     use std::collections::HashMap;
     use windows::Win32::System::Console::ATTACH_PARENT_PROCESS;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, WINDOW_EX_STYLE, WM_QUIT,
+        WS_OVERLAPPED,
+    };
+    use windows::core::w;
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
         rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
@@ -741,6 +751,44 @@ mod tests {
         let _ = set(&before);
         // SAFETY: the console attached above.
         let _ = unsafe { FreeConsole() };
+    }
+
+    /// A window without the tab: nothing is selected, once the wait is over (or, on a busy
+    /// PC, once UI Automation's time limits end the search: an error, as for a hung window).
+    #[test]
+    fn selects_no_missing_tab() {
+        // A window that's never shown, on a thread of its own that answers UI Automation.
+        let (sent, made) = std::sync::mpsc::channel();
+        let pump = std::thread::spawn(move || {
+            // SAFETY: a window of a system class on this thread, and its messages until WM_QUIT.
+            unsafe {
+                let window = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("Trayward test"),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    100,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                sent.send((window.0 as isize, GetCurrentThreadId())).unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+        let (window, thread) = made.recv().unwrap();
+        assert_ne!(find_and_select(HWND(window as *mut _), "✳ Fix the cart").ok(), Some(true));
+        // SAFETY: ending the thread's loop; the window goes with its thread.
+        unsafe { PostThreadMessageW(thread, WM_QUIT, Default::default(), Default::default()) }.unwrap();
+        pump.join().unwrap();
     }
 
     /// The helper stops looking in time to put the title back; outside it, never.
