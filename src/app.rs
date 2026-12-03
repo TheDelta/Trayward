@@ -524,10 +524,6 @@ pub struct Fetched {
     plan_tried: bool,
 }
 
-/// A rise of the weekly percentage between two readings by more than this is
-/// more likely a smaller plan than use: the plan is asked for again.
-const PLAN_JUMP: f64 = 10.0;
-
 /// After a failed plan check, the next one comes this much later (not with
 /// every refresh, and not only after the usual 6 hours).
 const PLAN_RETRY_SECS: i64 = 15 * 60;
@@ -1188,8 +1184,7 @@ impl App {
                     // The percentage fell, or jumped, within its window: likely the
                     // plan changed (a bigger limit, or a smaller one). Its name is
                     // asked for only every few hours: now, with the next refresh.
-                    let last = self.history.last().filter(|s| s.resets_at == w.resets_at || s.resets_at.is_none());
-                    if last.is_some_and(|s| w.used < s.used - 0.5 || w.used > s.used + PLAN_JUMP) {
+                    if forecast::plan_may_have_changed(self.history.last(), w.used, w.resets_at) {
                         self.plan_checked = None;
                     }
                     forecast::record(

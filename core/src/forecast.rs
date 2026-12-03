@@ -109,6 +109,18 @@ fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
     }
 }
 
+/// A rise of the weekly percentage between two readings by more than this is
+/// more likely a smaller plan than use.
+const PLAN_JUMP: f64 = 10.0;
+
+/// Whether a new reading (`used` % of the window that resets at `resets_at`) looks
+/// like the plan changed since the `last` one: the percentage fell, or jumped,
+/// within the same window. Then the plan's name is asked for again.
+pub fn plan_may_have_changed(last: Option<&Sample>, used: f64, resets_at: Option<i64>) -> bool {
+    last.filter(|s| same_window(s.resets_at, resets_at) || s.resets_at.is_none())
+        .is_some_and(|s| used < s.used - 0.5 || used > s.used + PLAN_JUMP)
+}
+
 /// Adds a reading to the history, skipping near-duplicates and old samples.
 pub fn record(history: &mut Vec<Sample>, s: Sample) {
     if let Some(last) = history.last() {
@@ -620,6 +632,24 @@ mod tests {
         // Late in the week, 85 % is a warning even on pace.
         let late = plan(&[s(start, 0.0)], 85.0, RESET, start + WEEK - DAY / 2);
         assert_eq!(late.standing(), Pace::Over);
+    }
+
+    /// A fall, or a big jump, within one window asks for the plan again; the API's
+    /// reset time wobbling by a second is the same window.
+    #[test]
+    fn notices_a_change_of_plan() {
+        let last = s(0, 40.0);
+        let changed = |used, reset| plan_may_have_changed(Some(&last), used, reset);
+        assert!(!changed(42.0, Some(RESET)));
+        assert!(changed(20.0, Some(RESET)));
+        assert!(changed(55.0, Some(RESET)));
+        assert!(changed(20.0, Some(RESET + 1)));
+        // Another window: a fall is its reset, not a new plan.
+        assert!(!changed(5.0, Some(RESET + 7 * DAY)));
+        // Before the first reading, or one without a reset time.
+        assert!(!plan_may_have_changed(None, 20.0, Some(RESET)));
+        let unknown = Sample { resets_at: None, ..s(0, 40.0) };
+        assert!(plan_may_have_changed(Some(&unknown), 20.0, Some(RESET)));
     }
 
     #[test]
