@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the one platform today: the `windows` crate,
-  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). A new crate needs a good reason and
   an MIT or Apache-2.0 license.
@@ -97,6 +97,7 @@ src/                 the Windows app
   app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Instant updates
   app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
   app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
+  app/web.rs         the web companion's thread, its reports, the pairing window's code
   widget.rs          the widget, one per taskbar, and where it sits
   taskbars.rs        the taskbars, their displays, which ones show the widget
   uia.rs             UI Automation: where buttons end, where other taskbars' clocks start
@@ -121,11 +122,15 @@ src/                 the Windows app
     pages.rs         the sidebar and each page's cards
     forms.rs         the settings edited in fields (broker, push service, budgets), the inbox list
     status.rs        the cards' status lines and their tones (Status, Tone)
+    web.rs           the web companion's page: address and port, pairing, devices, certificate
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
   collector.rs       background reading: session lists, transcripts, window names
   vscode.rs, vscode_state.rs  VS Code windows, switching to a session, archived sessions
+  web_companion.rs   the web companion on the app's side: its page (a placeholder for now), what the
+                     settings and the pairing window show, the demo's made-up companion
+  pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
                      helper process that attaches to its console
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
@@ -170,7 +175,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   web/               the web companion's server (off by default): mod.rs (what it is), cert.rs (its
                      local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
                      pairing.rs (codes, device keys, lockouts), router.rs (routes; the app's `Site`),
-                     events.rs (server-sent events), server.rs (listening, threads, limits, stop)
+                     events.rs (server-sent events), server.rs (listening, threads, limits, stop),
+                     companion.rs (where and when it runs: private networks only, its lifecycle on a
+                     thread of its own, the paired devices the app keeps)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json

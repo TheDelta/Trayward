@@ -108,6 +108,7 @@ rows say where theirs is):
 | [Home Assistant and MQTT](#home-assistant-and-mqtt)                | Limits and sessions as sensors and events in your smart home                     |
 | [GPG key timer](#gpg-key-timer)                                    | How long git can still sign commits without asking for the key                   |
 | [Live view](#live-view)                                            | What a session's agent writes and what it waits for, as it happens               |
+| [Web companion](#web-companion-experimental) (experimental)        | A page for your own phones on your network, paired by QR code, HTTPS only        |
 | [Session mailbox](#session-mailbox)                                | Unread messages between sessions that leave each other notes in a shared folder  |
 | [Your own extensions](#your-own-extensions)                        | What your own programs report (a backup, a job, a build), from JSON files        |
 | [Instant updates](docs/how-it-works.md#instant-updates-hooks)      | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
@@ -333,6 +334,17 @@ automation:
 - Switch it on in Settings → **Extensions** → **Live view** (it needs **Session details**
   on). Codex and Copilot sessions have none.
 
+### Web companion (experimental)
+
+- A page on your local network for the phones you pair with it: in this version a placeholder,
+  with your limits, sessions and live views to come.
+- Trayward listens only on this PC's addresses on **private** networks (never on a public one, like
+  a café's), over **HTTPS** with a certificate authority of its own that your phone installs once,
+  and answers only phones you **pair** with a one-time code from a QR code. Each can be removed on
+  its own; one unseen for 90 days goes by itself. Nothing on the page changes anything on the PC.
+- Switch it on in Settings → **Extensions** → **Web companion** (it asks first, and Windows
+  Firewall asks whether to allow Trayward on private networks); pair a phone on its page.
+
 ### Session mailbox
 
 - For a particular setup: Claude Code sessions that can't message each other (one in
@@ -454,11 +466,12 @@ cargo build --release
 | Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume and mute · snooze                                                                                                                              |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even, your own percentage for any weekday · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary |
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                                 |
-| Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · your own extensions                                                                                      |
+| Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · web companion · your own extensions                                                                      |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                                            |
 | Away              | Away mode · after 5 to 30 minutes without input, or any time up to 10 hours (0: always) · the push service · notify when done, when a cache runs out: ntfy, Gotify, Discord, Slack or a webhook (edit, paste, test, remove) · ntfy's and Gotify's priority for each kind                     |
 | MQTT              | On or off · the broker (edit, test, remove); Home Assistant finds the entities by itself                                                                                                                                                                                                     |
 | Mailbox           | Off by default · its folder: found, or pasted                                                                                                                                                                                                                                                |
+| Web companion     | Experimental, off by default · where it listens and its port · pair a phone (QR code) · the paired devices (remove one or all) · the certificate (new, or forget everything)                                                                                                                 |
 | Custom extensions | Off by default · the folder your programs write to · each extension found, switched on one by one                                                                                                                                                                                            |
 | About             | Version and the update check · where the exe is · who made it · source code, report a problem                                                                                                                                                                                                |
 
@@ -479,6 +492,14 @@ of its own.
   **Away mode** on, it sends "shop needs you" or "shop is done" to the push service you
   set up, and nothing else (with **Include the last reply** on, also the agent's last reply). With **MQTT** on, it sends limits, session names and states
   to your broker.
+- **The web companion** (experimental, off by default) is the one server Trayward runs. Switched
+  on, it listens on this PC's addresses on private networks only, over HTTPS only, and answers only
+  the phones you paired with a QR code: they see your limits, your sessions' names and states, and
+  (with the next version's page) their live views, which can hold code, paths and secrets an agent
+  printed. Its certificate authority and keys are made on this PC and never leave it (they're kept
+  non-exportable in a certificate store of your Windows account, `Trayward`); Trayward keeps only a
+  hash of each phone's key. **Forget everything** on its page removes the devices, certificates and
+  keys.
 - **Update check:** once a day, `api.github.com` is asked for Trayward's newest release
   (Settings → About; switch it off there). It only tells you: nothing is downloaded or
   installed.
@@ -494,7 +515,8 @@ of its own.
 - **Writes** only its own folder `%LOCALAPPDATA%\Trayward` (its state `state.json`, kept
   statistics in `kept` while **Keep statistics** is on (with the starts of your prompts and the
   commands that ran), and the folder `extensions` once
-  your own extensions are switched on), its preferences (`HKCU\Software\Trayward`), the "Start
+  your own extensions are switched on), with the web companion on its certificates and keys (in
+  your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the "Start
   with Windows" entry, CSV files you export (to Downloads), the demo's made-up data
   (`%TEMP%\trayward-demo`), and (only if you turn on Instant updates) its own hook entries
   in `~/.claude/settings.json`. Turning them off removes exactly those entries.
@@ -515,7 +537,9 @@ number comes from.
    Settings → General → turn **Start with Windows** off.
 2. Exit Trayward (right-click → Exit) and delete `trayward.exe`.
 3. Optionally delete `%LOCALAPPDATA%\Trayward` and the registry key
-   `HKCU\Software\Trayward`; if you ran the demo, `%TEMP%\trayward-demo` too.
+   `HKCU\Software\Trayward`; if you ran the demo, `%TEMP%\trayward-demo` too. If you used the
+   web companion: first **Forget everything** on its page (removes its certificates and keys), and
+   remove its certificate from your phones.
 4. If you used MQTT: delete the Trayward device in Home Assistant. Its last state stays
    on the broker (retained, under `trayward/`) until you clear it there.
 

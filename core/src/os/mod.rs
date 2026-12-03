@@ -36,6 +36,38 @@ pub struct ProcEntry {
     pub exe: String,
 }
 
+/// One of the PC's own addresses, as its network adapters have it (see `net::addresses`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalAddress {
+    pub ip: std::net::IpAddr,
+    /// What the network it's on is to the system: private (home, work), a domain's, public.
+    pub network: NetworkKind,
+    /// An IPv6 address made up for privacy: it changes every day or so.
+    pub temporary: bool,
+    /// In use: not deprecated, not still being checked or found twice on the network.
+    pub preferred: bool,
+}
+
+/// What a network is to the system (Windows asks when a network is new whether the PC
+/// may be found there: private if so, public if not). Its firewall lets a program be
+/// reached on private and domain networks only once the user allowed it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkKind {
+    Private,
+    /// A company's network, where the PC signed in to the domain.
+    Domain,
+    Public,
+    /// The system doesn't say (no network list, an adapter it doesn't know).
+    Unknown,
+}
+
+/// The PC's name on the network, in lower case, if it has one.
+pub fn host_name() -> Option<String> {
+    let name = std::env::var(if cfg!(windows) { "COMPUTERNAME" } else { "HOSTNAME" }).ok()?;
+    let name = name.trim().to_ascii_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
 /// What an HTTPS request got back (see [`http`]).
 pub struct Response {
     pub status: u32,

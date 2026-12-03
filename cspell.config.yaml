@@ -150,6 +150,7 @@ words:
   - msvc
   - multicriteria
   - mypy
+  - Nayuki
   - ncols
   - Ndis
   - nocapture
@@ -183,6 +184,7 @@ words:
   - pytest
   - pythonsecurity
   - pyupgrade
+  - qrcodegen
   - Qube
   - rawfile
   - rayward
@@ -214,6 +216,7 @@ words:
   - sidechains
   - signingkey
   - Sigstore
+  - Sockaddr
   - sonarlint
   - sonarsource
   - sourceforge

@@ -1,0 +1,408 @@
+//! The web companion on the app's side: the page it serves (for now a placeholder: the
+//! page and the data it shows come with the next version), what the settings and the
+//! pairing window show of it, and the demo's made-up companion, which never listens and
+//! never touches the certificate store. The server, where it listens and when, is the
+//! core's (`trayward_core::web`, `companion.rs`); the app talks to it in `app/web.rs`.
+
+use crate::i18n::{f, t};
+use crate::pair_window::{self, Shown};
+use crate::settings_window::{DeviceRow, Status, Tone};
+use crate::web::cert::fingerprint_text;
+use crate::web::companion::{CertInfo, Code, Failure, Phase, Report, State, base_url, pair_url};
+use crate::web::pairing::Device;
+use crate::web::router::{Asset, Site};
+use std::borrow::Cow;
+use std::net::{IpAddr, SocketAddr};
+
+/// What the page serves until it has a page of its own: a note that it's coming, and
+/// empty answers.
+pub struct Placeholder;
+
+const PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Trayward</title></head><body><h1>Trayward</h1><p>The web companion's page comes in the next version of Trayward.</p></body></html>\n";
+
+impl Site for Placeholder {
+    fn asset(&self, path: &str) -> Option<Asset> {
+        (path == "/").then_some(Asset { content_type: "text/html; charset=utf-8", body: Cow::Borrowed(PAGE) })
+    }
+
+    fn status(&self) -> Vec<u8> {
+        b"{}".to_vec()
+    }
+
+    fn live(&self, _id: &str) -> Option<Vec<u8>> {
+        Some(b"{}".to_vec())
+    }
+}
+
+/// How the web companion stands, for its page's Address card: where it listens, or why
+/// it doesn't, in its tone.
+pub fn status(state: &State) -> Status {
+    match &state.phase {
+        Phase::Off | Phase::Starting => Status::new(Tone::Busy, t("Starting…")),
+        Phase::Listening(bound) => {
+            let urls: Vec<String> = bound.iter().map(|a| base_url(a.ip(), a.port())).collect();
+            Status::new(Tone::Good, f("Listening on {0}", &[&urls.join(", ")]))
+        }
+        Phase::NoNetwork if !state.public.is_empty() => {
+            Status::new(Tone::Warn, t("Public network only: not listening. Make it private in Windows' settings."))
+        }
+        Phase::NoNetwork => Status::new(Tone::Warn, t("No private network: not listening")),
+        Phase::Failed(Failure::PortTaken(port)) => Status::bad(f("Port {0} is taken: choose another", &[port])),
+        Phase::Failed(Failure::Listen(e)) => Status::bad(f("Can't listen: {0}", &[e])),
+        Phase::Failed(Failure::Certificate(e)) => Status::bad(f("The certificate can't be made: {0}", &[e])),
+    }
+}
+
+/// Whether a phone can pair now: it listens, with a certificate.
+pub fn listening(state: &State) -> bool {
+    matches!(state.phase, Phase::Listening(_)) && state.cert.is_some()
+}
+
+/// The paired devices as the settings list them, the newest first: name, when paired
+/// (a date), when last seen (how long ago).
+pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
+    let mut sorted: Vec<&Device> = devices.iter().collect();
+    sorted.sort_by_key(|d| std::cmp::Reverse(d.paired_at));
+    sorted
+        .into_iter()
+        .map(|d| DeviceRow {
+            id: d.id.clone(),
+            name: if d.name.is_empty() { t("A phone").to_string() } else { d.name.clone() },
+            paired: trayward_core::os::local_date(d.paired_at / 1000),
+            seen: seen((now_ms - d.last_seen.max(d.paired_at)) / 1000),
+        })
+        .collect()
+}
+
+/// When a device was last seen, `secs` ago: "seen just now", "seen 4m ago".
+fn seen(secs: i64) -> String {
+    if secs < 60 { t("seen just now").to_string() } else { f("seen {0} ago", &[&crate::timefmt::ago(secs)]) }
+}
+
+/// The CA's fingerprint and until when it's valid, for the Certificate card.
+/// The fingerprint's first and last four bytes (the pairing window shows all of it), the
+/// date with its year.
+pub fn cert_line(cert: Option<&CertInfo>) -> Option<(String, String)> {
+    cert.map(|c| {
+        let full = fingerprint_text(&c.ca_sha256);
+        let short = match (full.get(..11), full.get(full.len().saturating_sub(11)..)) {
+            (Some(first), Some(last)) => format!("{first}…{last}"),
+            _ => full.clone(),
+        };
+        let year = crate::timefmt::rfc3339(c.ca_not_after).get(..4).unwrap_or_default().to_string();
+        (short, format!("{} {year}", trayward_core::os::local_date(c.ca_not_after)))
+    })
+}
+
+/// Where pairing stands while the pairing window is open.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pairing {
+    /// Asked the server for a code.
+    Making,
+    Ready(Code),
+    Failed(String),
+    /// A phone paired: its name.
+    Paired(String),
+}
+
+/// What the pairing window shows of `pairing` at `now_ms`.
+pub fn pair_model(
+    dark: bool,
+    pairing: &Pairing,
+    cert: Option<&CertInfo>,
+    address: &str,
+    now_ms: i64,
+) -> pair_window::Model {
+    let shown = match pairing {
+        Pairing::Making => Shown::Making,
+        Pairing::Ready(code) if code.expires_at > now_ms => {
+            Shown::Code { url: code.url.clone(), left: (code.expires_at - now_ms + 999) / 1000 }
+        }
+        Pairing::Ready(_) => Shown::Expired,
+        Pairing::Failed(why) => Shown::Failed(why.clone()),
+        Pairing::Paired(name) => Shown::Paired(name.clone()),
+    };
+    // The code's own certificate, else what's known.
+    let cert = match pairing {
+        Pairing::Ready(code) => Some(code.cert),
+        _ => cert.copied(),
+    };
+    let address = match pairing {
+        Pairing::Ready(code) => code.address.clone(),
+        _ => address.to_string(),
+    };
+    let print = |sha: Option<[u8; 32]>| sha.map(|s| fingerprint_text(&s)).unwrap_or_default();
+    pair_window::Model {
+        dark,
+        shown,
+        address,
+        ca: print(cert.map(|c| c.ca_sha256)),
+        server: print(cert.map(|c| c.server_sha256)),
+    }
+}
+
+/// The name of a device in `devices` that isn't in `known` (it just paired), if any.
+pub fn newly_paired(known: &[String], devices: &[Device]) -> Option<String> {
+    devices.iter().find(|d| !known.contains(&d.id)).map(|d| d.name.clone())
+}
+
+/// Where pairing stands after the companion's `report`, from `pairing` (`None`: the
+/// window is closed), with `known` the devices paired before; and whether the code is to
+/// be cancelled (a phone paired with it).
+///
+/// - It stopped listening while a code was asked for or shown: the code is no good.
+/// - A device that wasn't there before, while a code is shown: it paired with it.
+/// - A code (or why there's none) while one was asked for; one that comes after the
+///   window closed is dropped.
+pub fn after(pairing: Option<Pairing>, report: &Report, known: &[String]) -> (Option<Pairing>, bool) {
+    let stopped = || Pairing::Failed(t("The web companion isn't listening").to_string());
+    match (pairing, report) {
+        (Some(Pairing::Making | Pairing::Ready(_)), Report::State(s)) if !listening(s) => (Some(stopped()), false),
+        (Some(Pairing::Ready(code)), Report::Devices(devices)) => match newly_paired(known, devices) {
+            Some(name) => (Some(Pairing::Paired(name)), true),
+            None => (Some(Pairing::Ready(code)), false),
+        },
+        (Some(Pairing::Making), Report::Code(Ok(code))) => (Some(Pairing::Ready(code.clone())), false),
+        // The core's "not listening", in words of the app's; the system's reasons as they are.
+        (Some(Pairing::Making), Report::Code(Err(why))) if why == "not listening" => (Some(stopped()), false),
+        (Some(Pairing::Making), Report::Code(Err(why))) => (Some(Pairing::Failed(why.clone())), false),
+        (pairing, _) => (pairing, false),
+    }
+}
+
+/// The page's address while it listens (the one the QR code would have).
+pub fn address(state: &State) -> String {
+    match &state.phase {
+        Phase::Listening(bound) => {
+            crate::web::companion::main_address(bound).map(|a| base_url(a.ip(), a.port())).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
+
+// ---------- the demo: made up, nothing listens ----------
+
+/// The demo's made-up address.
+pub const DEMO_ADDRESS: [u8; 4] = [192, 168, 1, 20];
+
+/// The demo's companion: listening on a made-up address, with made-up certificates.
+pub fn demo_state(port: u16) -> State {
+    let at = SocketAddr::new(IpAddr::from(DEMO_ADDRESS), port);
+    State { phase: Phase::Listening(vec![at]), public: Vec::new(), cert: Some(demo_cert()) }
+}
+
+/// Made-up fingerprints, valid two years (the CA) and a year (the server's).
+fn demo_cert() -> CertInfo {
+    let mut ca = [0u8; 32];
+    let mut server = [0u8; 32];
+    for (i, (c, s)) in ca.iter_mut().zip(server.iter_mut()).enumerate() {
+        *c = (i as u8).wrapping_mul(37).wrapping_add(0x3f);
+        *s = (i as u8).wrapping_mul(53).wrapping_add(0xa1);
+    }
+    let now = trayward_core::os::now_ms() / 1000;
+    CertInfo {
+        ca_sha256: ca,
+        ca_not_after: now + 730 * 86_400,
+        server_sha256: server,
+        server_not_after: now + 397 * 86_400,
+    }
+}
+
+/// The demo's two made-up phones.
+pub fn demo_devices(now_ms: i64) -> Vec<Device> {
+    let day = 86_400_000;
+    let phone = |id: &str, name: &str, paired: i64, seen: i64| Device {
+        id: id.into(),
+        name: name.into(),
+        key_hash: String::new(),
+        paired_at: now_ms - paired,
+        last_seen: now_ms - seen,
+    };
+    vec![phone("d1", "Pixel 9", 12 * day, 4 * 60_000), phone("d2", "iPad", 40 * day, 3 * day)]
+}
+
+/// A made-up pairing code for the demo's QR code: it pairs nothing.
+pub fn demo_code(port: u16, now_ms: i64) -> Code {
+    let cert = demo_cert();
+    let ip = IpAddr::from(DEMO_ADDRESS);
+    Code {
+        url: pair_url(ip, port, "demo-code-pairs-nothing", &cert.ca_sha256),
+        address: base_url(ip, port),
+        expires_at: now_ms + crate::web::pairing::CODE_MINUTES * 60_000,
+        cert,
+    }
+}
+
+/// For tests here and elsewhere: a code as the server would make it.
+#[cfg(test)]
+pub fn test_code(now_ms: i64) -> Code {
+    Code {
+        url: crate::web::companion::Wiped::new("https://192.168.1.20:47832/#pair=x&ca=00".into()),
+        address: "https://192.168.1.20:47832".into(),
+        expires_at: now_ms + 300_000,
+        cert: CertInfo::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{self, Choice};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    #[test]
+    fn the_placeholder_serves_a_note_and_empty_answers() {
+        let page = Placeholder.asset("/").unwrap();
+        assert_eq!(page.content_type, "text/html; charset=utf-8");
+        let text = String::from_utf8(page.body.to_vec()).unwrap();
+        assert!(text.starts_with("<!doctype html>") && text.contains("next version"));
+        // No script or style: the page's policy allows none inline.
+        assert!(!text.contains("<script") && !text.contains("style"));
+        assert!(Placeholder.asset("/app.js").is_none());
+        assert_eq!(Placeholder.status(), b"{}");
+        assert_eq!(Placeholder.live("s-1"), Some(b"{}".to_vec()));
+    }
+
+    #[test]
+    fn says_where_it_listens_or_why_not() {
+        i18n::set(Choice::English);
+        let state = |phase: Phase, public: &[&str]| State {
+            phase,
+            public: public.iter().map(|ip| ip.parse().unwrap()).collect(),
+            cert: Some(CertInfo::default()),
+        };
+        let bound = vec!["192.168.1.20:47832".parse().unwrap(), "[fd00::20]:47832".parse().unwrap()];
+        let listening = state(Phase::Listening(bound), &[]);
+        assert_eq!(
+            status(&listening),
+            Status::new(Tone::Good, "Listening on https://192.168.1.20:47832, https://[fd00::20]:47832")
+        );
+        assert!(super::listening(&listening));
+        assert_eq!(address(&listening), "https://192.168.1.20:47832");
+        assert!(!super::listening(&State { cert: None, ..listening.clone() }));
+        for (phase, public, tone, text) in [
+            (Phase::Off, &[][..], Tone::Busy, "Starting…"),
+            (Phase::Starting, &[], Tone::Busy, "Starting…"),
+            (
+                Phase::NoNetwork,
+                &["172.20.0.1"],
+                Tone::Warn,
+                "Public network only: not listening. Make it private in Windows' settings.",
+            ),
+            (Phase::NoNetwork, &[], Tone::Warn, "No private network: not listening"),
+            (Phase::Failed(Failure::PortTaken(47832)), &[], Tone::Bad, "Port 47832 is taken: choose another"),
+            (Phase::Failed(Failure::Listen("denied".into())), &[], Tone::Bad, "Can't listen: denied"),
+            (
+                Phase::Failed(Failure::Certificate("no key".into())),
+                &[],
+                Tone::Bad,
+                "The certificate can't be made: no key",
+            ),
+        ] {
+            let s = state(phase, public);
+            assert_eq!(status(&s), Status::new(tone, text));
+            assert!(!super::listening(&s));
+            assert_eq!(address(&s), "");
+        }
+        // In German.
+        i18n::set(Choice::German);
+        assert_ne!(status(&state(Phase::NoNetwork, &[])).text, "No private network: not listening");
+        i18n::set(Choice::English);
+    }
+
+    #[test]
+    fn lists_the_devices_newest_first() {
+        i18n::set(Choice::English);
+        let rows = device_rows(&demo_devices(NOW), NOW);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Pixel 9", "iPad"]);
+        assert_eq!((rows[0].seen.as_str(), rows[1].seen.as_str()), ("seen 4m ago", "seen 3d ago"));
+        assert!(!rows[0].paired.is_empty());
+        // Without a name, never seen: since pairing.
+        let nameless = Device { id: "x".into(), paired_at: NOW - 7_200_000, ..Device::default() };
+        let rows = device_rows(&[nameless], NOW);
+        assert_eq!((rows[0].name.as_str(), rows[0].seen.as_str()), ("A phone", "seen 2h ago"));
+        let now = Device { last_seen: NOW - 5_000, ..Device::default() };
+        assert_eq!(device_rows(&[now], NOW)[0].seen, "seen just now");
+        assert!(device_rows(&[], NOW).is_empty());
+    }
+
+    #[test]
+    fn the_pairing_window_counts_down_and_says_what_happened() {
+        let cert = CertInfo { ca_sha256: [0xab; 32], server_sha256: [0xcd; 32], ..CertInfo::default() };
+        let code = Code { cert, ..test_code(NOW) };
+        let m = pair_model(true, &Pairing::Ready(code.clone()), None, "", NOW + 60_500);
+        assert_eq!(m.shown, Shown::Code { url: code.url.clone(), left: 240 });
+        assert_eq!(m.address, "https://192.168.1.20:47832");
+        assert!(m.ca.starts_with("AB:AB:") && m.server.starts_with("CD:CD:") && m.ca.len() == 95);
+        assert_eq!(pair_model(true, &Pairing::Ready(code.clone()), None, "", NOW + 300_000).shown, Shown::Expired);
+        let known = Some(&cert);
+        let m = pair_model(false, &Pairing::Making, known, "https://x:1", NOW);
+        assert_eq!((m.shown, m.address.as_str(), m.dark), (Shown::Making, "https://x:1", false));
+        assert_eq!(pair_model(true, &Pairing::Failed("why".into()), None, "", NOW).shown, Shown::Failed("why".into()));
+        let m = pair_model(true, &Pairing::Paired("Pixel".into()), None, "", NOW);
+        assert_eq!((m.shown, m.ca.as_str()), (Shown::Paired("Pixel".into()), ""));
+        // Which device is new.
+        let devices = demo_devices(NOW);
+        assert_eq!(newly_paired(&["d2".into()], &devices), Some("Pixel 9".into()));
+        assert_eq!(newly_paired(&["d1".into(), "d2".into()], &devices), None);
+    }
+
+    /// What the companion reports moves pairing on: a code comes, a phone pairs, the
+    /// companion stops listening; nothing while the window is closed.
+    #[test]
+    fn pairing_follows_what_the_companion_reports() {
+        i18n::set(Choice::English);
+        let code = test_code(NOW);
+        let known = vec!["d2".to_string()];
+        let ready = Some(Pairing::Ready(code.clone()));
+        // A code for the window that asked; why there's none.
+        let got = after(Some(Pairing::Making), &Report::Code(Ok(code.clone())), &known);
+        assert_eq!(got, (ready.clone(), false));
+        let why = after(Some(Pairing::Making), &Report::Code(Err("no random numbers".into())), &known);
+        assert_eq!(why, (Some(Pairing::Failed("no random numbers".into())), false));
+        let stopped = Some(Pairing::Failed("The web companion isn't listening".into()));
+        assert_eq!(
+            after(Some(Pairing::Making), &Report::Code(Err("not listening".into())), &known),
+            (stopped.clone(), false)
+        );
+        // A code for a window that closed: dropped.
+        assert_eq!(after(None, &Report::Code(Ok(code.clone())), &known), (None, false));
+        // A phone pairs: its name, and the code is cancelled; a device list without a new one: nothing.
+        let devices = demo_devices(NOW);
+        assert_eq!(
+            after(ready.clone(), &Report::Devices(devices.clone()), &known),
+            (Some(Pairing::Paired("Pixel 9".into())), true)
+        );
+        let all = vec!["d1".to_string(), "d2".to_string()];
+        assert_eq!(after(ready.clone(), &Report::Devices(devices.clone()), &all), (ready.clone(), false));
+        assert_eq!(after(Some(Pairing::Making), &Report::Devices(devices), &known).0, Some(Pairing::Making));
+        // It stops listening: the code is no good; listening on, nothing changes.
+        let off = Report::State(State::default());
+        assert_eq!(after(ready.clone(), &off, &known), (stopped.clone(), false));
+        assert_eq!(after(Some(Pairing::Making), &off, &known), (stopped, false));
+        assert_eq!(after(ready.clone(), &Report::State(demo_state(47832)), &known), (ready, false));
+        let paired = Some(Pairing::Paired("Pixel".into()));
+        assert_eq!(after(paired.clone(), &off, &known), (paired, false));
+    }
+
+    /// The demo's companion: made up, a private address, a QR code that pairs nothing.
+    #[test]
+    fn the_demo_makes_everything_up() {
+        let s = demo_state(47832);
+        assert!(listening(&s));
+        assert_eq!(address(&s), "https://192.168.1.20:47832");
+        let code = demo_code(47832, NOW);
+        assert!(code.url.expose().starts_with("https://192.168.1.20:47832/#pair=demo-code-pairs-nothing&ca="));
+        assert_eq!(code.expires_at, NOW + 300_000);
+        assert_eq!(Some(code.cert.ca_sha256), s.cert.map(|c| c.ca_sha256));
+        assert_eq!(demo_devices(NOW).len(), 2);
+        let (fingerprint, until) = cert_line(s.cert.as_ref()).unwrap();
+        let full = fingerprint_text(&s.cert.unwrap().ca_sha256);
+        let (first, last) = (full.get(..11).unwrap(), full.get(84..).unwrap());
+        assert_eq!(fingerprint, format!("{first}…{last}"));
+        let year = crate::timefmt::rfc3339(s.cert.unwrap().ca_not_after).get(..4).unwrap().to_string();
+        assert!(until.ends_with(&year), "{until}");
+        assert_eq!(cert_line(None), None);
+    }
+}

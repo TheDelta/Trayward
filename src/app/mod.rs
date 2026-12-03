@@ -19,6 +19,7 @@ use crate::hook::HookMessage;
 use crate::i18n;
 use crate::live_window::{self, LiveWindow};
 use crate::mailbox;
+use crate::pair_window::{self, PairWindow};
 use crate::sessions::{Session, Sessions, Status};
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
@@ -44,6 +45,7 @@ mod actions;
 mod notify;
 mod procs;
 mod views;
+mod web;
 
 pub use actions::open_url;
 use procs::needs_uia;
@@ -93,6 +95,7 @@ const POSTED_MAILBOX: u32 = 17;
 const POSTED_EXTENSIONS: u32 = 18;
 const POSTED_MAILBOX_DIR: u32 = 19;
 const POSTED_LIVE: u32 = 20;
+const POSTED_WEB: u32 = 21;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -289,6 +292,16 @@ pub enum Event {
     AutostartChanged(bool),
     /// Session tracking was switched: how the hooks are now.
     TrackingChanged(tracking::State),
+    /// What the web companion's thread reports.
+    Web(Box<crate::web::companion::Report>),
+    /// Hand this to the web companion's thread (the settings asked, and the user agreed).
+    WebCommand(crate::web::companion::Command),
+    /// Why the port typed wasn't taken (or nothing to say).
+    WebNote(Option<String>),
+    /// Open the pairing window with a new code.
+    OpenPair,
+    /// What the pairing window was told: the mouse, keys, screen readers.
+    Pair(pair_window::Input),
     Exit,
 }
 
@@ -450,6 +463,17 @@ struct App {
     live_gen: u64,
     /// When the statistics window was closed; their cache is released a while later.
     stats_closed_at: Option<i64>,
+    /// The web companion's thread (none in the demo), how it stands, the paired devices
+    /// (kept in the state file), and why a port typed wasn't taken.
+    web: Option<std::sync::mpsc::Sender<crate::web::companion::Command>>,
+    web_state: crate::web::companion::State,
+    web_devices: Vec<crate::web::pairing::Device>,
+    web_note: Option<String>,
+    /// The pairing window, where pairing stands while it's open, and the devices paired
+    /// before (to tell which one is new).
+    pair: PairWindow,
+    pairing: Option<crate::web_companion::Pairing>,
+    pair_known: Vec<String>,
     /// Whether the UI Automation watcher should look at the taskbar.
     uia_active: Arc<AtomicBool>,
     /// When each kind of sound last played.
@@ -1115,6 +1139,17 @@ impl App {
                 self.autostart = on;
                 self.refresh_views();
             }
+            Event::Web(report) => self.on_web(*report),
+            Event::WebCommand(command) => self.send_web(command),
+            Event::WebNote(note) => {
+                self.web_note = note;
+                self.refresh_settings();
+            }
+            Event::OpenPair => self.open_pair(),
+            Event::Pair(input) => {
+                let command = self.pair.input(input);
+                self.pair_command(command);
+            }
             Event::TrackingChanged(state) => {
                 if state == tracking::State::Off {
                     self.sessions.unhook();
@@ -1125,6 +1160,8 @@ impl App {
             Event::Exit => {
                 self.save();
                 self.writer.flush();
+                // The web companion stops listening (its thread waits for the server's).
+                self.send_web(crate::web::companion::Command::Stop);
                 // Say offline and disconnect (the broker's last will covers it otherwise).
                 if self.mqtt_broker.is_some() {
                     let _ = self.mqtt.send(crate::mqtt::Command::Stop);
@@ -1715,6 +1752,7 @@ impl App {
             let model = self.settings_model();
             self.settings.set_model(model);
         }
+        self.refresh_pair();
         self.publish_mqtt_state();
         self.update_animation();
     }
@@ -1737,6 +1775,7 @@ impl App {
             update_announced: self.update_announced.clone(),
             gpg_unlocked: self.gpg.saved,
             mailbox_found: self.mailbox_found.clone(),
+            web_devices: self.web_devices.clone(),
         });
     }
 }

@@ -16,11 +16,13 @@
 //!   a thread each, never the UI thread.
 //!
 //! The page itself and the data it shows come from the app ([`router::Site`]); the
-//! events it pushes go through [`events`]. See docs/how-it-works.md, "The web
-//! companion".
+//! events it pushes go through [`events`]. When and where it runs (the PC's addresses on
+//! private networks only, started again when they change) is [`companion`]'s, on a
+//! thread of its own. See docs/how-it-works.md, "The web companion".
 
 pub mod cert;
 pub mod checks;
+pub mod companion;
 pub mod events;
 pub mod http;
 pub mod pairing;

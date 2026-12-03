@@ -40,6 +40,7 @@ the few the theme has: the text next to them says the rest.
 - [Away](#away-page): notifications on your phone while you're away
 - [MQTT](#mqtt-page): limits and sessions for Home Assistant
 - [Mailbox](#mailbox-page): mail between sessions in a shared folder
+- [Web companion](#web-companion-page): your sessions on your phone, over your local network
 - [Custom extensions](#custom-extensions-page): what your own programs report
 - [About](#about-page): the update check
 
@@ -405,7 +406,8 @@ is switched only here: its page lists the extensions found).
   page, where its settings are explained: [System monitor](#system-monitor-page),
   [Away](#away-page), [MQTT](#mqtt-page), [Mailbox](#mailbox-page),
   [Custom extensions](#custom-extensions-page).
-- **Merge and pull requests**, the **GPG key timer** and the **Live view**: below. Merge and pull requests also add
+- **Merge and pull requests**, the **GPG key timer**, the **Live view** and the **Web companion**: below
+  (the web companion adds [its page](#web-companion-page) too). Merge and pull requests also add
   [Pipeline bubbles](#pipeline-bubbles) to the Notifications page.
 
 ### Merge and pull requests
@@ -476,6 +478,35 @@ buttons, Page Up, Page Down, Home and End scroll, Escape closes. Screen readers 
 kind, then its text. Needs [Session details](#session-details) on (the card says so in yellow
 otherwise). Codex and Copilot sessions have no live view. Details:
 [Live view](how-it-works.md#live-view).
+
+### Web companion (experimental)
+
+> [!WARNING]
+> The web companion is an early, experimental feature: it may have security flaws or other bugs.
+> Use it only on a network you trust and that's secured (your home Wi-Fi with a strong password, no
+> guests), never on a shared or public one, and only with your own phones. Sending and answering from
+> the phone go further: a flaw there could let someone run commands on this PC through a session.
+
+A page on your local network for your own phones: your limits, your sessions and their live views,
+in the phone's browser. Experimental, and off by default. Switching it on asks first, and says what
+it shows: limits, the sessions' names and states, and what the agents write in the live view, which
+can hold your code, file paths and secrets an agent printed. While it's on, the card says so in
+yellow, and the [Web companion page](#web-companion-page) is in the list on the left.
+
+- **Only on private networks.** Trayward listens on this PC's addresses on networks Windows calls
+  private (or a company's domain network), never on a public one, like a café's or a hotel's, and
+  never on all addresses at once. Is your home network public? In Windows' settings → Network &
+  internet → your Wi-Fi or Ethernet → **Private network**.
+- **HTTPS only**, with a certificate of Trayward's own (see [Certificate](#certificate)).
+- **Only paired phones** see anything: each pairs once with a QR code
+  ([Pair a phone](#pair-a-phone)) and gets a key of its own. Nothing on the page changes anything on
+  the PC.
+- **Windows Firewall** asks the first time whether Trayward may be reached; allow it on private
+  networks only.
+
+Switching it off stops the server at once; the paired phones and the certificate stay for the next
+time ([Forget everything](#certificate) removes them). Details:
+[The web companion](how-it-works.md#the-web-companion).
 
 ## System monitor page
 
@@ -761,6 +792,72 @@ yours is somewhere else or has another name, copy its path (in Explorer: right-c
 **Copy as path**) and click **Paste**. **Find it** goes back to looking for it. Below it, a table
 lists the inboxes: unread, handled, when the last one was handled, and whether a session runs for
 it.
+
+## Web companion page
+
+The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone, the
+paired devices and the certificate. It's in the list while the web companion is on. This version
+serves a placeholder page; the page with your limits, sessions and live views comes with the next
+one.
+
+### Address
+
+Where your phone opens the page: `https://`, this PC's address on your network and the port, for
+each address it listens on (in green). If it doesn't listen, the card says why: no private network
+(yellow, with what to do when the PC is on a public one only), or the port is taken by another
+program (red: choose another), or the certificate couldn't be made. When the PC's network changes
+(another Wi-Fi, a cable plugged in), Trayward notices within seconds and listens on the new
+addresses.
+
+**Port** opens a field for the port: 1024 to 65535, 47832 by default (left empty: the default).
+Change it only when another program uses 47832; a paired phone then needs the new address (its
+pairing stays).
+
+### Pair a phone
+
+Opens a window with a QR code to scan with your phone's camera. It holds the page's address with a
+one-time code, valid 5 minutes and for one phone (**New code** makes another; closing the window
+ends it). Next to it, the steps, the address, and two fingerprints with **Copy** buttons:
+
+1. **Scan** the code and open the address.
+2. **The browser warns once**, because the certificate is Trayward's own, not one from a company
+   your phone knows. Best: install Trayward's CA certificate, which the page offers
+   (`/certificate.crt`): on Android, Settings → Security → Encryption & credentials → Install a
+   certificate → CA certificate; on an iPhone, open it, then Settings → Profile downloaded →
+   Install, and Settings → General → About → Certificate Trust Settings → switch it on. While
+   installing, **compare its fingerprint** (SHA-256) with the **CA fingerprint** the window shows:
+   the same means it's this PC's. After that the browser never warns again. Or, for a quick look,
+   compare the **server certificate**'s fingerprint with the one the browser's warning shows, and go
+   on.
+3. **Give the phone a name**; it shows in [Paired devices](#paired-devices).
+
+The window shows when the phone paired, and **Pair another phone**. The button is there while the
+web companion listens; otherwise the card says it needs to. The QR code is black on white whatever
+the theme. Screen readers hear each part, but never the code.
+
+### Paired devices
+
+Each phone you paired: its name, when it was paired and when it was last seen. **Remove** (red,
+asks first) takes its key back at once: it can't open the page any more, and a page it has open
+stops getting news. **Remove all** does it for every one. A phone not seen for 90 days is removed by
+itself (it pairs again with a new code), so a lost or sold phone doesn't keep a way in. Trayward
+keeps only a hash of each phone's key, never the key.
+
+### Certificate
+
+The certificate authority (CA) Trayward made for the web companion, on this PC: its fingerprint and
+until when it's valid (2 years). Phones install it once (see [Pair a phone](#pair-a-phone)); the
+server's own certificate, which it signs, is made anew by itself when the PC's addresses change or
+it runs out, and phones keep trusting it. Its keys never leave the PC.
+
+- **New certificate** (red, asks first) makes a new CA: every phone has to install the new one
+  (and should remove the old one). Paired phones stay paired.
+- **Forget everything** (red, asks first) removes every paired phone, the certificates and their
+  keys, and switches the web companion off. Remove the certificate from phones that installed it
+  (Android: Settings → Security → Encryption & credentials → User credentials; iPhone: Settings →
+  General → VPN & Device Management).
+
+Switching the web companion off keeps the paired phones and the certificate.
 
 ## Custom extensions page
 

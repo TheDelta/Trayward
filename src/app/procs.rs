@@ -6,8 +6,8 @@ use super::{
     APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
     POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT,
     POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING,
-    POSTED_UPDATE, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT,
-    T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    POSTED_UPDATE, POSTED_WEB, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH,
+    T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -16,6 +16,7 @@ use crate::frame::key_repeats;
 use crate::hits::Step;
 use crate::hook::{self, HookMessage};
 use crate::live_window::{self, LiveWindow};
+use crate::pair_window::{self, PairWindow};
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
 use crate::widget::{self, Widgets};
@@ -82,6 +83,7 @@ pub fn run() {
             (settings_window::CLASS, settings_proc as WndProc, Default::default()),
             (stats_window::CLASS, stats_proc as WndProc, Default::default()),
             (live_window::CLASS, live_proc as WndProc, Default::default()),
+            (pair_window::CLASS, pair_proc as WndProc, Default::default()),
         ] {
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(proc_),
@@ -143,6 +145,17 @@ pub fn run() {
         let forge_folders: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let poll_ms = prefs.session_poll_secs * 1000;
         let mqtt_ctl = SendHwnd::new(ctl);
+        // The web companion's thread, off until configured; the demo has none: it never
+        // listens on the network and never touches the certificate store.
+        let web = (!crate::demo::active()).then(|| {
+            let web_ctl = SendHwnd::new(ctl);
+            let site = std::sync::Arc::new(crate::web_companion::Placeholder);
+            crate::web::companion::spawn(
+                crate::web::companion::System::new(crate::web::cert::STORE, site),
+                saved.web_devices.clone(),
+                move |report| post_boxed(web_ctl, POSTED_WEB, report),
+            )
+        });
         let monitor_ctl = SendHwnd::new(ctl);
         // A contrast theme's colours, before anything is drawn.
         theme::refresh();
@@ -247,6 +260,13 @@ pub fn run() {
             live_watch: None,
             live_gen: 0,
             stats_closed_at: None,
+            web,
+            web_state: Default::default(),
+            web_devices: saved.web_devices,
+            web_note: None,
+            pair: PairWindow::new(),
+            pairing: None,
+            pair_known: Vec::new(),
             uia_active: uia_active.clone(),
             last_sound: HashMap::new(),
             cache_warned: HashMap::new(),
@@ -275,6 +295,8 @@ pub fn run() {
         dispatch(Event::FetchDue);
         // Connects to the MQTT broker, if one is set up.
         dispatch(Event::MqttNote(None));
+        // Starts the web companion, if it's on.
+        with(|a| a.configure_web());
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -446,6 +468,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_SNAPSHOT => boxed(value).map(Event::Snapshot),
         POSTED_STATS => boxed(value).map(Event::StatsData),
         POSTED_LIVE => boxed(value).map(Event::LiveFeed),
+        POSTED_WEB => boxed(value).map(Event::Web),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),
@@ -937,6 +960,106 @@ unsafe extern "system" fn live_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 )
             };
             live(Input::Resized);
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use pair_window::Input;
+    let pair = |input: Input| dispatch(Event::Pair(input));
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.pair.paint(hwnd)).is_none() {
+                // Busy: validate now, repaint once the current event is handled.
+                // SAFETY: our own window.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+                pair(Input::Paint);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            pair(Input::Mouse(Some(mouse_pos(lp))));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            pair(Input::Mouse(None));
+            LRESULT(0)
+        }
+        WM_SETCURSOR if with(|a| a.pair.hovering()) == Some(true) && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            pair(Input::Click(x, y));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_TAB.0) => {
+            pair(Input::Focus(Step::of(win::shift_down())));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_RETURN.0) => {
+            if !key_repeats(lp) {
+                pair(Input::Enter);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR if wp.0 == usize::from(b' ') => {
+            if !key_repeats(lp) {
+                pair(Input::Enter);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
+            pair(Input::Close);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            pair(Input::Close);
+            LRESULT(0)
+        }
+        // Screen readers: the provider, and what they do with an area.
+        // SAFETY: default handling.
+        WM_GETOBJECT => a11y::answer(hwnd, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) }),
+        a11y::WM_INVOKE => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                pair(Input::Invoke(i, key));
+            }
+            LRESULT(0)
+        }
+        a11y::WM_FOCUS => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                pair(Input::FocusOn(i, key));
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            a11y::forget(hwnd);
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
+            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+            // SAFETY: our own window.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            pair(Input::Paint);
             LRESULT(0)
         }
         // SAFETY: default handling.

@@ -901,6 +901,7 @@ impl App {
             week_plan: self.week_plan(),
             mqtt_line: self.mqtt_line(),
             mqtt_password_set: settings::mqtt_password_set(),
+            web: self.web_view(),
         }
     }
 

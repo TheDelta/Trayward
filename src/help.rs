@@ -30,6 +30,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Off by default. A button on Claude Code sessions (flyout, statistics) opens a window with what the agent writes and what it waits for, as it happens.",
     ),
     (
+        "Web companion (experimental)",
+        "Off by default; asks first. A page for the phones you pair, on your local network: limits, sessions, live views. HTTPS only, private networks only.",
+    ),
+    (
         "Simulate a 5-hour limit",
         "Five-hour windows, each allowed a seventh of the weekly limit. Changes nothing on plans with a real 5-hour limit.",
     ),
@@ -236,6 +240,22 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Looks for .claude-mailbox above your sessions' folders. Elsewhere? In Explorer: Copy as path, then Paste.",
     ),
     (
+        "Address",
+        "Where your phone opens the page: this PC's addresses on private networks, never on public ones. Port: another one if a program uses it.",
+    ),
+    (
+        "Pair a phone",
+        "Shows a QR code with a one-time code, valid 5 minutes. The phone's browser warns once: install the CA certificate and compare its fingerprint.",
+    ),
+    (
+        "Paired devices",
+        "Each phone you paired, and when it was last seen. Remove takes its key back at once; one unseen for 90 days goes by itself.",
+    ),
+    (
+        "Certificate",
+        "Trayward's own CA, which your phones install. New certificate: every phone must trust the new one. Forget everything: devices, certificate and keys go.",
+    ),
+    (
         "Your custom extensions",
         "Your own programs write JSON files that Trayward only reads: rows for the tooltip and the flyout. Nothing in them is run, opened or sent.",
     ),
@@ -267,6 +287,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("Away", "Notifications on your phone while you're away"),
     ("MQTT", "Limits and sessions for Home Assistant"),
     ("Mailbox", "Mail between sessions in a shared folder"),
+    ("Web companion", "Your sessions on your phone, over your local network"),
     ("Custom extensions", "What your own programs report"),
 ];
 

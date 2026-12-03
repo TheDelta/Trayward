@@ -282,6 +282,11 @@ pub mod net {
     pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
         TcpListener::bind(addr)
     }
+
+    /// None known: the web companion has nowhere to listen.
+    pub fn addresses() -> Vec<crate::os::LocalAddress> {
+        Vec::new()
+    }
 }
 
 /// Randomness and hashing.

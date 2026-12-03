@@ -30,6 +30,8 @@ const PENCIL: char = '\u{E70F}';
 const CLIPBOARD: char = '\u{E77F}';
 /// Segoe MDL2's waste bin, on Remove.
 const BIN: char = '\u{E74D}';
+/// Two turning arrows, on New certificate.
+const RENEW: char = '\u{E72C}';
 /// The arrow of a drop-down list.
 const CHEVRON: char = '\u{E70D}';
 /// The space between buttons side by side.
@@ -40,7 +42,13 @@ fn button_icon(action: &Action) -> Option<char> {
     match action {
         Action::Edit(_) => Some(PENCIL),
         Action::PasteMailbox | Action::PasteForm | Action::PasteToken(..) => Some(CLIPBOARD),
-        Action::RemovePush | Action::RemoveBroker | Action::RemoveToken(..) => Some(BIN),
+        Action::RemovePush
+        | Action::RemoveBroker
+        | Action::RemoveToken(..)
+        | Action::RemoveDevice(_)
+        | Action::RemoveAllDevices
+        | Action::ForgetWeb => Some(BIN),
+        Action::RenewCertificate => Some(RENEW),
         _ => None,
     }
 }

@@ -57,7 +57,11 @@ impl App {
         }
         let language_changed = p.language != self.prefs.language;
         let transcripts_off = self.prefs.transcripts && !p.transcripts;
+        let web_changed = (p.web_companion, p.web_port) != (self.prefs.web_companion, self.prefs.web_port);
         self.prefs = p;
+        if web_changed {
+            self.configure_web();
+        }
         if language_changed {
             self.stats.retranslate();
             self.live.retranslate();
@@ -228,6 +232,15 @@ pub fn set_tracking(on: bool) {
     });
 }
 
+/// Hands `command` to the web companion; the demo only says what it would do.
+fn web_or_demo(command: crate::web::companion::Command, demo: &str) {
+    if crate::demo::active() {
+        message(demo, MB_OK | MB_ICONINFORMATION);
+    } else {
+        dispatch(Event::WebCommand(command));
+    }
+}
+
 /// Fills the open form's fields from an address on the clipboard (the broker's
 /// parts, or the push service's); nothing is saved until Save.
 fn paste_into_form() {
@@ -273,7 +286,7 @@ fn paste_into_form() {
             }
         },
         // Their forms have no Paste: there's nothing to take from an address.
-        Form::AwayMinutes | Form::DayBudgets => {}
+        Form::AwayMinutes | Form::DayBudgets | Form::WebPort => {}
     }
 }
 
@@ -321,6 +334,25 @@ fn save_form(mut p: settings::Prefs) {
                 p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
             }
             done(p);
+        }
+        Form::WebPort => {
+            // Digits only; nothing typed is the default port.
+            let typed = text(Field::WebPort);
+            let port = match typed.trim() {
+                "" => Some(crate::web::server::PORT),
+                typed => typed.parse::<u16>().ok().filter(|p| crate::web::companion::PORTS.contains(p)),
+            };
+            match port {
+                Some(port) => {
+                    p.web_port = port;
+                    done(p);
+                    dispatch(Event::WebNote(None));
+                }
+                None => {
+                    let (low, high) = (crate::web::companion::PORTS.start(), crate::web::companion::PORTS.end());
+                    dispatch(Event::WebNote(Some(i18n::f("Not a port: {0} to {1}", &[low, high]))));
+                }
+            }
         }
         Form::DayBudgets => {
             // Digits only, each up to the most; an empty field (or not a number) shares the rest.
@@ -644,6 +676,72 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.live_view = !p.live_view;
             set(p);
         }
+        Action::WebCompanion => {
+            // Switching it on opens a page on the network: asked first, with what it shows.
+            let ask = i18n::t(
+                "The web companion (experimental) is a page on your local network for the phones you pair with it. Paired phones see your limits, your sessions' names and states, and their live views: what the agents write, which can hold your code, file paths and secrets an agent printed.
+
+Trayward listens only on private networks (not on public ones, like a café's), over HTTPS with a certificate of its own, and answers only phones you pair by QR code. Windows Firewall will ask whether to allow Trayward on private networks.
+
+It's an early, experimental feature: it may have security flaws or other bugs. Use it only on a network you trust and that's secured (your home Wi-Fi with a strong password, no guests), never on a shared or public one, and only with your own phones.
+
+Switch on the web companion?",
+            );
+            if p.web_companion || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.web_companion = !p.web_companion;
+                set(p);
+            }
+        }
+        Action::PairPhone => dispatch(Event::OpenPair),
+        Action::RemoveDevice(id) => {
+            let name = m.web.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+            let ask = i18n::f("Remove {0}? It can't open the page any more until it's paired again.", &[&name]);
+            if message(&ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::Revoke(id),
+                    i18n::t("Demo mode: this would now remove the phone."),
+                );
+            }
+        }
+        Action::RemoveAllDevices => {
+            let ask = i18n::t("Remove every paired phone? None can open the page any more until it's paired again.");
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::RevokeAll,
+                    i18n::t("Demo mode: this would now remove every paired phone."),
+                );
+            }
+        }
+        Action::RenewCertificate => {
+            let ask = i18n::t(
+                "Make a new certificate? Every phone has to trust the new one: open the page, install its certificate again and remove the old one. Paired phones stay paired.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::Renew,
+                    i18n::t("Demo mode: this would now make a new certificate."),
+                );
+            }
+        }
+        Action::ForgetWeb => {
+            let ask = i18n::t(
+                "Forget the web companion? Every paired phone is removed, the certificate and its keys are deleted, and the web companion is switched off. Remove the certificate from phones that installed it.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                if crate::demo::active() {
+                    message(
+                        i18n::t("Demo mode: this would now forget the web companion's phones and certificate."),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                } else {
+                    dispatch(Event::WebCommand(crate::web::companion::Command::Forget));
+                    let mut p = after_dialog(p);
+                    p.web_companion = false;
+                    set(p);
+                }
+            }
+        }
         Action::Extension(id) => {
             match p.extensions_on.iter().position(|on| *on == id) {
                 Some(i) => drop(p.extensions_on.remove(i)),
@@ -684,6 +782,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
         Action::Edit(form) => {
             dispatch(Event::MqttNote(None));
             dispatch(Event::PushStatus(None));
+            dispatch(Event::WebNote(None));
             dispatch(Event::SettingsForm(Some(form)));
         }
         Action::FormTls(tls) => dispatch(Event::SettingsForm(Some(settings_window::Form::Broker { tls }))),
@@ -691,6 +790,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             dispatch(Event::SettingsForm(None));
             dispatch(Event::MqttNote(None));
             dispatch(Event::PushStatus(None));
+            dispatch(Event::WebNote(None));
         }
         Action::PasteForm => paste_into_form(),
         Action::SaveForm => save_form(p),

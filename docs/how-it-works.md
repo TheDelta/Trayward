@@ -1045,6 +1045,58 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   seconds for a write, 8 requests per connection. A port that's taken is said so. Stopping closes
   the listeners and every stream and connection within a moment.
 
+How the app runs it (`web/companion.rs` in the core, `app/web.rs` and `web_companion.rs` in the
+app; its settings: [Web companion page](settings.md#web-companion-page)):
+
+- **Switched on only after a warning** (Settings → Extensions → **Web companion (experimental)**,
+  off by default): what it shows, to whom, and that Windows Firewall will ask. Its page in the
+  settings is there while it's on.
+- **Private networks only** (`companion::networks`): the PC's addresses come from the adapters
+  that are up (`GetAdaptersAddresses`, the loopback adapter left out), each with what its network
+  is to Windows (the Network List Manager over COM: `INetworkListManager::GetNetworkConnections`,
+  each connection's adapter id and its network's category). It listens on the addresses of private
+  and domain networks only: never on a public network's (or one Windows doesn't know), never on all
+  addresses at once (`0.0.0.0`), never on loopback, link-local (`169.254/16`, `fe80::/10`),
+  multicast or broadcast addresses, nor on temporary IPv6 addresses (privacy extensions: they change
+  every day) or ones not yet usable. IPv4 first; the QR code holds the first. On a public network
+  only, the settings say so in yellow, with what to do (make it private in Windows' settings).
+- **Its lifecycle** on a thread of its own (`companion::spawn`), never the UI thread: it takes the
+  app's commands (on or off and the port, pair, cancel, remove one or all, renew, forget, stop) and
+  reports how it stands (off, starting, listening on these addresses, no private network, failed:
+  the port taken, listening failed, the certificate couldn't be made), the devices, and pairing
+  codes. Every 10 seconds while it's on it looks at the network again: other private addresses
+  start the server again on them (the server certificate made anew by `get_or_create` when it
+  doesn't name them), only another public one is just said; a server certificate that runs out
+  within 30 days starts it again too. A failure is tried again when the network or the settings
+  change, not over and over. Switching off and exiting stop the server; the thread waits for its
+  threads (2 seconds at most). The steps are tested with a fake system (`Backend`), the real one
+  (`System`) on 127.0.0.1 only.
+- **The port** is 47832 unless changed (1024 to 65535; the settings' Port field): a change starts
+  the server again there.
+- **Pairing a phone**: the settings' **Pair a phone** asks the thread for a code (`Server::start_pairing`)
+  and opens the pairing window: a QR code (the `qrcodegen` crate, medium error correction, black on
+  white whatever the theme, the standard's 4-module quiet zone, each module a whole number of
+  pixels) holding `https://<address>:<port>/#pair=<code>&ca=<the CA's SHA-256 in hex>`. Both are in
+  the fragment, which the browser never sends, so the page reads them on the phone. Next to it the
+  address, the CA's fingerprint (what the phone installs) and the server certificate's (what a
+  browser's warning shows), each with Copy, and a countdown of the code's 5 minutes. **New code**
+  makes another, closing the window cancels it. A phone that pairs while it's open shows there by
+  its name. Screen readers hear each part, never the code.
+- **The paired devices** live in the state file (`state.json`, `web_devices`): each one's id,
+  name, its key's SHA-256 hash (never the key), when it was paired and last seen. The app hands
+  them to the thread at start; the server's pairing saves through a store (`companion::Kept`) that
+  reports every change back, and the app saves it with the rest of the state (`store::Writer`). A
+  state file from before has none. Removing works whether it listens or not.
+- **Renew** makes a new CA and server certificate (`cert::renew`) and starts again; **Forget
+  everything** stops, removes every device, deletes the certificates and their keys
+  (`cert::delete`) and switches off. Switching off alone keeps both.
+- **Its page** (`router::Site`): for now a placeholder that says the page comes with the next
+  version, and empty JSON (`{}`) for the status and the live views.
+- **The demo** never starts the thread: it never listens and never touches the certificate store.
+  Its page in the settings shows a made-up address (`https://192.168.1.20:47832`), made-up
+  fingerprints and two made-up phones; its QR code holds a made-up code; removing and the
+  certificate's buttons only say what they would do.
+
 ## Update check
 
 Once a day (and when "Check now" in Settings → About is clicked), `GET
@@ -1152,6 +1204,9 @@ The app:
 | `src/a11y.rs`            | Screen readers: the drawn windows' areas, names and states for UI Automation         |
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
+| `src/web_companion.rs`   | The web companion on the app's side: its page, what the settings show, the demo's    |
+| `src/pair_window.rs`     | The web companion's pairing window: a QR code, the address, the fingerprints         |
+| `src/qr.rs`              | QR codes (`qrcodegen`) as whole-pixel rectangles, with their quiet zone              |
 | `src/rich_view.rs`       | Draws Markdown as `rich.rs` reads it: styled text, lists, code, quotes, tables       |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
@@ -1171,38 +1226,38 @@ The app:
 
 The core, in `core/src/`:
 
-| File             | Contents                                                                         |
-| ---------------- | -------------------------------------------------------------------------------- |
-| `lib.rs`         | What the core is: the logic without the UI                                       |
-| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs              |
-| `os/windows/`    | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports     |
-| `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run           |
-| `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`              |
-| `stats.rs`       | Statistics from transcripts, prices, disk usage                                  |
-| `setup.rs`       | What a session loads: skills, MCP servers, instructions, memory, and their sizes |
-| `keep.rs`        | Kept statistics: sessions' numbers after Claude Code deletes their transcripts   |
-| `usage.rs`       | Reading the login, fetching usage                                                |
-| `sessions.rs`    | Session states and how the session list and hook events change them              |
-| `registry.rs`    | Claude Code's session lists on Windows and in WSL                                |
-| `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work    |
-| `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)   |
-| `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows |
-| `rich.rs`        | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)   |
-| `codex.rs`       | Codex: limits and sessions from its files                                        |
-| `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                   |
-| `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                     |
-| `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change      |
-| `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                           |
-| `push.rs`        | Away mode's pushes: the services, their setup, the request per service           |
-| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
-| `update.rs`      | The update check: GitHub's latest release, compared with this version            |
-| `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
-| `web/`           | The web companion's server: certificates, HTTP, checks, pairing, routes, events  |
-| `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |
-| `gpg.rs`         | The GPG signing key's cache                                                      |
-| `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                              |
-| `hook.rs`        | The hook mode Claude Code runs (the app delivers its message)                    |
-| `tracking.rs`    | Adding and removing the hooks in Claude Code's settings                          |
-| `store.rs`       | Saved state (and moving it over from the app's earlier name)                     |
-| `timefmt.rs`     | Time formatting                                                                  |
-| `demo.rs`        | Demo mode: made-up sessions, transcripts, usage and history                      |
+| File             | Contents                                                                          |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `lib.rs`         | What the core is: the logic without the UI                                        |
+| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs               |
+| `os/windows/`    | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports      |
+| `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run            |
+| `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`               |
+| `stats.rs`       | Statistics from transcripts, prices, disk usage                                   |
+| `setup.rs`       | What a session loads: skills, MCP servers, instructions, memory, and their sizes  |
+| `keep.rs`        | Kept statistics: sessions' numbers after Claude Code deletes their transcripts    |
+| `usage.rs`       | Reading the login, fetching usage                                                 |
+| `sessions.rs`    | Session states and how the session list and hook events change them               |
+| `registry.rs`    | Claude Code's session lists on Windows and in WSL                                 |
+| `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work     |
+| `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)    |
+| `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows  |
+| `rich.rs`        | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)    |
+| `codex.rs`       | Codex: limits and sessions from its files                                         |
+| `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                    |
+| `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                      |
+| `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change       |
+| `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                            |
+| `push.rs`        | Away mode's pushes: the services, their setup, the request per service            |
+| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut      |
+| `update.rs`      | The update check: GitHub's latest release, compared with this version             |
+| `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                          |
+| `web/`           | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle |
+| `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come      |
+| `gpg.rs`         | The GPG signing key's cache                                                       |
+| `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                               |
+| `hook.rs`        | The hook mode Claude Code runs (the app delivers its message)                     |
+| `tracking.rs`    | Adding and removing the hooks in Claude Code's settings                           |
+| `store.rs`       | Saved state (and moving it over from the app's earlier name)                      |
+| `timefmt.rs`     | Time formatting                                                                   |
+| `demo.rs`        | Demo mode: made-up sessions, transcripts, usage and history                       |

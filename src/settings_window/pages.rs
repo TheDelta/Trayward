@@ -22,6 +22,8 @@ const DISPLAY_CARD_H: f32 = 52.0;
 /// Cards on the page with the most of them (Limits): eight. 56 with seven (the
 /// "Weekly bar" card is there to try its two styles).
 const COMPACT_CARD_H: f32 = 49.0;
+/// The Extensions page's cards: nine of them.
+const EXTENSION_CARD_H: f32 = 42.0;
 /// The Providers page's cards: up to seven.
 const PROVIDERS_CARD_H: f32 = 56.0;
 /// The Taskbar page's cards: six of them, and the displays below.
@@ -788,7 +790,7 @@ pub(super) fn render<'a>(
         }
         page::EXTENSIONS => {
             // Each optional feature: its switch; while on, its page or its part of the settings.
-            const H: f32 = COMPACT_CARD_H;
+            const H: f32 = EXTENSION_CARD_H;
             let mon = p.monitor.on;
             y += l.toggle_card_h(y, H, "System monitor", "Your PC's load in the taskbar", mon, Action::MonitorOn)?;
             // How its two tools stand: there or not, and (switched on) logged in or not.
@@ -824,6 +826,14 @@ pub(super) fn render<'a>(
                 p.mailbox,
                 Action::Mailbox,
             )?;
+            // Off: what it is. On: a warning, in yellow: what the phones see.
+            let desc = if p.web_companion {
+                l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
+                "On: your paired phones see your sessions and what agents write"
+            } else {
+                "Limits, sessions and live views on your phone; early, for a secured network only"
+            };
+            y += l.toggle_card_h(y, H, "Web companion (experimental)", desc, p.web_companion, Action::WebCompanion)?;
             y += l.toggle_card_h(
                 y,
                 H,
@@ -842,6 +852,7 @@ pub(super) fn render<'a>(
                 c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
             }
         }
+        page::WEB => super::web::page(&mut l, m, y, form)?,
         page::LIMITS => {
             let label = |v: u8| if v == 0 { "Off".to_string() } else { format!("{v} %") };
             let options: Vec<_> =

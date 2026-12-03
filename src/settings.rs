@@ -598,6 +598,11 @@ pub struct Prefs {
     pub extensions_on: Vec<String>,
     /// The live view of a session (`live_window.rs`): off by default. Needs `transcripts`.
     pub live_view: bool,
+    /// The web companion (`web_companion.rs`, `trayward_core::web`): experimental, off by
+    /// default; switched on only after a warning.
+    pub web_companion: bool,
+    /// Its port ([`trayward_core::web::companion::PORTS`]).
+    pub web_port: u16,
     /// The system monitor in the widget (`sysmon`): which values, and graphs.
     pub monitor: Monitor,
 }
@@ -815,6 +820,8 @@ impl Prefs {
             own_extensions: false,
             extensions_on: Vec::new(),
             live_view: false,
+            web_companion: false,
+            web_port: crate::web::server::PORT,
             monitor: Monitor {
                 on: false,
                 cpu: false,
@@ -908,6 +915,12 @@ pub fn prefs() -> Prefs {
             .unwrap_or_default(),
         // Off unless switched on.
         live_view: read_dword("LiveView") == Some(1),
+        // Off unless switched on: the one server Trayward runs.
+        web_companion: read_dword("WebCompanion") == Some(1),
+        web_port: read_dword("WebPort")
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| crate::web::companion::PORTS.contains(p))
+            .unwrap_or(crate::web::server::PORT),
         // Off unless switched on: an extra next to what Trayward is about.
         monitor: Monitor {
             // Before the switch existed, the values alone decided.
@@ -1014,6 +1027,8 @@ pub fn set_prefs(p: &Prefs) {
     // Ids have no commas (`extensions::parse`).
     write_string("ExtensionsOn", &p.extensions_on.join(","));
     write_dword("LiveView", u32::from(p.live_view));
+    write_dword("WebCompanion", u32::from(p.web_companion));
+    write_dword("WebPort", u32::from(p.web_port));
     write_dword(
         "Language",
         match p.language {
@@ -1108,7 +1123,8 @@ mod tests {
     fn defaults_keep_to_themselves() {
         let p = Prefs::defaults();
         assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.copilot_limit);
-        assert!(!p.live_view);
+        assert!(!p.live_view && !p.web_companion);
+        assert_eq!(p.web_port, 47832);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());
         // Pushes carry no reply until that's switched on.
         assert!(!p.away_reply);

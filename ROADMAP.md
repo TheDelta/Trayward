@@ -10,6 +10,11 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Next
 
+- **The web companion's page:** the page itself (HTML, CSS and JavaScript served by the app's
+  `router::Site`, which now serves a placeholder) with the limits and sessions the flyout shows and
+  a session's live view, the JSON it reads (`/api/status`, `/api/live/<session>`) and the events it
+  follows; pairing from the QR code's fragment (`#pair=…&ca=…`) and installing the CA certificate.
+  Then trying it on Android and iOS phones.
 - **Drop the katex override** in `package.json` (`katex@<0.18.2`) once markdownlint brings
   katex 0.18.2 or newer itself: it comes through `micromark-extension-math`, which still asks for
   katex `^0.16.0`, and 0.16 has no fixed release.
