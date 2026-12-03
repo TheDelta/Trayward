@@ -317,6 +317,8 @@ struct App {
     config_dir: PathBuf,
     /// Reads session lists, transcripts and window names in the background.
     collector: Sender<collector::Request>,
+    /// Counts the statistics window's pages, one at a time ([`spawn_stats`]).
+    stats_jobs: Sender<StatsJob>,
     widget_options: widget::Options,
     /// VS Code's exe, for its icon in the session list.
     vscode_exe: Option<PathBuf>,
@@ -3105,73 +3107,17 @@ impl App {
 
     /// Computes the statistics for page `key` in the background, at low
     /// priority so reading transcripts doesn't slow anything else down.
+    /// Has the page `key` counted, on the statistics' worker: a newer click
+    /// replaces one still waiting.
     fn compute_stats(&self, key: stats_window::Page) {
-        use crate::stats;
-        use stats_window::{Data, Listing, Page};
-        let ctl = SendHwnd::new(self.ctl);
-        let config_dir = self.config_dir.clone();
-        let wsl = self.prefs.wsl && !crate::demo::active();
-        let progress = self.stats.progress.clone();
-        let saved_weeks = if key == Page::Weeks { self.weeks.clone() } else { Vec::new() };
-        std::thread::spawn(move || {
-            crate::win::background_thread();
-            stats::report_to(progress);
-            let roots = stats_roots(config_dir, wsl);
-            let t = now();
-            let offset = timefmt::offsets();
-            let range = |p: stats::Period| (p.start(stats::day_start_at(t, &offset), &offset), t + 1);
-            let span = |p: stats::Period| match p {
-                stats::Period::Today => i18n::t("Today").to_string(),
-                stats::Period::All => i18n::t("All time").to_string(),
-                p => i18n::f("Last {0}", &[&i18n::t(p.label())]),
-            };
-            let archived = || crate::vscode_state::archived_sessions().unwrap_or_default();
-            let data = match &key {
-                Page::Overview(p) => {
-                    let (from, to) = range(*p);
-                    let archived = archived();
-                    let mut o = stats::overview(&roots, from, to, &offset, &archived);
-                    // For comparison: as long a time before (all time has nothing before).
-                    if let Some((from, to)) = stats::previous_range(*p, from, to, &offset) {
-                        o.previous = Some(stats::overview(&roots, from, to, &offset, &archived).summary);
-                    }
-                    Data::Overview(Box::new(o))
-                }
-                Page::Session(id) => stats::session(&roots, id).map_or(Data::Missing, |d| Data::Session(Box::new(d))),
-                Page::Calls { session: Some(id), .. } => stats::session(&roots, id).map_or(Data::Missing, |d| {
-                    let mut items: Vec<stats::CallRow> =
-                        d.stats.calls.iter().map(|c| stats::CallRow { call: c.clone(), session: None }).collect();
-                    items.reverse();
-                    Data::Calls(Box::new(Listing { title: d.stats.display_title(), items }))
-                }),
-                Page::Calls { session: None, period, .. } => {
-                    let (from, to) = range(*period);
-                    Data::Calls(Box::new(Listing { title: span(*period), items: stats::calls(&roots, from, to) }))
-                }
-                Page::Files { session: Some(id), .. } => stats::session(&roots, id).map_or(Data::Missing, |d| {
-                    let items = stats::session_files(&d.stats, d.distro.as_ref());
-                    Data::Files(Box::new(Listing { title: d.stats.display_title(), items }))
-                }),
-                Page::Files { session: None, period } => {
-                    let (from, to) = range(*period);
-                    Data::Files(Box::new(Listing { title: span(*period), items: stats::files(&roots, from, to) }))
-                }
-                Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
-                Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
-                Page::Project { name, period } => {
-                    let (from, to) = range(*period);
-                    let archived = archived();
-                    let mut o = stats::overview_of(&roots, from, to, &offset, &archived, Some(name));
-                    if let Some((from, to)) = stats::previous_range(*period, from, to, &offset) {
-                        o.previous = Some(stats::overview_of(&roots, from, to, &offset, &archived, Some(name)).summary);
-                    }
-                    Data::Overview(Box::new(o))
-                }
-                Page::Storage => Data::Storage(stats::storage(&roots)),
-                Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),
-            };
-            post_boxed(ctl, POSTED_STATS, (key, data));
-        });
+        let job = StatsJob {
+            saved_weeks: if key == stats_window::Page::Weeks { self.weeks.clone() } else { Vec::new() },
+            key,
+            config_dir: self.config_dir.clone(),
+            wsl: self.prefs.wsl && !crate::demo::active(),
+            progress: self.stats.progress.clone(),
+        };
+        let _ = self.stats_jobs.send(job);
     }
 
     fn settings_model(&self) -> settings_window::Model {
@@ -3681,6 +3627,7 @@ pub fn run() {
             sessions: saved.sessions,
             tracking: tracking::current(&config_dir),
             collector: collector::spawn(&config_dir, SendHwnd::new(ctl), POSTED_SNAPSHOT),
+            stats_jobs: spawn_stats(SendHwnd::new(ctl)),
             config_dir,
             widget_options,
             vscode_exe: None,
@@ -3753,6 +3700,96 @@ type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 /// the bars, or the Widgets button's place.
 fn needs_uia(o: &widget::Options) -> bool {
     o.bars == settings::Bars::Auto || o.place == settings::Place::Widgets
+}
+
+/// A page of the statistics window to count, with what counting it needs.
+struct StatsJob {
+    key: stats_window::Page,
+    config_dir: PathBuf,
+    wsl: bool,
+    progress: std::sync::Arc<crate::stats::Progress>,
+    saved_weeks: Vec<crate::alerts::Week>,
+}
+
+/// The statistics' worker: counts one page at a time (each reads the transcripts,
+/// all of them for "All time"), only the newest of the pages asked for meanwhile:
+/// clicking through periods doesn't start a count per click.
+fn spawn_stats(ctl: SendHwnd) -> Sender<StatsJob> {
+    let (tx, rx) = std::sync::mpsc::channel::<StatsJob>();
+    std::thread::spawn(move || {
+        crate::win::background_thread();
+        while let Ok(mut job) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                job = newer;
+            }
+            let key = job.key.clone();
+            let data = count_stats(job);
+            post_boxed(ctl, POSTED_STATS, (key, data));
+        }
+    });
+    tx
+}
+
+/// Counts what the statistics window shows on `job`'s page.
+fn count_stats(job: StatsJob) -> stats_window::Data {
+    use crate::stats;
+    use stats_window::{Data, Listing, Page};
+    let StatsJob { key, config_dir, wsl, progress, saved_weeks } = job;
+    stats::report_to(progress);
+    let roots = stats_roots(config_dir, wsl);
+    let t = now();
+    let offset = timefmt::offsets();
+    let range = |p: stats::Period| (p.start(stats::day_start_at(t, &offset), &offset), t + 1);
+    let span = |p: stats::Period| match p {
+        stats::Period::Today => i18n::t("Today").to_string(),
+        stats::Period::All => i18n::t("All time").to_string(),
+        p => i18n::f("Last {0}", &[&i18n::t(p.label())]),
+    };
+    let archived = || crate::vscode_state::archived_sessions().unwrap_or_default();
+    match &key {
+        Page::Overview(p) => {
+            let (from, to) = range(*p);
+            let archived = archived();
+            let mut o = stats::overview(&roots, from, to, &offset, &archived);
+            // For comparison: as long a time before (all time has nothing before).
+            if let Some((from, to)) = stats::previous_range(*p, from, to, &offset) {
+                o.previous = Some(stats::overview(&roots, from, to, &offset, &archived).summary);
+            }
+            Data::Overview(Box::new(o))
+        }
+        Page::Session(id) => stats::session(&roots, id).map_or(Data::Missing, |d| Data::Session(Box::new(d))),
+        Page::Calls { session: Some(id), .. } => stats::session(&roots, id).map_or(Data::Missing, |d| {
+            let mut items: Vec<stats::CallRow> =
+                d.stats.calls.iter().map(|c| stats::CallRow { call: c.clone(), session: None }).collect();
+            items.reverse();
+            Data::Calls(Box::new(Listing { title: d.stats.display_title(), items }))
+        }),
+        Page::Calls { session: None, period, .. } => {
+            let (from, to) = range(*period);
+            Data::Calls(Box::new(Listing { title: span(*period), items: stats::calls(&roots, from, to) }))
+        }
+        Page::Files { session: Some(id), .. } => stats::session(&roots, id).map_or(Data::Missing, |d| {
+            let items = stats::session_files(&d.stats, d.distro.as_ref());
+            Data::Files(Box::new(Listing { title: d.stats.display_title(), items }))
+        }),
+        Page::Files { session: None, period } => {
+            let (from, to) = range(*period);
+            Data::Files(Box::new(Listing { title: span(*period), items: stats::files(&roots, from, to) }))
+        }
+        Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
+        Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
+        Page::Project { name, period } => {
+            let (from, to) = range(*period);
+            let archived = archived();
+            let mut o = stats::overview_of(&roots, from, to, &offset, &archived, Some(name));
+            if let Some((from, to)) = stats::previous_range(*period, from, to, &offset) {
+                o.previous = Some(stats::overview_of(&roots, from, to, &offset, &archived, Some(name)).summary);
+            }
+            Data::Overview(Box::new(o))
+        }
+        Page::Storage => Data::Storage(stats::storage(&roots)),
+        Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),
+    }
 }
 
 fn flush_state() {
