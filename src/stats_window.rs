@@ -4831,18 +4831,22 @@ mod tests {
     }
 
     /// Draws `views` one over the other into a frame in memory at `scale`; whether anything was drawn.
+    /// Draws `views` at `scale`; whether anything was drawn. Each is laid out too: the
+    /// layout and the drawing must have the same clickable areas, in the same order
+    /// (`hits`: a hover found in one frame is highlighted in the next).
     fn draw_at(views: &[View], scale: f32) -> bool {
         let (w, h) = ((WIDTH * scale) as i32, (HEIGHT * scale) as i32);
-        let mut drawn = Ok(());
+        let mut drawn = Vec::new();
         let pixels = gfx::testing::offscreen(w, h, 96.0 * scale, |c| {
-            for v in views {
-                if let Err(e) = render(Some(c), v) {
-                    drawn = Err(e);
-                }
-            }
+            drawn = views.iter().map(|v| render(Some(c), v)).collect();
         })
         .unwrap();
-        drawn.unwrap();
+        let areas = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), [h.x, h.y, h.w, h.h])).collect::<Vec<_>>();
+        for (v, drawn) in views.iter().zip(drawn) {
+            let (drawn, laid_out) = (drawn.unwrap(), render(None, v).unwrap());
+            assert_eq!(areas(&drawn), areas(&laid_out), "{:?} at {}", v.page, v.scroll);
+            assert_eq!(drawn.content_h, laid_out.content_h, "{:?}", v.page);
+        }
         gfx::testing::drew(&pixels)
     }
 
