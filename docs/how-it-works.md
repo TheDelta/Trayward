@@ -955,20 +955,43 @@ It's the one server Trayward runs, so it's built to take as little as it can:
 
 - **HTTPS only.** The port never speaks plain HTTP (a plain request gets no answer, the connection
   closes). TLS 1.2 or 1.3 through Windows' SChannel (`os::tls::ServerStream`), as MQTT's client does.
-- **Its own certificate** (`web/cert.rs`, made by `os::cert`): an ECDSA P-256 key made by Windows'
-  key storage provider (CNG) with the user's profile, never exportable, and a self-signed
-  certificate "Trayward web companion" for two years, kept in a certificate store of the user's own
-  (`Trayward`, not "Personal"). It names the PC's host name, its local addresses, `localhost` and
-  127.0.0.1. It's made again only when it runs out within 30 days or on renew (a new key: every
-  phone sees a new fingerprint); one that doesn't name a new address is kept, and the app can say
-  so (`Certificate::covers`). The phone warns about it until the user compares its SHA-256
-  fingerprint with the one Trayward shows, or installs it (`/certificate.crt`, served to anyone:
-  the handshake sends it anyway). For that it's marked a certificate authority (`CA:true`):
-  Android installs a certificate without a key only as a "CA certificate", and refuses one without
-  the flag. So that it can't vouch for anything else, its key usage is `digitalSignature` only
-  (no `keyCertSign`: it may not sign certificates) and its path length 0. No
-  `Strict-Transport-Security`: with HSTS, a renewed certificate would lock the browser out with no
-  way past the warning.
+- **A certificate authority of its own** (`web/cert.rs`; keys, signatures and the store are
+  `os::cert`'s): two certificates, each with an ECDSA P-256 key made by Windows' key storage
+  provider (CNG) with the user's profile, never exportable, kept in a certificate store of the
+  user's own (`Trayward`, not "Personal", never the trusted roots). The DER is built in plain Rust
+  and signed through CNG (`NCryptSignHash`; its `r` and `s` made into DER as X.509 wants them).
+  - **The CA**, "Trayward local CA" (with its key's id as the unit, so a phone that still has an
+    earlier one tells them apart): valid 2 years; `CA:true` with path length 0 and key usage
+    `keyCertSign, cRLSign`, both critical; a subject key id. This is what a phone installs
+    (`/certificate.crt`, served to anyone: it's no secret), and its SHA-256 fingerprint is the one
+    Trayward shows for the user to compare when installing it. It stays the same until it's
+    renewed. No name constraints: ones that would hold it to the PC's own names would need a new
+    CA, and every phone to trust it again, whenever the PC's name or network changes; private
+    address ranges alone don't constrain host names and would refuse the PC's global IPv6
+    addresses. Installing it means trusting this PC's Trayward for any name: its key never leaves
+    the PC, and only the user's own phones should install it (and remove it when the web companion
+    is switched off).
+  - **The server's**, "Trayward web companion": signed by the CA (its authority key id the CA's);
+    `CA:false` and key usage `digitalSignature`, both critical; `serverAuth`; it names the PC's
+    host name, its local addresses, `localhost` and 127.0.0.1. Valid 397 days at most (what Apple
+    and the browsers take from public CAs; a CA the user installed isn't held to it, but nothing is
+    lost) and never past the CA.
+  - **Made again by itself** (`get_or_create`, on every start): the server's certificate when it
+    runs out within 30 days, doesn't name all of the PC's current names and addresses, or isn't the
+    CA's: a new key, signed by the same CA, so a phone that installed the CA keeps trusting it
+    without doing anything. The CA only when it runs out within 30 days (after ~10 years). What's
+    replaced is removed with its key.
+  - **Renew** (`renew`) makes a new CA and server certificate: every phone has to install the new
+    CA (or warns), and the fingerprint changes. **Delete** removes both, their keys and the store.
+  - **What the handshake sends:** the server's certificate alone. SChannel adds a chain only from
+    the system's stores, and the CA is in Trayward's own, so a phone that hasn't installed the CA
+    warns, and its warning shows the server's certificate (its fingerprint, `server_sha256`,
+    changes when it's made again). The way through: accept the warning once, download
+    `/certificate.crt` and install it, comparing its fingerprint with the CA's that Trayward
+    shows (that comparison is what makes it safe: a CA swapped on the way has another one). A
+    browser that trusts the CA needs nothing else: the CA is its trust anchor.
+  - No `Strict-Transport-Security`: with HSTS, a renewed CA would lock the browser out with no way
+    past the warning.
 - **Strict HTTP/1.1** (`web/http.rs`): `GET` and `POST` only (405 for others), an absolute path
   decoded once (no `.` or `..` segments, no control characters or backslashes, no broken escapes:
   400), request line and headers at most 8 KB (414 or 431), at most 50 headers (431), no folded
@@ -992,18 +1015,29 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   most 40 characters), when it was paired and last seen; the app keeps that list (the `Devices`
   trait). Every request's key is hashed and compared with every device's in constant time. A
   device can be removed on its own (its streams end at once) or all of them.
+- **Inactive devices expire** (`pairing::INACTIVE_DAYS`, 90 days): a device not seen for that
+  long (its last request, or an event stream it has open) is removed, so a phone that was lost,
+  sold or reset doesn't keep a way in for good (its cookie lasts 400 days). It's checked when the
+  server starts and at most hourly after that (`EXPIRY_CHECK_MINUTES`: by the accepting thread, and
+  on a request with a key), and a key whose device is past it is refused and removed at once; its
+  streams end with it. It pairs again with a new code.
 - **Lockouts**: wrong codes and unknown keys count against the address they came from (an IPv6
   address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
   anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
   a request without a key is no failure (401).
 - **Routes** (`web/router.rs`): without a key, only the page's files, `POST /pair` and the
-  certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
+  CA's certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
   session's id is letters, digits, `-` and `_`, at most 64), and their event streams
   `/api/events` and `/api/live/<session>/events` (`text/event-stream`). Everything else under
   `/api/` is 401 without a key, 404 with one.
 - **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
   of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
   and publishing never waits. A heartbeat comment every 15 seconds keeps the connection open.
+- **Its port alone** (`os::net::listen`): the listener's socket says `SO_EXCLUSIVEADDRUSE` before
+  it's bound (Winsock through the `windows` crate, then handed to std's `TcpListener`), so no other
+  program can bind the same address and port while it runs, not even with `SO_REUSEADDR`, and take
+  its connections over. Elsewhere std's listener (a listening port there can't be bound again
+  unless both sockets ask for `SO_REUSEPORT`).
 - **Limits** (`web/server.rs`): one thread accepts connections on every address; each connection has
   a thread of its own (never the UI thread). At most 16 connections (more are closed at once) and 8
   streams (503); 10 seconds for the handshake and for each request in all (reads wait 100 ms at a
@@ -1141,7 +1175,7 @@ The core, in `core/src/`:
 | ---------------- | -------------------------------------------------------------------------------- |
 | `lib.rs`         | What the core is: the logic without the UI                                       |
 | `os/mod.rs`      | What it asks of the system; the clock, running and finding programs              |
-| `os/windows/`    | Windows: processes, time, language, folder changes, HTTPS, TLS, certificates     |
+| `os/windows/`    | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports     |
 | `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run           |
 | `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`              |
 | `stats.rs`       | Statistics from transcripts, prices, disk usage                                  |
@@ -1163,7 +1197,7 @@ The core, in `core/src/`:
 | `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
 | `update.rs`      | The update check: GitHub's latest release, compared with this version            |
 | `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
-| `web/`           | The web companion's server: certificate, HTTP, checks, pairing, routes, events   |
+| `web/`           | The web companion's server: certificates, HTTP, checks, pairing, routes, events  |
 | `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |
 | `gpg.rs`         | The GPG signing key's cache                                                      |
 | `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                              |

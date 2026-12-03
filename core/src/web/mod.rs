@@ -2,10 +2,12 @@
 //! what the flyout shows and a session's live view. Experimental and off by default
 //! (the app starts it only when the user switches it on), and:
 //!
-//! - **HTTPS only**, with a certificate Trayward makes itself ([`cert`]); the port
-//!   never speaks plain HTTP.
+//! - **HTTPS only**, with a server certificate signed by a CA Trayward makes itself
+//!   ([`cert`]), which the phone installs; the port never speaks plain HTTP, and no other
+//!   program can bind it while the server runs.
 //! - **Paired devices only** ([`pairing`]): a one-time code in a QR code gives a phone
-//!   a key of its own, which can be taken back on its own. No passwords.
+//!   a key of its own, which can be taken back on its own, and goes after 90 days unseen.
+//!   No passwords.
 //! - **Read-only**: nothing on the page changes anything on the PC. Pairing is the one
 //!   `POST`.
 //! - **Strict** ([`http`], [`checks`]): small requests, only `GET` and `POST`, its own

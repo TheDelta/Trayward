@@ -9,7 +9,8 @@
 //! 3. Every request after that is recognised by that key: Trayward keeps only its
 //!    SHA-256 hash (never the key), and compares hashes in constant time.
 //!
-//! Each phone can be removed on its own, or all at once. Wrong codes and unknown keys
+//! Each phone can be removed on its own, or all at once; one not seen for
+//! [`INACTIVE_DAYS`] days is removed by itself ([`Pairing::expire`]). Wrong codes and unknown keys
 //! count against the address they came from: after [`FAILURES_MAX`] within
 //! [`WINDOW_MINUTES`] minutes it's refused for [`LOCKOUT_MINUTES`] minutes, and after
 //! [`GLOBAL_FAILURES_MAX`] from anywhere, pairing is closed for that long. A known key
@@ -41,8 +42,14 @@ pub const COOKIE: &str = "__Host-trayward";
 pub const COOKIE_DAYS: i64 = 400;
 /// A device's "last seen" is saved when it moved this far (not on every request).
 const SEEN_SAVE_MS: i64 = 10 * 60_000;
+/// A paired device not seen for this many days is removed: a phone that was lost, sold
+/// or reset doesn't keep a way in for good. (Its cookie lasts longer: [`COOKIE_DAYS`].)
+pub const INACTIVE_DAYS: i64 = 90;
+/// How often inactive devices are looked for, at most (besides on start).
+pub const EXPIRY_CHECK_MINUTES: i64 = 60;
 
 const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
 
 /// A secret (a pairing code or a device's key) as text: overwritten when dropped,
 /// never shown in debug output.
@@ -226,13 +233,68 @@ pub struct Pairing {
     code: Option<Code>,
     per_address: HashMap<IpAddr, Count>,
     global: Count,
+    /// When inactive devices were last looked for.
+    checked: i64,
+    /// Devices removed as inactive whose streams aren't ended yet ([`Pairing::take_expired`]).
+    expired: Vec<String>,
 }
 
 impl Pairing {
     /// With the devices `store` keeps.
     pub fn new(mut store: Box<dyn Devices>) -> Pairing {
         let devices = store.load();
-        Pairing { store, devices, code: None, per_address: HashMap::new(), global: Count::default() }
+        Pairing {
+            store,
+            devices,
+            code: None,
+            per_address: HashMap::new(),
+            global: Count::default(),
+            checked: i64::MIN,
+            expired: Vec::new(),
+        }
+    }
+
+    /// Removes the devices not seen for [`INACTIVE_DAYS`] days: the ids of those, and of
+    /// any removed since the last call (by [`Pairing::authenticate`]), whose streams to end.
+    pub fn expire(&mut self, now: i64) -> Vec<String> {
+        let gone = self.remove_inactive(now);
+        let mut all = self.take_expired();
+        all.extend(gone);
+        all
+    }
+
+    /// The devices removed as inactive since the last call, whose streams to end.
+    pub fn take_expired(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.expired)
+    }
+
+    /// The devices `ids` (with a stream open) were seen at `now`.
+    pub fn seen(&mut self, ids: &[String], now: i64) {
+        let mut save = false;
+        for device in self.devices.iter_mut().filter(|d| ids.contains(&d.id)) {
+            save |= now.saturating_sub(device.last_seen) >= SEEN_SAVE_MS;
+            device.last_seen = device.last_seen.max(now);
+        }
+        if save {
+            self.store.save(&self.devices);
+        }
+    }
+
+    /// Removes the inactive devices; their ids.
+    fn remove_inactive(&mut self, now: i64) -> Vec<String> {
+        self.checked = now;
+        let mut gone = Vec::new();
+        self.devices.retain(|d| {
+            let keep = !inactive(d, now);
+            if !keep {
+                gone.push(d.id.clone());
+            }
+            keep
+        });
+        if !gone.is_empty() {
+            self.store.save(&self.devices);
+        }
+        gone
     }
 
     /// A new pairing code, in place of any open one; Trayward shows it (in the QR
@@ -311,6 +373,10 @@ impl Pairing {
     /// Who sent a request from `from` with the `Cookie` header `cookie`.
     pub fn authenticate(&mut self, from: IpAddr, cookie: Option<&str>, now: i64) -> Auth {
         let Some(key) = cookie.and_then(cookie_value) else { return Auth::None };
+        if now.saturating_sub(self.checked) >= EXPIRY_CHECK_MINUTES * MINUTE_MS {
+            let gone = self.remove_inactive(now);
+            self.expired.extend(gone);
+        }
         let from = bucket(from);
         let hash = from_base64url(key).filter(|k| k.len() == 32).map(|mut k| {
             let hash = os::sha256(&k);
@@ -339,6 +405,13 @@ impl Pairing {
             self.fail(from, now);
             return Auth::Refused(Refused::Wrong);
         };
+        // Inactive since the last look: removed now, not let in once more.
+        if inactive(device, now) {
+            let id = device.id.clone();
+            self.revoke(&id);
+            self.expired.push(id);
+            return Auth::Refused(Refused::Wrong);
+        }
         let save = now - device.last_seen >= SEEN_SAVE_MS;
         device.last_seen = device.last_seen.max(now);
         let id = device.id.clone();
@@ -383,6 +456,11 @@ impl Pairing {
         }
         self.per_address.entry(from).or_default().fail(now, FAILURES_MAX);
     }
+}
+
+/// Whether `device` wasn't seen for [`INACTIVE_DAYS`] days at `now`.
+fn inactive(device: &Device, now: i64) -> bool {
+    now.saturating_sub(device.last_seen.max(device.paired_at)) >= INACTIVE_DAYS * DAY_MS
 }
 
 /// Where failures are counted: an IPv4 address, or an IPv6 address's network (its
@@ -641,6 +719,54 @@ mod tests {
         p.authenticate(ip("192.168.1.30"), Some(&cookie(&key)), T0 + 1000 + SEEN_SAVE_MS);
         assert_eq!(kept.lock().unwrap()[0].last_seen, T0 + 1000 + SEEN_SAVE_MS);
         assert_eq!(device.last_seen, T0);
+    }
+
+    #[test]
+    fn removes_devices_not_seen_for_long() {
+        let (mut p, kept) = pairing();
+        let pair = |p: &mut Pairing, name: &str, at: i64| {
+            let code = p.start(at).unwrap();
+            p.pair(ip("192.168.1.30"), code.expose(), name, at).unwrap()
+        };
+        let (old, old_key) = pair(&mut p, "old", T0);
+        let (busy, busy_key) = pair(&mut p, "busy", T0);
+        let (streaming, _) = pair(&mut p, "streaming", T0);
+        let limit = INACTIVE_DAYS * DAY_MS;
+        // Seen: by a request, or by a stream that's open.
+        p.authenticate(ip("192.168.1.30"), Some(&cookie(&busy_key)), T0 + limit / 2);
+        p.seen(std::slice::from_ref(&streaming.id), T0 + limit / 2);
+        p.seen(&["unknown".into()], T0 + limit / 2);
+        assert_eq!(kept.lock().unwrap()[2].last_seen, T0 + limit / 2);
+        // Not yet.
+        assert!(p.expire(T0 + limit - 1).is_empty());
+        assert_eq!(p.devices().len(), 3);
+        // The one not seen for 90 days: gone, and kept so.
+        assert_eq!(p.expire(T0 + limit), [old.id.as_str()]);
+        assert_eq!(p.devices().len(), 2);
+        assert_eq!(kept.lock().unwrap().len(), 2);
+        assert_eq!(
+            p.authenticate(ip("192.168.1.30"), Some(&cookie(&old_key)), T0 + limit),
+            Auth::Refused(Refused::Wrong)
+        );
+        // The others, 90 days after they were last seen, at their next request: refused
+        // and removed at once (though the hourly look isn't due).
+        let later = T0 + limit / 2 + limit;
+        assert!(p.expire(later - 1).is_empty());
+        assert_eq!(p.authenticate(ip("192.168.1.30"), Some(&cookie(&busy_key)), later), Auth::Refused(Refused::Wrong));
+        assert_eq!(p.take_expired(), [busy.id.as_str()]);
+        assert!(p.take_expired().is_empty());
+        assert_eq!(p.devices().len(), 1);
+        // The hourly look, on any request: removes the rest, to end their streams.
+        let much_later = later + EXPIRY_CHECK_MINUTES * MINUTE_MS;
+        assert_eq!(
+            p.authenticate(ip("192.168.1.31"), Some(&format!("{COOKIE}=x")), much_later),
+            Auth::Refused(Refused::Wrong)
+        );
+        assert!(p.devices().is_empty() && kept.lock().unwrap().is_empty());
+        assert_eq!(p.expire(much_later), [streaming.id]);
+        // A device kept without a "last seen" counts from when it was paired.
+        let device = Device { id: "a".into(), paired_at: T0, ..Device::default() };
+        assert!(!inactive(&device, T0 + limit - 1) && inactive(&device, T0 + limit));
     }
 
     #[test]

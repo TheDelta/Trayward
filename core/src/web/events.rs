@@ -91,6 +91,14 @@ impl Hub {
         self.lock().subscribers.len()
     }
 
+    /// The devices with a stream open, each once.
+    pub fn devices(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.lock().subscribers.iter().map(|s| s.device.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Ends the streams of `device` (removed).
     pub fn drop_device(&self, device: &str) {
         self.lock().subscribers.retain(|s| s.device != device);
@@ -162,6 +170,7 @@ mod tests {
         let a = hub.subscribe(Topic::Status, "phone", 2).unwrap();
         let b = hub.subscribe(Topic::Live("x".into()), "tablet", 2).unwrap();
         assert!(hub.subscribe(Topic::Status, "phone", 2).is_none());
+        assert_eq!(hub.devices(), ["phone", "tablet"]);
         hub.drop_device("phone");
         assert_eq!(a.events.recv().err(), Some(std::sync::mpsc::RecvError));
         let c = hub.subscribe(Topic::Status, "phone", 2).unwrap();

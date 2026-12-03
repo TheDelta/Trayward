@@ -141,11 +141,12 @@ impl crate::web::router::Site for NoSite {
 /// What anyone on the network can send the web companion: requests, read in parts of a
 /// size the first byte says (0: all at once; the requests are what follows it), as a
 /// connection reads them, and routed (the checks, the cookie, a pairing request's JSON);
-/// and a certificate's names as read back.
+/// and a certificate and its names as read back.
 pub fn web(data: &[u8]) {
     use crate::web::{checks::Origins, http, pairing, router};
     let _ = pairing::from_base64url(&text(data));
     let _ = crate::web::cert::read_alt_names(data);
+    let _ = crate::web::cert::parse(data);
     let Some((&size, requests)) = data.split_first() else { return };
     let origins = Origins::new(&["pc".into()], &[std::net::IpAddr::from([192, 168, 1, 2])], 47832);
     let pairing = std::sync::Mutex::new(pairing::Pairing::new(Box::new(pairing::Memory::default())));

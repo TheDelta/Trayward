@@ -59,6 +59,7 @@ words:
   - claude
   - Clippy
   - clippy
+  - closesocket
   - CLSID
   - cmark
   - codegen
@@ -78,12 +79,14 @@ words:
   - Dproject
   - Dsonar
   - Dxgi
+  - ecdsa
   - Efmt
   - endgroup
   - engtype
   - esbenp
   - euclid
   - filetime
+  - flowinfo
   - Flyouts
   - FOLDERID
   - foldhash
@@ -161,6 +164,7 @@ words:
   - onclick
   - oneline
   - openpgp
+  - openssl
   - ossf
   - pathlib
   - PBGRA
@@ -204,6 +208,7 @@ words:
   - Segoe
   - segs
   - serde
+  - setsockopt
   - shellcheck
   - Sidechain
   - sidechains
@@ -248,6 +253,7 @@ words:
   - vscdb
   - Waybar
   - winget
+  - Winsock
   - winsqlite
   - winver
   - worktrees

@@ -4,7 +4,7 @@
 //!
 //! - Processes: Linux's `/proc` tells whether one runs; nothing else is known.
 //! - Time: UTC, in English.
-//! - HTTPS, TLS and certificates: not available.
+//! - HTTPS, TLS and certificates: not available. Listening: std's own.
 //! - Randomness from `/dev/urandom`; SHA-256 in plain Rust.
 
 use super::ProcEntry;
@@ -219,8 +219,6 @@ pub mod secret {
 
 /// Certificates: none can be made or kept here yet.
 pub mod cert {
-    use crate::os::CertTemplate;
-
     const MISSING: &str = "certificates aren't available on this system yet";
 
     /// A kept certificate: there are none here.
@@ -235,22 +233,54 @@ pub mod cert {
             0
         }
 
-        pub fn extension(&self, _oid: &str) -> Option<Vec<u8>> {
-            None
+        pub fn sign(&self, _data: &[u8]) -> Result<[u8; 64], String> {
+            Err(MISSING.into())
         }
     }
 
-    pub fn load(_store: &str) -> Result<Option<Stored>, String> {
+    /// A new key: none can be made here.
+    pub struct NewKey;
+
+    impl NewKey {
+        pub fn public_point(&self) -> Result<[u8; 65], String> {
+            Err(MISSING.into())
+        }
+
+        pub fn sign(&self, _data: &[u8]) -> Result<[u8; 64], String> {
+            Err(MISSING.into())
+        }
+    }
+
+    pub fn new_key(_prefix: &str) -> Result<NewKey, String> {
         Err(MISSING.into())
     }
 
-    pub fn create(_store: &str, _template: &CertTemplate) -> Result<Stored, String> {
+    pub fn keep(_store: &str, _der: &[u8], _key: NewKey, _name: &str) -> Result<Stored, String> {
+        Err(MISSING.into())
+    }
+
+    pub fn load(_store: &str, _name: &str) -> Result<Option<Stored>, String> {
         Err(MISSING.into())
     }
 
     /// Nothing is kept here, so there's nothing to remove.
-    pub fn delete(_store: &str) -> Result<(), String> {
+    pub fn prune(_store: &str, _name: &str, _keeping: &Stored) -> Result<(), String> {
         Ok(())
+    }
+
+    pub fn delete_store(_store: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Listening on a TCP port: std's listener (on Unix-like systems a port another socket
+/// listens on can't be bound again unless both say `SO_REUSEPORT`).
+pub mod net {
+    use std::io;
+    use std::net::{SocketAddr, TcpListener};
+
+    pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
+        TcpListener::bind(addr)
     }
 }
 

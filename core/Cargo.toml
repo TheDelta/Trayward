@@ -26,7 +26,7 @@ serde_json = { workspace = true }
 # its default features: no HTML writer, no command line.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
-# TLS for MQTT over Windows' own SChannel (os/windows/tls.rs).
+# TLS for MQTT and the web companion over Windows' own SChannel (os/windows/tls.rs).
 [target.'cfg(windows)'.dependencies]
 schannel = "0.1.30"
 
@@ -36,6 +36,7 @@ features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
     "Win32_Security_Authentication_Identity",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",

@@ -40,10 +40,11 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   the web companion (`core/src/web/`, experimental), the one server Trayward runs: a
   read-only page with limits, sessions and the live view for the user's own phone on the
   local network. It listens only on the addresses the app gives it (the PC's private
-  ones, never all of them), speaks HTTPS only (a certificate Trayward makes itself, its
-  key never leaving the PC), and answers only devices paired with a one-time code from a
-  QR code (each with a key of its own, revocable on its own); nothing on the page
-  changes anything on the PC.
+  ones, never all of them), on a port no other program can bind while it runs, speaks
+  HTTPS only (a server certificate signed by a local CA Trayward makes itself, which the
+  phone installs; their keys never leave the PC), and answers only devices paired with a
+  one-time code from a QR code (each with a key of its own, revocable on its own, removed
+  after 90 days unseen); nothing on the page changes anything on the PC.
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
@@ -139,7 +140,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   os/                what it asks of the system: mod.rs (the clock, running and finding programs),
                      windows/ (processes, local time, language, folder changes, HTTPS over WinHTTP,
                      TLS over SChannel as client and server, secrets in Credential Manager,
-                     certificates and keys over CNG, randomness and SHA-256),
+                     certificates, keys and signatures over CNG, an exclusive listening port,
+                     randomness and SHA-256),
                      other.rs (fallbacks elsewhere, so the core builds and its tests run there)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
@@ -166,7 +168,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
   web/               the web companion's server (off by default): mod.rs (what it is), cert.rs (its
-                     certificate), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
+                     local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
                      pairing.rs (codes, device keys, lockouts), router.rs (routes; the app's `Site`),
                      events.rs (server-sent events), server.rs (listening, threads, limits, stop)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)

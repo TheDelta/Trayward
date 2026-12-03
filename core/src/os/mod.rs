@@ -1,6 +1,6 @@
 //! What Trayward asks of the operating system: processes, running other
 //! programs, local time, the display language, changes in a folder, HTTPS and TLS (as a client
-//! and a server), certificates, randomness and hashing. The logic in
+//! and a server), certificates and keys, listening on a port, randomness and hashing. The logic in
 //! this crate goes through here and never calls a system API itself, so
 //! another system only needs its own module next to `windows`.
 //!
@@ -25,23 +25,9 @@ mod platform;
 pub use platform::crypto::{random, sha256};
 use platform::current_path;
 pub use platform::{
-    DirWatch, background_thread, cert, http, local_date, local_time, process_alive, process_image, process_start_time,
-    process_table, secret, started_by, system_language_is_german, tls, trim_heap, utc_offset,
+    DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_image,
+    process_start_time, process_table, secret, started_by, system_language_is_german, tls, trim_heap, utc_offset,
 };
-
-/// A self-signed certificate to make (see [`cert`]): what goes into it is the caller's
-/// (the web companion's, `web::cert`), how it's made and where its key is kept the system's.
-pub struct CertTemplate {
-    /// Its subject, which is its issuer too (DER).
-    pub subject: Vec<u8>,
-    /// Its extensions: the OID (dotted), whether it's critical, and the value (DER).
-    pub extensions: Vec<(&'static str, bool, Vec<u8>)>,
-    /// Valid from and until (unix seconds).
-    pub not_before: i64,
-    pub not_after: i64,
-    /// The name the store shows for it, and the start of its key's name.
-    pub name: String,
-}
 
 /// A process in [`process_table`].
 pub struct ProcEntry {

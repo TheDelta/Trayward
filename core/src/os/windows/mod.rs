@@ -1,6 +1,7 @@
 //! Windows: processes (ToolHelp, process times), local time and its formats
 //! in the user's language, the display language, HTTPS over WinHTTP, TLS
-//! over SChannel, certificates and keys (CNG), randomness and hashing.
+//! over SChannel, certificates and keys (CNG), an exclusive listening port (Winsock),
+//! randomness and hashing.
 
 use super::ProcEntry;
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use windows::core::{PCWSTR, PWSTR, w};
 pub mod cert;
 pub mod crypto;
 pub mod http;
+pub mod net;
 pub mod secret;
 pub mod tls;
 

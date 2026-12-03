@@ -5,8 +5,10 @@
 //!   chain against the certificate store and its name against the host (the crate),
 //!   and whether it was revoked, asking the certificate authority where it can be
 //!   reached (`revoked`).
-//! - As a server, for the web companion: with a certificate Trayward made itself
-//!   (`cert.rs`); clients show no certificate of their own.
+//! - As a server, for the web companion: with the server certificate of Trayward's own
+//!   CA (`cert.rs`, `web::cert`); clients show no certificate of their own. SChannel
+//!   sends only that certificate: it adds a chain only from the system's stores, and the
+//!   CA is in Trayward's own (the phone has it installed, or warns).
 
 use schannel::RawPointer;
 use schannel::schannel_cred::{Direction, Protocol, SchannelCred};

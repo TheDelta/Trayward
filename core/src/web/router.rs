@@ -1,8 +1,8 @@
 //! Where a request goes. The core holds no page of its own: the app supplies the page's
 //! files and the JSON answers ([`Site`]).
 //!
-//! Without a paired device's key, only the page's files, `POST /pair` and the
-//! certificate (`/certificate.crt`: it's public, the handshake sends it to anyone) are
+//! Without a paired device's key, only the page's files, `POST /pair` and the CA's
+//! certificate (`/certificate.crt`: it's public, like the one the handshake sends) are
 //! served; everything under `/api/` answers 401. Nothing changes anything on the PC:
 //! pairing is the one `POST`.
 
@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 
-/// Where the certificate can be downloaded, to install it on the phone.
+/// Where the CA's certificate can be downloaded, to install it on the phone.
 pub const CERTIFICATE_PATH: &str = "/certificate.crt";
 
 /// A file of the page.
@@ -48,7 +48,7 @@ pub struct Context<'a> {
     pub origins: &'a Origins,
     pub pairing: &'a Mutex<Pairing>,
     pub site: &'a dyn Site,
-    /// The certificate (DER).
+    /// The CA's certificate (DER).
     pub certificate: &'a [u8],
     /// Where the request came from.
     pub from: IpAddr,

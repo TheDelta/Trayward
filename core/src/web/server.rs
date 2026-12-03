@@ -1,6 +1,8 @@
 //! The server: listening on the addresses it's given, TLS only, a thread per
 //! connection, never the UI thread.
 //!
+//! - It listens on its port alone ([`crate::os::net::listen`]): no other program can bind
+//!   the same address and port while it runs and take its connections over.
 //! - One thread accepts connections on every address, looking every [`TICK`].
 //! - Each connection has a thread of its own: the TLS handshake (a failed one just
 //!   closes it), then up to [`Limits::requests`] requests (keep-alive), or one event
@@ -10,6 +12,9 @@
 //!   [`POLL`], then the thread looks at the time and whether the server stops.
 //! - At most [`Limits::connections`] connections and [`Limits::streams`] streams: a
 //!   connection beyond them is closed at once, a stream refused with 503.
+//! - Paired devices not seen for [`pairing::INACTIVE_DAYS`] days are removed, and their
+//!   streams ended: on start, and every [`pairing::EXPIRY_CHECK_MINUTES`] minutes (a device
+//!   with a stream open counts as seen).
 //! - [`Server::stop`] closes the listeners, ends every stream and shuts down every
 //!   connection's socket, so their threads end at once.
 
@@ -121,6 +126,7 @@ struct Shared {
     site: Arc<dyn Site>,
     origins: Origins,
     limits: Limits,
+    /// The CA's certificate (DER), served to install.
     certificate: Vec<u8>,
 }
 
@@ -136,12 +142,12 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens on `config`'s addresses with `certificate`, the devices `pairing` knows,
-    /// and the page and answers `site` gives.
+    /// Listens on `config`'s addresses with `certificate`, the devices `pairing` knows
+    /// (removing those not seen for long), and the page and answers `site` gives.
     pub fn start(
         config: &Config,
         certificate: &Certificate,
-        pairing: Pairing,
+        mut pairing: Pairing,
         site: Arc<dyn Site>,
     ) -> Result<Server, StartError> {
         if config.addresses.is_empty() {
@@ -151,7 +157,7 @@ impl Server {
         let mut listeners = Vec::new();
         let mut port = config.port;
         for &address in &config.addresses {
-            let listener = TcpListener::bind((address, port)).map_err(|e| match e.kind() {
+            let listener = crate::os::net::listen(SocketAddr::new(address, port)).map_err(|e| match e.kind() {
                 std::io::ErrorKind::AddrInUse => StartError::PortTaken(port),
                 _ => StartError::Listen(e.to_string()),
             })?;
@@ -162,12 +168,14 @@ impl Server {
             listeners.push(listener);
         }
         let bound = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
+        // No stream is open yet: nothing to end.
+        pairing.expire(crate::os::now_ms());
         let shared = Arc::new(Shared::new(
             Origins::new(&config.names, &config.addresses, port),
             pairing,
             site,
             config.limits,
-            certificate.der().to_vec(),
+            certificate.ca_der().to_vec(),
         ));
         let accepting = {
             let shared = Arc::clone(&shared);
@@ -288,9 +296,29 @@ impl Shared {
         }
     }
 
+    /// Devices with a stream open were seen; those not seen for long are removed, and
+    /// their streams ended (also of those [`Pairing::authenticate`] removed).
+    fn sweep(&self, now: i64) {
+        let streaming = self.hub.devices();
+        let gone = {
+            let mut pairing = lock(&self.pairing);
+            pairing.seen(&streaming, now);
+            pairing.expire(now)
+        };
+        for id in gone {
+            self.hub.drop_device(&id);
+        }
+    }
+
     /// The accepting thread: new connections, until stopped.
     fn accept(self: &Arc<Self>, listeners: &[TcpListener], cred: &ServerCred) {
+        let every = Duration::from_secs(pairing::EXPIRY_CHECK_MINUTES as u64 * 60);
+        let mut swept = Instant::now();
         while !self.stopped() {
+            if swept.elapsed() >= every {
+                swept = Instant::now();
+                self.sweep(crate::os::now_ms());
+            }
             let mut busy = false;
             for listener in listeners {
                 if let Ok((socket, peer)) = listener.accept() {
@@ -369,6 +397,11 @@ impl Shared {
             };
             let route = router::route(&request, &cx);
             pairing::wipe(request.body);
+            // Devices its key check found inactive: their streams end too.
+            let expired = lock(&self.pairing).take_expired();
+            for id in expired {
+                self.hub.drop_device(&id);
+            }
             match route {
                 Route::Respond(response) => {
                     let bytes = response.to_bytes(last);
@@ -580,6 +613,43 @@ mod tests {
                 _ => Err(std::io::ErrorKind::WouldBlock.into()),
             }
         }
+    }
+
+    #[test]
+    fn removes_devices_not_seen_for_long_and_ends_their_streams() {
+        let s = shared(Limits::default());
+        let now = crate::os::now_ms();
+        let pair = |s: &Shared, name: &str| {
+            let code = lock(&s.pairing).start(now).unwrap();
+            lock(&s.pairing).pair("192.168.1.30".parse().unwrap(), code.expose(), name, now).unwrap()
+        };
+        let (watching, _) = pair(&s, "watching");
+        let (idle, _) = pair(&s, "idle");
+        let watching_stream = s.hub.subscribe(Topic::Status, &watching.id, 8).unwrap();
+        let idle_stream = s.hub.subscribe(Topic::Status, &idle.id, 8).unwrap();
+        let limit = pairing::INACTIVE_DAYS * 86_400_000;
+        // A device whose stream is open is seen; one whose stream is gone isn't.
+        s.sweep(now + limit / 2);
+        drop(idle_stream);
+        s.sweep(now + limit - 1);
+        assert_eq!(lock(&s.pairing).devices().len(), 2);
+        s.sweep(now + limit / 2 + limit);
+        let left: Vec<String> = lock(&s.pairing).devices().iter().map(|d| d.name.clone()).collect();
+        assert_eq!(left, ["watching"]);
+        assert_eq!(s.hub.devices(), [watching.id.as_str()]);
+        drop(watching_stream);
+        // One a key check removed: its stream ends after that request.
+        let s = shared(Limits::default());
+        let (asking, key) = pair(&s, "asking");
+        let stream = s.hub.subscribe(Topic::Status, &asking.id, 8).unwrap();
+        let cookie = format!("{}={}", pairing::COOKIE, key.expose());
+        assert_eq!(
+            lock(&s.pairing).authenticate("192.168.1.30".parse().unwrap(), Some(&cookie), now + limit),
+            pairing::Auth::Refused(pairing::Refused::Wrong)
+        );
+        assert_eq!(s.hub.open(), 1);
+        serve(&s, "GET / HTTP/1.1\r\nHost: pc:47832\r\n\r\n");
+        assert!(stream.events.recv().is_err());
     }
 
     #[test]
