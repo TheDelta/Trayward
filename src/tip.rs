@@ -3,18 +3,16 @@
 //! In Trayward's own style (light and dark), above the widget; it never takes
 //! focus or the mouse.
 
+use crate::frame;
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::theme::{self, Palette};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
-};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{BOOL, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Tip");
 
@@ -181,11 +179,16 @@ impl Tip {
     }
 
     pub fn create(&mut self) {
+        self.create_of(CLASS);
+    }
+
+    /// Creates the window, of `class` (the app's, or the tests' own).
+    fn create_of(&mut self, class: PCWSTR) {
         // SAFETY: plain window creation with a registered class.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                CLASS,
+                class,
                 w!("Trayward"),
                 WS_POPUP,
                 0,
@@ -199,16 +202,7 @@ impl Tip {
             )
         };
         if let Ok(hwnd) = hwnd {
-            let round = DWMWCP_ROUND;
-            // SAFETY: attribute value of the documented size.
-            let _ = unsafe {
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &round as *const _ as *const _,
-                    std::mem::size_of_val(&round) as u32,
-                )
-            };
+            frame::round_corners(hwnd);
             self.hwnd = Some(hwnd);
         }
     }
@@ -226,16 +220,10 @@ impl Tip {
         }
         let Ok(want) = render(None, &model) else { return };
         let (w_dip, h_dip) = self.sizer.size(want, std::time::Instant::now());
-        // SAFETY: Win32 calls on our own window with valid out-pointers.
+        frame::set_dark(hwnd, model.dark);
+        self.scale = frame::scale(dpi);
+        // SAFETY: Win32 calls on our own window.
         unsafe {
-            let dark = BOOL::from(model.dark);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                std::mem::size_of::<BOOL>() as u32,
-            );
-            self.scale = dpi.max(96) as f32 / 96.0;
             let (w, h) = ((w_dip * self.scale).ceil() as i32, (h_dip * self.scale).ceil() as i32);
             let margin = (MARGIN * self.scale) as i32;
             // Right next to the widget, on the side away from the taskbar's edge.
@@ -257,20 +245,13 @@ impl Tip {
 
     /// Handles WM_PAINT.
     pub fn paint(&self, hwnd: HWND) {
-        // SAFETY: BeginPaint/EndPaint pair on our own window.
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            if let Some(m) = &self.model {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let pal = theme::palette(m.dark);
-                let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * self.scale, pal.surface, |c| {
-                    let _ = render(Some(c), m);
-                });
-            }
-            let _ = EndPaint(hwnd, &ps);
-        }
+        let Some(m) = &self.model else {
+            frame::paint_nothing(hwnd);
+            return;
+        };
+        frame::paint(hwnd, self.scale, theme::palette(m.dark).surface, |c| {
+            let _ = render(Some(c), m);
+        });
     }
 }
 
@@ -378,6 +359,25 @@ mod tests {
         assert!(!tip.visible());
         tip.hide();
         assert!(!tip.visible() && tip.sizer.shown.is_none());
+    }
+
+    /// Its window, made as the app makes it (of the tests' class), is painted with
+    /// nothing to show and with rows, and never shown.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let mut tip = Tip::new();
+        tip.create_of(crate::frame::testing::class());
+        let window = crate::frame::testing::Gone(tip.hwnd.unwrap());
+        tip.paint(window.0);
+        tip.model = Some(Model {
+            dark: false,
+            rows: vec![("Weekly".into(), "46 %".into()), ("5-hour".into(), "97 %".into())],
+            warnings: vec![1],
+            looks: vec![],
+            headings: vec![],
+        });
+        tip.paint(window.0);
+        assert!(!crate::frame::testing::shown(window.0));
     }
 
     #[test]

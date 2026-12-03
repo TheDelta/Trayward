@@ -4,6 +4,7 @@
 
 use crate::alerts::Week;
 use crate::forecast;
+use crate::frame::{self, scale_of};
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{self, f, t};
 use crate::sessions::Status;
@@ -18,18 +19,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    PAINTSTRUCT,
-};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    CreateWindowExW, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
     SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Stats");
 
@@ -3664,11 +3660,6 @@ pub const SCROLL_TIMER: usize = 1;
 /// Timer that draws the page again while it's being read, to show how far that is.
 pub const LOAD_TIMER: usize = 2;
 
-fn scale_of(hwnd: HWND) -> f32 {
-    // SAFETY: plain query on our own window.
-    unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
-}
-
 impl StatsWindow {
     pub fn new() -> StatsWindow {
         StatsWindow {
@@ -3721,10 +3712,7 @@ impl StatsWindow {
     /// area's height); notes how high the content area is then.
     fn window_size(dpi: u32, max_h: i32) -> (i32, i32) {
         let s = dpi as f32 / 96.0;
-        let mut r = RECT { left: 0, top: 0, right: (WIDTH * s).ceil() as i32, bottom: (HEIGHT * s).ceil() as i32 };
-        // SAFETY: valid rectangle.
-        let _ = unsafe { AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi) };
-        let (w, full) = (r.right - r.left, r.bottom - r.top);
+        let (w, full) = frame::outer_size(WIDTH, HEIGHT, dpi, STYLE);
         let h = full.min(max_h.max(1));
         // The title bar and borders stay; the content gives way.
         let content = ((HEIGHT * s).ceil() as i32 - (full - h)).max(1);
@@ -3772,15 +3760,12 @@ impl StatsWindow {
         self.scroll = 0.0;
         self.model = None;
         self.set_model(model);
-        // SAFETY: Win32 calls on our own window with valid out-pointers.
+        // SAFETY: Win32 calls on our own window.
         unsafe {
             if !was_visible {
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut mi);
-                let work = mi.rcWork;
+                let work = frame::work_area(&anchor);
                 let (w, h) = Self::window_size(dpi, work.bottom - work.top);
-                let x = (work.left + ((work.right - work.left) - w) / 2).max(work.left);
-                let y = (work.top + ((work.bottom - work.top) - h) / 2).max(work.top);
+                let (x, y) = frame::centred(&work, w, h);
                 let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -3855,16 +3840,7 @@ impl StatsWindow {
         if self.model.as_ref() == Some(&model) {
             return;
         }
-        // SAFETY: attribute value of the documented size; our own window.
-        unsafe {
-            let dark = BOOL::from(model.dark);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                std::mem::size_of::<BOOL>() as u32,
-            );
-        }
+        frame::set_dark(hwnd, model.dark);
         self.model = Some(model);
         self.relayout();
     }
@@ -4135,20 +4111,13 @@ impl StatsWindow {
 
     /// Handles WM_PAINT.
     pub fn paint(&self, hwnd: HWND) {
-        // SAFETY: BeginPaint/EndPaint pair on our own window.
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            if let Some(v) = self.view() {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let pal = theme::palette(v.m.dark);
-                let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * scale_of(hwnd), pal.window, |c| {
-                    let _ = render(Some(c), &v);
-                });
-            }
-            let _ = EndPaint(hwnd, &ps);
-        }
+        let Some(v) = self.view() else {
+            frame::paint_nothing(hwnd);
+            return;
+        };
+        frame::paint(hwnd, scale_of(hwnd), theme::palette(v.m.dark).window, |c| {
+            let _ = render(Some(c), &v);
+        });
     }
 }
 
@@ -5592,5 +5561,17 @@ mod tests {
         assert_eq!(w.data, Data::Loading);
         assert!(w.layout.hits.is_empty());
         assert!(!w.hovering());
+    }
+
+    /// On a window that can't be shown: painted with nothing to show, then with a page.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let window = crate::frame::testing::hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.paint(window.0);
+        w.set_model(model(true));
+        w.paint(window.0);
+        assert!(!w.visible());
     }
 }

@@ -105,6 +105,8 @@ src/                 the Windows app
                      helper process that attaches to its console
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
+  frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
+                     a window opens, WM_PAINT
   hits.rs            clickable areas of the flyout, settings and statistics windows
   win.rs, menu.rs    Win32 helpers (window messages, clipboard, the hook's delivery), the menu
 core/src/            the core (trayward-core): no UI, nothing Windows-only outside os/

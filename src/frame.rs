@@ -1,0 +1,289 @@
+//! What the drawn windows (the flyout, the bubble, the tooltip, the settings and
+//! statistics windows) share around their drawing: their scale, the dark title bar,
+//! round corners, where a window opens and the WM_PAINT handling.
+
+use crate::gfx::{self, Canvas};
+use crate::theme::Color;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT,
+};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, WINDOW_EX_STYLE, WINDOW_STYLE};
+use windows::core::BOOL;
+
+/// Pixels per DIP at `dpi`; never below 1.
+pub fn scale(dpi: u32) -> f32 {
+    dpi.max(96) as f32 / 96.0
+}
+
+/// Pixels per DIP of the window `hwnd`, at the DPI of its display.
+pub fn scale_of(hwnd: HWND) -> f32 {
+    // SAFETY: plain query on our own window.
+    scale(unsafe { GetDpiForWindow(hwnd) })
+}
+
+/// Dark or light title bar and frame, to go with the window's colours.
+pub fn set_dark(hwnd: HWND, dark: bool) {
+    let dark = BOOL::from(dark);
+    // SAFETY: attribute value of the documented size; our own window.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Round corners for a popup, as Windows 11 gives its own.
+pub fn round_corners(hwnd: HWND) {
+    let round = DWMWCP_ROUND;
+    // SAFETY: attribute value of the documented size; our own window.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const _ as *const _,
+            std::mem::size_of_val(&round) as u32,
+        )
+    };
+}
+
+/// The work area (the display without the taskbar) of the monitor `anchor` is on, or
+/// nearest to.
+pub fn work_area(anchor: &RECT) -> RECT {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain query with a valid out-pointer.
+    let _ = unsafe { GetMonitorInfoW(MonitorFromRect(anchor, MONITOR_DEFAULTTONEAREST), &mut mi) };
+    mi.rcWork
+}
+
+/// The size in pixels of a window with `style` (no extended style) whose client area
+/// is `w` × `h` DIPs at `dpi`: the client area, its title bar and borders.
+pub fn outer_size(w: f32, h: f32, dpi: u32, style: WINDOW_STYLE) -> (i32, i32) {
+    let s = dpi as f32 / 96.0;
+    let mut r = RECT { left: 0, top: 0, right: (w * s).ceil() as i32, bottom: (h * s).ceil() as i32 };
+    // SAFETY: valid rectangle.
+    let _ = unsafe { AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi) };
+    (r.right - r.left, r.bottom - r.top)
+}
+
+/// Where a window `w` × `h` (pixels) goes to sit in the middle of `work`. On a work area
+/// smaller than the window, its top left corner stays inside: the title bar stays on the
+/// screen.
+pub fn centred(work: &RECT, w: i32, h: i32) -> (i32, i32) {
+    let x = (work.left + ((work.right - work.left) - w) / 2).max(work.left);
+    let y = (work.top + ((work.bottom - work.top) - h) / 2).max(work.top);
+    (x, y)
+}
+
+/// Handles WM_PAINT: fills the client area with `background` and draws on it, at
+/// `scale` pixels per DIP.
+pub fn paint(hwnd: HWND, scale: f32, background: Color, draw: impl FnOnce(&Canvas)) {
+    // SAFETY: BeginPaint/EndPaint pair on our own window.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let _ = BeginPaint(hwnd, &mut ps);
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let _ = gfx::paint_window(hwnd, rc.right, rc.bottom, 96.0 * scale, background, draw);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Handles WM_PAINT with nothing to show (yet): the window counts as painted.
+pub fn paint_nothing(hwnd: HWND) {
+    // SAFETY: BeginPaint/EndPaint pair on our own window.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let _ = BeginPaint(hwnd, &mut ps);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// For tests: real windows that are never shown.
+#[cfg(test)]
+pub mod testing {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, IsWindowVisible, RegisterClassW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WNDCLASSW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    /// The tests' own window class, with Windows' default handling of every message. Not
+    /// the app's classes: tests check that without those, nothing is created or shown.
+    pub fn class() -> PCWSTR {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        let class = w!("Trayward.Test");
+        REGISTERED.call_once(|| {
+            // SAFETY: the class struct and its name live through the call; the procedure
+            // is a plain extern "system" function.
+            unsafe {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(plain),
+                    hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+                    lpszClassName: class,
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+            }
+        });
+        class
+    }
+
+    unsafe extern "system" fn plain(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: the message as Windows sent it, to Windows' default procedure.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// A window that's destroyed when the test ends, with the render target it was painted with.
+    pub struct Gone(pub HWND);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            // SAFETY: the window this test made, on this thread.
+            let _ = unsafe { DestroyWindow(self.0) };
+            crate::gfx::forget_hidden();
+        }
+    }
+
+    /// A message-only window of the tests' class: it can't be shown at all.
+    pub fn hidden() -> Gone {
+        // SAFETY: plain window creation of a registered class, under the message-only parent.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class(),
+                w!(""),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                400,
+                300,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        };
+        Gone(hwnd.unwrap())
+    }
+
+    /// Whether the window is shown (it never should be in a test).
+    pub fn shown(hwnd: HWND) -> bool {
+        // SAFETY: plain query on a window of this test.
+        unsafe { IsWindowVisible(hwnd) }.as_bool()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, WS_CAPTION, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    };
+    use windows::core::w;
+
+    /// On a real window, as the popups have it (never shown): round corners, a dark and a
+    /// light title bar, its scale, and WM_PAINT with and without something to draw.
+    #[test]
+    fn a_window_gets_its_frame_and_is_painted_without_being_shown() {
+        // SAFETY: plain window creation of the tests' class; without WS_VISIBLE it stays hidden.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                testing::class(),
+                w!("Trayward test"),
+                WS_POPUP,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let window = testing::Gone(hwnd.unwrap());
+        round_corners(window.0);
+        set_dark(window.0, true);
+        set_dark(window.0, false);
+        assert!(scale_of(window.0) >= 1.0);
+        paint_nothing(window.0);
+        let mut drawn = false;
+        paint(window.0, 1.5, crate::theme::palette(true).surface, |_| drawn = true);
+        assert!(drawn);
+        assert!(!testing::shown(window.0));
+        // A message-only window too.
+        let hidden = testing::hidden();
+        paint_nothing(hidden.0);
+        paint(hidden.0, 1.0, crate::theme::palette(false).window, |_| {});
+        assert!(!testing::shown(hidden.0));
+    }
+
+    #[test]
+    fn the_work_area_is_on_the_screen() {
+        // The primary display has the point (0, 0).
+        let work = work_area(&RECT { left: 0, top: 0, right: 10, bottom: 10 });
+        assert!(work.right > work.left && work.bottom > work.top, "{work:?}");
+        // SAFETY: plain queries.
+        let (x, y, w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        assert!(work.left >= x && work.top >= y && work.right <= x + w && work.bottom <= y + h, "{work:?}");
+        // Far off every display: the nearest one's.
+        let far = work_area(&RECT { left: -100_000, top: -100_000, right: -99_990, bottom: -99_990 });
+        assert!(far.right > far.left && far.left >= x && far.right <= x + w, "{far:?}");
+    }
+
+    #[test]
+    fn the_scale_follows_the_dpi_and_is_never_below_one() {
+        assert_eq!(scale(96), 1.0);
+        assert_eq!(scale(144), 1.5);
+        assert_eq!(scale(192), 2.0);
+        // No DPI (a window that isn't there): 1.
+        assert_eq!(scale(0), 1.0);
+        assert_eq!(scale_of(HWND::default()), 1.0);
+    }
+
+    #[test]
+    fn a_window_is_centred_in_the_work_area() {
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        assert_eq!(centred(&work, 800, 600), (560, 220));
+        // On a second display, left of the first and with its taskbar at the top.
+        let work = RECT { left: -1280, top: 48, right: 0, bottom: 1024 };
+        assert_eq!(centred(&work, 400, 300), (-840, 386));
+    }
+
+    #[test]
+    fn a_window_too_big_for_the_work_area_keeps_its_title_bar_on_the_screen() {
+        let work = RECT { left: 100, top: 50, right: 900, bottom: 650 };
+        assert_eq!(centred(&work, 1000, 800), (100, 50));
+        // Too wide only: still centred top to bottom.
+        assert_eq!(centred(&work, 1000, 400), (100, 150));
+    }
+
+    #[test]
+    fn the_outer_size_adds_the_title_bar_and_borders() {
+        let style = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+        let (w, h) = outer_size(400.0, 300.0, 96, style);
+        assert!(w >= 400 && h > 300, "{w} × {h}");
+        // At 150 %: the client area is 1.5 times as big (rounded up), and so is the frame.
+        let (w2, h2) = outer_size(400.5, 300.0, 144, style);
+        assert!(w2 >= 601 && h2 > 450 && h2 > h, "{w2} × {h2}");
+    }
+}
