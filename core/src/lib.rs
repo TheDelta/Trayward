@@ -26,6 +26,7 @@ pub mod mqtt;
 pub mod os;
 pub mod push;
 pub mod registry;
+pub mod rich;
 pub mod sessions;
 pub mod setup;
 pub mod stats;

@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the one platform today: the `windows` crate,
-  serde and `schannel` (TLS for MQTT); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  serde, `schannel` (TLS for MQTT) and `pulldown-cmark` (Markdown in the live view); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). A new crate needs a good reason and
   an MIT or Apache-2.0 license.
@@ -104,6 +104,7 @@ src/                 the Windows app
     lists.rs         the lists of tool calls, files, sessions and projects; the storage page
     weeks.rs         the weeks, Monday to Sunday or from reset to reset
   live_window.rs     the live view (an extension): one session's prompts, replies, tool calls, what it waits for
+  rich_view.rs       draws Markdown as the core reads it (rich.rs): styled text, lists, code, quotes, tables
   sysmon.rs          the optional system monitor: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
   settings_window/   the settings window:
@@ -142,6 +143,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   transcripts.rs     incremental transcript reading (title, model, tokens, agents, watchers)
   jsonl.rs           append-only JSON-lines files, read as they grow (transcripts, Copilot's events)
   live.rs            the live view's feed of one transcript, and the thread that reads it while it's open
+  rich.rs            Markdown for the live view: pulldown-cmark's events into blocks and styled spans; images
+                     as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks

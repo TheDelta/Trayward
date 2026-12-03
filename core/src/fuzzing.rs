@@ -43,6 +43,12 @@ pub fn transcript(data: &[u8]) {
     }
     let entries = feed.snapshot(crate::live::Found::Read).entries;
     let _ = crate::live::waiting_call(&entries).map(crate::live::Entry::full_text);
+    // The live view shows prompts and replies as Markdown.
+    for e in &entries {
+        if let crate::live::What::Prompt(text) | crate::live::What::Reply(text) = &e.what {
+            let _ = crate::rich::parse(text).plain();
+        }
+    }
 }
 
 /// A session list file (`~/.claude/sessions/*.json`), and a hook's input.
@@ -68,7 +74,8 @@ pub fn extension(data: &[u8]) {
 
 /// Codex's and Copilot's session files, line by line (Codex's from the bytes, as a read
 /// of its head or tail cuts them); Copilot's `workspace.yaml`; and what `wsl --list` and
-/// a Linux process's `stat` say; and an agent's reply made Markdown for Gotify.
+/// a Linux process's `stat` say; and an agent's reply made Markdown for Gotify, and read
+/// as Markdown for the live view.
 pub fn agent_lines(data: &[u8]) {
     let text = text(data);
     let mut codex = crate::codex::Parsed::default();
@@ -91,6 +98,8 @@ pub fn agent_lines(data: &[u8]) {
     let _ = crate::push::tail(&text, room, char::len_utf8);
     let _ = crate::markdown::escape_line(&text);
     let _ = crate::push::text(crate::push::Service::Gotify, &text, Some(&text));
+    let doc = crate::rich::parse(&text);
+    let _ = (doc.plain(), doc.links());
 }
 
 /// The state file (`state.json`), damaged or not.

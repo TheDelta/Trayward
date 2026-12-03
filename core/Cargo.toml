@@ -22,6 +22,9 @@ fuzzing = []
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Markdown for the live view (rich.rs): a pull parser that loads and runs nothing. Without
+# its default features: no HTML writer, no command line.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 # TLS for MQTT over Windows' own SChannel (os/windows/tls.rs).
 [target.'cfg(windows)'.dependencies]

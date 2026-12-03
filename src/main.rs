@@ -14,7 +14,7 @@
 // work in this crate as if they were its own modules.
 use trayward_core::{
     alerts, codex, copilot, demo, extensions, forecast, forge, gpg, hook, keep, live, mailbox, mqtt, push, registry,
-    sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage,
+    rich, sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage,
 };
 
 mod a11y;
@@ -32,6 +32,7 @@ mod live_window;
 mod logo;
 mod menu;
 mod plan;
+mod rich_view;
 mod settings;
 mod settings_window;
 mod sound;
