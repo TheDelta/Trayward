@@ -84,6 +84,13 @@ pub fn next_local(now: i64, hour: i64) -> i64 {
     at - utc_offset(at - offset)
 }
 
+/// Whether something done `last` (Unix seconds) is due again `every` seconds later.
+/// A time later than `now` is due too: the clock was set back since (a wrong date
+/// that was put right), and waiting for that time would wait for nothing.
+pub fn due(last: Option<i64>, every: i64, now: i64) -> bool {
+    last.is_none_or(|t| t > now || now.saturating_sub(t) >= every)
+}
+
 /// How long ago, compactly: `now`, `5m`, `2h`, `3d`.
 pub fn ago(secs: i64) -> String {
     let s = secs.max(0);
@@ -122,6 +129,17 @@ pub fn rfc3339(unix: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn is_due_after_a_while_or_after_the_clock_went_back() {
+        let now = 1_794_490_000;
+        assert!(super::due(None, 60, now));
+        assert!(!super::due(Some(now - 59), 60, now));
+        assert!(super::due(Some(now - 60), 60, now));
+        // Saved while the clock said a year later: due, not in a year.
+        assert!(super::due(Some(now + 365 * 86_400), 86_400, now));
+        assert!(super::due(Some(i64::MIN), 60, now));
+    }
+
     #[test]
     fn finds_the_next_morning() {
         let now = 1_794_490_000;

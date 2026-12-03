@@ -1154,7 +1154,7 @@ impl App {
             return;
         }
         let dir = self.config_dir.clone();
-        let plan_due = self.plan_checked.is_none_or(|t| now() - t >= PLAN_EVERY_SECS);
+        let plan_due = timefmt::due(self.plan_checked, PLAN_EVERY_SECS, now());
         std::thread::spawn(move || {
             let usage = usage::fetch(&dir);
             let plan_tried = plan_due && usage.is_ok();
@@ -1240,7 +1240,7 @@ impl App {
     }
 
     fn stale(&self) -> bool {
-        self.error.is_some() && self.fetched_at.is_none_or(|t| now() - t > STALE_AFTER_SECS)
+        self.error.is_some() && timefmt::due(self.fetched_at, STALE_AFTER_SECS, now())
     }
 
     // ---------- sessions ----------
@@ -1579,7 +1579,7 @@ impl App {
             return;
         }
         if !now_asked {
-            let due = self.update_checked.is_none_or(|t| now() - t >= UPDATE_EVERY_SECS);
+            let due = timefmt::due(self.update_checked, UPDATE_EVERY_SECS, now());
             if !self.prefs.update_check || !due || self.started.elapsed() < STARTUP_QUIET {
                 return;
             }
