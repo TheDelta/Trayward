@@ -280,7 +280,7 @@ All of it in detail below.
   out) goes to your phone too: through [ntfy](https://ntfy.sh), [Gotify](https://gotify.net), a Discord or Slack
   webhook, or any address that takes JSON.
 - Only the session's name and state go out, with an emoji for the state ("shop needs
-  you ✋").
+  you ✋"), and, if you switch on **Include the last reply**, what the agent wrote last.
 - Switch it on in Settings → **Extensions** → **Away mode**; its page takes the push
   service.
 
@@ -465,7 +465,7 @@ of its own.
   ask your GitLab and GitHub about the sessions' branches and your own requests. With
   Copilot's **monthly limit** switched on, it starts `gh` to ask GitHub for it. With
   **Away mode** on, it sends "shop needs you" or "shop is done" to the push service you
-  set up, and nothing else. With **MQTT** on, it sends limits, session names and states
+  set up, and nothing else (with **Include the last reply** on, also the agent's last reply). With **MQTT** on, it sends limits, session names and states
   to your broker.
 - **Update check:** once a day, `api.github.com` is asked for Trayward's newest release
   (Settings → About; switch it off there). It only tells you: nothing is downloaded or

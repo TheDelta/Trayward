@@ -521,6 +521,16 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.away_cache = !p.away_cache;
             set(p);
         }
+        Action::AwayReply => {
+            // Switching it on sends what the agent writes elsewhere: asked first.
+            let ask = i18n::t(
+                "Pushes about agent sessions will carry what the agent wrote last. A reply can hold your code, file paths, project names and secrets the agent printed. Your push service gets it and keeps it, and your phone may show it on its lock screen.\n\nInclude the last reply?",
+            );
+            if p.away_reply || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                p.away_reply = !p.away_reply;
+                set(p);
+            }
+        }
         Action::DayBudgetsAuto => {
             p.day_budgets = None;
             set(p);

@@ -735,8 +735,26 @@ to an address outside the PC.
 - **What goes out:** when a session (Claude Code, Codex or Copilot) starts needing the user, or
   finishes if "Notify when done" is on, or a waiting Claude Code session's cache runs out soon if
   "Notify when a cache runs out" is on, the bubble's headline and an emoji for the state: "shop needs you ✋", "shop is
-  done ✅", "shop: cache expires in 4m ⏳". No prompts, replies or paths. Snoozing stops pushes; presenting and Do not disturb don't (they're
-  about this PC).
+  done ✅", "shop: cache expires in 4m ⏳". No prompts or paths, and no replies unless "Include the last reply" is on.
+  Snoozing stops pushes; presenting and Do not disturb don't (they're about this PC).
+- **The last reply** (off by default; switching it on asks first, and while it's on its card warns: a
+  reply can hold code, paths and secrets): only on "needs you" and "done" pushes, never on the
+  cache warning (`Away::with_reply`). For a Claude Code session, the text blocks of the agent's
+  latest message in the transcript, joined (`transcripts::Parser::reply_text`): not tool calls,
+  thinking, a subagent's lines (`isSidechain`), Claude Code's own `<synthetic>` notes, or an earlier
+  message written again. A message with tool calls only keeps the text before it (it says what the
+  call is for); the user's next prompt clears it (a new turn). It's kept in memory only
+  (`Stats::last_reply`, never in the state file), its end at most 2,000 characters (`push::tail`:
+  cut between characters, `…` in front: the question or summary is at the end). A hook's event can
+  come before the transcript's last lines are read, so such a push waits until a pass of the
+  collector that started after the event has read them (at most 10 s, `App::send_away`). It goes
+  after the line, cut to what the service takes (`push::text`): ntfy 4,096 bytes, Discord 2,000
+  characters (counted in UTF-16), Slack 3,000 (with `&`, `<`, `>` escaped, so `<!channel>` notifies
+  nobody), Gotify 4,000. Plain text everywhere: Gotify could render Markdown
+  (`extras.client::display.contentType`), but a reply cut inside a code block would come out
+  garbled, and its images and links could be loaded by the phone. The JSON webhook gets it as
+  `reply`, its `message` unchanged. Codex's and Copilot's readers don't keep their agent's words:
+  their pushes go without a reply. Never logged; only the request carries it.
 - **Where:** a service picked in the settings (**Edit**) with what it needs, or taken from a
   pasted address (`push::Config::from_address`), kept in the registry as JSON, encrypted for this
   Windows account (`PushAddress`; an address an earlier version saved there, or as plain text in
@@ -748,8 +766,9 @@ to an address outside the PC.
     with `Authorization: Bearer <token>` when there's an access token.
   - **Gotify:** `{"title", "message", "priority": 5}` to `<server>/message`, the app's token in the
     `X-Gotify-Key` header (not the query: addresses end up in servers' logs).
-  - **Discord** `{"username", "content"}`, **Slack** `{"text"}`, **Webhook**
-    `{"title", "message", "source"}`, each to its address.
+  - **Discord** `{"username", "content", "allowed_mentions": {"parse": []}}` (no pings from an
+    `@everyone` in the text), **Slack** `{"text"}`, **Webhook** `{"title", "message", "source"}` (and
+    `reply`), each to its address.
 - **Remove** forgets the setup.
 - **Test** sends "Trayward can reach your phone." and shows whether the server took it. The
   demo never sends.

@@ -353,6 +353,10 @@ struct App {
     week_pending: Option<i64>,
     /// How the last test push went, or why a paste didn't take.
     push_status: Option<settings_window::Status>,
+    /// Away mode's pushes that carry a reply, waiting for their session's transcript to be read.
+    away_pending: Vec<notify::AwayPush>,
+    /// While a snapshot's changes are announced: when its pass started reading (ms).
+    read_at: Option<i64>,
     /// A newer release of Trayward.
     update: Option<crate::update::Release>,
     /// The MQTT thread, the broker it was last given, how that went, and the
@@ -593,6 +597,7 @@ impl App {
                 self.announce_resets();
                 self.summarize_week();
                 self.check_update(false);
+                self.send_away(None);
                 self.announce_update();
                 self.warn_copilot();
                 self.keep_stats();
@@ -668,7 +673,10 @@ impl App {
                 if let Some(config) = self.prefs.push.clone() {
                     let sending = settings_window::Status::new(settings_window::Tone::Busy, i18n::t("Sending…"));
                     self.set_push_status(Some(sending));
-                    self.send_push(config, i18n::t("Trayward can reach your phone.").to_string(), true);
+                    // With the reply switched on, a sample of one, to see how the service shows it.
+                    let reply =
+                        self.prefs.away_reply.then(|| i18n::t("The agent's last reply comes here.").to_string());
+                    self.send_push(config, i18n::t("Trayward can reach your phone.").to_string(), reply, true);
                 }
             }
             Event::PushStatus(s) => self.set_push_status(s),
@@ -1347,7 +1355,11 @@ impl App {
         for (id, name) in snap.workspaces {
             changed |= self.sessions.set_workspace(&id, name);
         }
+        // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
+        self.read_at = Some(at);
         self.announce(&before);
+        self.read_at = None;
+        self.send_away(Some(at));
         if let Some(reading) = snap.gpg {
             if self.gpg.update(reading, now()) {
                 self.save();

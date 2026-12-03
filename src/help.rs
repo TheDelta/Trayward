@@ -186,7 +186,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Where it shows",
         "In the flyout (each session's MR or PR, your own open ones), as bubbles when a pipeline ends or a request is merged, or both.",
     ),
-    ("Away mode", "Pushes go to your push service. Only the session's name and state go out, never prompts or paths."),
+    (
+        "Away mode",
+        "Pushes go to your push service: the session's name and state, its last reply only if you switch that on. Never prompts or paths.",
+    ),
     (
         "Away after",
         "A locked PC counts as away the same way. Custom: 0 to 600 minutes; 0 pushes always. Snoozed notifications stop the pushes too.",
@@ -199,6 +202,10 @@ pub const TOPICS: &[(&str, &str)] = &[
     (
         "Notify when a cache runs out",
         "Off by default. On: the warning that a waiting session's cache runs out in a few minutes is sent too.",
+    ),
+    (
+        "Include the last reply",
+        "Off by default; asks first. On: \"needs you\" and \"done\" pushes carry the agent's last reply. It can hold code, paths and secrets, and goes to your push service.",
     ),
     (
         "MQTT",

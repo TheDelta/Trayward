@@ -45,6 +45,11 @@ pub struct Stats {
     /// when a `SubagentStop` was missed (Trayward wasn't running). An agent
     /// continued later starts again after its end, so it counts again.
     pub agents_ended: Vec<(String, i64)>,
+    /// The text of the agent's last reply in the current turn (its end, at most
+    /// [`crate::push::REPLY_MAX`] characters), for away mode's pushes. Never
+    /// saved: it stays in memory, and is read again from the transcript.
+    #[serde(skip)]
+    pub last_reply: Option<String>,
 }
 
 impl Stats {
@@ -198,6 +203,22 @@ pub(crate) struct Parser {
     agents_ended: Vec<(String, i64)>,
     /// The latest time a line gave (unix seconds), for lines without one.
     latest: i64,
+    /// The agent's last words in this turn.
+    reply: Option<Reply>,
+}
+
+/// The text of the latest reply that had some: Claude Code writes a reply's
+/// blocks (thinking, text, tool calls) as lines of their own, under one message id.
+#[derive(Default)]
+struct Reply {
+    /// The message's id.
+    id: Option<String>,
+    /// When its latest text came (unix seconds).
+    at: Option<i64>,
+    /// Its text blocks so far, joined; the end of them when long.
+    text: String,
+    /// The text blocks already in it (see [`once_key`]): a line written again adds nothing.
+    blocks: HashSet<u64>,
 }
 
 /// The `"timestamp"` of a JSON line, found without parsing it.
@@ -257,6 +278,41 @@ impl Parser {
             let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
             // The latest: a prompt written again later is an earlier one.
             self.last_prompt_at = self.last_prompt_at.max(at);
+            // A new turn: what the agent said before answered the turn before it.
+            // (Not for an earlier prompt written again.)
+            if self.reply.as_ref().is_some_and(|r| at.is_none() || r.at.is_none_or(|t| at >= Some(t))) {
+                self.reply = None;
+            }
+        }
+    }
+
+    /// A reply's text blocks: the agent's last words. A line with none (a tool
+    /// call, thinking) keeps the words before it: they say what the call is for.
+    fn reply_text(&mut self, m: &Value, at: Option<i64>) {
+        let texts: Vec<&str> = match &m["content"] {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(items) => {
+                items.iter().filter(|i| i["type"] == "text").filter_map(|i| i["text"].as_str()).collect()
+            }
+            _ => Vec::new(),
+        };
+        let texts: Vec<&str> = texts.into_iter().map(str::trim).filter(|t| !t.is_empty()).collect();
+        if texts.is_empty() {
+            return;
+        }
+        let id = m["id"].as_str().map(str::to_string);
+        // Another reply than the one kept: its text replaces that one's.
+        let r = match self.reply.take() {
+            Some(r) if r.id.is_some() && r.id == id => self.reply.insert(r),
+            _ => self.reply.insert(Reply { id, ..Reply::default() }),
+        };
+        r.at = at.or(r.at);
+        for text in texts {
+            if !r.blocks.insert(once_key(b't', text)) {
+                continue;
+            }
+            let joined = if r.text.is_empty() { text.to_string() } else { format!("{}\n\n{text}", r.text) };
+            r.text = crate::push::tail(&joined, crate::push::REPLY_MAX, |_| 1);
         }
     }
 
@@ -319,6 +375,10 @@ impl Parser {
         }
         if let Some(model) = m["model"].as_str().filter(|s| s.starts_with("claude") && newest) {
             self.model = Some(model.to_string());
+        }
+        // Claude Code's own notes ("No response requested.") aren't the agent's words.
+        if newest && m["model"] != "<synthetic>" {
+            self.reply_text(m, stamp);
         }
         let u = &m["usage"];
         if u.is_object() {
@@ -484,6 +544,7 @@ impl Parser {
                 .collect(),
             last_prompt_at: self.last_prompt_at,
             agents_ended: self.agents_ended.clone(),
+            last_reply: self.reply.as_ref().map(|r| r.text.clone()),
         }
     }
 }
@@ -909,6 +970,69 @@ mod tests {
         // An earlier reply written again later isn't counted again.
         p.line(&assistant("m1", 100, (2, 1000, 500), r#"{"type":"text"}"#));
         assert_eq!(p.stats().output_tokens, 150);
+    }
+
+    /// A reply's line as Claude Code writes it: one content block per line.
+    fn said(id: &str, at: &str, content: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-11-11T14:{at}Z","message":{{"id":"{id}","model":"claude-opus-5-5","content":[{content}]}}}}"#
+        )
+    }
+
+    fn text_block(text: &str) -> String {
+        format!(r#"{{"type":"text","text":"{text}"}}"#)
+    }
+
+    #[test]
+    fn keeps_the_last_reply() {
+        let mut p = Parser::default();
+        let prompt =
+            |at: &str| format!(r#"{{"type":"user","timestamp":"2026-11-11T14:{at}Z","message":{{"content":"Go"}}}}"#);
+        p.line(&prompt("00:00"));
+        assert_eq!(p.stats().last_reply, None);
+        // Thinking and text, then a tool call: the text is what it said.
+        p.line(&said("m1", "01:00", r#"{"type":"thinking","thinking":"hmm"}"#));
+        p.line(&said("m1", "01:01", &text_block("Let me run the tests.")));
+        p.line(&said("m1", "01:02", r#"{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test"}}"#));
+        assert_eq!(p.stats().last_reply.as_deref(), Some("Let me run the tests."));
+        // A reply of tool calls only keeps the words before it (they say what the call is for).
+        p.line(&said("m2", "02:00", r#"{"type":"tool_use","id":"t2","name":"Bash","input":{}}"#));
+        assert_eq!(p.stats().last_reply.as_deref(), Some("Let me run the tests."));
+        // The next reply's text replaces it; its blocks are joined, each once.
+        p.line(&said("m3", "03:00", &text_block("All 42 pass.")));
+        p.line(&said("m3", "03:01", &text_block("Shall I push the branch?")));
+        p.line(&said("m3", "03:01", &text_block("Shall I push the branch?")));
+        assert_eq!(p.stats().last_reply.as_deref(), Some("All 42 pass.\n\nShall I push the branch?"));
+        // A subagent's reply, Claude Code's own note, an earlier reply written again,
+        // and a line cut off while written: none of them is the session's last reply.
+        p.line(
+            &said("s1", "04:00", &text_block("Found it in cart.rs"))
+                .replace(r#""type":"assistant","#, r#""type":"assistant","isSidechain":true,"#),
+        );
+        p.line(&said("m4", "04:01", &text_block("No response requested.")).replace("claude-opus-5-5", "<synthetic>"));
+        p.line(&said("m1", "01:01", &text_block("Let me run the tests.")));
+        p.line(said("m5", "05:00", &text_block("Cut off")).get(..60).unwrap());
+        assert_eq!(p.stats().last_reply.as_deref(), Some("All 42 pass.\n\nShall I push the branch?"));
+        // An earlier prompt written again doesn't start a turn; a new prompt does.
+        p.line(&prompt("00:00"));
+        assert!(p.stats().last_reply.is_some());
+        p.line(&prompt("06:00"));
+        assert_eq!(p.stats().last_reply, None);
+        p.line(&said("m6", "06:30", r#"{"type":"tool_use","id":"t6","name":"Edit","input":{}}"#));
+        assert_eq!(p.stats().last_reply, None, "nothing said in this turn yet");
+    }
+
+    #[test]
+    fn keeps_the_end_of_a_long_reply() {
+        let mut p = Parser::default();
+        let long = format!("{}The question?", "ä".repeat(3000));
+        p.line(&said("m1", "01:00", &text_block(&long)));
+        let kept = p.stats().last_reply.unwrap();
+        assert_eq!(kept.chars().count(), crate::push::REPLY_MAX);
+        assert!(kept.starts_with("…ä") && kept.ends_with("The question?"));
+        // Not saved with the rest.
+        let saved = serde_json::to_string(&p.stats()).unwrap();
+        assert!(!saved.contains("question") && !saved.contains("last_reply"));
     }
 
     #[test]
