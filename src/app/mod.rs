@@ -677,7 +677,7 @@ impl App {
                     let reply =
                         self.prefs.away_reply.then(|| i18n::t("The agent's last reply comes here.").to_string());
                     // As loud as a session that needs you.
-                    let priority = self.prefs.gotify_priority(settings::Away::NeedsYou);
+                    let priority = self.prefs.push_priority(settings::Away::NeedsYou);
                     let text = i18n::t("Trayward can reach your phone.").to_string();
                     self.send_push(config, text, reply, priority, true);
                 }

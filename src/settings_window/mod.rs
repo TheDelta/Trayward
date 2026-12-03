@@ -224,8 +224,8 @@ pub enum Select {
     Language,
     /// The sound for a kind of notification.
     Sound(Kind),
-    /// Gotify's priority for a kind of push.
-    GotifyPriority(settings::Away),
+    /// A push service's priority for a kind of push (ntfy's, Gotify's).
+    Priority(crate::push::Service, settings::Away),
 }
 
 /// A setting being edited in fields, instead of its card.
@@ -325,8 +325,9 @@ pub enum Action {
     AwayDone,
     AwayCache,
     AwayReply,
-    /// Gotify's priority for a kind of push: 0 to 10, or `None` (Default: the app's own in Gotify).
-    GotifyPriority(settings::Away, Option<u8>),
+    /// A push service's priority for a kind of push: ntfy 1 to 5, Gotify 0 to 10, or `None`
+    /// (Default: none sent, the service's own).
+    Priority(crate::push::Service, settings::Away, Option<u8>),
     /// No day has a budget of its own any more: all of them share.
     DayBudgetsAuto,
     TestPush,

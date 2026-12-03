@@ -787,7 +787,11 @@ to an address outside the PC.
   settings show the service and its host, never a topic, token or webhook address: those are
   secrets. Per service:
   - **ntfy:** JSON publishing, `{"topic", "title", "message"}` to the server's root (or its path),
-    with `Authorization: Bearer <token>` when there's an access token.
+    with `Authorization: Bearer <token>` when there's an access token. `priority` (1 min to 5 urgent)
+    only when the Away page sets one for the push's kind (`NtfyPriorityNeedsYou`, `NtfyPriorityDone`,
+    `NtfyPriorityCache` in the registry; none, or any other value such as 0xFFFFFFFF, is Default):
+    without it ntfy uses its default, 3. Kept apart from Gotify's, so that a value one takes never
+    reaches the other (`Prefs::priority`, `push::Service::priorities`).
   - **Gotify:** `{"title", "message", "extras": {"client::display": {"contentType":
 "text/markdown"}}}` to `<server>/message`, the app's token in the `X-Gotify-Key` header (not the
     query: addresses end up in servers' logs). `priority` (0 to 10) only when the Away page sets

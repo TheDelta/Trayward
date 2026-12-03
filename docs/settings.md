@@ -588,7 +588,8 @@ minutes, or **Custom**: any number of minutes from 0 to 600 (10 hours), shown on
 Where the pushes go. Click **Edit**, pick the service, and fill in what it needs:
 
 - **ntfy** ([ntfy.sh](https://ntfy.sh) or your own server): the server (empty: `https://ntfy.sh`), the
-  topic, and an access token (`tk_…`) only for a protected topic.
+  topic, and an access token (`tk_…`) only for a protected topic. Pushes go with ntfy's own priority
+  unless you choose one for each kind: see [ntfy priority](#ntfy-priority).
 - **Gotify** ([gotify.net](https://gotify.net), your own server): the server's address, and the token
   of an app you made for Trayward in Gotify (**Apps** → **Create application**). The token goes in
   the request's `X-Gotify-Key` header, not in the address. Pushes go as Markdown, so a reply's
@@ -613,6 +614,26 @@ topics, tokens and webhook addresses are secrets. For the same reason **Edit** s
 but not the secrets; left empty, they stay as saved. **Test** sends "Trayward can reach your
 phone." and shows whether the server took it (a 401 or 403 means the token is wrong). **Remove**
 (red) forgets the service after asking.
+
+### ntfy priority
+
+Shown while the push service is ntfy: the priority each kind of push gets, **Needs you**, **Done**
+and **Cache runs out**, each **Default** (the default) or one of ntfy's five priorities: **Min** (1),
+**Low** (2), **Normal** (3), **High** (4) and **Urgent** (5). **Test** sends with the one for
+**Needs you**.
+
+**Default** sends no priority, as earlier versions of Trayward did: ntfy uses its default, 3, which
+is **Normal** here (ntfy calls it "default" too).
+
+How a push shows depends on the ntfy app. ntfy's Android app, by
+[ntfy's docs](https://docs.ntfy.sh/publish/#message-priority): **Min** under the fold in "Other
+notifications", **Low** no sound or vibration and only in the notification drawer, **Normal** a short
+vibration and sound, **High** a long vibration burst and a pop-over notification, **Urgent** really
+long vibration bursts and a pop-over. The app has a notification channel for each priority: in its
+settings you choose a channel's sound and whether it may override Do Not Disturb
+([ntfy's docs](https://docs.ntfy.sh/subscribe/phone/)).
+
+Its own values, kept apart from Gotify's: switching the service never carries a priority over.
 
 ### Gotify priority
 

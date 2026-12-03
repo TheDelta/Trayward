@@ -11,6 +11,7 @@ use super::{
 };
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
+use crate::push::Service;
 use crate::settings::{self, Bars, Taskbars};
 use crate::sound::Kind;
 use crate::theme;
@@ -34,8 +35,8 @@ const NOTIFY_CARD_H: f32 = 56.0;
 
 /// The Away page's cards: two of them above the push service, three under it, and its note.
 const AWAY_CARD_H: f32 = 56.0;
-/// The same with Gotify's priorities: a card more.
-const GOTIFY_AWAY_CARD_H: f32 = 48.0;
+/// The same with the push service's priorities (ntfy's, Gotify's): a card more.
+const PRIORITY_AWAY_CARD_H: f32 = 48.0;
 
 /// Who made Trayward, and where.
 const AUTHOR: &str = "Alex 'Delta' Diller";
@@ -614,10 +615,10 @@ pub(super) fn render<'a>(
             }
         }
         page::AWAY => {
-            // Gotify's priorities: a card of their own while the saved service is Gotify.
-            let gotify = matches!(p.push, Some(crate::push::Config::Gotify { .. }));
-            // Lower cards than elsewhere: six of them (seven with Gotify's), and the note under them.
-            let h = if gotify { GOTIFY_AWAY_CARD_H } else { AWAY_CARD_H };
+            // The service's priorities (ntfy's, Gotify's): a card of their own while it's the saved one.
+            let priorities = p.push.as_ref().map(crate::push::Config::service).filter(|s| s.priorities().is_some());
+            // Lower cards than elsewhere: six of them (seven with the priorities), and the note under them.
+            let h = if priorities.is_some() { PRIORITY_AWAY_CARD_H } else { AWAY_CARD_H };
             y += l.toggle_card_h(
                 y,
                 h,
@@ -673,23 +674,8 @@ pub(super) fn render<'a>(
             }
             // While the service's form is open, the switches that no longer fit under it wait.
             let room = |y: f32| form.is_none() || y + h <= HEIGHT - 8.0;
-            if gotify && room(y) {
-                let lists = settings::Away::ALL.map(|kind| {
-                    let chosen = p.gotify_priority(kind);
-                    let mut options =
-                        vec![("Default".to_string(), Action::GotifyPriority(kind, None), chosen.is_none())];
-                    options.extend(
-                        (0..=crate::push::GOTIFY_MAX_PRIORITY)
-                            .map(|n| (n.to_string(), Action::GotifyPriority(kind, Some(n)), chosen == Some(n))),
-                    );
-                    let label = match kind {
-                        settings::Away::NeedsYou => "Needs you",
-                        settings::Away::Done => "Done",
-                        settings::Away::Cache => "Cache runs out",
-                    };
-                    (label, Select::GotifyPriority(kind), options)
-                });
-                y += l.selects_card(y, h, "Gotify priority", "", &lists)?;
+            if let Some(service) = priorities.filter(|_| room(y)) {
+                y += priority_card(&mut l, y, h, service, p)?;
             }
             if room(y) {
                 y += l.toggle_card_h(
@@ -927,6 +913,46 @@ pub(super) fn render<'a>(
     l.finish()
 }
 
+/// The Away page's card with a push service's priority for each kind of push: a
+/// drop-down list each for "needs you", "done" and "cache runs out", Default (none
+/// sent) and then the priorities the service takes.
+fn priority_card(l: &mut Layout, y: f32, h: f32, service: Service, p: &settings::Prefs) -> Result<f32> {
+    let lists = settings::Away::ALL.map(|kind| {
+        let chosen = p.priority(service, kind);
+        let mut options = vec![("Default".to_string(), Action::Priority(service, kind, None), chosen.is_none())];
+        options.extend(
+            service
+                .priorities()
+                .into_iter()
+                .flatten()
+                .map(|n| (priority_label(service, n), Action::Priority(service, kind, Some(n)), chosen == Some(n))),
+        );
+        let label = match kind {
+            settings::Away::NeedsYou => "Needs you",
+            settings::Away::Done => "Done",
+            settings::Away::Cache => "Cache runs out",
+        };
+        (label, Select::Priority(service, kind), options)
+    });
+    // ntfy's name is written in lower case, as ntfy writes it.
+    let title = if service == Service::Ntfy { "ntfy priority" } else { "Gotify priority" };
+    l.selects_card(y, h, title, "", &lists)
+}
+
+/// A priority as its drop-down list shows it: Gotify's as numbers, ntfy's 1 to 5
+/// by name (its 3, "default" in ntfy, is Normal here: Default is sending none).
+fn priority_label(service: Service, n: u8) -> String {
+    let name = match (service, n) {
+        (Service::Ntfy, 1) => "Min",
+        (Service::Ntfy, 2) => "Low",
+        (Service::Ntfy, 3) => "Normal",
+        (Service::Ntfy, 4) => "High",
+        (Service::Ntfy, 5) => "Urgent",
+        _ => return n.to_string(),
+    };
+    name.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,23 +1013,38 @@ mod tests {
         assert!(!protected.public() && crate::push::Config::from_address("https://ntfy.sh/t").unwrap().public());
     }
 
-    /// Away: Gotify's priorities show only while the push service is Gotify, three drop-down
-    /// lists named for their kind, and the page still fits, with each list open too.
-    #[test]
-    fn gotify_priorities_show_for_gotify_only() {
+    /// Away: a service's priorities show only while it's the push service (ntfy's for ntfy,
+    /// Gotify's for Gotify), three drop-down lists named for their kind, and the page still
+    /// fits, with each list open too. `chosen`: the kinds' priorities set; `named`: the
+    /// lists' names and values in English; `options`: how many each list has.
+    fn check_priorities(
+        config: crate::push::Config,
+        chosen: [Option<u8>; 3],
+        named: [(&str, &str); 3],
+        options: usize,
+    ) {
         use crate::settings::Away;
         use crate::settings_window::layout::Hit;
-        let gotify = crate::push::Config::Gotify { server: "https://gotify.example.org".into(), token: "A1".into() };
-        let has_priorities =
-            |hits: &[Hit]| hits.iter().any(|h| matches!(h.action, Action::Select(Select::GotifyPriority(_))));
+        let service = config.service();
+        let range = service.priorities().unwrap();
+        // The lists of this service, and of no other.
+        let lists = |hits: &[Hit]| -> Vec<Hit> {
+            let lists: Vec<Hit> =
+                hits.iter().filter(|h| matches!(h.action, Action::Select(Select::Priority(..)))).cloned().collect();
+            assert!(lists.iter().all(|h| matches!(h.action, Action::Select(Select::Priority(s, _)) if s == service)));
+            lists
+        };
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
-            let mut prefs = Prefs { push: Some(gotify.clone()), away_reply: true, ..model().prefs };
-            prefs.set_gotify_priority(Away::Done, Some(8));
+            let mut prefs = Prefs { push: Some(config.clone()), away_reply: true, ..model().prefs };
+            for (kind, p) in Away::ALL.into_iter().zip(chosen) {
+                prefs.set_priority(service, kind, p);
+            }
             let m = Model { prefs, ..model() };
             for select in
-                [None, Some(Select::GotifyPriority(Away::NeedsYou)), Some(Select::GotifyPriority(Away::Cache))]
+                [None, Some(Select::Priority(service, Away::NeedsYou)), Some(Select::Priority(service, Away::Cache))]
             {
+                i18n::take_untranslated();
                 let drawn = draw(&m, page::AWAY, None, None, select, None);
                 assert!(gfx::take_cut().is_empty(), "{lang:?}: cut off");
                 let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
@@ -1012,44 +1053,90 @@ mod tests {
                 for a in [Action::Away, Action::AwayDone, Action::AwayCache, Action::AwayReply, Action::TestPush] {
                     assert!(drawn.hits.iter().any(|h| h.action == a), "{lang:?}: no {a:?}");
                 }
-                let boxes: Vec<&Hit> = drawn
-                    .hits
-                    .iter()
-                    .filter(|h| matches!(h.action, Action::Select(Select::GotifyPriority(_))))
-                    .collect();
+                let boxes = lists(&drawn.hits);
                 assert_eq!(boxes.len(), 3);
                 if lang == Choice::English {
-                    let named: Vec<(&str, &str)> =
+                    let shown: Vec<(&str, &str)> =
                         boxes.iter().map(|h| (h.desc.name.as_str(), h.desc.value.as_str())).collect();
-                    assert_eq!(
-                        named,
-                        [
-                            ("Needs you (Gotify priority)", "Default"),
-                            ("Done (Gotify priority)", "8"),
-                            ("Cache runs out (Gotify priority)", "Default")
-                        ]
-                    );
+                    assert_eq!(shown, named);
+                } else {
+                    // The card's title, the lists' names and ntfy's priorities are German.
+                    let ours = ["ntfy priority", "Gotify priority", "Needs you", "Done", "Cache runs out", "Default"];
+                    let english = i18n::take_untranslated();
+                    let left: Vec<&String> = english
+                        .iter()
+                        .filter(|s| ours.contains(&s.as_str()) || (1..=5).any(|n| priority_label(service, n) == **s))
+                        .filter(|s| s.parse::<u8>().is_err())
+                        .collect();
+                    assert!(left.is_empty(), "{left:?}");
                 }
-                // An open list: Default and 0 to 10, inside the window, the chosen one marked.
-                if let Some(Select::GotifyPriority(kind)) = select {
+                // An open list: Default and the service's priorities, inside the window, the chosen one marked.
+                if let Some(Select::Priority(_, kind)) = select {
                     let items: Vec<&Hit> = drawn.hits.get(drawn.top.unwrap()..).unwrap().iter().collect();
-                    assert_eq!(items.len(), 12);
+                    assert_eq!(items.len(), options);
                     assert!(items.iter().all(|h| h.y >= 0.0 && h.y + h.h <= HEIGHT));
-                    assert_eq!(items[0].action, Action::GotifyPriority(kind, None));
-                    assert_eq!(items[11].action, Action::GotifyPriority(kind, Some(10)));
+                    assert_eq!(items[0].action, Action::Priority(service, kind, None));
+                    assert_eq!(items[1].action, Action::Priority(service, kind, Some(*range.start())));
+                    assert_eq!(items[options - 1].action, Action::Priority(service, kind, Some(*range.end())));
                     let chosen = drawn.chosen.and_then(|i| drawn.hits.get(i)).map(|h| h.action.clone());
-                    assert_eq!(chosen, Some(Action::GotifyPriority(kind, None)));
+                    assert_eq!(chosen, Some(Action::Priority(service, kind, m.prefs.priority(service, kind))));
                 }
             }
         }
         i18n::set(Choice::English);
-        // Any other service, or none: no priorities.
-        for push in [crate::push::Config::from_address("https://ntfy.sh/my-phone"), None] {
+        let m = Model { prefs: Prefs { push: Some(config), ..model().prefs }, ..model() };
+        assert_eq!(lists(&render(None, &m, page::AWAY, None, None, None, None).unwrap().hits).len(), 3);
+    }
+
+    #[test]
+    fn gotify_priorities_show_for_gotify_only() {
+        let gotify = crate::push::Config::Gotify { server: "https://gotify.example.org".into(), token: "A1".into() };
+        let named = [
+            ("Needs you (Gotify priority)", "Default"),
+            ("Done (Gotify priority)", "8"),
+            ("Cache runs out (Gotify priority)", "Default"),
+        ];
+        // Default and 0 to 10.
+        check_priorities(gotify, [None, Some(8), None], named, 12);
+    }
+
+    #[test]
+    fn ntfy_priorities_show_for_ntfy_only() {
+        let ntfy = crate::push::Config::Ntfy {
+            server: crate::push::NTFY_SERVER.into(),
+            topic: "my-phone".into(),
+            token: Some("tk_1".into()),
+        };
+        let named = [
+            ("Needs you (ntfy priority)", "Urgent"),
+            ("Done (ntfy priority)", "Low"),
+            ("Cache runs out (ntfy priority)", "Default"),
+        ];
+        // Default, then Min, Low, Normal, High and Urgent: ntfy's 1 to 5.
+        check_priorities(ntfy, [Some(5), Some(2), None], named, 6);
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(|n| priority_label(Service::Ntfy, n)),
+            ["Min", "Low", "Normal", "High", "Urgent"]
+        );
+        assert_eq!(priority_label(Service::Gotify, 3), "3");
+    }
+
+    /// Discord, Slack, the JSON address or no service: no priorities.
+    #[test]
+    fn no_priorities_for_other_services() {
+        let has_priorities = |hits: &[crate::settings_window::layout::Hit]| {
+            hits.iter().any(|h| matches!(h.action, Action::Select(Select::Priority(..))))
+        };
+        i18n::set(Choice::English);
+        for push in [
+            crate::push::Config::from_address("https://discord.com/api/webhooks/1/a"),
+            crate::push::Config::from_address("https://hooks.slack.com/services/a"),
+            crate::push::Config::from_address("https://example.com/hook"),
+            None,
+        ] {
             let m = Model { prefs: Prefs { push, ..model().prefs }, ..model() };
             assert!(!has_priorities(&render(None, &m, page::AWAY, None, None, None, None).unwrap().hits));
         }
-        let m = Model { prefs: Prefs { push: Some(gotify), ..model().prefs }, ..model() };
-        assert!(has_priorities(&render(None, &m, page::AWAY, None, None, None, None).unwrap().hits));
     }
 
     #[test]

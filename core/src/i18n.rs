@@ -145,6 +145,8 @@ pub fn tr_in(own: &German, s: &str) -> String {
         Lang::En => s.to_string(),
         Lang::De => match own.get(s).or_else(|| GERMAN.get(s)) {
             Some(d) => d.to_string(),
+            // Nothing to translate (a card without a description).
+            None if s.is_empty() => String::new(),
             None => {
                 #[cfg(any(test, feature = "testing"))]
                 UNTRANSLATED.with(|u| u.borrow_mut().push(s.to_string()));
