@@ -149,6 +149,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   extensions.rs      the user's own extensions (off by default): JSON files read, never run (docs/extensions.md)
   forge.rs           merge/pull requests and pipelines via glab and gh (off by default)
   push.rs            away mode: pushes to ntfy, Gotify, Discord, Slack or a JSON address (off by default)
+  markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)

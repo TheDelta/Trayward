@@ -750,9 +750,16 @@ to an address outside the PC.
   collector that started after the event has read them (at most 10 s, `App::send_away`). It goes
   after the line, cut to what the service takes (`push::text`): ntfy 4,096 bytes, Discord 2,000
   characters (counted in UTF-16), Slack 3,000 (with `&`, `<`, `>` escaped, so `<!channel>` notifies
-  nobody), Gotify 4,000. Plain text everywhere: Gotify could render Markdown
-  (`extras.client::display.contentType`), but a reply cut inside a code block would come out
-  garbled, and its images and links could be loaded by the phone. The JSON webhook gets it as
+  nobody), Gotify 4,000. Plain text everywhere but Gotify, which gets Markdown
+  (`markdown::tail`): an image (`![alt](url)`, reference-style too) becomes a link to it (an empty
+  alt shows 🖼), and a `<` that starts an HTML tag is escaped, so showing the push loads nothing (an
+  image's address could carry what a prompt injection wanted out); links stay links. Code (fenced
+  blocks, code spans) stays as it is; where a backtick has no closing one on its line, a renderer
+  could pair it with one further on, so the rest of that paragraph isn't trusted as code. A cut
+  inside a fenced code block opens it again after the `…` (with its opening line), a cut inside a
+  fence's own line starts after it, and a block left open at the end is closed. The 4,000 count
+  after these changes. The push's own line is escaped (`markdown::escape_line`: `*`, `_`, `` ` ``,
+  `[`, `<`, `#`, a list's marker at its start), so a session's name shows as written. The JSON webhook gets it as
   `reply`, its `message` unchanged. Codex's and Copilot's readers don't keep their agent's words:
   their pushes go without a reply. Never logged; only the request carries it.
 - **Where:** a service picked in the settings (**Edit**) with what it needs, or taken from a
@@ -764,8 +771,12 @@ to an address outside the PC.
   secrets. Per service:
   - **ntfy:** JSON publishing, `{"topic", "title", "message"}` to the server's root (or its path),
     with `Authorization: Bearer <token>` when there's an access token.
-  - **Gotify:** `{"title", "message", "priority": 5}` to `<server>/message`, the app's token in the
-    `X-Gotify-Key` header (not the query: addresses end up in servers' logs).
+  - **Gotify:** `{"title", "message", "extras": {"client::display": {"contentType":
+"text/markdown"}}}` to `<server>/message`, the app's token in the `X-Gotify-Key` header (not the
+    query: addresses end up in servers' logs). `priority` (0 to 10) only when the Away page sets
+    one for the push's kind (`GotifyPriorityNeedsYou`, `GotifyPriorityDone`, `GotifyPriorityCache`
+    in the registry; none, or 0xFFFFFFFF, is Default): without it Gotify uses the app's default
+    priority. Versions before sent `"priority": 5` always.
   - **Discord** `{"username", "content", "allowed_mentions": {"parse": []}}` (no pings from an
     `@everyone` in the text), **Slack** `{"text"}`, **Webhook** `{"title", "message", "source"}` (and
     `reply`), each to its address.
@@ -992,6 +1003,7 @@ The core, in `core/src/`:
 | `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change      |
 | `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                           |
 | `push.rs`        | Away mode's pushes: the services, their setup, the request per service           |
+| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
 | `update.rs`      | The update check: GitHub's latest release, compared with this version            |
 | `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
 | `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |

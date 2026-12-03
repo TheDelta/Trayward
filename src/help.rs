@@ -198,6 +198,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Push service",
         "Edit: pick ntfy, Gotify, Discord, Slack or a webhook and fill in what it needs, or paste an address there. Kept encrypted; Test sends one, Remove forgets it.",
     ),
+    (
+        "Gotify priority",
+        "Default: Gotify uses the priority set for the app there (Trayward sent 5 before). In Gotify's Android app: 0 no notification, 1-3 silent, 4-7 sound, 8-10 vibration too.",
+    ),
     ("Notify when done", "On (the default): a session that finished is sent too, not only one that needs you."),
     (
         "Notify when a cache runs out",

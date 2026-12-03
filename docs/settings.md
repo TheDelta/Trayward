@@ -591,7 +591,9 @@ Where the pushes go. Click **Edit**, pick the service, and fill in what it needs
   topic, and an access token (`tk_…`) only for a protected topic.
 - **Gotify** ([gotify.net](https://gotify.net), your own server): the server's address, and the token
   of an app you made for Trayward in Gotify (**Apps** → **Create application**). The token goes in
-  the request's `X-Gotify-Key` header, not in the address.
+  the request's `X-Gotify-Key` header, not in the address. Pushes go as Markdown, so a reply's
+  formatting shows in Gotify's apps, with a priority you choose for each kind: see
+  [Gotify priority](#gotify-priority).
 - **Discord**: a channel's webhook address (the channel's settings → **Integrations** →
   **Webhooks**).
 - **Slack**: an incoming webhook's address (`https://hooks.slack.com/…`).
@@ -611,6 +613,21 @@ topics, tokens and webhook addresses are secrets. For the same reason **Edit** s
 but not the secrets; left empty, they stay as saved. **Test** sends "Trayward can reach your
 phone." and shows whether the server took it (a 401 or 403 means the token is wrong). **Remove**
 (red) forgets the service after asking.
+
+### Gotify priority
+
+Shown while the push service is Gotify: the priority each kind of push gets, **Needs you**, **Done**
+and **Cache runs out**, each **Default** (the default) or a number from **0** to **10**. **Test**
+sends with the one for **Needs you**.
+
+**Default** sends no priority: Gotify uses the one set for Trayward's app there (in Gotify's web
+page, **Apps** → edit the app → **Default Priority**). Earlier versions of Trayward always sent
+**5**: if your setup relied on that (an app whose own priority is 0, say, which doesn't notify),
+pick **5** here.
+
+How a push shows depends on the Gotify app. Gotify's Android app, by
+[Gotify's docs](https://gotify.net/docs/priority): **0** no notification, **1** to **3** an icon in
+the notification bar, **4** to **7** with a sound too, **8** to **10** with a sound and vibration.
 
 ### Notify when done
 
@@ -639,7 +656,9 @@ The reply is the text of the agent's last message in this turn (not its tool cal
 or a subagent's), read from the session's transcript; Trayward keeps it only in memory, never on
 disk. A long one is cut at its start (`…`), so its end, where the question is, stays: at most 2,000
 characters, and less where the service takes less (ntfy 4,096 bytes, Discord 2,000 characters, Slack
-3,000). It goes as plain text, also to Gotify. The JSON webhook gets it in a field of its own,
+3,000, Gotify 4,000). It goes as plain text, but to Gotify as Markdown, so its formatting shows
+there; nothing in it loads anything (an image becomes a link to it, HTML stays text), and a code
+block the cut falls into is opened again. The JSON webhook gets it in a field of its own,
 `reply`; `message` stays as it was. Codex and Copilot sessions are pushed without a reply. Needs
 [Session details](#session-details) on (it reads the transcripts). With it on, **Test** sends a sample reply too.
 

@@ -64,7 +64,7 @@ pub fn extension(data: &[u8]) {
 
 /// Codex's and Copilot's session files, line by line (Codex's from the bytes, as a read
 /// of its head or tail cuts them); Copilot's `workspace.yaml`; and what `wsl --list` and
-/// a Linux process's `stat` say.
+/// a Linux process's `stat` say; and an agent's reply made Markdown for Gotify.
 pub fn agent_lines(data: &[u8]) {
     let text = text(data);
     let mut codex = crate::codex::Parsed::default();
@@ -80,6 +80,11 @@ pub fn agent_lines(data: &[u8]) {
     let _ = crate::copilot::yaml_value(&text, "summary");
     let _ = crate::registry::parse_wsl_list(data);
     let _ = crate::registry::linux_start_time(&text);
+    // What an agent wrote, as a reply that goes to Gotify as Markdown (cut to a room the first byte says).
+    let room = usize::from(data.first().copied().unwrap_or(0)) * 4;
+    let _ = crate::markdown::tail(&text, room);
+    let _ = crate::markdown::escape_line(&text);
+    let _ = crate::push::text(crate::push::Service::Gotify, &text, Some(&text));
 }
 
 /// The state file (`state.json`), damaged or not.

@@ -531,6 +531,10 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
                 set(p);
             }
         }
+        Action::GotifyPriority(kind, priority) => {
+            p.set_gotify_priority(kind, priority);
+            set(p);
+        }
         Action::DayBudgetsAuto => {
             p.day_budgets = None;
             set(p);

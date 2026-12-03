@@ -248,8 +248,13 @@ impl Layout<'_> {
     pub(super) fn finish(mut self) -> Result<Drawn> {
         let (mut top, mut chosen_at) = (None, None);
         if let Some(((bx, by, bw, bh), options, card)) = self.popup.take() {
-            let (ih, pad) = (30.0, 4.0);
-            let h = options.len() as f32 * ih + 2.0 * pad;
+            let pad = 4.0;
+            // Rows 30 high, lower when a long list wouldn't fit under or over its box.
+            let rows = options.len() as f32;
+            let space = (HEIGHT - 8.0 - (by + bh + 4.0)).max(by - 4.0 - 8.0);
+            let ih =
+                if rows * 30.0 + 2.0 * pad <= space { 30.0 } else { ((space - 2.0 * pad) / rows).clamp(20.0, 30.0) };
+            let h = rows * ih + 2.0 * pad;
             // Under the box, or above it when there's no room.
             let ly = if by + bh + 4.0 + h <= HEIGHT - 8.0 { by + bh + 4.0 } else { (by - 4.0 - h).max(8.0) };
             let pal = self.pal;
@@ -577,31 +582,73 @@ impl Layout<'_> {
     ) -> Result<f32> {
         let bw = self.select_w(options)?;
         let (x, y, w) = self.card(y, CARD_H, title, desc, false, bw)?;
-        self.select_box(x + w - 18.0 - bw, y + CARD_H / 2.0, bw, select, options)?;
+        self.select_box(x + w - 18.0 - bw, y + CARD_H / 2.0, (bw, 30.0), select, options, None)?;
         Ok(CARD_H + GAP)
+    }
+
+    /// A card `h` high with a few small drop-down lists on the right, each with its
+    /// label (`lists`: label, list, options) above it.
+    pub(super) fn selects_card(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        lists: &[(&str, Select, Vec<Choice>)],
+    ) -> Result<f32> {
+        const SPACE: f32 = 8.0;
+        let (bh, size) = (26.0, 11.0);
+        // All as wide as the widest (its options or its label); narrower than elsewhere: short
+        // options, side by side.
+        let mut bw = 0.0f32;
+        for (label, _, options) in lists {
+            let label_w = self.g.text(&tr(label), size, NORMAL, None)?.width + 2.0;
+            bw = bw.max(self.select_w_min(options, 0.0, 32.0)?.max(label_w));
+        }
+        let n = lists.len() as f32;
+        let control_w = n * bw + SPACE * (n - 1.0).max(0.0);
+        let (x, y, w) = self.card(y, h, title, desc, false, control_w)?;
+        let mut bx = x + w - 18.0 - control_w;
+        for (label, select, options) in lists {
+            let text = self.g.text(&tr(label), size, NORMAL, None)?;
+            let top = y + (h - text.height - 1.0 - bh) / 2.0;
+            if let Some(c) = self.c {
+                c.text(&text, bx + 2.0, top, self.pal.text_dim);
+            }
+            let cy = top + text.height + 1.0 + bh / 2.0;
+            self.select_box(bx, cy, (bw, bh), *select, options, Some(label))?;
+            bx += bw + SPACE;
+        }
+        Ok(h + GAP)
     }
 
     /// How wide a drop-down list's box is: its longest option and the arrow.
     fn select_w(&self, options: &[(String, Action, bool)]) -> Result<f32> {
+        self.select_w_min(options, 120.0, 44.0)
+    }
+
+    /// The same, at least `min` wide, with `pad` around its text and arrow.
+    fn select_w_min(&self, options: &[(String, Action, bool)], min: f32, pad: f32) -> Result<f32> {
         let mut widest = 0.0f32;
         for (label, _, _) in options {
             widest = widest.max(self.g.text(&tr(label), 13.0, NORMAL, None)?.width);
         }
         let chevron = self.g.glyph(CHEVRON, 10.0)?;
-        Ok((widest + chevron.width + 44.0).max(120.0))
+        Ok((widest + chevron.width + pad).max(min))
     }
 
-    /// A drop-down list's box from `bx`, `bw` wide, centred on `cy`.
+    /// A drop-down list's box from `bx`, `size` (width, height), centred on `cy`;
+    /// `name`: its own name in its card (of several), else it's named by the card's title.
     fn select_box(
         &mut self,
         bx: f32,
         cy: f32,
-        bw: f32,
+        (bw, bh): (f32, f32),
         select: Select,
         options: &[(String, Action, bool)],
+        name: Option<&str>,
     ) -> Result<()> {
         let chevron = self.g.glyph(CHEVRON, 10.0)?;
-        let bh = 30.0;
         let by = cy - bh / 2.0;
         let open = self.select == Some(select);
         let hovered = self.next_hovered();
@@ -615,12 +662,18 @@ impl Layout<'_> {
             c.text(&label, bx + 12.0, by + (bh - label.height) / 2.0, pal.text);
             c.text(&chevron, bx + bw - 14.0 - chevron.width, by + (bh - chevron.height) / 2.0, pal.text_dim);
         }
-        // Named by its card's title; what's chosen is its value.
+        // Named by its card's title (or its own label, with the title); what's chosen is its value.
         let title = self.card.as_ref().map(|(title, _)| title.clone()).unwrap_or_default();
-        let desc = Desc { value: chosen, ..self.desc(&title, hits::Kind::Select, Some(open)) };
+        let own = name.map_or(title, tr);
+        let desc = Desc { value: chosen, ..self.desc(&own, hits::Kind::Select, Some(open)) };
         self.push(bx, by, bw, bh, Action::Select(select), desc);
         if open {
-            self.popup = Some(((bx, by, bw, bh), options.to_vec(), self.card.clone()));
+            // Its options are named with the list's own label, if it has one.
+            let card = match (name, &self.card) {
+                (Some(name), Some((_, desc))) => Some((tr(name), desc.clone())),
+                _ => self.card.clone(),
+            };
+            self.popup = Some(((bx, by, bw, bh), options.to_vec(), card));
         }
         Ok(())
     }
@@ -681,7 +734,7 @@ impl Layout<'_> {
         if choice != SoundChoice::Off {
             self.icon_button(ix, cy, PLAY, t("Play"), Action::Play(kind))?;
         }
-        self.select_box(bx, cy, bw, Select::Sound(kind), &options)?;
+        self.select_box(bx, cy, (bw, 30.0), Select::Sound(kind), &options, None)?;
         Ok(h + GAP)
     }
 }

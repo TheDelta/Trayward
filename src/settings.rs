@@ -421,6 +421,17 @@ impl Prefs {
             },
         }
     }
+
+    /// Gotify's priority for a kind of push; `None`: Default (none sent).
+    pub fn gotify_priority(&self, kind: Away) -> Option<u8> {
+        self.gotify_priorities.get(kind as usize).copied().flatten()
+    }
+
+    pub fn set_gotify_priority(&mut self, kind: Away, priority: Option<u8>) {
+        if let Some(p) = self.gotify_priorities.get_mut(kind as usize) {
+            *p = priority.filter(|p| *p <= crate::push::GOTIFY_MAX_PRIORITY);
+        }
+    }
 }
 
 /// Notifications held back on purpose, shown wherever they'd come from: the
@@ -537,6 +548,9 @@ pub struct Prefs {
     pub away_cache: bool,
     /// Send the agent's last reply along with each push (Claude Code's sessions).
     pub away_reply: bool,
+    /// Gotify's priority for each kind of push (0 to 10), in [`Away::ALL`]'s order;
+    /// `None` ("Default") sends none, and Gotify uses the one set for the app there.
+    pub gotify_priorities: [Option<u8>; 3],
     /// Where pushes go: the service and what it needs (see `push`).
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
@@ -599,6 +613,42 @@ impl Monitor {
 pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
 /// The most minutes a custom time for away can be: 10 hours.
 pub const AWAY_MAX: u32 = 600;
+
+/// What away mode pushes: "needs you" always, the others when the Away page says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Away {
+    NeedsYou,
+    Done,
+    /// A waiting session's cache runs out.
+    Cache,
+}
+
+impl Away {
+    pub const ALL: [Away; 3] = [Away::NeedsYou, Away::Done, Away::Cache];
+
+    /// Where its Gotify priority is kept (see [`priority_stored`]).
+    fn priority_value(self) -> &'static str {
+        match self {
+            Away::NeedsYou => "GotifyPriorityNeedsYou",
+            Away::Done => "GotifyPriorityDone",
+            Away::Cache => "GotifyPriorityCache",
+        }
+    }
+}
+
+/// What the registry keeps for "Default" (no priority sent): no value, or any
+/// that isn't 0 to 10; written as this one (0xFFFFFFFF).
+const PRIORITY_DEFAULT: u32 = u32::MAX;
+
+/// A Gotify priority as the registry keeps it.
+fn priority_stored(p: Option<u8>) -> u32 {
+    p.filter(|p| *p <= crate::push::GOTIFY_MAX_PRIORITY).map_or(PRIORITY_DEFAULT, u32::from)
+}
+
+/// A Gotify priority as read from the registry (`None`: not there).
+fn priority_read(v: Option<u32>) -> Option<u8> {
+    v.and_then(|v| u8::try_from(v).ok()).filter(|p| *p <= crate::push::GOTIFY_MAX_PRIORITY)
+}
 
 /// Whose limits the taskbar shows, with Codex on (`Both`: everyone's, Copilot's too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -713,6 +763,7 @@ impl Prefs {
             away_done: true,
             away_cache: false,
             away_reply: false,
+            gotify_priorities: [None; 3],
             push: None,
             update_check: true,
             keep_stats: true,
@@ -796,6 +847,8 @@ pub fn prefs() -> Prefs {
         away_done: on("AwayDone"),
         away_cache: read_dword("AwayCache") == Some(1),
         away_reply: read_dword("AwayReply") == Some(1),
+        // Default (none sent) unless one is chosen.
+        gotify_priorities: Away::ALL.map(|kind| priority_read(read_dword(kind.priority_value()))),
         push: push_config(),
         update_check: on("UpdateCheck"),
         keep_stats: on("KeepStats"),
@@ -883,6 +936,9 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("AwayDone", u32::from(p.away_done));
     write_dword("AwayCache", u32::from(p.away_cache));
     write_dword("AwayReply", u32::from(p.away_reply));
+    for kind in Away::ALL {
+        write_dword(kind.priority_value(), priority_stored(p.gotify_priority(kind)));
+    }
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
     write_dword("KeepStats", u32::from(p.keep_stats));
@@ -978,6 +1034,7 @@ mod tests {
         for bad in ["", ",,,", ",,,,,5,0,4", "a,,,,,5,0", "200,,,,,,", "-1,,,,,,", ",,,,,,"] {
             assert_eq!(parse_budgets(bad), None, "{bad}");
         }
+        assert_eq!(priority_read(read_dword(NOT_STORED)), None);
         assert_eq!(read_sound(NOT_STORED, 2), SoundChoice::Builtin(2));
         assert_eq!(read_sound(NOT_STORED, 0), SoundChoice::Off);
         // Outside the demo, nothing is kept in memory: a write would go to the registry.
@@ -1003,6 +1060,8 @@ mod tests {
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());
         // Pushes carry no reply until that's switched on.
         assert!(!p.away_reply);
+        // Gotify gets no priority: the app's own in Gotify.
+        assert!(Away::ALL.iter().all(|k| p.gotify_priority(*k).is_none()));
         // Merge requests show somewhere when they're switched on.
         assert!(p.forge_flyout || p.forge_bubbles);
         assert!(WARN_WEEKLY.contains(&p.warn_weekly) && WARN_FIVE_HOUR.contains(&p.warn_five_hour));
@@ -1011,6 +1070,27 @@ mod tests {
         assert!(SESSION_POLLS.iter().any(|(s, _)| *s == p.session_poll_secs));
         assert!(INTERVALS.iter().any(|(s, _)| *s == DEFAULT_INTERVAL));
         assert_eq!(VOLUMES.map(|(v, _)| v), [Volume::Quiet, Volume::Medium, Volume::Loud]);
+    }
+
+    /// Gotify's priorities: 0 to 10 as they are, Default as a value that's none of them;
+    /// a value that isn't 0 to 10 (or none) reads as Default.
+    #[test]
+    fn keeps_gotify_priorities() {
+        for p in [None, Some(0), Some(5), Some(10)] {
+            assert_eq!(priority_read(Some(priority_stored(p))), p);
+        }
+        assert_eq!(priority_stored(None), 0xFFFF_FFFF);
+        assert_eq!(priority_stored(Some(11)), PRIORITY_DEFAULT);
+        for odd in [None, Some(11), Some(256), Some(u32::MAX)] {
+            assert_eq!(priority_read(odd), None);
+        }
+        let mut prefs = Prefs::defaults();
+        prefs.set_gotify_priority(Away::Done, Some(8));
+        prefs.set_gotify_priority(Away::Cache, Some(42));
+        assert_eq!(Away::ALL.map(|k| prefs.gotify_priority(k)), [None, Some(8), None]);
+        // Each kind has its own value.
+        let names = Away::ALL.map(Away::priority_value);
+        assert!(names.iter().enumerate().all(|(i, n)| !names.iter().skip(i + 1).any(|m| m == n)));
     }
 
     #[test]

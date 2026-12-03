@@ -7,7 +7,7 @@
 //! The settings keep a [`Config`] (encrypted, as JSON). An address pasted, or
 //! saved by an earlier version, becomes one through [`Config::from_address`].
 
-use crate::i18n;
+use crate::{i18n, markdown};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -356,17 +356,28 @@ fn joined(line: &str, reply: Option<&str>, room: usize, size: impl Fn(char) -> u
     }
 }
 
+/// Gotify's message, rendered as Markdown: the line escaped, the reply made safe
+/// and cut to what's left of [`GOTIFY_CHARS`] (see [`markdown`]).
+fn gotify_text(line: &str, reply: Option<&str>) -> String {
+    let line = markdown::escape_line(line);
+    let room = GOTIFY_CHARS.saturating_sub(line.chars().count() + 2);
+    let reply = reply.map(str::trim).filter(|r| !r.is_empty());
+    match reply.map(|r| markdown::tail(r, room)).filter(|r| !r.is_empty()) {
+        Some(reply) => format!("{line}\n\n{reply}"),
+        None => line,
+    }
+}
+
 /// The text a service gets for a push: the line ("shop needs you ✋") and, when
 /// there's one, the agent's last reply after it, cut to the service's limit:
-/// ntfy 4,096 bytes, Discord 2,000 characters, Slack 3,000 (escaped). Plain text
-/// everywhere, Gotify too: rendered as Markdown, a reply cut inside a code block
-/// would come out garbled, and its links and images could be loaded by the phone.
-/// The JSON webhook keeps the line alone in `message` (the reply has its own
+/// ntfy 4,096 bytes, Discord 2,000 characters, Slack 3,000 (escaped), Gotify
+/// 4,000. Gotify's is Markdown, made safe ([`markdown`]); the others' is plain
+/// text. The JSON webhook keeps the line alone in `message` (the reply has its own
 /// field, see [`request`]).
 pub fn text(service: Service, line: &str, reply: Option<&str>) -> String {
     match service {
         Service::Ntfy => joined(line, reply, NTFY_BYTES, char::len_utf8),
-        Service::Gotify => joined(line, reply, GOTIFY_CHARS, |_| 1),
+        Service::Gotify => gotify_text(line, reply),
         Service::Discord => joined(line, reply, DISCORD_UNITS, char::len_utf16),
         Service::Slack => slack_escape(&joined(line, reply, SLACK_CHARS, slack_size)),
         Service::Webhook => line.to_string(),
@@ -389,8 +400,13 @@ pub struct Request {
     pub body: String,
 }
 
+/// The highest priority Gotify takes.
+pub const GOTIFY_MAX_PRIORITY: u8 = 10;
+
 /// The request for a line and, if it goes along, the agent's last reply.
-pub fn request(c: &Config, line: &str, reply: Option<&str>) -> Option<Request> {
+/// `priority`: Gotify's for this push (0 to 10); none leaves it out, and Gotify
+/// uses the one set for the app there. The other services have none.
+pub fn request(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>) -> Option<Request> {
     let a = c.address()?;
     let base = a.path.trim_end_matches('/');
     let mut headers = vec![("Content-Type", "application/json".to_string())];
@@ -405,8 +421,13 @@ pub fn request(c: &Config, line: &str, reply: Option<&str>) -> Option<Request> {
         Config::Gotify { token, .. } => {
             // In a header, not the address: addresses end up in servers' logs.
             headers.push(("X-Gotify-Key", token.clone()));
-            // Priority 5: a notification on the phone (Gotify's default for apps is 0, silent on Android).
-            (format!("{base}/message"), json!({ "title": "Trayward", "message": text, "priority": 5 }))
+            // Markdown, so that a reply's formatting shows (`gotify_text` made it safe).
+            let display = json!({ "client::display": { "contentType": "text/markdown" } });
+            let mut body = json!({ "title": "Trayward", "message": text, "extras": display });
+            if let Some(priority) = priority {
+                body["priority"] = json!(priority.min(GOTIFY_MAX_PRIORITY));
+            }
+            (format!("{base}/message"), body)
         }
         // No pings: an "@everyone" in a session's name or reply stays text.
         Config::Discord { .. } => {
@@ -424,10 +445,11 @@ pub fn request(c: &Config, line: &str, reply: Option<&str>) -> Option<Request> {
     Some(Request { host: a.host, port: a.port, secure: a.secure, path, headers, body: body.to_string() })
 }
 
-/// Sends a line and maybe a reply (blocking: call it on a background thread).
-/// Neither is logged anywhere: they only go into the request.
-pub fn send(c: &Config, line: &str, reply: Option<&str>) -> Result<(), String> {
-    let r = request(c, line, reply).ok_or_else(|| t("That isn't an http:// or https:// address"))?;
+/// Sends a line and maybe a reply, with Gotify's `priority` (see [`request`];
+/// blocking: call it on a background thread). Neither is logged anywhere: they
+/// only go into the request.
+pub fn send(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>) -> Result<(), String> {
+    let r = request(c, line, reply, priority).ok_or_else(|| t("That isn't an http:// or https:// address"))?;
     if crate::demo::active() {
         return Err(t("The demo sends nothing"));
     }
@@ -527,11 +549,11 @@ mod tests {
     #[test]
     fn shapes_the_request_per_service() {
         let body = |c: &Config| {
-            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you", None).unwrap().body).unwrap()
+            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you", None, None).unwrap().body).unwrap()
         };
         let ntfy =
             Config::Ntfy { server: "https://ntfy.sh".into(), topic: "my-phone".into(), token: Some("tk_x".into()) };
-        let r = request(&ntfy, "x", None).unwrap();
+        let r = request(&ntfy, "x", None, Some(3)).unwrap();
         assert_eq!((r.host.as_str(), r.port, r.path.as_str()), ("ntfy.sh", 443, "/"));
         assert!(r.headers.contains(&("Authorization", "Bearer tk_x".into())));
         assert_eq!(
@@ -540,10 +562,29 @@ mod tests {
         );
         // Gotify: the token in a header, not the address.
         let gotify = Config::Gotify { server: "http://192.168.1.20:8080/gotify".into(), token: "AbC".into() };
-        let r = request(&gotify, "x", None).unwrap();
+        let r = request(&gotify, "x", None, None).unwrap();
         assert_eq!((r.secure, r.port, r.path.as_str()), (false, 8080, "/gotify/message"));
         assert!(r.headers.contains(&("X-Gotify-Key", "AbC".into())) && !r.path.contains("AbC"));
-        assert_eq!(body(&gotify)["priority"], 5);
+        // As Markdown; no priority unless one is chosen (Gotify then uses the app's own).
+        assert_eq!(body(&gotify)["extras"]["client::display"]["contentType"], "text/markdown");
+        assert!(body(&gotify).get("priority").is_none());
+        let with = |priority| {
+            let r = request(&gotify, "x", None, priority).unwrap();
+            serde_json::from_str::<serde_json::Value>(&r.body).unwrap().get("priority").cloned()
+        };
+        assert_eq!(with(Some(0)), Some(serde_json::json!(0)));
+        assert_eq!(with(Some(8)), Some(serde_json::json!(8)));
+        assert_eq!(with(Some(200)), Some(serde_json::json!(10)));
+        // The other services take none.
+        assert!(body(&ntfy).get("priority").is_none());
+        for other in [
+            Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() },
+            Config::Slack { address: "https://hooks.slack.com/services/a".into() },
+            Config::Webhook { address: "https://example.com/hook".into() },
+        ] {
+            let r = request(&other, "x", None, Some(8)).unwrap();
+            assert!(!r.body.contains("priority") && !r.body.contains("extras"), "{}", r.body);
+        }
         assert_eq!(
             body(&Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() })["content"],
             "shop needs you"
@@ -563,7 +604,8 @@ mod tests {
     fn the_reply_goes_after_the_line() {
         let reply = Some("Tests pass.\nShall I push the branch?");
         let body = |c: &Config, reply: Option<&str>| {
-            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you ✋", reply).unwrap().body).unwrap()
+            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you ✋", reply, None).unwrap().body)
+                .unwrap()
         };
         let both = "shop needs you ✋\n\nTests pass.\nShall I push the branch?";
         let ntfy = Config::Ntfy { server: NTFY_SERVER.into(), topic: "t".into(), token: None };
@@ -571,8 +613,12 @@ mod tests {
         let gotify = Config::Gotify { server: "https://push.example.org".into(), token: "AbC".into() };
         let g = body(&gotify, reply);
         assert_eq!((g["title"].as_str(), g["message"].as_str()), (Some("Trayward"), Some(both)));
-        // Plain text: no Markdown asked for.
-        assert!(g.get("extras").is_none());
+        // Markdown: an image in the reply is a link, the name's markup is escaped.
+        let g = body(&gotify, Some("Done: ![chart](https://x.example/c.png)"));
+        assert_eq!(g["message"], "shop needs you ✋\n\nDone: [chart](https://x.example/c.png)");
+        let r = request(&gotify, "*shop* needs you ✋", None, None).unwrap();
+        let g = serde_json::from_str::<serde_json::Value>(&r.body).unwrap();
+        assert_eq!(g["message"], "\\*shop\\* needs you ✋");
         assert_eq!(
             body(&Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() }, reply)["content"],
             both
@@ -639,6 +685,12 @@ mod tests {
         let kept = "x".repeat(REPLY_MAX);
         assert_eq!(text(Service::Gotify, line, Some(&kept)), format!("{line}\n\n{kept}"));
         assert_eq!(text(Service::Gotify, line, Some(&"y".repeat(5000))).chars().count(), GOTIFY_CHARS);
+        // Counted after the escapes, and a code block cut open is opened again.
+        let tags = text(Service::Gotify, line, Some(&"<b>".repeat(2000)));
+        assert!(tags.chars().count() <= GOTIFY_CHARS && tags.chars().count() > GOTIFY_CHARS - 5);
+        let code = text(Service::Gotify, line, Some(&format!("```rust\n{}```", "let x = 1;\n".repeat(500))));
+        assert!(code.starts_with(&format!("{line}\n\n…\n```rust\n")) && code.ends_with("let x = 1;\n```"));
+        assert!(code.chars().count() <= GOTIFY_CHARS);
         // The webhook: the line alone; its reply field at most REPLY_MAX characters.
         assert_eq!(text(Service::Webhook, line, Some("hi")), line);
         assert_eq!(webhook_reply(Some(&"é".repeat(REPLY_MAX + 1))).unwrap().chars().count(), REPLY_MAX);
