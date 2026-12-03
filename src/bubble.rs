@@ -127,11 +127,16 @@ impl Bubble {
     }
 
     pub fn create(&mut self) {
+        self.create_of(CLASS);
+    }
+
+    /// Creates the window, of `class` (the app's, or the tests' own).
+    fn create_of(&mut self, class: PCWSTR) {
         // SAFETY: plain window creation with a registered class.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                CLASS,
+                class,
                 w!("Trayward"),
                 WS_POPUP,
                 0,
@@ -269,5 +274,18 @@ mod tests {
         assert!(!b.visible() && b.hwnd.is_none());
         b.hide();
         assert!(!b.visible());
+    }
+
+    /// Its window, made as the app makes it (of the tests' class), is painted with
+    /// nothing to show and with a bubble, and never shown.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let mut b = Bubble::new();
+        b.create_of(frame::testing::class());
+        let window = frame::testing::Gone(b.hwnd.unwrap());
+        b.paint(window.0);
+        b.model = Some(model(Status::NeedsInput, None));
+        b.paint(window.0);
+        assert!(!frame::testing::shown(window.0));
     }
 }

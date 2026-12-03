@@ -5562,4 +5562,16 @@ mod tests {
         assert!(w.layout.hits.is_empty());
         assert!(!w.hovering());
     }
+
+    /// On a window that can't be shown: painted with nothing to show, then with a page.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let window = crate::frame::testing::hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.paint(window.0);
+        w.set_model(model(true));
+        w.paint(window.0);
+        assert!(!w.visible());
+    }
 }

@@ -106,10 +106,149 @@ pub fn paint_nothing(hwnd: HWND) {
     }
 }
 
+/// For tests: real windows that are never shown.
+#[cfg(test)]
+pub mod testing {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, IsWindowVisible, RegisterClassW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WNDCLASSW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    /// The tests' own window class, with Windows' default handling of every message. Not
+    /// the app's classes: tests check that without those, nothing is created or shown.
+    pub fn class() -> PCWSTR {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        let class = w!("Trayward.Test");
+        REGISTERED.call_once(|| {
+            // SAFETY: the class struct and its name live through the call; the procedure
+            // is a plain extern "system" function.
+            unsafe {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(plain),
+                    hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+                    lpszClassName: class,
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+            }
+        });
+        class
+    }
+
+    unsafe extern "system" fn plain(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: the message as Windows sent it, to Windows' default procedure.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// A window that's destroyed when the test ends, with the render target it was painted with.
+    pub struct Gone(pub HWND);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            // SAFETY: the window this test made, on this thread.
+            let _ = unsafe { DestroyWindow(self.0) };
+            crate::gfx::forget_hidden();
+        }
+    }
+
+    /// A message-only window of the tests' class: it can't be shown at all.
+    pub fn hidden() -> Gone {
+        // SAFETY: plain window creation of a registered class, under the message-only parent.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class(),
+                w!(""),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                400,
+                300,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        };
+        Gone(hwnd.unwrap())
+    }
+
+    /// Whether the window is shown (it never should be in a test).
+    pub fn shown(hwnd: HWND) -> bool {
+        // SAFETY: plain query on a window of this test.
+        unsafe { IsWindowVisible(hwnd) }.as_bool()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, WS_CAPTION, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    };
+    use windows::core::w;
+
+    /// On a real window, as the popups have it (never shown): round corners, a dark and a
+    /// light title bar, its scale, and WM_PAINT with and without something to draw.
+    #[test]
+    fn a_window_gets_its_frame_and_is_painted_without_being_shown() {
+        // SAFETY: plain window creation of the tests' class; without WS_VISIBLE it stays hidden.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                testing::class(),
+                w!("Trayward test"),
+                WS_POPUP,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let window = testing::Gone(hwnd.unwrap());
+        round_corners(window.0);
+        set_dark(window.0, true);
+        set_dark(window.0, false);
+        assert!(scale_of(window.0) >= 1.0);
+        paint_nothing(window.0);
+        let mut drawn = false;
+        paint(window.0, 1.5, crate::theme::palette(true).surface, |_| drawn = true);
+        assert!(drawn);
+        assert!(!testing::shown(window.0));
+        // A message-only window too.
+        let hidden = testing::hidden();
+        paint_nothing(hidden.0);
+        paint(hidden.0, 1.0, crate::theme::palette(false).window, |_| {});
+        assert!(!testing::shown(hidden.0));
+    }
+
+    #[test]
+    fn the_work_area_is_on_the_screen() {
+        // The primary display has the point (0, 0).
+        let work = work_area(&RECT { left: 0, top: 0, right: 10, bottom: 10 });
+        assert!(work.right > work.left && work.bottom > work.top, "{work:?}");
+        // SAFETY: plain queries.
+        let (x, y, w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        assert!(work.left >= x && work.top >= y && work.right <= x + w && work.bottom <= y + h, "{work:?}");
+        // Far off every display: the nearest one's.
+        let far = work_area(&RECT { left: -100_000, top: -100_000, right: -99_990, bottom: -99_990 });
+        assert!(far.right > far.left && far.left >= x && far.right <= x + w, "{far:?}");
+    }
 
     #[test]
     fn the_scale_follows_the_dpi_and_is_never_below_one() {

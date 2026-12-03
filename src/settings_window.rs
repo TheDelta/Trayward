@@ -3815,4 +3815,20 @@ mod tests {
         // A window that isn't there: its scale is 1.
         assert_eq!(scale_of(HWND::default()), 1.0);
     }
+
+    /// On a window that can't be shown: painted with nothing to show, then with its
+    /// settings, dark and light.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let window = crate::frame::testing::hidden();
+        let mut w = SettingsWindow::new();
+        w.hwnd = Some(window.0);
+        w.paint(window.0);
+        w.set_model(model());
+        w.paint(window.0);
+        w.set_model(Model { dark: false, ..model() });
+        assert_eq!(w.model().map(|m| m.dark), Some(false));
+        w.paint(window.0);
+        assert!(!w.visible());
+    }
 }

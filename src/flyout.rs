@@ -1870,11 +1870,16 @@ impl Flyout {
     }
 
     pub fn create(&mut self) {
+        self.create_of(CLASS);
+    }
+
+    /// Creates the window, of `class` (the app's, or the tests' own).
+    fn create_of(&mut self, class: PCWSTR) {
         // SAFETY: plain window creation with a registered class.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                CLASS,
+                class,
                 w!("Trayward"),
                 WS_POPUP,
                 0,
@@ -3060,5 +3065,20 @@ mod tests {
         f.set_mouse(None);
         assert!(!f.hovering());
         assert_eq!(f.hit(-10, -10), None);
+    }
+
+    /// Its window, made as the app makes it (of the tests' class), is painted with
+    /// nothing to show and with the flyout, a row hovered, and never shown.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let mut f = Flyout::new();
+        f.create_of(crate::frame::testing::class());
+        let window = crate::frame::testing::Gone(f.hwnd.unwrap());
+        f.paint(window.0);
+        let m = model();
+        let (_, hits, view) = f.layout(&m, 10_000.0).unwrap();
+        (f.model, f.hits, f.view, f.hover) = (Some(m), hits, view, Some(0));
+        f.paint(window.0);
+        assert!(!crate::frame::testing::shown(window.0));
     }
 }

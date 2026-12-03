@@ -179,11 +179,16 @@ impl Tip {
     }
 
     pub fn create(&mut self) {
+        self.create_of(CLASS);
+    }
+
+    /// Creates the window, of `class` (the app's, or the tests' own).
+    fn create_of(&mut self, class: PCWSTR) {
         // SAFETY: plain window creation with a registered class.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                CLASS,
+                class,
                 w!("Trayward"),
                 WS_POPUP,
                 0,
@@ -354,6 +359,25 @@ mod tests {
         assert!(!tip.visible());
         tip.hide();
         assert!(!tip.visible() && tip.sizer.shown.is_none());
+    }
+
+    /// Its window, made as the app makes it (of the tests' class), is painted with
+    /// nothing to show and with rows, and never shown.
+    #[test]
+    fn paints_its_window_without_showing_it() {
+        let mut tip = Tip::new();
+        tip.create_of(crate::frame::testing::class());
+        let window = crate::frame::testing::Gone(tip.hwnd.unwrap());
+        tip.paint(window.0);
+        tip.model = Some(Model {
+            dark: false,
+            rows: vec![("Weekly".into(), "46 %".into()), ("5-hour".into(), "97 %".into())],
+            warnings: vec![1],
+            looks: vec![],
+            headings: vec![],
+        });
+        tip.paint(window.0);
+        assert!(!crate::frame::testing::shown(window.0));
     }
 
     #[test]
