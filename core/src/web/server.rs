@@ -6,7 +6,8 @@
 //! - One thread accepts connections on every address, looking every [`TICK`].
 //! - Each connection has a thread of its own: the TLS handshake (a failed one just
 //!   closes it), then up to [`Limits::requests`] requests (keep-alive), or one event
-//!   stream, which runs until the connection, the device or the server ends. The
+//!   stream (its first event what the topic is now), which runs until the connection,
+//!   the device or the server ends. The
 //!   handshake and each request get [`Limits::handshake`] and [`Limits::request`] in
 //!   all, so one that dribbles in byte by byte is cut off too: its reads wait at most
 //!   [`POLL`], then the thread looks at the time and whether the server stops.
@@ -177,6 +178,7 @@ impl Server {
             config.limits,
             certificate.ca_der().to_vec(),
         ));
+        shared.site.attach(&shared.hub);
         let accepting = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
@@ -291,6 +293,7 @@ impl Shared {
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.hub.close();
+        self.site.detach(&self.hub);
         for socket in lock(&self.conns).values() {
             let _ = socket.shutdown(Shutdown::Both);
         }
@@ -422,9 +425,10 @@ impl Shared {
         }
     }
 
-    /// An event stream: events of `topic` as they come, and a heartbeat between them.
+    /// An event stream: what `topic` is now, then its events as they come, and a
+    /// heartbeat between them.
     fn stream(&self, stream: &mut impl ReadWrite, topic: Topic, device: &str) {
-        let Some(subscription) = self.hub.subscribe(topic, device, self.limits.streams) else {
+        let Some(subscription) = self.hub.subscribe(topic.clone(), device, self.limits.streams) else {
             let _ = stream.write_all(&Response::error(Status::Unavailable).to_bytes(true));
             return;
         };
@@ -434,7 +438,14 @@ impl Shared {
             let _ = stream.write_all(&Response::error(Status::Unauthorized).to_bytes(true));
             return;
         }
-        if stream.write_all(&http::event_stream_head()).and_then(|()| stream.flush()).is_err() {
+        // First what it is now (subscribed before: nothing published since is missed).
+        let now = match &topic {
+            Topic::Status => Some(self.site.status()),
+            Topic::Live(id) => self.site.live(id),
+        };
+        let mut head = http::event_stream_head();
+        head.extend(now.map(|payload| http::event(&payload)).unwrap_or_default());
+        if stream.write_all(&head).and_then(|()| stream.flush()).is_err() {
             return;
         }
         loop {

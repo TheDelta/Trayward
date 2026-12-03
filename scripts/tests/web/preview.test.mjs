@@ -1,0 +1,110 @@
+// The page's preview (scripts/web-preview.mjs): made-up data on 127.0.0.1 only.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { root } from "../../tools.mjs";
+import * as preview from "../../web-preview.mjs";
+
+const fixture = JSON.parse(
+  readFileSync(join(root, "scripts", "web-preview", "fixture.json"), "utf8"),
+);
+
+test("moves the fixture's times to now", () => {
+  const moved = preview.shift(
+    { now: 10, since: 5, at: null, resets_at: 7, updated_at: 1, used: 10, list: [{ at: 2 }] },
+    100,
+  );
+  assert.deepEqual(moved, {
+    now: 110,
+    since: 105,
+    at: null,
+    resets_at: 107,
+    updated_at: 101,
+    used: 10,
+    list: [{ at: 102 }],
+  });
+  const state = preview.preview(fixture, fixture.status.now + 3600);
+  assert.equal(state.status.now - fixture.status.now, 3600);
+  assert.equal(state.live["demo-1"].entries[0].at - fixture.live["demo-1"].entries[0].at, 3600);
+  assert.ok(state.paired);
+  assert.ok(!preview.preview(fixture, 0, false).paired);
+});
+
+test("the status goes round and the live view grows", () => {
+  const next = preview.changeStatus(fixture.status, 42);
+  assert.equal(next.now, 42);
+  assert.equal(next.sessions[1].state, "needs_you");
+  assert.equal(next.sessions[1].since, 42);
+  assert.equal(preview.changeStatus(next, 43).sessions[1].state, "done");
+  assert.deepEqual(next.sessions[0], fixture.status.sessions[0]);
+  const live = fixture.live["demo-1"];
+  const reply = preview.grow(live, 50, 2);
+  assert.equal(reply.entries.length, live.entries.length + 1);
+  assert.deepEqual(reply.entries.at(-1).seq, 7);
+  assert.equal(reply.entries.at(-1).kind, "reply");
+  assert.equal(preview.grow(reply, 51, 3).entries.at(-1).kind, "call");
+  assert.equal(preview.grow({ entries: [] }, 1, 1).entries[0].seq, 1);
+});
+
+test("answers as Trayward would", () => {
+  const state = preview.preview(fixture, 0, false);
+  const a = (method, path, body) => preview.answer(state, method, path, body);
+  assert.deepEqual(a("GET", "/"), {
+    status: 200,
+    file: "index.html",
+    type: "text/html; charset=utf-8",
+  });
+  assert.equal(a("GET", "/page.js").type, "text/javascript; charset=utf-8");
+  assert.equal(JSON.parse(a("GET", "/text.json").body).lang, "en");
+  assert.equal(a("GET", "/nothing").status, 404);
+  assert.equal(a("DELETE", "/").status, 405);
+  assert.equal(a("POST", "/api/status").status, 405);
+  // Not paired yet: no data.
+  assert.equal(a("GET", "/api/status").status, 401);
+  assert.equal(a("POST", "/pair", "{").status, 400);
+  assert.equal(a("POST", "/pair", '{"code":"wrong-code"}').status, 403);
+  assert.deepEqual(a("POST", "/pair", '{"code":"locked-code"}').headers, { "Retry-After": "600" });
+  assert.equal(a("POST", "/pair", '{"code":"preview-code"}').status, 200);
+  assert.ok(state.paired);
+  assert.equal(JSON.parse(a("GET", "/api/status").body).sessions.length, 5);
+  assert.deepEqual(a("GET", "/api/events"), { status: 200, stream: "status" });
+  assert.equal(JSON.parse(a("GET", "/api/live/demo-1").body).id, "demo-1");
+  assert.deepEqual(a("GET", "/api/live/demo-1/events"), { status: 200, stream: "demo-1" });
+  assert.equal(a("GET", "/api/live/demo-4").status, 404);
+  assert.equal(a("GET", "/api/live/../x").status, 404);
+});
+
+test("serves on 127.0.0.1, with the server's headers and events", async () => {
+  const state = preview.preview(fixture, Math.floor(Date.now() / 1000));
+  const server = preview.serve(state, 0, { tick: 50 });
+  await new Promise((r) => server.on("listening", r));
+  const { address, port } = server.address();
+  assert.equal(address, "127.0.0.1");
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const page = await fetch(`${base}/`);
+    assert.equal(page.status, 200);
+    assert.match(
+      page.headers.get("content-security-policy"),
+      /^default-src 'self'; script-src 'self'/,
+    );
+    assert.match(await page.text(), /<script type="module" src="\/app.js">/);
+    const status = await fetch(`${base}/api/status`);
+    assert.equal((await status.json()).sessions[0].id, "demo-1");
+    const paired = await fetch(`${base}/pair`, { method: "POST", body: '{"code":"wrong-code"}' });
+    assert.equal(paired.status, 403);
+    // A stream: what it is now, then a change a tick later.
+    const events = await fetch(`${base}/api/live/demo-1/events`);
+    assert.equal(events.headers.get("content-type"), "text/event-stream");
+    const reader = events.body.getReader();
+    let text = "";
+    while ((text.match(/data: /g) ?? []).length < 2)
+      text += new TextDecoder().decode((await reader.read()).value);
+    assert.match(text, /^retry: 5000\n\ndata: \{/);
+    await reader.cancel();
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});

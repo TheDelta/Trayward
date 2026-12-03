@@ -6,8 +6,9 @@ use super::{
     APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
     POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT,
     POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING,
-    POSTED_UPDATE, POSTED_WEB, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH,
-    T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    POSTED_UPDATE, POSTED_WEB, POSTED_WEB_FEED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE,
+    T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now,
+    with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -146,10 +147,12 @@ pub fn run() {
         let poll_ms = prefs.session_poll_secs * 1000;
         let mqtt_ctl = SendHwnd::new(ctl);
         // The web companion's thread, off until configured; the demo has none: it never
-        // listens on the network and never touches the certificate store.
+        // listens on the network and never touches the certificate store. Its page is
+        // shared: the server's threads read it, the app writes it.
+        let web_page = Arc::new(crate::web::page::Page::new(crate::web_page::FILES));
         let web = (!crate::demo::active()).then(|| {
             let web_ctl = SendHwnd::new(ctl);
-            let site = std::sync::Arc::new(crate::web_companion::Placeholder);
+            let site: Arc<dyn crate::web::router::Site> = Arc::clone(&web_page) as _;
             crate::web::companion::spawn(
                 crate::web::companion::System::new(crate::web::cert::STORE, site),
                 saved.web_devices.clone(),
@@ -267,6 +270,9 @@ pub fn run() {
             pair: PairWindow::new(),
             pairing: None,
             pair_known: Vec::new(),
+            web_page,
+            web_throttle: crate::web::page::Throttle::default(),
+            web_watches: crate::web::page::Watches::default(),
             uia_active: uia_active.clone(),
             last_sound: HashMap::new(),
             cache_warned: HashMap::new(),
@@ -469,6 +475,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_STATS => boxed(value).map(Event::StatsData),
         POSTED_LIVE => boxed(value).map(Event::LiveFeed),
         POSTED_WEB => boxed(value).map(Event::Web),
+        POSTED_WEB_FEED => boxed(value).map(Event::WebFeed),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),

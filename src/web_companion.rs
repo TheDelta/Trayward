@@ -1,8 +1,8 @@
-//! The web companion on the app's side: the page it serves (for now a placeholder: the
-//! page and the data it shows come with the next version), what the settings and the
-//! pairing window show of it, and the demo's made-up companion, which never listens and
-//! never touches the certificate store. The server, where it listens and when, is the
-//! core's (`trayward_core::web`, `companion.rs`); the app talks to it in `app/web.rs`.
+//! The web companion on the app's side: what the settings and the pairing window show
+//! of it, and the demo's made-up companion, which never listens and never touches the
+//! certificate store. The page it serves is `web_page.rs`; the server, where it listens
+//! and when, is the core's (`trayward_core::web`, `companion.rs`); the app talks to it in
+//! `app/web.rs`.
 
 use crate::i18n::{f, t};
 use crate::pair_window::{self, Shown};
@@ -10,29 +10,7 @@ use crate::settings_window::{DeviceRow, Status, Tone};
 use crate::web::cert::fingerprint_text;
 use crate::web::companion::{CertInfo, Code, Failure, Phase, Report, State, base_url, pair_url};
 use crate::web::pairing::Device;
-use crate::web::router::{Asset, Site};
-use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
-
-/// What the page serves until it has a page of its own: a note that it's coming, and
-/// empty answers.
-pub struct Placeholder;
-
-const PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Trayward</title></head><body><h1>Trayward</h1><p>The web companion's page comes in the next version of Trayward.</p></body></html>\n";
-
-impl Site for Placeholder {
-    fn asset(&self, path: &str) -> Option<Asset> {
-        (path == "/").then_some(Asset { content_type: "text/html; charset=utf-8", body: Cow::Borrowed(PAGE) })
-    }
-
-    fn status(&self) -> Vec<u8> {
-        b"{}".to_vec()
-    }
-
-    fn live(&self, _id: &str) -> Option<Vec<u8>> {
-        Some(b"{}".to_vec())
-    }
-}
 
 /// How the web companion stands, for its page's Address card: where it listens, or why
 /// it doesn't, in its tone.
@@ -250,19 +228,6 @@ mod tests {
     use crate::i18n::{self, Choice};
 
     const NOW: i64 = 1_800_000_000_000;
-
-    #[test]
-    fn the_placeholder_serves_a_note_and_empty_answers() {
-        let page = Placeholder.asset("/").unwrap();
-        assert_eq!(page.content_type, "text/html; charset=utf-8");
-        let text = String::from_utf8(page.body.to_vec()).unwrap();
-        assert!(text.starts_with("<!doctype html>") && text.contains("next version"));
-        // No script or style: the page's policy allows none inline.
-        assert!(!text.contains("<script") && !text.contains("style"));
-        assert!(Placeholder.asset("/app.js").is_none());
-        assert_eq!(Placeholder.status(), b"{}");
-        assert_eq!(Placeholder.live("s-1"), Some(b"{}".to_vec()));
-    }
 
     #[test]
     fn says_where_it_listens_or_why_not() {

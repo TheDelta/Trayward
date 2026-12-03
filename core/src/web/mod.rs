@@ -15,16 +15,19 @@
 //! - **Bounded** ([`server`]): few connections and streams, time limits on all of them,
 //!   a thread each, never the UI thread.
 //!
-//! The page itself and the data it shows come from the app ([`router::Site`]); the
-//! events it pushes go through [`events`]. When and where it runs (the PC's addresses on
+//! The page itself and the data it shows come from the app ([`router::Site`]): the
+//! app's files in a [`page::Page`], with the status and live views as JSON
+//! ([`data`]); the events it pushes go through [`events`]. When and where it runs (the PC's addresses on
 //! private networks only, started again when they change) is [`companion`]'s, on a
 //! thread of its own. See docs/how-it-works.md, "The web companion".
 
 pub mod cert;
 pub mod checks;
 pub mod companion;
+pub mod data;
 pub mod events;
 pub mod http;
+pub mod page;
 pub mod pairing;
 pub mod router;
 pub mod server;

@@ -108,7 +108,7 @@ rows say where theirs is):
 | [Home Assistant and MQTT](#home-assistant-and-mqtt)                | Limits and sessions as sensors and events in your smart home                     |
 | [GPG key timer](#gpg-key-timer)                                    | How long git can still sign commits without asking for the key                   |
 | [Live view](#live-view)                                            | What a session's agent writes and what it waits for, as it happens               |
-| [Web companion](#web-companion-experimental) (experimental)        | A page for your own phones on your network, paired by QR code, HTTPS only        |
+| [Web companion](#web-companion-experimental) (experimental)        | Limits, sessions and live views on your own phone, paired by QR code, HTTPS only |
 | [Session mailbox](#session-mailbox)                                | Unread messages between sessions that leave each other notes in a shared folder  |
 | [Your own extensions](#your-own-extensions)                        | What your own programs report (a backup, a job, a build), from JSON files        |
 | [Instant updates](docs/how-it-works.md#instant-updates-hooks)      | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
@@ -336,8 +336,10 @@ automation:
 
 ### Web companion (experimental)
 
-- A page on your local network for the phones you pair with it: in this version a placeholder,
-  with your limits, sessions and live views to come.
+- A page on your local network for the phones you pair with it: your limits and sessions as the
+  flyout shows them, what a session waits for, and a Claude Code session's live view (prompts,
+  formatted replies, tool calls), updating by itself. In your phone's browser, light or dark, in
+  Trayward's language; nothing to install but Trayward's certificate.
 - Trayward listens only on this PC's addresses on **private** networks (never on a public one, like
   a café's), over **HTTPS** with a certificate authority of its own that your phone installs once,
   and answers only phones you **pair** with a one-time code from a QR code. Each can be removed on
@@ -495,8 +497,10 @@ of its own.
 - **The web companion** (experimental, off by default) is the one server Trayward runs. Switched
   on, it listens on this PC's addresses on private networks only, over HTTPS only, and answers only
   the phones you paired with a QR code: they see your limits, your sessions' names and states, and
-  (with the next version's page) their live views, which can hold code, paths and secrets an agent
-  printed. Its certificate authority and keys are made on this PC and never leave it (they're kept
+  their live views, which can hold code, paths and secrets an agent printed (a session's transcript
+  is read for the page only while a phone has its live view open). The page is Trayward's own, with
+  no code or fonts from elsewhere, and shows what an agent wrote as text: it loads and opens nothing
+  from it. Its certificate authority and keys are made on this PC and never leave it (they're kept
   non-exportable in a certificate store of your Windows account, `Trayward`); Trayward keeps only a
   hash of each phone's key. **Forget everything** on its page removes the devices, certificates and
   keys.

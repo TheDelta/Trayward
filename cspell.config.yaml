@@ -124,12 +124,15 @@ words:
   - IDXGI
   - Integrationen
   - inuse
+  - ipad
+  - iphone
   - IWIC
   - katex
   - keepends
   - keygrip
   - KEYINFO
   - keyinfo
+  - labelledby
   - libfuzzer
   - linux
   - lpfn
@@ -138,6 +141,7 @@ words:
   - luid
   - lycheeverse
   - Marqueefin
+  - maxlength
   - mccabe
   - Monday
   - monday
@@ -261,4 +265,5 @@ words:
   - winver
   - worktrees
   - wslpath
+  - xlink
   - zizmor

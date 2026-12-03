@@ -99,13 +99,16 @@ before you start.
 ```powershell
 npm run check      # everything CI checks, then the tests
 npm run format     # fix what can be fixed automatically (formatting, simple lint)
-npm test           # only the tests (Rust, then the release scripts)
+npm test           # only the tests (Rust, the release scripts, the web companion's page)
+npm run test:web   # only the page's tests, with their coverage
+npm run web-preview  # the web companion's page with made-up data on 127.0.0.1, for a browser
 ```
 
 `npm run check` runs rustfmt, Clippy (warnings are errors), the Rust docs (broken
 links in doc comments), cargo-deny (known vulnerabilities, licenses and sources of the
 crates), that every crate ships its license text, Prettier, markdownlint, CSpell, Ruff (lint and format), actionlint and zizmor
-(GitHub Actions), a line-ending check, the Rust tests and the release scripts' tests
+(GitHub Actions), a line-ending check, the Rust tests, the release scripts' tests and the
+web companion's page's tests (Node's `node --test`)
 (`scripts/check.mjs`). CI runs the same, with Rust on Windows on the oldest supported and
 the newest Rust, and Clippy on the core on Linux. What each
 workflow does, and what to do when one fails:

@@ -1,0 +1,209 @@
+// The web companion's page with made-up data, to look at in a desktop browser (with its
+// phone emulator): `npm run web-preview [-- --port 47833] [-- --unpaired]`.
+//
+// A preview for developing the page, never part of the app: plain HTTP on 127.0.0.1 only
+// (Trayward itself serves HTTPS to paired phones), the page's files from assets/web as they
+// are, the data from scripts/web-preview/fixture.json (made by the app's own JSON builders:
+// a Rust test checks it). The status changes every few seconds and the live view grows, so
+// the events and the "New below" button can be seen. Pairing takes any code but these:
+// "wrong-code" (403) and "locked-code" (429).
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { styleText } from "node:util";
+import { root } from "./tools.mjs";
+
+/** The page's files, as the app serves them (src/web_page.rs). */
+export const FILES = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/page.js": ["page.js", "text/javascript; charset=utf-8"],
+  "/app.css": ["app.css", "text/css; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
+};
+
+/** The headers Trayward's server sends with every answer (core/src/web/http.rs), so the
+ * preview breaks where the real page would. */
+export const HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
+};
+
+const TIMES = new Set(["now", "since", "at", "resets_at", "updated_at"]);
+
+/** `value` with every time in it (unix seconds) moved by `delta`: the fixture's moments
+ * as if it were made now. */
+export function shift(value, delta) {
+  if (Array.isArray(value)) return value.map((v) => shift(v, delta));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [
+      k,
+      TIMES.has(k) && typeof v === "number" ? v + delta : shift(v, delta),
+    ]),
+  );
+}
+
+/** The preview's state: the fixture moved to `now` (unix seconds). */
+export function preview(fixture, now, paired = true) {
+  const delta = now - fixture.status.now;
+  return {
+    status: shift(fixture.status, delta),
+    live: shift(fixture.live, delta),
+    paired,
+    step: 0,
+  };
+}
+
+const STATES = ["working", "needs_you", "done", "idle"];
+
+/** The status a step later: the second session's state goes round, since now. */
+export function changeStatus(status, now) {
+  const sessions = status.sessions.map((s, i) =>
+    i === 1 ? { ...s, state: STATES[(STATES.indexOf(s.state) + 1) % 4], since: now } : s,
+  );
+  return { ...status, now, sessions };
+}
+
+/** A live view a step later: one more entry (a reply, then a call that's done), so it
+ * grows like a session's. */
+export function grow(live, now, step) {
+  const seq = Math.max(0, ...live.entries.map((e) => e.seq)) + 1;
+  const entry =
+    step % 2
+      ? {
+          kind: "call",
+          tool: "Bash",
+          summary: `npm test -- step ${step}`,
+          result: "ok",
+          text: "",
+          seq,
+          at: now,
+        }
+      : {
+          kind: "reply",
+          doc: {
+            blocks: [
+              { type: "text", spans: [{ text: `Step ${step}: ` }, { text: "done", strong: true }] },
+            ],
+          },
+          seq,
+          at: now,
+        };
+  return { ...live, now, entries: [...live.entries, entry].slice(-300) };
+}
+
+/** What the preview answers `method` `path` (with `body` for a POST): a status, a type,
+ * a body, or an event stream's first event (`stream`). */
+export function answer(state, method, path, body = "") {
+  const json = (status, value, headers = {}) => ({
+    status,
+    type: "application/json",
+    body: value === null ? "" : JSON.stringify(value),
+    headers,
+  });
+  if (method === "POST") {
+    if (path !== "/pair") return json(405, null);
+    let code = "";
+    try {
+      code = String(JSON.parse(body).code ?? "");
+    } catch {
+      return json(400, null);
+    }
+    if (code === "wrong-code") return json(403, null);
+    if (code === "locked-code") return json(429, null, { "Retry-After": "600" });
+    state.paired = true;
+    return json(200, { device: "preview", name: "Preview" });
+  }
+  if (method !== "GET") return json(405, null);
+  if (path === "/text.json") return json(200, { lang: state.status.lang, text: state.status.text });
+  if (FILES[path]) return { status: 200, file: FILES[path][0], type: FILES[path][1] };
+  if (!path.startsWith("/api/")) return json(404, null);
+  if (!state.paired) return json(401, null);
+  if (path === "/api/status") return json(200, state.status);
+  if (path === "/api/events") return { status: 200, stream: "status" };
+  const [, id, events] = path.match(/^\/api\/live\/([\w-]{1,64})(\/events)?$/) ?? [];
+  if (!id || !state.live[id]) return json(404, null);
+  return events ? { status: 200, stream: id } : json(200, state.live[id]);
+}
+
+/** Serves the preview on 127.0.0.1:`port`; the server. */
+export function serve(state, port, { tick = 5000, log = () => {} } = {}) {
+  const streams = new Set();
+  const send = (res, value) => res.write(`data: ${JSON.stringify(value)}\n\n`);
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      const path = new URL(req.url, "http://127.0.0.1").pathname;
+      const a = answer(state, req.method, path, body);
+      log(req.method, path, a.status);
+      if (a.stream) {
+        res.writeHead(200, { ...HEADERS, "Content-Type": "text/event-stream" });
+        res.write("retry: 5000\n\n");
+        send(res, a.stream === "status" ? state.status : state.live[a.stream]);
+        const s = { res, topic: a.stream };
+        streams.add(s);
+        // The response, not the request: a request "closes" once it was read.
+        res.on("close", () => streams.delete(s));
+        return;
+      }
+      const content = a.file ? readFileSync(join(root, "assets", "web", a.file)) : a.body;
+      res.writeHead(a.status, { ...HEADERS, "Content-Type": a.type, ...a.headers });
+      res.end(content);
+    });
+  });
+  const timer = setInterval(() => {
+    const now = Math.floor(Date.now() / 1000);
+    state.step++;
+    state.status = changeStatus(state.status, now);
+    for (const id of Object.keys(state.live))
+      state.live[id] = grow(state.live[id], now, state.step);
+    for (const s of streams) send(s.res, s.topic === "status" ? state.status : state.live[s.topic]);
+  }, tick);
+  server.on("close", () => clearInterval(timer));
+  server.listen(port, "127.0.0.1");
+  return server;
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const at = args.indexOf("--port");
+  const port = at >= 0 ? Number(args[at + 1]) : 47833;
+  const fixture = JSON.parse(
+    readFileSync(join(root, "scripts", "web-preview", "fixture.json"), "utf8"),
+  );
+  const state = preview(fixture, Math.floor(Date.now() / 1000), !args.includes("--unpaired"));
+  const color = (style, text) =>
+    process.stdout.isTTY && !process.env.NO_COLOR ? styleText(style, text) : text;
+  const base = `http://127.0.0.1:${port}`;
+  const ca = "ab".repeat(32);
+  serve(state, port, {
+    log: (method, path, status) =>
+      console.log(color(status < 400 ? "dim" : "yellow", `${status} ${method} ${path}`)),
+  }).on("listening", () => {
+    console.log(
+      `${color("bold", "📱 Trayward web companion: preview")} ${color("dim", "(made-up data, 127.0.0.1 only)")}`,
+    );
+    console.log(`   Status     ${color("green", `${base}/`)}`);
+    console.log(`   Live view  ${color("green", `${base}/#live/demo-1`)}`);
+    console.log(`   Pairing    ${color("green", `${base}/#pair=preview-code&ca=${ca}`)}`);
+    console.log(
+      `   Refused    ${color("yellow", `${base}/#pair=wrong-code&ca=${ca}`)} · ${color("yellow", "locked-code")}`,
+    );
+    console.log(
+      color(
+        "dim",
+        "   Open it with the browser's phone emulator (F12, Ctrl+Shift+M). Ctrl+C ends it.",
+      ),
+    );
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

@@ -7,13 +7,13 @@
 //! pairing is the one `POST`.
 
 use super::checks::{self, Kind, Origins};
-use super::events::Topic;
+use super::events::{Hub, Topic};
 use super::http::{Method, Request, Response, Status};
 use super::pairing::{self, Auth, Pairing, Refused};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Where the CA's certificate can be downloaded, to install it on the phone.
 pub const CERTIFICATE_PATH: &str = "/certificate.crt";
@@ -34,6 +34,12 @@ pub trait Site: Send + Sync + 'static {
     /// The live view of the session `id` (its shape checked already); `None` if there's
     /// no such session.
     fn live(&self, id: &str) -> Option<Vec<u8>>;
+    /// The server's event hub, when it starts: the app publishes to it (rather than
+    /// through the server's owner), and asks it who follows what.
+    fn attach(&self, _hub: &Arc<Hub>) {}
+    /// The server with `hub` stopped: its hub is closed (another server's may be attached
+    /// since, and stays).
+    fn detach(&self, _hub: &Arc<Hub>) {}
 }
 
 /// What to do with a request.

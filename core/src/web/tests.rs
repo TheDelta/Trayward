@@ -274,3 +274,129 @@ fn limits_connections_and_their_time() {
     let refused = Server::start(&none, &certificate, Pairing::new(Box::new(Memory::default())), Arc::new(TestSite));
     assert_eq!(refused.err(), Some(StartError::NoAddress));
 }
+
+/// Pairs a phone with `server` (on `port`): its cookie.
+fn pair(server: &Server, port: u16, want: &[u8]) -> String {
+    let code = server.start_pairing().unwrap();
+    let body = format!(r#"{{"code":"{}","name":"Phone"}}"#, code.expose());
+    let paired = request(
+        port,
+        want,
+        &format!(
+            "POST /pair HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(paired.starts_with("HTTP/1.1 200 OK\r\n"), "{paired}");
+    paired.split("Set-Cookie: ").nth(1).and_then(|c| c.split(';').next()).unwrap().to_string()
+}
+
+/// The JSON of an answer, or of the last event in what was read.
+fn json_of(answer: &str) -> serde_json::Value {
+    let body = match answer.rsplit("data: ").next() {
+        Some(event) if answer.contains("data: ") => event.split("\n\n").next().unwrap_or_default(),
+        _ => answer.split("\r\n\r\n").nth(1).unwrap_or_default(),
+    };
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// An event stream of `path`, open: the stream and the first event.
+fn follow(port: u16, want: &[u8], path: &str, cookie: &str) -> (Client, serde_json::Value) {
+    let mut events = connect(port, want).unwrap();
+    events
+        .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: {cookie}\r\n\r\n").as_bytes())
+        .unwrap();
+    let first = read_until(&mut events, Some("}\n\n"));
+    assert!(first.contains("text/event-stream"), "{first}");
+    (events, json_of(&first))
+}
+
+/// The app's page end to end: pair, the status, an event when it changes, a session's
+/// live view and its events; nothing of a session without one.
+#[test]
+fn the_page_shows_paired_phones_the_status_and_live_views() {
+    use super::data::{self, FeedJson, Provider, Session, Status};
+    use super::page::{Page, testing::FILES};
+    use crate::live::{Entry, Found, Snapshot, What};
+    use crate::sessions::Status as State;
+
+    let store = TestStore::new("page");
+    let certificate = certificate(&store);
+    let want = certificate.ca_der();
+    let page = Arc::new(Page::new(FILES));
+    let session = |id: &str, provider: Provider, state: State| Session {
+        id: id.into(),
+        provider,
+        title: format!("Session {id}"),
+        project: "shop".into(),
+        state,
+        since: 1_800_000_000,
+        waiting: None,
+        details: String::new(),
+        urgent: false,
+        agents: 0,
+        watching: None,
+        live: provider == Provider::Claude,
+    };
+    let status = |state: State| {
+        data::status_json(&Status {
+            sessions: vec![session("s-1", Provider::Claude, state), session("c-1", Provider::Codex, State::Idle)],
+            ..Status::default()
+        })
+    };
+    let texts = serde_json::json!({ "lang": "en", "text": { "sessions": "Sessions" } });
+    page.set_status(status(State::Working), texts.clone());
+    let config =
+        Config { addresses: vec![localhost()], port: 0, names: vec!["localhost".into()], limits: Limits::default() };
+    let server =
+        Server::start(&config, &certificate, Pairing::new(Box::new(Memory::default())), Arc::clone(&page) as _)
+            .unwrap();
+    let port = port(&server);
+
+    // Before pairing: the page and its texts, not the data.
+    assert!(get(port, want, "/", None).ends_with("<!doctype html>page"));
+    assert_eq!(json_of(&get(port, want, "/text.json", None)), texts);
+    assert!(get(port, want, "/api/status", None).starts_with("HTTP/1.1 401"));
+    let cookie = pair(&server, port, want);
+
+    // The status, then its events: what it is now first, then each change.
+    let status_now = json_of(&get(port, want, "/api/status", Some(&cookie)));
+    assert_eq!(
+        (status_now["sessions"][0]["state"].clone(), status_now["text"].clone()),
+        (serde_json::json!("working"), texts["text"].clone())
+    );
+    let (mut events, first) = follow(port, want, "/api/events", &cookie);
+    assert_eq!(first["sessions"][0]["state"], "working");
+    assert!(poll(|| page.following(&Topic::Status) == 1));
+    let changed = page.set_status(status(State::NeedsInput), texts.clone());
+    assert_eq!(changed, ["s-1"]);
+    assert_eq!(page.publish(&Topic::Status), 1);
+    let next = json_of(&read_until(&mut events, Some("needs_you")));
+    assert_eq!(next["sessions"][0]["state"], "needs_you");
+
+    // A live view: of the Claude Code session only.
+    let live = json_of(&get(port, want, "/api/live/s-1", Some(&cookie)));
+    assert_eq!((live["id"].clone(), live["found"].clone()), (serde_json::json!("s-1"), serde_json::json!("looking")));
+    assert!(get(port, want, "/api/live/c-1", Some(&cookie)).starts_with("HTTP/1.1 404"));
+    let (mut feed_events, first) = follow(port, want, "/api/live/s-1/events", &cookie);
+    assert_eq!(first["state"], "needs_you");
+    let topic = Topic::Live("s-1".into());
+    assert!(poll(|| page.following(&topic) == 1));
+    let snapshot = Snapshot {
+        entries: vec![Entry { seq: 1, at: None, what: What::Reply("**Done**".into()) }],
+        earlier: false,
+        found: Found::Read,
+    };
+    page.set_feed("s-1", Some(FeedJson::default().json(&snapshot)));
+    assert_eq!(page.publish(&topic), 1);
+    let feed = json_of(&read_until(&mut feed_events, Some("\"found\":\"read\"")));
+    assert_eq!(
+        feed["entries"][0]["doc"]["blocks"][0]["spans"][0],
+        serde_json::json!({ "text": "Done", "strong": true })
+    );
+    assert_eq!(json_of(&get(port, want, "/api/live/s-1", Some(&cookie)))["entries"][0]["seq"], 1);
+
+    // Stopped: the page publishes nothing more.
+    assert!(server.wait(Duration::from_secs(2)));
+    assert_eq!((page.following(&Topic::Status), page.publish(&Topic::Status)), (0, 0));
+}

@@ -48,6 +48,7 @@ mod uia;
 mod vscode;
 mod vscode_state;
 mod web_companion;
+mod web_page;
 mod widget;
 mod win;
 

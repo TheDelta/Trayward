@@ -1,0 +1,945 @@
+// The web companion's page: what a paired phone sees of Trayward (limits, sessions, a
+// session's live view) and the pairing screen. Served by Trayward itself; no third-party
+// code, nothing loaded from elsewhere, nothing inline (the CSP allows none).
+//
+// Every node is made with createElement and textContent: never HTML from data, no event
+// handler attributes, no style attributes (a bar's width is set through the CSSOM), no
+// links from data (a reply's links are text, with their address shown). The only link is
+// the page's own: the certificate.
+//
+// Everything here takes what it uses (the document, fetch, EventSource, timers) from its
+// caller, so the tests run it in Node with fakes (scripts/tests/web/).
+"use strict";
+
+/** The page's own address of the CA certificate, to install on the phone. */
+export const CERTIFICATE = "/certificate.crt";
+/** The brands, as they're written: not translated. */
+export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
+
+// ---------- text ----------
+
+/** `template` with `{0}`, `{1}`, … replaced by `args`, in one pass (as the app's `fill`). */
+export function fill(template, args = []) {
+  return String(template).replace(/\{(\d+)\}/g, (whole, n) =>
+    n < args.length ? String(args[n]) : whole,
+  );
+}
+
+/** A text of the page in the app's language (its key when it has none). */
+export function tr(texts, key, ...args) {
+  const text = texts?.text?.[key];
+  return fill(typeof text === "string" ? text : key, args);
+}
+
+// ---------- time ----------
+
+/** Until a moment `secs` away, as the flyout counts down: "3d 4h", "2h 05m", "12m". */
+export function countdown(secs) {
+  const m = Math.floor((Math.max(0, secs) + 59) / 60);
+  const [d, h, mm] = [Math.floor(m / 1440), Math.floor((m % 1440) / 60), m % 60];
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${String(mm).padStart(2, "0")}m`;
+  return `${mm}m`;
+}
+
+/** How long ago, `secs`: "now", "4m", "2h", "3d" (as the flyout). */
+export function ago(secs, texts) {
+  const s = Math.max(0, secs);
+  if (s < 60) return tr(texts, "now");
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+/** A moment (unix seconds) as the phone's clock shows it, in the app's language; with
+ * the weekday when it's further off. */
+export function clock(unix, lang, withDay = false) {
+  const options = { hour: "2-digit", minute: "2-digit" };
+  if (withDay) options.weekday = "short";
+  let format;
+  try {
+    format = new Intl.DateTimeFormat(lang, options);
+  } catch {
+    format = new Intl.DateTimeFormat("en", options);
+  }
+  return format.format(new Date(unix * 1000));
+}
+
+/** Seconds from a `Retry-After` header (seconds), or `fallback`. */
+export function retryAfter(value, fallback = 600) {
+  const secs = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(secs) && secs >= 0 ? secs : fallback;
+}
+
+/** How long to wait before trying again after `attempt` failures: 1, 2, 4, 8, 16 seconds,
+ * then 30 (ms). */
+export function backoff(attempt) {
+  return Math.min(30000, 1000 * 2 ** Math.max(0, Math.min(attempt, 5)));
+}
+
+// ---------- the address ----------
+
+/** A session id as the server takes it: letters, digits, `-` and `_`, at most 64. */
+export function sessionIdOk(id) {
+  return typeof id === "string" && /^[\w-]{1,64}$/.test(id);
+}
+
+/** What the address's fragment asks for: pairing (`#pair=<code>&ca=<sha256 hex>`, from
+ * the QR code), a session's live view (`#live/<id>`), or the status. */
+export function route(hash) {
+  const fragment = String(hash ?? "").replace(/^#/, "");
+  if (fragment.startsWith("pair=") || fragment.includes("&ca=")) {
+    const params = new URLSearchParams(fragment);
+    const code = params.get("pair") ?? "";
+    const ca = (params.get("ca") ?? "").toLowerCase();
+    if (/^[\w-]{8,128}$/.test(code) && /^[0-9a-f]{64}$/.test(ca)) {
+      return { view: "pair", code, ca };
+    }
+    return { view: "pair-bad" };
+  }
+  if (fragment.startsWith("live/")) {
+    const id = fragment.slice(5);
+    return sessionIdOk(id) ? { view: "live", id } : { view: "status" };
+  }
+  return { view: "status" };
+}
+
+/** A SHA-256 fingerprint as Trayward shows it: "AB:CD:…". */
+export function fingerprint(hex) {
+  return (
+    String(hex)
+      .toUpperCase()
+      .match(/[0-9A-F]{2}/g) ?? []
+  ).join(":");
+}
+
+/** A name for this phone from its browser: "Android phone", "iPhone", … */
+export function deviceName(userAgent, texts) {
+  const ua = String(userAgent ?? "");
+  if (ua.includes("iPad")) return tr(texts, "ipad");
+  if (/iPhone|iPod/.test(ua)) return tr(texts, "iphone");
+  if (ua.includes("Android")) {
+    return tr(texts, ua.includes("Mobile") ? "android_phone" : "android_tablet");
+  }
+  return tr(texts, "phone");
+}
+
+/** Whether a view is scrolled to (near) its end: then it follows what comes. */
+export function atEnd({ scrollTop, clientHeight, scrollHeight }, slack = 48) {
+  return scrollTop + clientHeight >= scrollHeight - slack;
+}
+
+// ---------- building nodes ----------
+
+const NOT_SET = /^(on|style$|srcdoc$|src$|href$|action$|formaction$|xlink)/i;
+
+/** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
+ * other attributes) and `children` (nodes or text). Never event handlers, styles or
+ * addresses: those can't be set here. */
+export function h(d, tag, props = {}, children = []) {
+  const el = d.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (NOT_SET.test(key)) throw new Error(`not allowed: ${key}`);
+    if (key === "text") el.textContent = String(value);
+    else if (key === "class") el.className = value;
+    else if (key === "hidden") el.hidden = true;
+    else if (key === "disabled") el.disabled = true;
+    else if (key === "value") el.value = String(value);
+    else if (key === "data") for (const [k, v] of Object.entries(value)) el.dataset[k] = String(v);
+    else el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of [children].flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(typeof child === "string" ? d.createTextNode(child) : child);
+  }
+  return el;
+}
+
+/** A link to one of the page's own addresses (a constant, never from data). */
+export function ownLink(d, path, text) {
+  if (!/^\/[a-z.]+$/.test(path)) throw new Error(`not the page's own address: ${path}`);
+  const a = h(d, "a", { text });
+  a.setAttribute("href", path);
+  return a;
+}
+
+/** A span's text in its styles: strong, em, struck, code; an image is its words. */
+function styled(d, span) {
+  let node = d.createTextNode(String(span.text ?? ""));
+  if (span.code) node = h(d, "code", {}, [node]);
+  if (span.image) node = h(d, "span", { class: "image" }, [node]);
+  if (span.strike) node = h(d, "s", {}, [node]);
+  if (span.em) node = h(d, "em", {}, [node]);
+  if (span.strong) node = h(d, "strong", {}, [node]);
+  return node;
+}
+
+/** A block's spans as nodes. A link is its text, marked, with its address after it as
+ * text: nothing opens it. */
+export function renderSpans(d, spans, texts) {
+  const out = [];
+  const list = Array.isArray(spans) ? spans : [];
+  let i = 0;
+  while (i < list.length) {
+    const link = typeof list[i].link === "string" ? list[i].link : null;
+    if (!link) {
+      out.push(styled(d, list[i]));
+      i++;
+      continue;
+    }
+    const parts = [];
+    while (i < list.length && list[i].link === link) parts.push(styled(d, list[i++]));
+    const shown = parts.map((p) => p.textContent).join("");
+    out.push(h(d, "span", { class: "link", title: tr(texts, "link", link) }, parts));
+    if (shown !== link) out.push(h(d, "span", { class: "url", text: ` (${link})` }));
+  }
+  return out;
+}
+
+/** A list item's marker: a bullet, its number, a box. */
+function marker(b) {
+  if (b.marker === "task") return b.done ? "☑" : "☐";
+  if (b.marker === "number") return `${Number(b.number) || 0}.`;
+  return "•";
+}
+
+/** A block of a document as a node. */
+function renderBlock(d, b, texts) {
+  switch (b.type) {
+    case "heading": {
+      // Below the page's own headings: h3 to h6.
+      const level = Math.min(6, Math.max(3, Number(b.level) + 2 || 6));
+      return h(d, `h${level}`, {}, renderSpans(d, b.spans, texts));
+    }
+    case "item":
+      return h(d, "div", { class: "item" }, [
+        h(d, "span", { class: "marker", text: marker(b) }),
+        h(d, "span", {}, renderSpans(d, b.spans, texts)),
+      ]);
+    case "code": {
+      const lang = typeof b.lang === "string" && b.lang ? b.lang : null;
+      return h(d, "div", { class: "code" }, [
+        lang ? h(d, "span", { class: "lang", text: lang }) : null,
+        h(d, "pre", { tabindex: "0", "aria-label": lang ?? tr(texts, "code") }, [
+          h(d, "code", { text: b.text ?? "" }),
+        ]),
+      ]);
+    }
+    case "table": {
+      const rows = Array.isArray(b.rows) ? b.rows : [];
+      const [head, ...body] = rows;
+      const cells = (row, tag) =>
+        (Array.isArray(row) ? row : []).map((c) => h(d, tag, { text: c }));
+      return h(d, "div", { class: "table", tabindex: "0" }, [
+        h(d, "table", {}, [
+          head ? h(d, "thead", {}, [h(d, "tr", {}, cells(head, "th"))]) : null,
+          h(
+            d,
+            "tbody",
+            {},
+            body.map((row) => h(d, "tr", {}, cells(row, "td"))),
+          ),
+        ]),
+      ]);
+    }
+    case "rule":
+      return h(d, "hr");
+    default:
+      return h(d, "p", {}, renderSpans(d, b.spans, texts));
+  }
+}
+
+/** A document (the app's Markdown model as JSON) as nodes: headings, paragraphs, list
+ * items, code that scrolls sideways, tables, quotes, rules. */
+export function renderDoc(d, doc, texts) {
+  const blocks = Array.isArray(doc?.blocks) ? doc.blocks : [];
+  const out = h(d, "div", { class: "doc" });
+  for (const b of blocks) {
+    const node = renderBlock(d, b, texts);
+    const indent = Math.min(6, Number(b.indent) || 0);
+    const classes = [node.className, indent ? `indent-${indent}` : "", b.quote > 0 ? "quote" : ""];
+    node.className = classes.filter(Boolean).join(" ");
+    out.append(node);
+  }
+  return out;
+}
+
+// ---------- the status ----------
+
+/** A limit's line under its bar: when it resets, as the flyout says it. */
+export function resetLine(row, now, lang, texts) {
+  const at = row.resets_at;
+  if (typeof at === "number" && at > now) {
+    return tr(texts, "resets_in", countdown(at - now), clock(at, lang, at - now > 20 * 3600));
+  }
+  if (typeof at === "number") return tr(texts, "reset_nothing");
+  if (row.simulated) return tr(texts, "starts_next");
+  return tr(texts, typeof row.used === "number" ? "no_reset" : "no_data");
+}
+
+/** "42%", "–" before the first reading. */
+export function percent(used) {
+  return typeof used === "number" ? `${Math.round(used)}%` : "–";
+}
+
+/** A session's state with how long: "Working · 3m", "Needs you · now", "2h". */
+export function stateLine(s, now, texts) {
+  const since = ago(now - (Number(s.since) || now), texts);
+  const key = { working: "working", needs_you: "needs_you", done: "done" }[s.state];
+  let line = key ? tr(texts, key, since) : since;
+  if (s.agents > 1) line += ` · ${tr(texts, "agents", s.agents)}`;
+  else if (s.agents === 1) line += ` · ${tr(texts, "agent")}`;
+  return line;
+}
+
+const STATES = new Set(["working", "needs_you", "done", "idle"]);
+
+/** The dot of a state, and its name for screen readers. */
+function stateDot(d, state, texts) {
+  const s = STATES.has(state) ? state : "idle";
+  return [
+    h(d, "span", { class: `dot state-${s}`, "aria-hidden": "true" }),
+    h(d, "span", { class: "sr", text: `${tr(texts, `state_${s}`)}: ` }),
+  ];
+}
+
+function limitNode(d, row, now, lang, texts) {
+  const used = typeof row.used === "number" ? Math.max(0, Math.min(100, row.used)) : 0;
+  const level = ["warn", "crit"].includes(row.level) ? row.level : "normal";
+  const bar = h(d, "div", { class: `fill level-${level}` });
+  // Through the CSSOM: the CSP forbids style attributes, not this.
+  bar.style.width = `${used}%`;
+  return h(d, "div", { class: "limit" }, [
+    h(d, "div", { class: "limit-head" }, [
+      h(d, "span", { class: "label", text: row.label ?? "" }),
+      h(d, "span", { class: `value level-${level}`, text: percent(row.used) }),
+    ]),
+    h(
+      d,
+      "div",
+      { class: "track", role: "img", "aria-label": tr(texts, "used", Math.round(used)) },
+      [bar],
+    ),
+    h(d, "p", { class: "reset", text: resetLine(row, now, lang, texts) }),
+    row.note ? h(d, "p", { class: "note", text: row.note }) : null,
+  ]);
+}
+
+function groupNode(d, status, g, now, texts) {
+  const lang = texts?.lang ?? "en";
+  const at = g.provider === "claude" ? status.updated_at : g.at;
+  return h(d, "div", { class: "group" }, [
+    h(d, "h3", {}, [
+      PROVIDERS[g.provider] ?? String(g.provider ?? ""),
+      g.plan ? h(d, "span", { class: "plan", text: g.plan }) : null,
+    ]),
+    ...(Array.isArray(g.rows) ? g.rows : []).map((r) => limitNode(d, r, now, lang, texts)),
+    typeof at === "number"
+      ? h(d, "p", { class: "updated", text: tr(texts, "updated", clock(at, lang)) })
+      : null,
+  ]);
+}
+
+function sessionNode(d, s, now, texts) {
+  const waiting = s.waiting ? `${tr(texts, "waiting")}: ${s.waiting}` : tr(texts, "waiting");
+  const meta = [s.project, s.provider === "claude" ? null : PROVIDERS[s.provider]];
+  const body = [
+    ...stateDot(d, s.state, texts),
+    h(d, "span", { class: "body" }, [
+      h(d, "span", { class: "title", text: s.title ?? "" }),
+      h(d, "span", { class: "meta", text: meta.filter(Boolean).join(" · ") }),
+      h(d, "span", { class: s.urgent ? "state urgent" : "state", text: stateLine(s, now, texts) }),
+      s.state === "needs_you" ? h(d, "span", { class: "waiting", text: waiting }) : null,
+      s.watching ? h(d, "span", { class: "watching", text: s.watching }) : null,
+      s.details ? h(d, "span", { class: "details", text: s.details }) : null,
+    ]),
+  ];
+  const row =
+    s.live && sessionIdOk(s.id)
+      ? h(
+          d,
+          "button",
+          {
+            type: "button",
+            class: "session",
+            data: { session: s.id },
+            "aria-label": tr(texts, "live_of", s.title ?? ""),
+          },
+          body,
+        )
+      : h(d, "div", { class: "session" }, body);
+  return h(d, "li", {}, [row]);
+}
+
+/** The status as nodes: the limits of each provider, then the sessions. */
+export function renderStatus(d, status, now, texts) {
+  const groups = (Array.isArray(status?.limits) ? status.limits : []).map((g) =>
+    groupNode(d, status, g, now, texts),
+  );
+  const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
+  const items = sessions.map((s) => sessionNode(d, s, now, texts));
+  const hidden = Number(status?.hidden) || 0;
+  return h(d, "div", { class: "status" }, [
+    h(d, "section", { "aria-labelledby": "limits-title" }, [
+      h(d, "h2", { id: "limits-title", tabindex: "-1", text: tr(texts, "limits") }),
+      ...groups,
+      status?.error ? h(d, "p", { class: "error", text: status.error }) : null,
+    ]),
+    h(d, "section", { "aria-labelledby": "sessions-title" }, [
+      h(d, "h2", { id: "sessions-title", text: tr(texts, "sessions") }),
+      items.length
+        ? h(d, "ul", { class: "sessions" }, items)
+        : h(d, "p", { class: "empty", text: tr(texts, "no_sessions") }),
+      hidden > 0 ? h(d, "p", { class: "hidden-count", text: tr(texts, "hidden", hidden) }) : null,
+    ]),
+  ]);
+}
+
+// ---------- the live view ----------
+
+/** How a call stands: its mark, its name, its class. */
+export function callState(entry, waits, texts) {
+  if (entry.result === "ok") return ["✓", tr(texts, "call_done"), "ok"];
+  if (entry.result === "error") return ["✗", tr(texts, "failed"), "error"];
+  if (waits) return ["⏳", tr(texts, "waiting"), "waiting"];
+  return ["…", tr(texts, "running"), "open"];
+}
+
+/** Whether the session waits on the call `entry`. */
+function waitsOn(live, entry) {
+  return entry.kind === "call" && live.state === "needs_you" && live.waiting_call === entry.seq;
+}
+
+/** One entry of a live view as a node: a prompt, a reply, a tool call. */
+export function renderEntry(d, entry, live, texts) {
+  if (entry.kind === "call") {
+    const [mark, name, kind] = callState(entry, waitsOn(live, entry), texts);
+    return h(d, "li", { class: `entry call ${kind}` }, [
+      h(d, "p", { class: "call-line" }, [
+        h(d, "span", { class: "mark", "aria-hidden": "true", text: mark }),
+        h(d, "span", { class: "sr", text: `${name}: ` }),
+        h(d, "strong", { text: entry.tool ?? "" }),
+        entry.summary ? h(d, "span", { class: "summary", text: ` ${entry.summary}` }) : null,
+      ]),
+      entry.text ? h(d, "pre", { class: "result", tabindex: "0", text: entry.text }) : null,
+    ]);
+  }
+  const lang = texts?.lang ?? "en";
+  const when = typeof entry.at === "number" ? ` · ${clock(entry.at, lang)}` : "";
+  const prompt = entry.kind === "prompt";
+  return h(d, "li", { class: prompt ? "entry prompt" : "entry reply" }, [
+    h(d, "p", { class: "who", text: `${tr(texts, prompt ? "you" : "claude")}${when}` }),
+    renderDoc(d, entry.doc, texts),
+  ]);
+}
+
+/** What the waiting banner says while the session needs you: the notification, and the
+ * call it waits on. Empty otherwise. */
+export function waitingText(live, texts) {
+  if (live?.state !== "needs_you") return "";
+  const parts = [tr(texts, "waiting")];
+  if (live.waiting) parts.push(live.waiting);
+  const entries = Array.isArray(live.entries) ? live.entries : [];
+  const call = entries.find((e) => waitsOn(live, e));
+  if (call) parts.push([call.tool, call.summary].filter(Boolean).join(" "));
+  return parts.join(" · ");
+}
+
+/** The first node in `root`'s tree that `test` likes. */
+export function findBy(root, test) {
+  if (test(root)) return root;
+  for (const c of root.children ?? []) {
+    const found = findBy(c, test);
+    if (found) return found;
+  }
+  return null;
+}
+
+// ---------- the page ----------
+
+/** The page: which view shows, its data, the connection. `env` has what it uses:
+ * `document`, `window`, `fetch`, `EventSource`, `now`, `setTimeout`, `clearTimeout`,
+ * `userAgent`. */
+export class Page {
+  constructor(env) {
+    this.env = env;
+    this.d = env.document;
+    this.texts = { lang: "en", text: {} };
+    this.view = null;
+    this.stream = null;
+    this.timer = null;
+    this.attempt = 0;
+    this.skew = 0;
+    this.status = null;
+    this.live = null;
+    this.entries = new Map();
+    this.newBelow = false;
+    this.dismissed = false;
+  }
+
+  el(id) {
+    return this.d.getElementById(id);
+  }
+
+  t(key, ...args) {
+    return tr(this.texts, key, ...args);
+  }
+
+  /** Now on the PC's clock (unix seconds): the phone's, corrected by how far off it was. */
+  now() {
+    return Math.floor(this.env.now() / 1000) + this.skew;
+  }
+
+  setSkew(serverNow) {
+    if (typeof serverNow === "number") this.skew = serverNow - Math.floor(this.env.now() / 1000);
+  }
+
+  async start() {
+    this.env.window.addEventListener("hashchange", () => this.go());
+    this.env.window.addEventListener("scroll", () => this.scrolled());
+    this.d.addEventListener("visibilitychange", () => this.visible());
+    this.d.addEventListener("click", (ev) => this.clicked(ev));
+    await this.loadTexts();
+    this.banner();
+    this.tick();
+    await this.go();
+  }
+
+  async loadTexts() {
+    try {
+      const r = await this.env.fetch("/text.json", { cache: "no-store" });
+      if (r.ok) this.setTexts(await r.json());
+    } catch {
+      // Offline: English until the status comes.
+    }
+  }
+
+  setTexts(texts) {
+    if (typeof texts?.text !== "object" || texts.text === null) return;
+    this.texts = { lang: typeof texts.lang === "string" ? texts.lang : "en", text: texts.text };
+    this.d.documentElement.lang = this.texts.lang;
+  }
+
+  /** The experimental banner, until it's dismissed (for this visit). */
+  banner() {
+    const box = this.el("experimental");
+    if (!box || this.dismissed) return;
+    const close = h(this.d, "button", {
+      type: "button",
+      class: "dismiss",
+      text: this.t("dismiss"),
+    });
+    close.addEventListener("click", () => {
+      this.dismissed = true;
+      box.hidden = true;
+    });
+    box.replaceChildren(h(this.d, "p", { text: this.t("experimental") }), close);
+    box.hidden = false;
+  }
+
+  /** Every 30 seconds the times on the page go on ("3m", "Resets in …"). */
+  tick() {
+    this.env.setTimeout(() => {
+      if (this.view === "status" && this.status) this.showStatus(this.status);
+      if (this.view === "live" && this.live) this.liveHead();
+      this.tick();
+    }, 30000);
+  }
+
+  /** Back on the screen while offline: tried again at once. */
+  visible() {
+    if (!this.d.hidden && !this.stream && this.timer !== null) this.reload();
+  }
+
+  /** Shows what the address asks for. */
+  async go() {
+    const r = route(this.env.window.location.hash);
+    this.closeStream();
+    this.newBelow = false;
+    if (r.view === "pair") return this.showPair(r);
+    if (r.view === "pair-bad") return this.message("pair_title", "pair_bad");
+    if (r.view === "live") return this.loadLive(r.id);
+    return this.loadStatus();
+  }
+
+  /** Loads the current view again (after going offline). */
+  reload() {
+    this.env.clearTimeout(this.timer);
+    this.timer = null;
+    return this.go();
+  }
+
+  setConnection(state, wait = 0) {
+    const text =
+      state === "offline"
+        ? this.t("offline", `${Math.round(wait / 1000)}s`)
+        : this.t(state === "connected" ? "connected" : "connecting");
+    this.setText("connection", text);
+    this.d.body.className = state === "offline" ? "offline" : "";
+  }
+
+  /** Something went wrong with the connection: tried again a while later. */
+  retry() {
+    this.closeStream();
+    const wait = backoff(this.attempt++);
+    this.setConnection("offline", wait);
+    this.env.clearTimeout(this.timer);
+    this.timer = this.env.setTimeout(() => this.reload(), wait);
+  }
+
+  closeStream() {
+    if (this.stream) {
+      this.stream.close();
+      this.stream = null;
+    }
+  }
+
+  /** Follows `url`'s events: each one's JSON goes to `take`. The browser comes back by
+   * itself after a dropped connection; one the server refused (closed) is tried again a
+   * while later, and the answer then says why. */
+  follow(url, take) {
+    this.closeStream();
+    const es = new this.env.EventSource(url);
+    this.stream = es;
+    es.addEventListener("open", () => {
+      this.attempt = 0;
+      this.setConnection("connected");
+    });
+    es.addEventListener("message", (ev) => {
+      let data;
+      try {
+        data = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      this.setConnection("connected");
+      take(data);
+    });
+    es.addEventListener("error", () => {
+      if (this.stream !== es) return;
+      if (es.readyState === 2) this.retry();
+      else this.setConnection("connecting");
+    });
+  }
+
+  /** GETs `url`'s JSON (`{json}`, `{missing}` for 404); says why when it can't: not
+   * paired, locked out, offline (then it's tried again). */
+  async getJson(url) {
+    let r;
+    try {
+      r = await this.env.fetch(url, { cache: "no-store", credentials: "same-origin" });
+    } catch {
+      this.retry();
+      return null;
+    }
+    if (r.status === 401) {
+      this.message("not_paired", "not_paired_text", true);
+      return null;
+    }
+    if (r.status === 429) {
+      const secs = retryAfter(r.headers?.get?.("Retry-After"));
+      this.message("not_paired", null, true, this.t("locked", countdown(secs)));
+      return null;
+    }
+    if (r.status === 404) return { missing: true };
+    try {
+      if (r.ok) return { json: await r.json() };
+    } catch {
+      // Cut off: as offline.
+    }
+    this.retry();
+    return null;
+  }
+
+  main() {
+    return this.el("main");
+  }
+
+  setText(id, text) {
+    const el = this.el(id);
+    if (el && el.textContent !== text) el.textContent = text;
+    return el;
+  }
+
+  /** A heading and a text in place of a view (not paired, a bad code), with Try again. */
+  message(title, text, again = false, extra = null) {
+    this.view = "message";
+    this.closeStream();
+    const button = again
+      ? h(this.d, "button", { type: "button", class: "primary", text: this.t("retry") })
+      : null;
+    button?.addEventListener("click", () => this.go());
+    const heading = h(this.d, "h2", { tabindex: "-1", text: this.t(title) });
+    this.main().replaceChildren(
+      h(this.d, "section", { class: "message" }, [
+        heading,
+        text ? h(this.d, "p", { text: this.t(text) }) : null,
+        extra ? h(this.d, "p", { text: extra }) : null,
+        button,
+      ]),
+    );
+    this.setConnection("connected");
+    heading.focus();
+  }
+
+  // ----- the status -----
+
+  async loadStatus() {
+    const got = await this.getJson("/api/status");
+    if (got?.missing) return this.retry();
+    if (!got) return;
+    this.view = "status";
+    this.attempt = 0;
+    this.onStatus(got.json);
+    this.el("limits-title")?.focus();
+    this.follow("/api/events", (s) => this.onStatus(s));
+  }
+
+  onStatus(status) {
+    if (!status || typeof status !== "object") return;
+    this.setSkew(status.now);
+    if (status.text) this.setTexts({ lang: status.lang, text: status.text });
+    this.status = status;
+    if (this.view === "status") this.showStatus(status);
+  }
+
+  showStatus(status) {
+    const focused = this.d.activeElement?.dataset?.session;
+    const node = renderStatus(this.d, status, this.now(), this.texts);
+    this.d.title = "Trayward";
+    // Nothing changed that shows (the times go on by the minute): the list stays, and a tap on
+    // one of its buttons isn't lost to a new one put in its place.
+    if (this.main().children[0]?.isEqualNode(node)) return;
+    this.main().replaceChildren(node);
+    if (focused) findBy(node, (n) => n.dataset?.session === focused)?.focus();
+  }
+
+  clicked(ev) {
+    let n = ev.target;
+    while (n && !n.dataset?.session) n = n.parentNode;
+    const id = n?.dataset?.session;
+    if (sessionIdOk(id)) this.env.window.location.hash = `#live/${id}`;
+  }
+
+  // ----- a live view -----
+
+  async loadLive(id) {
+    const got = await this.getJson(`/api/live/${id}`);
+    if (!got) return;
+    if (got.missing) return this.ended();
+    this.view = "live";
+    this.attempt = 0;
+    this.live = null;
+    this.entries = new Map();
+    this.onLive(got.json);
+    this.follow(`/api/live/${id}/events`, (l) => this.onLive(l));
+  }
+
+  /** The session isn't listed any more: says so, with Back. */
+  ended() {
+    this.view = "message";
+    const heading = h(this.d, "h2", { tabindex: "-1", text: this.t("ended") });
+    this.main().replaceChildren(
+      h(this.d, "section", { class: "message" }, [this.backButton(), heading]),
+    );
+    heading.focus();
+  }
+
+  backButton() {
+    const back = h(this.d, "button", {
+      type: "button",
+      class: "back",
+      text: `← ${this.t("back")}`,
+    });
+    back.addEventListener("click", () => {
+      this.env.window.location.hash = "";
+    });
+    return back;
+  }
+
+  onLive(live) {
+    if (typeof live !== "object" || live === null || !sessionIdOk(live.id)) return;
+    this.setSkew(live.now);
+    const fresh = this.live?.id !== live.id || !this.el("feed");
+    const follow = fresh || atEnd(this.d.scrollingElement);
+    const before = this.lastSeq();
+    this.live = live;
+    if (fresh) this.liveSkeleton();
+    this.liveHead();
+    this.liveFeed();
+    if (follow) {
+      this.toEnd();
+    } else if (this.lastSeq() > before) {
+      this.newBelow = true;
+      this.el("new-below").hidden = false;
+    }
+  }
+
+  lastSeq() {
+    const entries = Array.isArray(this.live?.entries) ? this.live.entries : [];
+    return entries.length ? Number(entries.at(-1).seq) || 0 : 0;
+  }
+
+  liveSkeleton() {
+    const d = this.d;
+    const heading = h(d, "h2", { id: "live-title", tabindex: "-1" });
+    const more = h(d, "button", {
+      type: "button",
+      id: "new-below",
+      class: "new-below",
+      hidden: true,
+      text: `↓ ${this.t("new_below")}`,
+    });
+    more.addEventListener("click", () => this.toEnd());
+    this.main().replaceChildren(
+      h(d, "section", { class: "live", "aria-labelledby": "live-title" }, [
+        this.backButton(),
+        heading,
+        h(d, "p", { id: "live-meta", class: "meta" }),
+        h(d, "p", { id: "live-state", class: "state" }),
+        h(d, "div", {
+          id: "waiting",
+          class: "waiting-banner",
+          "aria-live": "polite",
+          hidden: true,
+        }),
+        h(d, "p", { id: "earlier", class: "note", hidden: true, text: this.t("earlier") }),
+        h(d, "ol", { id: "feed", class: "feed" }),
+        h(d, "p", { id: "feed-note", class: "note", hidden: true }),
+        more,
+      ]),
+    );
+    heading.focus();
+  }
+
+  liveHead() {
+    const live = this.live;
+    this.setText("live-title", live.title ?? "");
+    this.d.title = `${live.title ?? ""} · Trayward`;
+    this.setText("live-meta", live.project ?? "");
+    const line = [
+      ...stateDot(this.d, live.state, this.texts),
+      stateLine(live, this.now(), this.texts),
+    ];
+    this.el("live-state").replaceChildren(...line);
+    this.setText("waiting", waitingText(live, this.texts)).hidden = live.state !== "needs_you";
+  }
+
+  /** The entries, each made once: one that didn't change keeps its node. */
+  liveFeed() {
+    const live = this.live;
+    const entries = Array.isArray(live.entries) ? live.entries : [];
+    const kept = new Map();
+    const nodes = entries.map((e) => {
+      const key = JSON.stringify(e) + (waitsOn(live, e) ? "+" : "");
+      const was = this.entries.get(e.seq);
+      const node = was?.key === key ? was.node : renderEntry(this.d, e, live, this.texts);
+      kept.set(e.seq, { key, node });
+      return node;
+    });
+    this.entries = kept;
+    this.el("feed").replaceChildren(...nodes);
+    this.el("earlier").hidden = !live.earlier;
+    const empty = entries.length ? null : "nothing";
+    const note = { looking: "looking", missing: "missing" }[live.found] ?? empty;
+    this.setText("feed-note", note ? this.t(note) : "").hidden = !note;
+  }
+
+  toEnd() {
+    this.env.window.scrollTo(0, this.d.scrollingElement.scrollHeight);
+    this.newBelow = false;
+    this.el("new-below").hidden = true;
+  }
+
+  scrolled() {
+    if (this.newBelow && atEnd(this.d.scrollingElement)) {
+      this.newBelow = false;
+      this.el("new-below").hidden = true;
+    }
+  }
+
+  // ----- pairing -----
+
+  showPair({ code, ca }) {
+    this.view = "pair";
+    const d = this.d;
+    const name = h(d, "input", {
+      id: "device-name",
+      type: "text",
+      maxlength: "40",
+      autocomplete: "off",
+      value: deviceName(this.env.userAgent, this.texts),
+    });
+    const button = h(d, "button", { type: "submit", class: "primary", text: this.t("pair") });
+    const said = h(d, "p", { id: "pair-message", class: "pair-message", role: "alert" });
+    const form = h(d, "form", { class: "pair-form" }, [
+      h(d, "label", { for: "device-name", text: this.t("pair_name") }),
+      name,
+      button,
+      said,
+    ]);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      return this.pair(code, name.value, button, said);
+    });
+    const heading = h(d, "h2", { tabindex: "-1", text: this.t("pair_title") });
+    this.main().replaceChildren(
+      h(d, "section", { class: "pair" }, [
+        heading,
+        h(d, "p", { text: this.t("pair_compare") }),
+        h(d, "p", { class: "fingerprint", text: fingerprint(ca) }),
+        form,
+        h(d, "details", { class: "certificate" }, [
+          h(d, "summary", { text: this.t("cert_link") }),
+          h(d, "p", { text: this.t("cert_why") }),
+          h(d, "p", {}, [ownLink(d, CERTIFICATE, "trayward.crt")]),
+          h(d, "ul", {}, [
+            h(d, "li", { text: this.t("cert_android") }),
+            h(d, "li", { text: this.t("cert_ios") }),
+            h(d, "li", { text: this.t("cert_compare") }),
+          ]),
+        ]),
+      ]),
+    );
+    this.setConnection("connected");
+    heading.focus();
+  }
+
+  /** Pairs with `code` under `name`; says how it went. */
+  async pair(code, name, button, said) {
+    button.disabled = true;
+    said.textContent = this.t("pairing");
+    let r;
+    try {
+      r = await this.env.fetch("/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, name: String(name).trim().slice(0, 40) }),
+        credentials: "same-origin",
+      });
+    } catch {
+      said.textContent = this.t("unreachable");
+      button.disabled = false;
+      return;
+    }
+    if (r.ok) {
+      this.forgetCode();
+      return this.go();
+    }
+    if (r.status === 429) {
+      said.textContent = this.t("locked", countdown(retryAfter(r.headers?.get?.("Retry-After"))));
+    } else {
+      said.textContent = this.t({ 403: "pair_wrong", 400: "pair_bad" }[r.status] ?? "pair_failed");
+    }
+    // Wrong, used or expired: the code is no good any more.
+    if (r.status === 403) this.forgetCode();
+    else button.disabled = false;
+  }
+
+  /** Takes the code out of the address (and the history). */
+  forgetCode() {
+    const { location, history } = this.env.window;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  }
+}

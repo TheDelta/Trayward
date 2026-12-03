@@ -1,0 +1,456 @@
+// The page as a whole (assets/web/page.js, `Page`): pairing, the status and its events,
+// a live view, going offline and coming back, with a fake document, fetch, EventSource and
+// timers.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { root } from "../../tools.mjs";
+import { Page } from "../../../assets/web/page.js";
+import { find, findAll, skeleton, tags } from "./fake-dom.mjs";
+
+const fixture = JSON.parse(
+  readFileSync(join(root, "scripts", "web-preview", "fixture.json"), "utf8"),
+);
+const STATUS = fixture.status;
+const LIVE = fixture.live["demo-1"];
+const TEXTS = { lang: STATUS.lang, text: STATUS.text };
+const CA = "ab".repeat(32);
+
+/** An answer of fetch. */
+function answer(status, json = null, headers = {}) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => {
+      if (json instanceof Error) throw json;
+      return structuredClone(json);
+    },
+    headers: { get: (k) => headers[k] ?? null },
+  };
+}
+
+/** The page with fakes: `answers` by address (an answer, an Error to throw, or a function
+ * of the request); what it fetched, the streams it opened, its timers. */
+function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15) Mobile" } = {}) {
+  const d = skeleton();
+  const fetched = [];
+  const streams = [];
+  const timers = [];
+  const scrolls = [];
+  const replaced = [];
+  const listeners = new Map();
+  const location = { hash, pathname: "/", search: "" };
+  class EventSource {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      this.closed = false;
+      streams.push(this);
+    }
+    addEventListener(type, f) {
+      this.listeners.set(type, [...(this.listeners.get(type) ?? []), f]);
+    }
+    emit(type, ev = {}) {
+      if (type === "open") this.readyState = 1;
+      for (const f of this.listeners.get(type) ?? []) f(ev);
+    }
+    send(value) {
+      this.emit("message", { data: typeof value === "string" ? value : JSON.stringify(value) });
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    }
+  }
+  const env = {
+    document: d,
+    window: {
+      location,
+      history: {
+        replaceState: (_state, _title, url) => {
+          replaced.push(url);
+          location.hash = "";
+        },
+      },
+      addEventListener: (type, f) => listeners.set(type, [...(listeners.get(type) ?? []), f]),
+      scrollTo: (_x, y) => scrolls.push(y),
+    },
+    fetch: async (url, options) => {
+      fetched.push([url, options]);
+      const a = answers[url];
+      if (a instanceof Error) throw a;
+      if (typeof a === "function") return a(options);
+      return a ?? answer(404);
+    },
+    EventSource,
+    now: () => STATUS.now * 1000 + 5000,
+    setTimeout: (run, ms) => {
+      timers.push({ run, ms, done: false });
+      return timers.length;
+    },
+    clearTimeout: (id) => {
+      if (timers[id - 1]) timers[id - 1].done = true;
+    },
+    userAgent: ua,
+  };
+  const p = new Page(env);
+  const fire = (type) => (listeners.get(type) ?? []).map((f) => f());
+  /** Runs the newest timer that waits `ms`. */
+  const run = (ms) => {
+    const t = timers.findLast((t) => t.ms === ms && !t.done);
+    assert.ok(t, `a timer of ${ms} ms`);
+    t.done = true;
+    return t.run();
+  };
+  return { d, p, env, fetched, streams, timers, scrolls, replaced, location, fire, run };
+}
+
+const paired = () => ({
+  "/text.json": answer(200, TEXTS),
+  "/api/status": answer(200, STATUS),
+  "/api/live/demo-1": answer(200, LIVE),
+});
+
+const main = (d) => d.getElementById("main");
+
+test("shows the status, follows its events, and its texts", async () => {
+  const h = harness({ answers: paired() });
+  await h.p.start();
+  assert.equal(h.d.documentElement.lang, "en");
+  // The experimental banner, until dismissed.
+  const banner = h.d.getElementById("experimental");
+  assert.ok(!banner.hidden);
+  assert.match(banner.textContent, /^Experimental: /);
+  tags(banner, "button")[0].click();
+  assert.ok(banner.hidden);
+  h.p.banner();
+  assert.ok(banner.hidden, "dismissed for this visit");
+  // The status, and its stream.
+  assert.deepEqual(
+    tags(main(h.d), "h2").map((n) => n.textContent),
+    ["Limits", "Sessions"],
+  );
+  assert.equal(h.d.activeElement.id, "limits-title");
+  assert.equal(h.streams.length, 1);
+  const es = h.streams[0];
+  assert.equal(es.url, "/api/events");
+  es.emit("open");
+  assert.equal(h.d.getElementById("connection").textContent, "Connected");
+  // An event: the second session works no more; the clock's offset is taken from it.
+  const next = structuredClone(STATUS);
+  next.sessions[1].state = "done";
+  next.lang = "de";
+  next.text = { ...STATUS.text, sessions: "Sitzungen" };
+  es.send(next);
+  assert.equal(h.d.documentElement.lang, "de");
+  assert.deepEqual(
+    tags(main(h.d), "h2").map((n) => n.textContent),
+    ["Limits", "Sitzungen"],
+  );
+  assert.match(tags(main(h.d), "li")[1].textContent, /^Done: /);
+  // What isn't JSON (or not an object) changes nothing.
+  es.send("not json");
+  es.send("42");
+  assert.match(tags(main(h.d), "li")[1].textContent, /^Done: /);
+  // The same status again (as every 30 seconds, mostly): the list stays as it is, so a tap on
+  // one of its buttons isn't lost to a new one.
+  const shown = main(h.d).children[0];
+  const button = tags(main(h.d), "button")[0];
+  es.send(next);
+  assert.equal(main(h.d).children[0], shown);
+  assert.equal(tags(main(h.d), "button")[0], button);
+  // The focused session stays focused when the status changes.
+  button.focus();
+  next.sessions[1].title = "Renamed";
+  es.send(next);
+  assert.notEqual(main(h.d).children[0], shown);
+  assert.equal(h.d.activeElement.dataset.session, "demo-1");
+  assert.notEqual(h.d.activeElement, button, "a new node, focused again");
+  // Every 30 seconds the times go on.
+  const before = h.timers.filter((t) => t.ms === 30000).length;
+  h.run(30000);
+  assert.equal(h.timers.filter((t) => t.ms === 30000).length, before + 1);
+  assert.equal(h.fetched.map(([url]) => url).join(" "), "/text.json /api/status");
+});
+
+test("a dropped stream comes back by itself; a refused one is tried again later", async () => {
+  const h = harness({ answers: paired() });
+  await h.p.start();
+  const es = h.streams[0];
+  es.emit("error");
+  assert.equal(h.d.getElementById("connection").textContent, "Connecting…");
+  assert.equal(h.streams.length, 1, "the browser comes back itself");
+  // Refused (closed): offline, tried again after 1 s, then 2 s.
+  es.readyState = 2;
+  es.emit("error");
+  assert.equal(h.d.body.className, "offline");
+  assert.equal(h.d.getElementById("connection").textContent, "Offline: trying again in 1s");
+  assert.ok(es.closed);
+  h.env.fetch = async () => {
+    throw new Error("offline");
+  };
+  await h.run(1000);
+  assert.equal(h.d.getElementById("connection").textContent, "Offline: trying again in 2s");
+  // Back on screen while waiting: tried again at once (and it works).
+  h.env.fetch = async (url) => paired()[url];
+  h.d.hidden = false;
+  h.d.dispatch("visibilitychange");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.streams.length, 2);
+  h.streams[1].emit("open");
+  assert.equal(h.d.body.className, "");
+  // An error from a stream that was replaced: nothing.
+  es.emit("error");
+  assert.equal(h.d.body.className, "");
+  // Visible again while connected: nothing more.
+  h.d.dispatch("visibilitychange");
+  assert.equal(h.streams.length, 2);
+});
+
+test("not paired, locked out, or a failed answer: says so", async () => {
+  const unpaired = harness({
+    answers: { "/text.json": answer(200, TEXTS), "/api/status": answer(401) },
+  });
+  await unpaired.p.start();
+  assert.equal(tags(main(unpaired.d), "h2")[0].textContent, "This phone isn't paired");
+  assert.match(main(unpaired.d).textContent, /Pair a phone, then scan the QR code/);
+  assert.equal(unpaired.d.activeElement.tagName, "H2");
+  // Try again: paired by now.
+  unpaired.env.fetch = async (url) => paired()[url];
+  await tags(main(unpaired.d), "button")[0].click()[0];
+  assert.deepEqual(
+    tags(main(unpaired.d), "h2").map((n) => n.textContent),
+    ["Limits", "Sessions"],
+  );
+
+  const locked = harness({
+    answers: {
+      "/text.json": answer(200, TEXTS),
+      "/api/status": answer(429, null, { "Retry-After": "540" }),
+    },
+  });
+  await locked.p.start();
+  assert.match(main(locked.d).textContent, /Too many tries from this network\. Try again in 9m\./);
+  // Without texts (offline at first): the keys, until the status brings them.
+  const bare = harness({
+    answers: { "/text.json": new Error("offline"), "/api/status": answer(500) },
+  });
+  await bare.p.start();
+  assert.equal(bare.d.body.className, "offline");
+  const broken = harness({
+    answers: {
+      "/text.json": answer(200, { lang: 7, text: null }),
+      "/api/status": answer(200, new Error("cut off")),
+    },
+  });
+  await broken.p.start();
+  assert.equal(broken.d.documentElement.lang, "");
+  assert.equal(broken.d.body.className, "offline");
+  const gone = harness({
+    answers: { "/text.json": answer(200, { lang: 7, text: {} }), "/api/status": answer(404) },
+  });
+  await gone.p.start();
+  assert.equal(gone.d.documentElement.lang, "en");
+  assert.equal(gone.d.body.className, "offline");
+});
+
+test("a session's live view: its feed, following the end, New below, back", async () => {
+  const h = harness({ answers: paired() });
+  await h.p.start();
+  // A tap on a session (on a part of its button) opens its live view.
+  const title = findAll(main(h.d), (n) => n.className === "title")[0];
+  title.dispatch("click");
+  assert.equal(h.location.hash, "#live/demo-1");
+  main(h.d).dispatch("click");
+  assert.equal(h.location.hash, "#live/demo-1", "elsewhere: nothing");
+  await h.fire("hashchange")[0];
+  assert.ok(h.streams[0].closed);
+  assert.equal(h.streams[1].url, "/api/live/demo-1/events");
+  const view = main(h.d);
+  assert.equal(h.d.getElementById("live-title").textContent, "Checkout flow redesign");
+  assert.equal(h.d.title, "Checkout flow redesign · Trayward");
+  assert.equal(h.d.getElementById("live-meta").textContent, "shop");
+  assert.match(
+    h.d.getElementById("live-state").textContent,
+    /^Needs you: Needs you · 2m · 2 agents$/,
+  );
+  const waiting = h.d.getElementById("waiting");
+  assert.equal(waiting.getAttribute("aria-live"), "polite");
+  assert.ok(!waiting.hidden);
+  assert.equal(
+    waiting.textContent,
+    "Waiting for you · Claude needs your permission to use Bash · Bash git push",
+  );
+  assert.ok(!h.d.getElementById("earlier").hidden);
+  assert.ok(h.d.getElementById("feed-note").hidden);
+  assert.equal(h.d.getElementById("feed").children.length, 6);
+  assert.equal(h.scrolls.length, 1, "it starts at the end");
+  // Scrolled up: a new entry doesn't move it, New below shows; entries that didn't change keep their nodes.
+  const first = h.d.getElementById("feed").children[0];
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  const es = h.streams[1];
+  const more = structuredClone(LIVE);
+  more.state = "working";
+  more.entries[5].result = "ok";
+  more.entries.push({
+    kind: "reply",
+    doc: { blocks: [{ type: "text", spans: [{ text: "Pushed." }] }] },
+    seq: 7,
+    at: LIVE.now,
+  });
+  es.send(more);
+  assert.equal(h.d.getElementById("feed").children[0], first);
+  assert.equal(h.d.getElementById("feed").children.length, 7);
+  assert.ok(h.d.getElementById("waiting").hidden);
+  const below = h.d.getElementById("new-below");
+  assert.ok(!below.hidden);
+  assert.equal(h.scrolls.length, 1);
+  // Scrolling down to it hides it; so does tapping it.
+  h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
+  h.fire("scroll");
+  assert.ok(below.hidden);
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  more.entries.push({
+    kind: "call",
+    tool: "Read",
+    summary: "a",
+    result: "ok",
+    text: "",
+    seq: 8,
+    at: LIVE.now,
+  });
+  es.send(more);
+  assert.ok(!below.hidden);
+  h.fire("scroll");
+  assert.ok(!below.hidden, "not at the end yet");
+  below.click();
+  assert.ok(below.hidden);
+  assert.deepEqual(h.scrolls.slice(-1), [3000]);
+  // At the end: it follows.
+  h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
+  es.send({ ...more, entries: [], found: "missing", earlier: false });
+  assert.equal(h.scrolls.length, 3);
+  assert.equal(
+    h.d.getElementById("feed-note").textContent,
+    "No transcript yet: it starts with the session's first prompt.",
+  );
+  es.send({ ...more, entries: [], found: "read" });
+  assert.equal(h.d.getElementById("feed-note").textContent, "Nothing written yet.");
+  // Another session's feed, or one without an id: ignored or a fresh view.
+  es.send({ id: "../x" });
+  es.send(null);
+  es.send({ ...LIVE, id: "demo-2", title: "Other", entries: [] });
+  assert.equal(h.d.getElementById("live-title").textContent, "Other");
+  // Its times go on.
+  h.run(30000);
+  // Back: the status again.
+  tags(view, "button")
+    .find((b) => b.className === "back")
+    .click();
+  assert.equal(h.location.hash, "");
+  await h.fire("hashchange")[0];
+  assert.deepEqual(
+    tags(main(h.d), "h2").map((n) => n.textContent),
+    ["Limits", "Sessions"],
+  );
+});
+
+test("a live view of a session that's gone, and addresses that aren't one", async () => {
+  const h = harness({ hash: "#live/demo-9", answers: paired() });
+  await h.p.start();
+  assert.equal(tags(main(h.d), "h2")[0].textContent, "This session isn't listed any more.");
+  tags(main(h.d), "button")[0].click();
+  assert.equal(h.location.hash, "");
+  const unpaired = harness({ hash: "#live/demo-1", answers: { "/api/live/demo-1": answer(401) } });
+  await unpaired.p.start();
+  assert.equal(tags(main(unpaired.d), "h2")[0].textContent, "not_paired");
+  const bad = harness({ hash: "#pair=x&ca=1", answers: paired() });
+  await bad.p.start();
+  assert.equal(tags(main(bad.d), "h2")[0].textContent, "Pair this phone");
+  assert.match(main(bad.d).textContent, /That isn't a pairing code/);
+  assert.equal(tags(main(bad.d), "button").length, 0);
+});
+
+/** A pairing screen, opened from the QR code's address. */
+async function pairing(answers, ua) {
+  const h = harness({
+    hash: `#pair=c0de-c0de-c0de&ca=${CA}`,
+    answers: { ...paired(), ...answers },
+    ua,
+  });
+  await h.p.start();
+  const form = tags(main(h.d), "form")[0];
+  const input = h.d.getElementById("device-name");
+  const button = tags(form, "button")[0];
+  const said = h.d.getElementById("pair-message");
+  const submit = () => form.dispatch("submit")[0];
+  return { ...h, form, input, button, said, submit };
+}
+
+test("pairing: the fingerprint to compare, a name, then the status", async () => {
+  let sent = null;
+  const h = await pairing({
+    "/pair": (options) => {
+      sent = options;
+      return answer(200, { device: "d", name: "Pixel" });
+    },
+  });
+  assert.equal(h.p.view, "pair");
+  assert.equal(
+    find(main(h.d), (n) => n.className === "fingerprint").textContent,
+    "AB:".repeat(31) + "AB",
+  );
+  assert.equal(h.input.value, "Android phone");
+  assert.equal(h.input.getAttribute("maxlength"), "40");
+  assert.equal(tags(h.form, "label")[0].getAttribute("for"), "device-name");
+  // The certificate: the page's own link, and the steps.
+  const link = tags(main(h.d), "a")[0];
+  assert.equal(link.getAttribute("href"), "/certificate.crt");
+  assert.deepEqual(
+    tags(main(h.d), "li").map((n) => n.textContent.split(":")[0]),
+    [
+      "Android",
+      "iPhone and iPad",
+      "While installing, compare its SHA-256 fingerprint with the CA fingerprint on your PC.",
+    ],
+  );
+  h.input.value = "  My Pixel  ";
+  await h.submit();
+  assert.equal(sent.method, "POST");
+  assert.equal(sent.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(sent.body), { code: "c0de-c0de-c0de", name: "My Pixel" });
+  // The code leaves the address; the status shows.
+  assert.deepEqual(h.replaced, ["/"]);
+  assert.deepEqual(
+    tags(main(h.d), "h2").map((n) => n.textContent),
+    ["Limits", "Sessions"],
+  );
+});
+
+test("pairing that fails says why", async () => {
+  const wrong = await pairing({ "/pair": answer(403) }, "iPhone");
+  assert.equal(wrong.input.value, "iPhone");
+  await wrong.submit();
+  assert.match(wrong.said.textContent, /^The code is wrong, used or expired/);
+  assert.ok(wrong.button.disabled, "the code is no good any more");
+  assert.deepEqual(wrong.replaced, ["/"]);
+  for (const [status, text] of [
+    [400, /^That isn't a pairing code/],
+    [503, /^Trayward couldn't pair this phone/],
+  ]) {
+    const h = await pairing({ "/pair": answer(status) });
+    await h.submit();
+    assert.match(h.said.textContent, text);
+    assert.ok(!h.button.disabled);
+    assert.deepEqual(h.replaced, []);
+  }
+  const locked = await pairing({ "/pair": answer(429, null, { "Retry-After": "600" }) });
+  await locked.submit();
+  assert.equal(locked.said.textContent, "Too many tries from this network. Try again in 10m.");
+  const offline = await pairing({ "/pair": new Error("offline") });
+  await offline.submit();
+  assert.match(offline.said.textContent, /^Can't reach your PC/);
+  assert.ok(!offline.button.disabled);
+});

@@ -288,7 +288,8 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   makes its paths absolute, and passes the report's own path as an absolute one: the scanner
   makes a module of each Cargo package (the app, the core) and looks for the report from each
   module's folder, so the core got none. "Lint and checks" runs the release scripts' tests
-  again under coverage.py and uploads `coverage-python` (Cobertura XML) for it too.
+  again under coverage.py and uploads `coverage-python` (Cobertura XML) for it too, and the
+  web companion's page's tests under Node's runner (`coverage-js`, lcov with relative paths).
   **Coverage** aims at 80 % overall, Sonar's bar for new code: the windows are laid out
   and drawn in tests into memory (`gfx::testing::offscreen`, no window). Left out of it,
   with the reason in `sonar-project.properties`: `app/` (event handling and window

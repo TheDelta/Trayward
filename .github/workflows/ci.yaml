@@ -64,6 +64,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The web companion's page's tests again, with an lcov report for SonarQube Cloud
+      - name: Page's coverage (JavaScript)
+        run: |
+          mkdir -p coverage/js
+          node --test --experimental-test-coverage --test-coverage-include='assets/web/*.js'             --test-reporter=lcov --test-reporter-destination=coverage/js/lcov.info 'scripts/tests/web/*.test.mjs'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-js
+          path: coverage/js/
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Known-vulnerable or impostor action commits; only this step gets the token
       - name: zizmor (online audits)
         env:
@@ -269,6 +282,14 @@ jobs:
         with:
           name: coverage-python
           path: coverage/python
+
+      - name: Coverage report (JavaScript)
+        if: steps.target.outputs.args
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: coverage-js
+          path: coverage/js
 
       # The scanner makes a module of each Cargo package (the app, the core) and looks
       # for the report from each module's folder: given as an absolute path, both find

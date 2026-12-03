@@ -97,7 +97,8 @@ src/                 the Windows app
   app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Instant updates
   app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
   app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
-  app/web.rs         the web companion's thread, its reports, the pairing window's code
+  app/web.rs         the web companion's thread, its reports, the pairing window's code; its page's
+                     status (throttled) and the live views phones follow
   widget.rs          the widget, one per taskbar, and where it sits
   taskbars.rs        the taskbars, their displays, which ones show the widget
   uia.rs             UI Automation: where buttons end, where other taskbars' clocks start
@@ -128,8 +129,10 @@ src/                 the Windows app
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
   collector.rs       background reading: session lists, transcripts, window names
   vscode.rs, vscode_state.rs  VS Code windows, switching to a session, archived sessions
-  web_companion.rs   the web companion on the app's side: its page (a placeholder for now), what the
-                     settings and the pairing window show, the demo's made-up companion
+  web_companion.rs   the web companion on the app's side: what the settings and the pairing window
+                     show, the demo's made-up companion
+  web_page.rs        the web companion's page: its files (assets/web/), its texts in the app's language,
+                     its status made from the flyout's limits and rows
   pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
                      helper process that attaches to its console
@@ -177,7 +180,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      pairing.rs (codes, device keys, lockouts), router.rs (routes; the app's `Site`),
                      events.rs (server-sent events), server.rs (listening, threads, limits, stop),
                      companion.rs (where and when it runs: private networks only, its lifecycle on a
-                     thread of its own, the paired devices the app keeps)
+                     thread of its own, the paired devices the app keeps), data.rs (the status and
+                     live views as JSON), page.rs (the page as served: a shared snapshot, publishing,
+                     transcripts read only while a phone follows them)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
@@ -185,10 +190,13 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
+assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
+                     page.js (everything else, testable in Node), icon.svg; no third-party code
 .cargo/config.toml   the C runtime linked into the exe (no Visual C++ runtime to install)
 scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python, stdlib), check.mjs, tools.mjs, run.mjs
-                     (npm start, stop, demo), extension-example.mjs (a sample extension file)
-scripts/tests/       tests of the release scripts
+                     (npm start, stop, demo), extension-example.mjs (a sample extension file),
+                     web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
+scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
 docs/                settings.md (the users' help), how-it-works.md, maintenance.md, mailbox.md, extensions.md,
                      images/ (from the demo)
@@ -313,6 +321,16 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   ends the thread. Its window is the one that can be resized: its layout follows the client area.
 - **The animation tick** (30 a second) only draws the widget and the open flyout again
   (`App::animate`); everything else follows events and the once-a-second tick.
+- **The web companion's page** (`assets/web/`): no third-party code and nothing from elsewhere
+  (fonts, scripts, images), nothing inline (the CSP allows no inline script or style, nor `style`
+  attributes: a bar's width is set through the CSSOM). Every node is built with `createElement` and
+  `textContent`, never HTML from data (`innerHTML` and the like fail a test); links in what the
+  agents write are text with their address, images their words. Its texts are the app's (`t(…)` in
+  `web_page.rs`, German in `de.rs`), sent with the status. What it shows is only what the flyout and
+  the live view show; a session's transcript is read for it only while a phone follows its live view
+  (`page::Watches`), and the status goes out at most once a second (`page::Throttle`). The data's
+  shape is a contract between `web/data.rs` and `page.js`: the preview's fixture is made by the same
+  builders, and a test says when it's out of date.
 
 ## Releases and CI
 
@@ -413,6 +431,12 @@ without Claude Code.
   input gets an entry point there (and its target and seeds in `fuzz/`).
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
   changelog generator, the release notes, the pull request title help.
+- **The web companion's page** (`scripts/tests/web/`, Node's own `node --test`, no packages;
+  `npm run test:web`): its logic as pure functions, its views built into a tiny fake document,
+  the whole page with fake fetch, EventSource and timers, its security rules (no API that makes
+  HTML of text, a malicious reply stays text), the preview. At least 90 % of `assets/web/*.js`
+  covered, or the check fails. Look at it with `npm run web-preview` in a desktop browser's phone
+  emulator.
 - **Visible changes:** run `--demo` and look, in light and dark mode, at 100 % and
   150 % scaling if layout changed. Smart App Control may block a fresh test binary
   (os error 4551): build again with a different optimisation level

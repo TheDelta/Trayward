@@ -1,0 +1,646 @@
+/* The web companion's page: light and dark as the phone is set, high contrast with the
+   system's colours. No fonts or images from elsewhere: the system's own. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #1b1f24;
+  --dim: #5b6470;
+  --line: #d9dde3;
+  --accent: #1f6feb;
+  --track: #e4e7ec;
+  --bar: #1f6feb;
+  --warn: #b7791f;
+  --crit: #c62828;
+  --working: #1f6feb;
+  --needs-you: #d9480f;
+  --done: #2b8a3e;
+  --idle: #8a939e;
+  --code-bg: #eef1f5;
+  --banner-bg: #fff4d6;
+  --banner-text: #5c4400;
+  --waiting-bg: #fff0e6;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418;
+    --card: #1a1f25;
+    --text: #e6e9ed;
+    --dim: #9aa4b0;
+    --line: #2c333b;
+    --accent: #58a6ff;
+    --track: #2c333b;
+    --bar: #58a6ff;
+    --warn: #e3b341;
+    --crit: #ff6b6b;
+    --working: #58a6ff;
+    --needs-you: #ff8c42;
+    --done: #56d364;
+    --idle: #7d8590;
+    --code-bg: #0d1117;
+    --banner-bg: #3a2f0b;
+    --banner-text: #f2d98a;
+    --waiting-bg: #3b2414;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 44rem;
+  padding: 0 1rem calc(1rem + env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--text);
+  font:
+    1rem/1.45 system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+body.offline main {
+  opacity: 0.6;
+}
+
+h1 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.05rem;
+  margin: 1.25rem 0 0.5rem;
+}
+
+h3 {
+  font-size: 0.95rem;
+  margin: 0 0 0.5rem;
+}
+
+p {
+  margin: 0.25rem 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+  padding: 0.45rem 0.8rem;
+  min-height: 2.75rem;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The top: the experimental banner, the name, the connection. */
+
+.experimental {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--banner-bg);
+  color: var(--banner-text);
+  font-size: 0.9rem;
+}
+
+.experimental p {
+  flex: 1;
+}
+
+.experimental[hidden] {
+  display: none;
+}
+
+.experimental .dismiss {
+  min-height: 2.25rem;
+  background: transparent;
+  border-color: currentcolor;
+}
+
+.top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0 0.25rem;
+}
+
+.connection {
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+body.offline .connection {
+  color: var(--crit);
+  font-weight: 600;
+}
+
+main:focus {
+  outline: none;
+}
+
+/* Limits. */
+
+.group {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.plan {
+  margin-left: 0.5rem;
+  color: var(--dim);
+  font-weight: normal;
+}
+
+.limit {
+  margin: 0.5rem 0 0.75rem;
+}
+
+.limit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.value {
+  font-weight: 600;
+}
+
+.track {
+  height: 0.45rem;
+  margin: 0.3rem 0;
+  border-radius: 0.25rem;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 0.25rem;
+  background: var(--bar);
+}
+
+.fill.level-warn {
+  background: var(--warn);
+}
+
+.fill.level-crit {
+  background: var(--crit);
+}
+
+.value.level-warn {
+  color: var(--warn);
+}
+
+.value.level-crit {
+  color: var(--crit);
+}
+
+.reset,
+.note,
+.updated,
+.meta,
+.details,
+.hidden-count,
+.empty {
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.error {
+  color: var(--warn);
+}
+
+/* Sessions. */
+
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.session {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  width: 100%;
+  margin: 0.4rem 0;
+  padding: 0.65rem 0.8rem;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+button.session::after {
+  content: "›";
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.state {
+  font-size: 0.9rem;
+}
+
+.state.urgent {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+
+.waiting {
+  color: var(--needs-you);
+  font-size: 0.9rem;
+}
+
+.watching {
+  font-size: 0.85rem;
+}
+
+.watching::before {
+  content: "👁 ";
+}
+
+.dot {
+  flex: none;
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-top: 0.4rem;
+  border-radius: 50%;
+  background: var(--idle);
+}
+
+.dot.state-working {
+  background: var(--working);
+}
+
+.dot.state-needs_you {
+  background: var(--needs-you);
+}
+
+.dot.state-done {
+  background: var(--done);
+}
+
+/* A live view. */
+
+.back {
+  margin-top: 0.75rem;
+}
+
+.live .state {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.live .state .dot {
+  margin-top: 0;
+}
+
+.waiting-banner {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.8rem;
+  border-left: 4px solid var(--needs-you);
+  border-radius: 0.5rem;
+  background: var(--waiting-bg);
+  font-weight: 600;
+}
+
+.waiting-banner[hidden],
+[hidden] {
+  display: none;
+}
+
+.feed {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+
+.entry {
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.entry.prompt {
+  border-left: 4px solid var(--accent);
+}
+
+.who {
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+
+.entry.call {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.9rem;
+}
+
+.call-line {
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  display: inline-block;
+  width: 1.4rem;
+}
+
+.call.ok .mark {
+  color: var(--done);
+}
+
+.call.error .mark {
+  color: var(--crit);
+}
+
+.call.waiting .mark {
+  color: var(--needs-you);
+}
+
+.summary {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+.result,
+.code pre {
+  margin: 0.35rem 0 0;
+  padding: 0.5rem 0.65rem;
+  background: var(--code-bg);
+  border-radius: 0.4rem;
+  font: 0.82rem/1.4 var(--mono);
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.new-below {
+  position: fixed;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  border-radius: 1.5rem;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+
+/* What the agents write (Markdown). */
+
+.doc h3,
+.doc h4,
+.doc h5,
+.doc h6 {
+  font-size: 1rem;
+  margin: 0.6rem 0 0.3rem;
+}
+
+.doc code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--code-bg);
+  border-radius: 0.25rem;
+  padding: 0 0.2rem;
+}
+
+.doc pre code {
+  background: none;
+  padding: 0;
+}
+
+.code .lang {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--dim);
+  font-size: 0.75rem;
+}
+
+.item {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.15rem 0;
+}
+
+.marker {
+  flex: none;
+  min-width: 1.1rem;
+  color: var(--dim);
+}
+
+.indent-1 {
+  margin-left: 0.25rem;
+}
+
+.indent-2 {
+  margin-left: 1.25rem;
+}
+
+.indent-3 {
+  margin-left: 2.25rem;
+}
+
+.indent-4,
+.indent-5,
+.indent-6 {
+  margin-left: 3.25rem;
+}
+
+.quote {
+  border-left: 3px solid var(--line);
+  padding-left: 0.6rem;
+  color: var(--dim);
+}
+
+.table {
+  overflow-x: auto;
+  margin: 0.4rem 0;
+}
+
+table {
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+th,
+td {
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  color: var(--accent);
+}
+
+.url {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.image {
+  font-style: italic;
+  color: var(--dim);
+}
+
+hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 0.6rem 0;
+}
+
+/* Pairing, and what's said in place of a view. */
+
+.message,
+.pair {
+  margin: 1.5rem 0;
+}
+
+.fingerprint {
+  font: 0.85rem/1.5 var(--mono);
+  word-break: break-all;
+  padding: 0.5rem 0.65rem;
+  background: var(--code-bg);
+  border-radius: 0.4rem;
+}
+
+.pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.pair-form input {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+}
+
+.pair-message {
+  min-height: 1.5rem;
+}
+
+.certificate summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 0.5rem 0;
+}
+
+.certificate ul {
+  padding-left: 1.2rem;
+}
+
+.certificate a {
+  color: var(--accent);
+}
+
+/* High contrast: the system's colours, with borders where colour alone said it. */
+
+@media (forced-colors: active) {
+  .track {
+    border: 1px solid CanvasText;
+  }
+
+  .fill,
+  .fill.level-warn,
+  .fill.level-crit {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .dot.state-working,
+  .dot.state-needs_you,
+  .dot.state-done {
+    background: Highlight;
+  }
+
+  .waiting-banner,
+  .experimental,
+  .entry,
+  .session,
+  .group {
+    border: 1px solid CanvasText;
+  }
+
+  .new-below,
+  button.primary {
+    forced-color-adjust: none;
+    background: ButtonText;
+    color: ButtonFace;
+    border-color: ButtonText;
+  }
+}

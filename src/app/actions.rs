@@ -106,8 +106,7 @@ impl App {
         if !self.live_on() {
             return;
         }
-        let Some(s) = self.sessions.get(id) else { return };
-        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
+        let Some(find) = self.transcript_finder(id) else { return };
         let Some(model) = self.live_model_of(id) else { return };
         self.flyout.hide();
         let (anchor, dpi) = self.widgets.anchor().unwrap_or((RECT::default(), 96));
@@ -119,18 +118,28 @@ impl App {
         // Another session: the watch of the one before ends, its feeds are dropped.
         self.live_gen += 1;
         let (generation, ctl) = (self.live_gen, SendHwnd::new(self.ctl));
+        let post = move |feed| post_boxed(ctl, POSTED_LIVE, (generation, feed));
+        self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
+    }
+
+    /// Where the transcript of Claude Code session `id` is, looked for when asked (on a
+    /// live view's thread: a WSL distribution's folders take a while); `None` if there's
+    /// no such session.
+    pub(super) fn transcript_finder(
+        &self,
+        id: &str,
+    ) -> Option<impl Fn() -> Option<std::path::PathBuf> + Send + 'static + use<>> {
+        let s = self.sessions.get(id)?;
+        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
         let (config_dir, wsl) = (self.config_dir.clone(), self.prefs.wsl && !crate::demo::active());
         let session = id.to_string();
-        // Looked for on the watch's thread: a WSL distribution's folders take a while.
-        let find = move || match &distro {
+        Some(move || match &distro {
             None => crate::transcripts::find(&config_dir, &session, &cwd),
             Some(_) if wsl => {
                 crate::stats::locate(&super::stats_roots(config_dir.clone(), true), &session).map(|(_, path)| path)
             }
             Some(_) => None,
-        };
-        let post = move |feed| post_boxed(ctl, POSTED_LIVE, (generation, feed));
-        self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
+        })
     }
 
     /// Does what the live view asks.

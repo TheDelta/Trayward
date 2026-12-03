@@ -796,9 +796,26 @@ it.
 ## Web companion page
 
 The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone, the
-paired devices and the certificate. It's in the list while the web companion is on. This version
-serves a placeholder page; the page with your limits, sessions and live views comes with the next
-one.
+paired devices and the certificate. It's in the list while the web companion is on.
+
+**What a paired phone shows**, at the address below, in its browser:
+
+- **Your limits** as the flyout shows them: a bar for each (yellow from 80 %, red from 95 %), when
+  it resets, Codex's and Copilot's when they're on.
+- **Your sessions** with their state (a dot and its name), how long, what a session waits for
+  ("Claude needs your permission to use Bash"), its agents and background work.
+- **A Claude Code session's live view**, when you tap it: your prompts and the agent's replies,
+  formatted (headings, lists, code that scrolls sideways, tables), its tool calls with ✓, ✗ or
+  waiting, and a banner while it waits for you. It stays at the end as entries come, unless you
+  scrolled up (then **New below** takes you there). Needs [Session details](#session-details) on.
+  A session's transcript is read for it only while a phone has its live view open.
+
+It updates by itself within a second or so. "Offline" at the top means the phone lost the PC (the
+PC sleeps, the phone changed networks): it tries again by itself, sooner when you come back to the
+page. The page follows the phone's light or dark mode and its high-contrast setting, and speaks
+Trayward's language. A banner at the top says it's experimental (**Dismiss** hides it until the
+page is opened again). Nothing on it changes anything on the PC, and it opens nothing an agent
+wrote: links show their address as text, images their description.
 
 ### Address
 
@@ -821,15 +838,26 @@ ends it). Next to it, the steps, the address, and two fingerprints with **Copy**
 
 1. **Scan** the code and open the address.
 2. **The browser warns once**, because the certificate is Trayward's own, not one from a company
-   your phone knows. Best: install Trayward's CA certificate, which the page offers
-   (`/certificate.crt`): on Android, Settings → Security → Encryption & credentials → Install a
-   certificate → CA certificate; on an iPhone, open it, then Settings → Profile downloaded →
-   Install, and Settings → General → About → Certificate Trust Settings → switch it on. While
-   installing, **compare its fingerprint** (SHA-256) with the **CA fingerprint** the window shows:
-   the same means it's this PC's. After that the browser never warns again. Or, for a quick look,
-   compare the **server certificate**'s fingerprint with the one the browser's warning shows, and go
-   on.
-3. **Give the phone a name**; it shows in [Paired devices](#paired-devices).
+   your phone knows. Best: install Trayward's CA certificate, which the page offers under **Install
+   Trayward's certificate** (`/certificate.crt`):
+   - **Android:** download it, then Settings → Security → Encryption & credentials → Install a
+     certificate → **CA certificate**, and pick the file (on some phones it's under More security
+     settings; searching Settings for "CA certificate" finds it). Chrome trusts it; Firefox only
+     with its setting for third-party CA certificates.
+   - **iPhone and iPad:** open it in Safari and allow the download, then Settings → **Profile
+     downloaded** → Install; then Settings → General → About → **Certificate Trust Settings** →
+     switch it on (without this step Safari still warns).
+
+   While installing, **compare its fingerprint** (SHA-256) with the **CA fingerprint** the window
+   shows: the same means it's this PC's. After that the browser never warns again. Or, for a quick
+   look, compare the **server certificate**'s fingerprint with the one the browser's warning shows,
+   and go on.
+
+3. **The page shows the CA fingerprint** too, to compare with the window's: the same means the QR
+   code is this PC's. **Give the phone a name** (it suggests one, like "Android phone") and tap
+   **Pair**; it shows in [Paired devices](#paired-devices), and the page shows your limits and
+   sessions. A code that's wrong, used or expired says so: make a new one (**New code**) and scan
+   it again.
 
 The window shows when the phone paired, and **Pair another phone**. The button is there while the
 web companion listens; otherwise the card says it needs to. The QR code is black on white whatever

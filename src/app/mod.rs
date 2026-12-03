@@ -96,6 +96,7 @@ const POSTED_EXTENSIONS: u32 = 18;
 const POSTED_MAILBOX_DIR: u32 = 19;
 const POSTED_LIVE: u32 = 20;
 const POSTED_WEB: u32 = 21;
+const POSTED_WEB_FEED: u32 = 22;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -294,6 +295,8 @@ pub enum Event {
     TrackingChanged(tracking::State),
     /// What the web companion's thread reports.
     Web(Box<crate::web::companion::Report>),
+    /// A feed for the web companion's page: its session, which watch it's from, the feed as JSON.
+    WebFeed(Box<(String, u64, serde_json::Value)>),
     /// Hand this to the web companion's thread (the settings asked, and the user agreed).
     WebCommand(crate::web::companion::Command),
     /// Why the port typed wasn't taken (or nothing to say).
@@ -474,6 +477,12 @@ struct App {
     pair: PairWindow,
     pairing: Option<crate::web_companion::Pairing>,
     pair_known: Vec<String>,
+    /// The web companion's page as its server serves it (shared with the server's threads),
+    /// when its status was last handed over, and the sessions whose transcript is read
+    /// because a phone follows their live view.
+    web_page: Arc<crate::web::page::Page>,
+    web_throttle: crate::web::page::Throttle,
+    web_watches: crate::web::page::Watches<crate::live::Watch>,
     /// Whether the UI Automation watcher should look at the taskbar.
     uia_active: Arc<AtomicBool>,
     /// When each kind of sound last played.
@@ -639,6 +648,7 @@ impl App {
                 self.warn_copilot();
                 self.keep_stats();
                 self.forget_forge_note();
+                self.follow_web();
                 // Windows that were closed give their drawing memory back.
                 crate::gfx::forget_hidden();
                 self.refresh_views();
@@ -1140,6 +1150,10 @@ impl App {
                 self.refresh_views();
             }
             Event::Web(report) => self.on_web(*report),
+            Event::WebFeed(feed) => {
+                let (id, watch, feed) = *feed;
+                self.on_web_feed(&id, watch, feed);
+            }
             Event::WebCommand(command) => self.send_web(command),
             Event::WebNote(note) => {
                 self.web_note = note;
@@ -1753,6 +1767,7 @@ impl App {
             self.settings.set_model(model);
         }
         self.refresh_pair();
+        self.publish_web();
         self.publish_mqtt_state();
         self.update_animation();
     }

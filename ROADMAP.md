@@ -10,11 +10,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Next
 
-- **The web companion's page:** the page itself (HTML, CSS and JavaScript served by the app's
-  `router::Site`, which now serves a placeholder) with the limits and sessions the flyout shows and
-  a session's live view, the JSON it reads (`/api/status`, `/api/live/<session>`) and the events it
-  follows; pairing from the QR code's fragment (`#pair=…&ca=…`) and installing the CA certificate.
-  Then trying it on Android and iOS phones.
+- **The web companion on real phones:** pairing from the QR code, installing the CA certificate
+  and the page on Android (Chrome) and iOS (Safari): the certificate steps as the phones' settings
+  name them today, how the page looks at their sizes, and how the event streams fare when the phone
+  sleeps or changes networks.
 - **Drop the katex override** in `package.json` (`katex@<0.18.2`) once markdownlint brings
   katex 0.18.2 or newer itself: it comes through `micromark-extension-math`, which still asks for
   katex `^0.16.0`, and 0.16 has no fixed release.
@@ -38,6 +37,11 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 - **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own), and
   answering a permission prompt from the window (Claude Code offers no way in from outside).
+- **The web companion, more:** answering a prompt or a permission request from the phone (needs a
+  way into Claude Code from outside, and the page to stop being read-only: a decision of its own);
+  notifications on the phone while the page is closed (Web Push needs a service worker and a push
+  service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
+  only what changed in a live view instead of the whole feed.
 - **Clippy's `indexing_slicing`:** text is no longer cut by position (`string_slice` is on) and no
   list is cut by a range. About 100 places still take a list's item by its number (the week's seven
   days, the logo's path numbers, a click's place among the clickable areas); each was read and

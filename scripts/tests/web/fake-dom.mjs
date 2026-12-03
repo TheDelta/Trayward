@@ -1,0 +1,201 @@
+// A tiny document for the page's tests: it records what the page builds (elements, their
+// text, attributes, listeners) and does nothing else. No HTML parser: whatever text is set
+// stays text, which is what the page relies on.
+
+export class Text {
+  constructor(text) {
+    this.nodeType = 3;
+    this.data = String(text);
+    this.parentNode = null;
+  }
+
+  get textContent() {
+    return this.data;
+  }
+
+  set textContent(value) {
+    this.data = String(value);
+  }
+
+  isEqualNode(other) {
+    return other?.nodeType === 3 && other.data === this.data;
+  }
+}
+
+/** A list of pairs (or an object) as sorted JSON: equal when they hold the same. */
+const sorted = (entries) => JSON.stringify([...entries].sort());
+
+export class Element {
+  constructor(doc, tag) {
+    this.nodeType = 1;
+    this.ownerDocument = doc;
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.childNodes = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+  }
+
+  get id() {
+    return this.attributes.get("id") ?? "";
+  }
+
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+    this.ownerDocument.log.push(["setAttribute", this.tagName, name, String(value)]);
+  }
+
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      const n = typeof node === "string" ? new Text(node) : node;
+      n.parentNode?.removeChild?.(n);
+      n.parentNode = this;
+      this.childNodes.push(n);
+      if (n.nodeType === 1) this.children.push(n);
+    }
+  }
+
+  removeChild(node) {
+    this.childNodes = this.childNodes.filter((n) => n !== node);
+    this.children = this.children.filter((n) => n !== node);
+    node.parentNode = null;
+  }
+
+  replaceChildren(...nodes) {
+    for (const n of this.childNodes) n.parentNode = null;
+    this.childNodes = [];
+    this.children = [];
+    this.append(...nodes);
+  }
+
+  get textContent() {
+    return this.childNodes.map((n) => n.textContent).join("");
+  }
+
+  set textContent(value) {
+    this.replaceChildren(new Text(value));
+  }
+
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+
+  /** As the browser's: the same tag, attributes (class, data, style, hidden too) and children. */
+  isEqualNode(other) {
+    const same =
+      other?.nodeType === 1 &&
+      other.tagName === this.tagName &&
+      other.className === this.className &&
+      other.hidden === this.hidden &&
+      other.disabled === this.disabled &&
+      sorted(other.attributes) === sorted(this.attributes) &&
+      sorted(Object.entries(other.dataset)) === sorted(Object.entries(this.dataset)) &&
+      sorted(Object.entries(other.style)) === sorted(Object.entries(this.style)) &&
+      other.childNodes.length === this.childNodes.length;
+    return same && this.childNodes.every((n, i) => n.isEqualNode(other.childNodes[i]));
+  }
+
+  /** Runs the listeners of `type` here and up the tree (as a click bubbles); what they returned. */
+  dispatch(type, event = {}) {
+    const ev = { type, target: this, defaultPrevented: false, ...event };
+    ev.preventDefault = () => {
+      ev.defaultPrevented = true;
+    };
+    const results = [];
+    for (let n = this; n; n = n.parentNode) {
+      for (const l of n.listeners?.get(type) ?? []) results.push(l(ev));
+    }
+    for (const l of this.ownerDocument.listeners.get(type) ?? []) results.push(l(ev));
+    return results;
+  }
+
+  click() {
+    return this.dispatch("click");
+  }
+
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+}
+
+export class Document {
+  constructor() {
+    this.log = [];
+    this.listeners = new Map();
+    this.documentElement = { lang: "" };
+    this.title = "";
+    this.hidden = false;
+    this.activeElement = null;
+    this.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 800 };
+    this.body = new Element(this, "body");
+  }
+
+  createElement(tag) {
+    this.log.push(["createElement", tag]);
+    return new Element(this, tag);
+  }
+
+  createTextNode(text) {
+    return new Text(text);
+  }
+
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+
+  getElementById(id) {
+    return find(this.body, (n) => n.id === id);
+  }
+
+  dispatch(type, event = {}) {
+    return (this.listeners.get(type) ?? []).map((l) => l({ type, ...event }));
+  }
+}
+
+/** The first element in `root`'s tree that `test` likes. */
+export function find(root, test) {
+  if (test(root)) return root;
+  for (const c of root.children) {
+    const found = find(c, test);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Every element in `root`'s tree that `test` likes. */
+export function findAll(root, test, out = []) {
+  if (test(root)) out.push(root);
+  for (const c of root.children) findAll(c, test, out);
+  return out;
+}
+
+/** The elements with tag `tag` (lower case) under `root`. */
+export function tags(root, tag) {
+  return findAll(root, (n) => n.tagName === tag.toUpperCase());
+}
+
+/** A document with the page's skeleton (index.html). */
+export function skeleton() {
+  const d = new Document();
+  const box = (tag, id) => {
+    const el = d.createElement(tag);
+    if (id) el.setAttribute("id", id);
+    return el;
+  };
+  d.body.append(box("div", "experimental"), box("p", "connection"), box("main", "main"));
+  d.log = [];
+  return d;
+}

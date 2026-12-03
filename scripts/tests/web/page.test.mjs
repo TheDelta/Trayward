@@ -1,0 +1,386 @@
+// The web companion's page (assets/web/page.js), in Node with a fake document:
+// node --test scripts/tests/web/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { root } from "../../tools.mjs";
+import * as page from "../../../assets/web/page.js";
+import { Document, find, findAll, skeleton, tags } from "./fake-dom.mjs";
+
+const fixture = JSON.parse(
+  readFileSync(join(root, "scripts", "web-preview", "fixture.json"), "utf8"),
+);
+const STATUS = fixture.status;
+const LIVE = fixture.live["demo-1"];
+const NOW = STATUS.now;
+const TEXTS = { lang: STATUS.lang, text: STATUS.text };
+
+test("fills in values once, as the app does", () => {
+  assert.equal(page.fill("{1} before {0}", ["a", 2]), "2 before a");
+  assert.equal(page.fill("{0}: {1}", ["fix {1}", "done"]), "fix {1}: done");
+  assert.equal(page.fill("{x} {9} {0}", ["a"]), "{x} {9} a");
+  assert.equal(page.fill("plain"), "plain");
+  assert.equal(page.tr(TEXTS, "limits"), "Limits");
+  assert.equal(page.tr(TEXTS, "used", 42), "42% used");
+  assert.equal(page.tr(null, "missing_key"), "missing_key");
+});
+
+test("counts time as the flyout does", () => {
+  assert.deepEqual([0, 59, 60, 61, 3599, 3600, 7500, 86400, 90000, -5].map(page.countdown), [
+    "0m",
+    "1m",
+    "1m",
+    "2m",
+    "1h 00m",
+    "1h 00m",
+    "2h 05m",
+    "1d 0h",
+    "1d 1h",
+    "0m",
+  ]);
+  assert.deepEqual(
+    [0, 59, 60, 3599, 3600, 86399, 86400, -1].map((s) => page.ago(s, TEXTS)),
+    ["now", "now", "1m", "59m", "1h", "23h", "1d", "now"],
+  );
+  const at = Date.UTC(2026, 11, 3, 14, 30) / 1000;
+  assert.match(page.clock(at, "en"), /\d{1,2}:30/);
+  assert.match(page.clock(at, "de", true), /^\w+\.?,? \d{2}:30$/);
+  // A language the browser doesn't know: English.
+  assert.equal(page.clock(at, "not a language!"), page.clock(at, "en"));
+  assert.equal(page.retryAfter("120"), 120);
+  assert.equal(page.retryAfter(null), 600);
+  assert.equal(page.retryAfter("soon", 5), 5);
+  assert.equal(page.retryAfter("-3"), 600);
+});
+
+test("waits longer after each failure, at most 30 seconds", () => {
+  assert.deepEqual(
+    [-1, 0, 1, 2, 3, 4, 5, 6, 50].map(page.backoff),
+    [1000, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000],
+  );
+});
+
+test("reads the fragment: pairing, a live view, the status", () => {
+  const ca = "AB".repeat(32);
+  assert.deepEqual(page.route(`#pair=c0De-_xyz&ca=${ca}`), {
+    view: "pair",
+    code: "c0De-_xyz",
+    ca: ca.toLowerCase(),
+  });
+  for (const bad of [
+    `#pair=short&ca=${ca}`,
+    `#pair=has%20space__&ca=${ca}`,
+    "#pair=c0De-_xyz&ca=abc",
+    `#x=1&ca=${ca}`,
+    "#pair=",
+  ]) {
+    assert.deepEqual(page.route(bad), { view: "pair-bad" }, bad);
+  }
+  assert.deepEqual(page.route("#live/demo-1"), { view: "live", id: "demo-1" });
+  assert.deepEqual(page.route("#live/../x"), { view: "status" });
+  assert.deepEqual(page.route(`#live/${"a".repeat(65)}`), { view: "status" });
+  for (const status of ["", "#", "#anything", undefined]) {
+    assert.deepEqual(page.route(status), { view: "status" });
+  }
+  assert.ok(page.sessionIdOk("a_b-1") && !page.sessionIdOk("a.b") && !page.sessionIdOk(7));
+  assert.equal(page.fingerprint("ab01ff"), "AB:01:FF");
+  assert.equal(page.fingerprint(""), "");
+});
+
+test("names the phone after its browser", () => {
+  const ua = {
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile Safari/537.36": "Android phone",
+    "Mozilla/5.0 (Linux; Android 14; SM-X710) Safari/537.36": "Android tablet",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)": "iPhone",
+    "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)": "iPad",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64)": "Phone",
+  };
+  for (const [agent, name] of Object.entries(ua)) assert.equal(page.deviceName(agent, TEXTS), name);
+  assert.equal(page.deviceName(undefined, TEXTS), "Phone");
+});
+
+test("follows the end only when scrolled to it", () => {
+  assert.ok(page.atEnd({ scrollTop: 1000, clientHeight: 800, scrollHeight: 1800 }));
+  assert.ok(page.atEnd({ scrollTop: 960, clientHeight: 800, scrollHeight: 1800 }));
+  assert.ok(!page.atEnd({ scrollTop: 900, clientHeight: 800, scrollHeight: 1800 }));
+  assert.ok(page.atEnd({ scrollTop: 0, clientHeight: 800, scrollHeight: 500 }));
+});
+
+test("builds elements, never handlers, styles or addresses", () => {
+  const d = new Document();
+  const el = page.h(
+    d,
+    "button",
+    {
+      class: "x",
+      text: "Go",
+      hidden: true,
+      disabled: true,
+      value: 3,
+      data: { session: "s" },
+      "aria-label": "Go there",
+      open: true,
+      skip: false,
+      none: null,
+    },
+    [" more", null, [d.createTextNode("!")]],
+  );
+  assert.equal(el.className, "x");
+  assert.equal(el.textContent, "Go more!");
+  assert.ok(el.hidden && el.disabled);
+  assert.equal(el.value, "3");
+  assert.equal(el.dataset.session, "s");
+  assert.equal(el.getAttribute("aria-label"), "Go there");
+  assert.equal(el.getAttribute("open"), "");
+  assert.equal(el.getAttribute("skip"), null);
+  for (const key of [
+    "onclick",
+    "ONerror",
+    "style",
+    "href",
+    "src",
+    "srcdoc",
+    "action",
+    "formaction",
+    "xlink:href",
+  ]) {
+    assert.throws(() => page.h(d, "a", { [key]: "x" }), /not allowed/, key);
+  }
+  const link = page.ownLink(d, page.CERTIFICATE, "trayward.crt");
+  assert.equal(link.getAttribute("href"), "/certificate.crt");
+  for (const other of ["https://evil.example", "//evil.example", "javascript:alert(1)", "/a b"]) {
+    assert.throws(() => page.ownLink(d, other, "x"), /own address/, other);
+  }
+});
+
+test("Markdown becomes nodes: every kind of block and span", () => {
+  const d = new Document();
+  const reply = LIVE.entries.find((e) => e.kind === "reply");
+  const doc = page.renderDoc(d, reply.doc, TEXTS);
+  const text = doc.textContent;
+  assert.match(text, /What I changed/);
+  assert.equal(tags(doc, "h4").length, 1, "a level-2 heading under the page's h2 and h3");
+  assert.equal(tags(doc, "strong")[0].textContent, "checkout");
+  assert.equal(tags(doc, "em")[0].textContent, "mobile");
+  assert.equal(tags(doc, "s")[0].textContent, "sticky");
+  assert.ok(tags(doc, "code").some((c) => c.textContent === "Checkout.tsx"));
+  // Links: their text, then their address as text, nothing to follow.
+  const link = findAll(doc, (n) => n.className === "link")[0];
+  assert.equal(link.textContent, "the issue");
+  assert.equal(link.getAttribute("title"), "Link: https://example.com/issues/42");
+  assert.ok(
+    findAll(doc, (n) => n.className === "url").some(
+      (n) => n.textContent === " (https://example.com/issues/42)",
+    ),
+  );
+  assert.equal(tags(doc, "a").length, 0);
+  // Lists, tasks, quotes, code, tables, rules, images.
+  const markers = findAll(doc, (n) => n.className === "marker").map((n) => n.textContent);
+  assert.deepEqual(markers, ["1.", "2.", "☑", "☐"]);
+  assert.ok(findAll(doc, (n) => /\bquote\b/.test(n.className)).length > 0);
+  assert.match(text, /<b>breaks<\/b>/, "HTML in a reply is text");
+  const code = findAll(doc, (n) => n.className === "code")[0];
+  assert.equal(find(code, (n) => n.className === "lang").textContent, "tsx");
+  assert.equal(tags(code, "pre")[0].getAttribute("tabindex"), "0");
+  assert.deepEqual(
+    tags(doc, "th").map((n) => n.textContent),
+    ["Screen", "Before", "After"],
+  );
+  assert.deepEqual(
+    tags(doc, "td").map((n) => n.textContent),
+    ["Phone", "jumps", "stays"],
+  );
+  assert.equal(tags(doc, "hr").length, 1);
+  assert.equal(
+    findAll(doc, (n) => n.className === "image")[0].textContent,
+    "[image: the new layout]",
+  );
+  assert.equal(tags(doc, "img").length, 0);
+});
+
+test("odd documents still render, as text", () => {
+  const d = new Document();
+  const doc = page.renderDoc(
+    d,
+    {
+      blocks: [
+        { type: "heading", level: 9, spans: [{ text: "deep" }] },
+        { type: "heading", spans: "not a list" },
+        { type: "item", marker: "number", spans: [{ text: "n" }], indent: 9, quote: 2 },
+        { type: "item", marker: "odd", spans: [{ text: "b" }] },
+        { type: "code", lang: "", text: undefined },
+        { type: "table", rows: "x" },
+        { type: "table", rows: [null, ["a"]] },
+        { type: "unknown", spans: [{ text: "as a paragraph", link: "https://x.example" }] },
+        { type: "text", spans: [{ text: "https://same.example", link: "https://same.example" }] },
+      ],
+    },
+    TEXTS,
+  );
+  assert.equal(tags(doc, "h6").length, 2);
+  const item = findAll(doc, (n) => /\bitem\b/.test(n.className))[0];
+  assert.equal(item.className, "item indent-6 quote");
+  assert.equal(find(item, (n) => n.className === "marker").textContent, "0.");
+  assert.equal(findAll(doc, (n) => n.className === "marker")[1].textContent, "•");
+  assert.equal(tags(doc, "pre")[0].getAttribute("aria-label"), "Code");
+  assert.equal(tags(doc, "thead").length, 0);
+  // A link whose text is its address: shown once.
+  assert.equal(findAll(doc, (n) => n.className === "url").length, 1);
+  assert.equal(page.renderDoc(d, null, TEXTS).children.length, 0);
+  assert.equal(page.renderSpans(d, undefined, TEXTS).length, 0);
+});
+
+test("the status shows limits and sessions as the flyout does", () => {
+  const d = new Document();
+  const node = page.renderStatus(d, STATUS, NOW, TEXTS);
+  const text = node.textContent;
+  assert.deepEqual(
+    tags(node, "h2").map((n) => n.textContent),
+    ["Limits", "Sessions"],
+  );
+  assert.deepEqual(
+    tags(node, "h3").map((n) => n.textContent),
+    ["Claude CodeMax", "CodexChatGPT Plus", "CopilotPro"],
+  );
+  // Bars: their width through the CSSOM, their level as a class, their share for screen readers.
+  const fills = findAll(node, (n) => /^fill /.test(n.className));
+  assert.deepEqual(
+    fills.map((f) => f.style.width),
+    ["83.4%", "96%", "37%", "12%", "0%", "25%"],
+  );
+  assert.deepEqual(
+    fills.slice(0, 3).map((f) => f.className),
+    ["fill level-warn", "fill level-crit", "fill level-normal"],
+  );
+  assert.equal(
+    findAll(node, (n) => n.className === "track")[0].getAttribute("aria-label"),
+    "83% used",
+  );
+  assert.match(text, /Up to 50% of your weekly limit/);
+  assert.match(text, /Resets in 2d 2h · /);
+  assert.match(text, /No data yet/);
+  assert.match(text, /Premium requests · 225 of 300 left/);
+  // Sessions: Claude Code's open their live view, the others don't.
+  const buttons = tags(node, "button");
+  assert.deepEqual(
+    buttons.map((b) => b.dataset.session),
+    ["demo-1", "demo-2", "demo-3"],
+  );
+  assert.equal(buttons[0].getAttribute("aria-label"), "Live view of Checkout flow redesign");
+  const parts = (row, cls) => findAll(row, (n) => n.className === cls).map((n) => n.textContent);
+  assert.deepEqual(
+    [parts(buttons[0], "sr"), parts(buttons[0], "title"), parts(buttons[0], "meta")],
+    [["Needs you: "], ["Checkout flow redesign"], ["shop"]],
+  );
+  assert.match(buttons[0].textContent, /Needs you · 2m · 2 agents/);
+  assert.match(buttons[0].textContent, /Waiting for you: Claude needs your permission to use Bash/);
+  assert.match(buttons[0].textContent, /Wait for the pipeline/);
+  assert.equal(findAll(node, (n) => n.className === "state urgent").length, 1);
+  const rows = tags(node, "li");
+  assert.match(rows[3].textContent, /tools · Codex/);
+  assert.deepEqual(
+    [parts(rows[4], "sr"), parts(rows[4], "meta"), parts(rows[4], "state")],
+    [["Idle: "], ["site · Copilot"], ["5h"]],
+  );
+  assert.match(text, /1 hidden in the flyout/);
+});
+
+test("an empty or failed status says so", () => {
+  const d = new Document();
+  const node = page.renderStatus(
+    d,
+    {
+      limits: [{ provider: "other", rows: [{ used: 10 }] }],
+      sessions: [],
+      error: "Rate limited.",
+      hidden: 0,
+    },
+    NOW,
+    TEXTS,
+  );
+  assert.match(node.textContent, /No sessions right now/);
+  assert.match(node.textContent, /Rate limited\./);
+  assert.match(node.textContent, /No reset scheduled/);
+  assert.equal(tags(node, "h3")[0].textContent, "other");
+  assert.equal(
+    page.renderStatus(d, null, NOW, TEXTS).textContent,
+    "LimitsSessionsNo sessions right now",
+  );
+  // A reset that passed; a simulated limit before its first use.
+  assert.equal(
+    page.resetLine({ resets_at: NOW - 1, used: 3 }, NOW, "en", TEXTS),
+    "Reset, nothing used since",
+  );
+  assert.equal(
+    page.resetLine({ simulated: true }, NOW, "en", TEXTS),
+    "Starts with your next use · a day's share of the week",
+  );
+  assert.equal(page.percent(null), "–");
+  assert.equal(
+    page.stateLine({ state: "idle", since: NOW - 7200, agents: 1 }, NOW, TEXTS),
+    "2h · 1 agent",
+  );
+  assert.equal(page.stateLine({ state: "done" }, NOW, TEXTS), "Done · now");
+  const odd = page.renderStatus(
+    d,
+    { sessions: [{ id: "x", state: "weird", title: null, live: true }] },
+    NOW,
+    TEXTS,
+  );
+  assert.match(odd.textContent, /^LimitsSessionsIdle: /);
+  assert.equal(tags(odd, "button")[0].getAttribute("aria-label"), "Live view of ");
+});
+
+test("a live view's entries: prompts, replies, calls and what they're waiting on", () => {
+  const d = new Document();
+  const nodes = LIVE.entries.map((e) => page.renderEntry(d, e, LIVE, TEXTS));
+  assert.deepEqual(
+    nodes.map((n) => n.className),
+    [
+      "entry prompt",
+      "entry call ok",
+      "entry call error",
+      "entry reply",
+      "entry prompt",
+      "entry call waiting",
+    ],
+  );
+  assert.match(nodes[0].textContent, /^You · /);
+  assert.match(nodes[3].textContent, /^Claude · /);
+  assert.equal(nodes[1].children[0].textContent, "✓Done: Read src/Checkout.tsx");
+  assert.equal(tags(nodes[1], "pre")[0].textContent, "1\timport { Button } from './Button';");
+  assert.equal(nodes[2].children[0].textContent, "✗Failed: Bash npm test");
+  assert.equal(nodes[5].children[0].textContent, "⏳Waiting for you: Bash git push");
+  assert.equal(tags(nodes[5], "pre").length, 0);
+  // Not waiting (it works): running.
+  const working = { ...LIVE, state: "working" };
+  assert.equal(page.renderEntry(d, LIVE.entries[5], working, TEXTS).className, "entry call open");
+  assert.equal(
+    page.renderEntry(d, { kind: "call", seq: 9 }, working, TEXTS).textContent,
+    "…Running…: ",
+  );
+  assert.equal(page.renderEntry(d, { kind: "reply" }, working, TEXTS).textContent, "Claude");
+  assert.equal(
+    page.waitingText(LIVE, TEXTS),
+    "Waiting for you · Claude needs your permission to use Bash · Bash git push",
+  );
+  assert.equal(page.waitingText({ state: "needs_you" }, TEXTS), "Waiting for you");
+  assert.equal(page.waitingText(working, TEXTS), "");
+  assert.equal(page.waitingText(null, TEXTS), "");
+  assert.deepEqual(page.callState({}, false, TEXTS), ["…", "Running…", "open"]);
+});
+
+test("finds nodes in a tree", () => {
+  const d = new Document();
+  const tree = page.h(d, "div", {}, [page.h(d, "p", { id: "a" }), page.h(d, "p", { id: "b" })]);
+  assert.equal(page.findBy(tree, (n) => n.id === "b").id, "b");
+  assert.equal(
+    page.findBy(tree, (n) => n.id === "c"),
+    null,
+  );
+  assert.equal(
+    page.findBy({}, () => false),
+    null,
+  );
+});

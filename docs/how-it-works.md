@@ -1025,14 +1025,17 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
   anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
   a request without a key is no failure (401).
-- **Routes** (`web/router.rs`): without a key, only the page's files, `POST /pair` and the
-  CA's certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
+- **Routes** (`web/router.rs`): without a key, only the page's files (with its texts,
+  `/text.json`: the app's translations, nothing of the user's), `POST /pair` and the CA's
+  certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
   session's id is letters, digits, `-` and `_`, at most 64), and their event streams
   `/api/events` and `/api/live/<session>/events` (`text/event-stream`). Everything else under
   `/api/` is 401 without a key, 404 with one.
 - **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
   of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
-  and publishing never waits. A heartbeat comment every 15 seconds keeps the connection open.
+  and publishing never waits. A stream's first event is what its topic is now (it's subscribed
+  before that's read, so nothing published in between is missed). A heartbeat comment every 15
+  seconds keeps the connection open.
 - **Its port alone** (`os::net::listen`): the listener's socket says `SO_EXCLUSIVEADDRUSE` before
   it's bound (Winsock through the `windows` crate, then handed to std's `TcpListener`), so no other
   program can bind the same address and port while it runs, not even with `SO_REUSEADDR`, and take
@@ -1090,12 +1093,154 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
 - **Renew** makes a new CA and server certificate (`cert::renew`) and starts again; **Forget
   everything** stops, removes every device, deletes the certificates and their keys
   (`cert::delete`) and switches off. Switching off alone keeps both.
-- **Its page** (`router::Site`): for now a placeholder that says the page comes with the next
-  version, and empty JSON (`{}`) for the status and the live views.
+- **Its page**: see below.
 - **The demo** never starts the thread: it never listens and never touches the certificate store.
   Its page in the settings shows a made-up address (`https://192.168.1.20:47832`), made-up
   fingerprints and two made-up phones; its QR code holds a made-up code; removing and the
   certificate's buttons only say what they would do.
+
+**The page** a paired phone sees (`assets/web/`, built into the exe by `src/web_page.rs`; its data
+`core/src/web/data.rs` and `web/page.rs`; its settings and what it shows:
+[Web companion page](settings.md#web-companion-page)):
+
+- **Served from a shared snapshot** (`page::Page`, the `router::Site` the server gets): its files,
+  the status and each watched session's feed as JSON. The server's threads read it under a read
+  lock; the app writes it on the UI thread and never waits on a phone. When the server starts it
+  hands the page its event hub (`Site::attach`), so the app publishes through the page; a stopped
+  server's hub is closed, and nothing is published (`Command::Publish` to the companion's thread
+  would have sent every event through another thread, and the app couldn't ask who follows what).
+- **The status** (`GET /api/status`, then `/api/events`) is what the flyout shows, made from the
+  same models (`web_page::claude_limits`, `session`, the flyout's session rows), and goes out when it
+  changed, at most once a second (`page::Throttle`, looked at by every refresh and the
+  once-a-second tick):
+
+  ```json
+  {
+    "version": 1,
+    "now": 1800000000,
+    "lang": "en",
+    "text": { "limits": "Limits", "…": "…" },
+    "updated_at": 1799999940,
+    "error": null,
+    "limits": [
+      {
+        "provider": "claude",
+        "plan": "Max",
+        "at": null,
+        "rows": [
+          {
+            "label": "Weekly",
+            "used": 83.4,
+            "resets_at": 1800180000,
+            "level": "warn",
+            "note": null,
+            "simulated": false
+          }
+        ]
+      }
+    ],
+    "sessions": [
+      {
+        "id": "…",
+        "provider": "claude",
+        "title": "Checkout flow redesign",
+        "project": "shop",
+        "state": "needs_you",
+        "since": 1799999880,
+        "waiting": "Claude needs your permission to use Bash",
+        "details": "Opus 5.5 · 42k ctx",
+        "urgent": true,
+        "agents": 2,
+        "watching": "Wait for the pipeline",
+        "live": true
+      }
+    ],
+    "hidden": 1
+  }
+  ```
+
+  `level` is the flyout's colour (`warn` from 80 %, `crit` from 95 %); `state` is `working`,
+  `needs_you`, `done` or `idle`; times are unix seconds, and `now` is the PC's clock, so the page
+  counts "3m" and "Resets in 2h 05m" right on a phone whose clock is off. The project is what the
+  flyout shows (the VS Code window's or the folder's name), never a whole path; Codex's and
+  Copilot's rows are there when they're on. `text` holds every text the page shows, in the app's
+  language (`web_page::texts`, translated like the rest of the app).
+
+- **A live view** (`GET /api/live/<session>`, then `…/events`): only of a session the status lists
+  with `"live": true` (a Claude Code session, with Session details on); any other is 404. It's the
+  session's row with its feed (`live.rs`) after it:
+
+  ```json
+  {
+    "version": 1,
+    "now": 1800000000,
+    "id": "…",
+    "title": "…",
+    "state": "needs_you",
+    "…": "the rest of its row",
+    "found": "read",
+    "earlier": true,
+    "waiting_call": 6,
+    "entries": [
+      {
+        "kind": "prompt",
+        "seq": 1,
+        "at": 1799999460,
+        "doc": { "blocks": [{ "type": "text", "spans": [{ "text": "Fix it" }] }] }
+      },
+      {
+        "kind": "call",
+        "seq": 6,
+        "at": 1799999880,
+        "tool": "Bash",
+        "summary": "git push",
+        "result": "open",
+        "text": ""
+      }
+    ]
+  }
+  ```
+
+  A prompt's or a reply's `doc` is `rich.rs`'s document: blocks of `type` `text`, `heading`
+  (`level`), `item` (`marker`: `bullet`, `number` with its `number`, `task` with `done`), `code`
+  (`lang`, `text`), `table` (`rows` of cells, the head first) and `rule`, each with its `indent` and
+  `quote` when not 0; spans with their `text` and only the styles they have (`strong`, `em`,
+  `strike`, `code`, `image`) and a link's address (`link`), to show, never to follow. An image is
+  its words ("[image: a chart]"), never its address. A call's `result` is `ok`, `error` or `open`;
+  `waiting_call` is the call the session would wait on (`live::waiting_call`).
+
+- **Read only while watched** (`page::Watches`): the app looks every second which sessions'
+  live views a phone follows (the hub's `following`) and reads those transcripts (`live::watch`,
+  as the live window does), no others: a watch starts when a phone opens the view and ends when none
+  has it open any more, or the session goes. Each feed is made into JSON on its watch's thread
+  (`data::FeedJson`, each entry's Markdown read once), handed to the page and published; a feed
+  from a watch that ended since is dropped. Until the first feed, a live view says it's reading
+  (`found: looking`). Switched off, every watch ends.
+- **The page's rules** (`assets/web/`): HTML, CSS and two JavaScript modules (`app.js` starts
+  `page.js`), no third-party code, no fonts, scripts or images from elsewhere, nothing inline: the
+  CSP (`script-src 'self'; style-src 'self'`) forbids inline scripts and styles and `style`
+  attributes, so a bar's width is set through the CSSOM (`element.style.width`). Every node is
+  made with `createElement` and `textContent`: never `innerHTML` or anything else that makes HTML
+  of text, no event handler attributes, no addresses from data (the one link is the page's own
+  certificate). Links in replies are text with their address after them, as in the live window. A
+  test greps the scripts for the APIs they mustn't use, and another renders a malicious reply
+  (`<img onerror=…>`, `</script>`, `javascript:` links) and finds only text.
+- **On the phone** (`page.js`): the fragment says what to show (`#pair=…&ca=…` the pairing screen,
+  `#live/<session>` a live view, else the status). Pairing shows the CA's fingerprint to compare
+  and a name (from the browser: "Android phone", "iPhone"), `POST /pair`, and takes the code out
+  of the address (`history.replaceState`) once it's used. The views follow their event stream
+  (`EventSource`): the browser comes back by itself after a dropped connection; one the server
+  refused is tried again after 1, 2, 4, 8, 16, then every 30 seconds (and at once when the page is
+  shown again), and the page says "Offline" meanwhile; 401 says the phone isn't paired, 429 for
+  how long it's locked out. A live view keeps each entry's nodes while it doesn't change, follows
+  the end unless scrolled up (then **New below**), and announces the waiting banner politely
+  (`aria-live`). Light or dark follows the phone, high contrast its colours (`forced-colors`).
+- **Tested** in Node (`scripts/tests/web/`, `node --test`, no packages) with a fake document that
+  records what's built, and fake fetch, EventSource and timers; at least 90 % of the scripts
+  covered. `npm run web-preview` serves the page with made-up data on 127.0.0.1 (plain HTTP, the
+  server's headers), for a desktop browser's phone emulator; its data
+  (`scripts/web-preview/fixture.json`) is made by the app's own builders, and a Rust test says
+  when it's out of date.
 
 ## Update check
 
@@ -1204,7 +1349,9 @@ The app:
 | `src/a11y.rs`            | Screen readers: the drawn windows' areas, names and states for UI Automation         |
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
-| `src/web_companion.rs`   | The web companion on the app's side: its page, what the settings show, the demo's    |
+| `src/web_companion.rs`   | The web companion on the app's side: what the settings show, the demo's              |
+| `src/web_page.rs`        | The web companion's page: its files, its texts, its status from the flyout's models  |
+| `assets/web/`            | The page itself: HTML, CSS, `app.js` and `page.js` (no third-party code)             |
 | `src/pair_window.rs`     | The web companion's pairing window: a QR code, the address, the fingerprints         |
 | `src/qr.rs`              | QR codes (`qrcodegen`) as whole-pixel rectangles, with their quiet zone              |
 | `src/rich_view.rs`       | Draws Markdown as `rich.rs` reads it: styled text, lists, code, quotes, tables       |
@@ -1253,6 +1400,8 @@ The core, in `core/src/`:
 | `update.rs`      | The update check: GitHub's latest release, compared with this version             |
 | `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                          |
 | `web/`           | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle |
+| `web/data.rs`    | The page's status and live views as JSON                                          |
+| `web/page.rs`    | The page as served: the shared snapshot, publishing, reading only what's followed |
 | `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come      |
 | `gpg.rs`         | The GPG signing key's cache                                                       |
 | `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                               |
