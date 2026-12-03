@@ -1,10 +1,10 @@
-//! Colours for light and dark mode, following the Windows taskbar theme.
+//! Colours for light and dark mode, following the Windows theme: the taskbar's, or the apps'.
 //! Status colours are the Fluent semantic colours Windows 11 itself uses.
 
 use crate::sessions::Status;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -157,8 +157,20 @@ impl Palette {
     }
 }
 
-/// Whether the taskbar (the "system" part of the Windows theme) is dark.
+/// Whether the taskbar (the "system" part of the Windows theme) is dark: for what
+/// sits on it or opens from it (the widget, the flyout, the tooltip, the bubbles).
 pub fn system_dark() -> bool {
+    dark(w!("SystemUsesLightTheme"))
+}
+
+/// Whether apps are dark (the "app" part of the theme): for the settings and
+/// statistics windows, which are windows like any app's. With Windows' "Custom"
+/// mode, the two parts differ.
+pub fn apps_dark() -> bool {
+    dark(w!("AppsUseLightTheme"))
+}
+
+fn dark(value: PCWSTR) -> bool {
     let mut v = 1u32;
     let mut size = 4u32;
     // SAFETY: out-pointers to a u32 and its size.
@@ -166,7 +178,7 @@ pub fn system_dark() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("SystemUsesLightTheme"),
+            value,
             RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut u32 as *mut _),
@@ -203,9 +215,10 @@ mod tests {
         assert_eq!(palette(false).window, LIGHT.window);
     }
 
-    /// The taskbar's theme is read, read only (either answer is fine).
+    /// Both parts of the theme are read, read only (either answer is fine).
     #[test]
-    fn reads_the_taskbar_theme() {
+    fn reads_the_theme() {
         assert_eq!(system_dark(), system_dark());
+        assert_eq!(apps_dark(), apps_dark());
     }
 }

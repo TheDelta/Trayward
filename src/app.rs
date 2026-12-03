@@ -298,7 +298,10 @@ struct App {
     ctl: HWND,
     widgets: Widgets,
     flyout: Flyout,
+    /// The taskbar's theme is dark: for the widget, the flyout, the tooltip and bubbles.
     dark: bool,
+    /// Apps' theme is dark: for the settings and statistics windows.
+    apps_dark: bool,
     usage: Option<Usage>,
     /// Unix seconds of the last successful fetch.
     fetched_at: Option<i64>,
@@ -645,6 +648,7 @@ impl App {
             }
             Event::ThemeChanged => {
                 self.dark = theme::system_dark();
+                self.apps_dark = theme::apps_dark();
                 self.refresh_views();
             }
             Event::TaskbarCreated => {
@@ -3063,7 +3067,7 @@ impl App {
             .map(|r| stats_window::Entry { id: r.id, title: r.title, workspace: r.workspace, status: r.status })
             .collect();
         stats_window::Model {
-            dark: self.dark,
+            dark: self.apps_dark,
             // To the minute: the window shows times in minutes, and a model
             // that changes every second would repaint it every second.
             now: now() - now().rem_euclid(60),
@@ -3122,7 +3126,7 @@ impl App {
 
     fn settings_model(&self) -> settings_window::Model {
         settings_window::Model {
-            dark: self.dark,
+            dark: self.apps_dark,
             prefs: self.prefs.clone(),
             interval: self.interval,
             bars: self.widget_options.bars,
@@ -3561,6 +3565,7 @@ pub fn run() {
             widgets: Widgets::new(),
             flyout,
             dark: theme::system_dark(),
+            apps_dark: theme::apps_dark(),
             usage: saved.usage,
             fetched_at: saved.fetched_at,
             error: None,

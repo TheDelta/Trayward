@@ -199,6 +199,10 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 
 ## The app's code
 
+- **Light or dark:** the widget, the flyout, the tooltip and the bubbles follow the taskbar's
+  theme (Windows' "system" mode, `theme::system_dark`); the settings and statistics windows are
+  windows like any app's and follow the apps' theme (`theme::apps_dark`). With Windows' "Custom"
+  mode the two differ.
 - **Drawing:** the widget is a layered window (per-pixel alpha, drawn into a DIB);
   the flyout, bubble, settings and statistics windows draw with Direct2D on an
   `ID2D1HwndRenderTarget` per window (`gfx::paint_window`), kept while the window is
