@@ -1,6 +1,7 @@
 //! The list pages: tool calls, files, sessions and projects, sorted, filtered and
 //! searched; and the storage page.
 
+use crate::hits::Kind;
 use crate::i18n::{f, t};
 use crate::stats::{self, CallRow, FileRow, Period, SessionInfo, Storage};
 use crate::timefmt;
@@ -60,7 +61,9 @@ pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32)
 /// A project in the list; it opens on all time, as the list counts.
 fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo) -> Result<()> {
     let h = 48.0;
-    let hovered = ui.hit(x, y, w, h, Action::Go(Page::Project { name: p.name.clone(), period: Period::All }));
+    let hovered =
+        ui.hit(x, y, w, h, Action::Go(Page::Project { name: p.name.clone(), period: Period::All }), p.name.as_str());
+    ui.describe(|d| d.kind = Kind::Row);
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -103,7 +106,8 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
 
 pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &SessionInfo) -> Result<()> {
     let h = 48.0;
-    let hovered = ui.hit(x, y, w, h, Action::Go(Page::Session(s.id.clone())));
+    let hovered = ui.hit(x, y, w, h, Action::Go(Page::Session(s.id.clone())), s.title.as_str());
+    ui.describe(|d| (d.kind, d.help) = (Kind::Row, s.project.clone()));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -168,7 +172,9 @@ pub(super) fn storage_row(
     action: Action,
 ) -> Result<()> {
     let h = 24.0;
-    let hovered = ui.hit(x, y, w, h, action);
+    let hovered = ui.hit(x, y, w, h, action, label);
+    let help = [stats::bytes(size.bytes), note.to_string()].into_iter().filter(|s| !s.is_empty());
+    ui.describe(|d| (d.kind, d.help) = (Kind::Row, help.collect::<Vec<_>>().join(" · ")));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -222,7 +228,10 @@ fn call_row(
 ) -> Result<()> {
     let h = if call.error.is_some() { 48.0 } else { 30.0 };
     let action = session.map_or(Action::Hover, |(id, _)| Action::Go(Page::Session(id.clone())));
-    let hovered = ui.hit(x, y, w, h, action);
+    let hovered = ui.hit(x, y, w, h, action, format!("{} {}", call.tool, call.detail));
+    let help = [call.error.clone(), session.map(|(_, title)| title.clone())];
+    let help = help.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    ui.describe(|d| (d.kind, d.help) = (if session.is_some() { Kind::Row } else { Kind::Info }, help));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -560,7 +569,8 @@ pub(super) fn files_page(ui: &Ui, v: &View, l: &Listing<FileRow>, y: f32) -> Res
     let pal = ui.pal;
     for f in items {
         let (x, w) = (X0 + 6.0, W - 12.0);
-        let hovered = ui.hit(x, y, w, h, Action::Reveal(local_path(&f.path, f.distro.as_ref())));
+        let hovered = ui.hit(x, y, w, h, Action::Reveal(local_path(&f.path, f.distro.as_ref())), file_name(&f.path));
+        ui.describe(|d| d.help = f.path.clone());
         if ui.shown(y, h) {
             if let Some(c) = ui.c {
                 if hovered {

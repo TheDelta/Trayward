@@ -123,6 +123,7 @@ src/                 the Windows app
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
                      a window opens, WM_PAINT, the keyboard focus's ring
   hits.rs            clickable areas of the flyout, settings and statistics windows, and the keyboard's focus
+  a11y.rs            screen readers: the drawn windows' UI Automation provider, their areas as its children
   win.rs, menu.rs    Win32 helpers (window messages, clipboard, the hook's delivery), the menu
 core/src/            the core (trayward-core): no UI, nothing Windows-only outside os/
   lib.rs             what's in it
@@ -248,6 +249,18 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   content) shows only after a key moved the focus and hides on a click, as Windows does. The
   settings' text fields are stops at their place in that order: `edit.rs` posts Tab to the window
   (`edit::TAB`), which moves on to a field or a drawn area.
+- **Screen readers** (`a11y.rs`): the flyout, settings and statistics windows answer `WM_GETOBJECT`
+  with a UI Automation provider whose children are their hits. Each hit carries what a reader says
+  (`hits::Desc`: name, help, kind, state), set where the layout pushes it from the text it draws, so
+  it's translated and new areas need one too (tests check every area has a name). UI Automation
+  calls the provider on its own threads: it only reads a snapshot (`a11y::Node`s in client pixels,
+  the focus) the window publishes after each paint, once a client has asked; Invoke, Toggle, Select
+  and SetFocus post `a11y::WM_INVOKE` / `WM_FOCUS` with the area's index and the snapshot's
+  generation, and the window does what a click or Tab does if that area is still there. Other areas
+  (another page, a new list) make a new generation, and the old children answer
+  `UIA_E_ELEMENTNOTAVAILABLE`. Publishing raises the events readers follow: the focus moved (on the
+  focused child, while the window has the keyboard focus), the children changed, a switch or choice
+  changed.
 - **Settings** live in the registry (`settings.rs`), state in a JSON file
   (`store.rs`). Every settings card has help: a `### <card title>` section in
   `docs/settings.md` and its short text in `help.rs` (its German in `i18n/de.rs`); a test

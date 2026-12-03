@@ -10,7 +10,8 @@
 
 /// One clickable area (in DIPs). `tag` is what the window needs to know
 /// besides: the flyout its highlight group, the statistics window whether the
-/// area scrolls with the page.
+/// area scrolls with the page. `desc` is what a screen reader says about it
+/// (see `a11y.rs`), set where the layout pushes it, from the text it draws.
 #[derive(Clone, Debug)]
 pub struct Hit<A, T = ()> {
     pub x: f32,
@@ -19,9 +20,58 @@ pub struct Hit<A, T = ()> {
     pub h: f32,
     pub action: A,
     pub tag: T,
+    pub desc: Desc,
+}
+
+/// What kind of control an area is, for screen readers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Button,
+    /// A switch: on or off.
+    Switch,
+    /// One of a few joined choices (segments, sort pills, filter chips): chosen or not.
+    Choice,
+    /// An entry of a window's navigation: the page shown or not.
+    Tab,
+    /// A row of a list (a session, a project, a file).
+    Row,
+    /// An option of an open drop-down list: the chosen one or not.
+    Item,
+    /// A drop-down list's box: what's chosen in `value`; open or not.
+    Select,
+    /// Opens a web page or the help.
+    Link,
+    /// Shows a tooltip, nothing to click: the keyboard passes it by.
+    Info,
+}
+
+/// What a screen reader says about an area.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Desc {
+    /// Its name: the text it shows (a button's label, a row's title), translated.
+    pub name: String,
+    /// More about it, read after the name and its kind: a card's description, a row's details.
+    pub help: String,
+    /// A drop-down list's chosen option.
+    pub value: String,
+    pub kind: Kind,
+    /// A switch on, the chosen option, the page shown (`Some(true)`); `None` for what has no state.
+    pub state: Option<bool>,
 }
 
 impl<A, T> Hit<A, T> {
+    /// An area without a name (yet): a button.
+    pub fn new(x: f32, y: f32, w: f32, h: f32, action: A, tag: T) -> Self {
+        Hit { x, y, w, h, action, tag, desc: Desc::default() }
+    }
+
+    /// The same, named.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.desc.name = name.into();
+        self
+    }
+
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
@@ -118,7 +168,7 @@ mod tests {
     use super::*;
 
     fn hit<A>(x: f32, w: f32, action: A) -> Hit<A> {
-        Hit { x, y: 0.0, w, h: 10.0, action, tag: () }
+        Hit::new(x, 0.0, w, 10.0, action, ())
     }
 
     #[test]

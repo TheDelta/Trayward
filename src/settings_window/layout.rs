@@ -4,6 +4,7 @@
 use super::forms::budget_tip;
 use super::{Action, CARD_H, Field, GAP, HEIGHT, NAV_W, PAD, SAME_SOUND, Select, WIDTH, destructive};
 use crate::gfx::{self, Canvas, NORMAL};
+use crate::hits::{self, Desc};
 use crate::i18n::{t, tr};
 use crate::settings::{Prefs, SoundChoice};
 use crate::sound::{self, Kind};
@@ -63,6 +64,9 @@ pub(super) struct Drawn {
 /// x, y, width, height (DIPs).
 pub(super) type Rect = (f32, f32, f32, f32);
 
+/// A card's title and description, translated: what screen readers say with its controls.
+pub(super) type CardText = (String, String);
+
 /// An option of a set of choices or a list: its label, what it does, whether it's chosen.
 pub(super) type Choice = (String, Action, bool);
 
@@ -111,8 +115,12 @@ pub(super) struct Layout<'a> {
     /// Pointing at the daily budget's card: the card's place and this week's plan,
     /// drawn last (over everything).
     pub(super) budget_tip: Option<(Rect, Option<crate::forecast::Plan>)>,
-    /// Its box and its options, drawn last (over everything).
-    pub(super) popup: Option<(Rect, Vec<Choice>)>,
+    /// Its box and its options, drawn last (over everything), and its card's title and
+    /// description (for screen readers).
+    pub(super) popup: Option<(Rect, Vec<Choice>, Option<CardText>)>,
+    /// The card laid out last: its title and description, translated. Screen readers
+    /// say the title with the name of each of its controls, and the description after.
+    pub(super) card: Option<CardText>,
 }
 
 impl Layout<'_> {
@@ -120,8 +128,15 @@ impl Layout<'_> {
         self.hover == Some(self.hits.len())
     }
 
-    pub(super) fn push(&mut self, x: f32, y: f32, w: f32, h: f32, action: Action) {
-        self.hits.push(Hit { x, y, w, h, action, tag: () });
+    pub(super) fn push(&mut self, x: f32, y: f32, w: f32, h: f32, action: Action, desc: Desc) {
+        self.hits.push(Hit { desc, ..Hit::new(x, y, w, h, action, ()) });
+    }
+
+    /// What a screen reader says about a control showing `own` (translated) in the card
+    /// laid out last: its name with the card's title after it (unless it's the card's own
+    /// title, a switch's), the card's description as more about it.
+    pub(super) fn desc(&self, own: &str, kind: hits::Kind, state: Option<bool>) -> Desc {
+        in_card(&self.card, own, kind, state)
     }
 
     /// Whether the card titled `title`, whose own area comes after its "?"
@@ -215,7 +230,8 @@ impl Layout<'_> {
             }
             c.text(&text, tx, cy - text.height / 2.0, color);
         }
-        self.push(x, y, w, h, action);
+        let desc = self.desc(&tr(label), hits::Kind::Button, None);
+        self.push(x, y, w, h, action, desc);
         Ok(w)
     }
 
@@ -231,7 +247,7 @@ impl Layout<'_> {
     /// box on top of everything.
     pub(super) fn finish(mut self) -> Result<Drawn> {
         let (mut top, mut chosen_at) = (None, None);
-        if let Some(((bx, by, bw, bh), options)) = self.popup.take() {
+        if let Some(((bx, by, bw, bh), options, card)) = self.popup.take() {
             let (ih, pad) = (30.0, 4.0);
             let h = options.len() as f32 * ih + 2.0 * pad;
             // Under the box, or above it when there's no room.
@@ -259,7 +275,8 @@ impl Layout<'_> {
                 if chosen {
                     chosen_at = Some(self.hits.len());
                 }
-                self.push(ix, iy, iw, ih, action);
+                let desc = in_card(&card, &tr(&label), hits::Kind::Item, Some(chosen));
+                self.push(ix, iy, iw, ih, action, desc);
             }
         }
         if let (Some(c), Some((card, plan)), None) = (self.c, self.budget_tip.take(), self.help_tip) {
@@ -329,6 +346,7 @@ impl Layout<'_> {
             None => crate::help::tip(title),
         };
         let help_title = topic.unwrap_or(title);
+        self.card = Some((tr(title), tr(desc)));
         // Room for the "?" after the title.
         let title_w = text_w - if help.is_some() { 22.0 } else { 0.0 };
         let title = self.g.text(&tr(title), 14.0, NORMAL, Some(title_w))?;
@@ -385,7 +403,8 @@ impl Layout<'_> {
         if hovered {
             self.help_tip = Some((x, cy, tip));
         }
-        self.push(x - 4.0, cy - 10.0, glyph.width + 8.0, 20.0, Action::Open(url));
+        let desc = self.desc(t("Help"), hits::Kind::Link, None);
+        self.push(x - 4.0, cy - 10.0, glyph.width + 8.0, 20.0, Action::Open(url), desc);
         Ok(())
     }
 
@@ -421,7 +440,10 @@ impl Layout<'_> {
             }
             c.text(&label, tx - 10.0 - label.width, y + (h - label.height) / 2.0, self.pal.text);
         }
-        self.push(x, y, w, h, action);
+        // Named by its title (the card's), as laid out.
+        let own = self.card.as_ref().map(|(title, _)| title.clone()).unwrap_or_default();
+        let desc = self.desc(&own, hits::Kind::Switch, Some(on));
+        self.push(x, y, w, h, action, desc);
         Ok(h + GAP)
     }
 
@@ -444,7 +466,7 @@ impl Layout<'_> {
         if let Some(c) = self.c {
             c.stroke_round_rect(x + 0.5, y + 0.5, total - 1.0, h - 1.0, 5.0, 1.0, self.pal.divider.with_alpha(2.5));
         }
-        for ((t, w), (_, action, selected)) in texts.iter().zip(&widths).zip(options) {
+        for ((t, w), (label, action, selected)) in texts.iter().zip(&widths).zip(options) {
             let hovered = self.next_hovered();
             if let Some(c) = self.c {
                 if *selected {
@@ -455,7 +477,8 @@ impl Layout<'_> {
                 let color = if *selected { self.pal.on_accent } else { self.pal.text };
                 c.text(t, x + (w - t.width) / 2.0, cy - t.height / 2.0, color);
             }
-            self.push(x, y, *w, h, action.clone());
+            let desc = self.desc(&tr(label), hits::Kind::Choice, Some(*selected));
+            self.push(x, y, *w, h, action.clone(), desc);
             x += w;
         }
         Ok(total)
@@ -592,15 +615,18 @@ impl Layout<'_> {
             c.text(&label, bx + 12.0, by + (bh - label.height) / 2.0, pal.text);
             c.text(&chevron, bx + bw - 14.0 - chevron.width, by + (bh - chevron.height) / 2.0, pal.text_dim);
         }
-        self.push(bx, by, bw, bh, Action::Select(select));
+        // Named by its card's title; what's chosen is its value.
+        let title = self.card.as_ref().map(|(title, _)| title.clone()).unwrap_or_default();
+        let desc = Desc { value: chosen, ..self.desc(&title, hits::Kind::Select, Some(open)) };
+        self.push(bx, by, bw, bh, Action::Select(select), desc);
         if open {
-            self.popup = Some(((bx, by, bw, bh), options.to_vec()));
+            self.popup = Some(((bx, by, bw, bh), options.to_vec(), self.card.clone()));
         }
         Ok(())
     }
 
     /// A small round icon button.
-    fn icon_button(&mut self, cx: f32, cy: f32, glyph: char, action: Action) -> Result<()> {
+    fn icon_button(&mut self, cx: f32, cy: f32, glyph: char, name: &str, action: Action) -> Result<()> {
         let hovered = self.next_hovered();
         let t = self.g.glyph(glyph, 14.0)?;
         let r = 15.0;
@@ -611,7 +637,8 @@ impl Layout<'_> {
             c.stroke_circle(cx, cy, r - 0.5, 1.0, self.pal.divider.with_alpha(2.5));
             c.text(&t, cx - t.width / 2.0, cy - t.height / 2.0, self.pal.text);
         }
-        self.push(cx - r, cy - r, 2.0 * r, 2.0 * r, action);
+        let desc = self.desc(name, hits::Kind::Button, None);
+        self.push(cx - r, cy - r, 2.0 * r, 2.0 * r, action, desc);
         Ok(())
     }
 
@@ -648,15 +675,26 @@ impl Layout<'_> {
         let bx = x + w - 18.0 - bw;
         let mut ix = bx - 8.0 - 15.0;
         if file {
-            self.icon_button(ix, cy, FOLDER, Action::ChooseFile(kind))?;
+            self.icon_button(ix, cy, FOLDER, t("Choose a sound file"), Action::ChooseFile(kind))?;
             ix -= 38.0;
         }
         if choice != SoundChoice::Off {
-            self.icon_button(ix, cy, PLAY, Action::Play(kind))?;
+            self.icon_button(ix, cy, PLAY, t("Play"), Action::Play(kind))?;
         }
         self.select_box(bx, cy, bw, Select::Sound(kind), &options)?;
         Ok(h + GAP)
     }
+}
+
+/// What a screen reader says about a control showing `own` in `card` (its title and
+/// description): see [`Layout::desc`].
+fn in_card(card: &Option<CardText>, own: &str, kind: hits::Kind, state: Option<bool>) -> Desc {
+    let (name, help) = match card {
+        Some((title, desc)) if title != own && !own.is_empty() => (format!("{own} ({title})"), desc.clone()),
+        Some((title, desc)) => (title.clone(), desc.clone()),
+        None => (own.to_string(), String::new()),
+    };
+    Desc { name, help, kind, state, value: String::new() }
 }
 
 #[cfg(test)]

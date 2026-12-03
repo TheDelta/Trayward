@@ -144,6 +144,7 @@ dependencies = [
  "serde_json",
  "trayward-core",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

@@ -401,7 +401,7 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
 
     // A box: dot, a bold first line and a dim second line. Returns whether it's hovered.
     let node = |x: f32, y: f32, w: f32, dot: Color, first: &str, second: &str| -> Result<bool> {
-        let hovered = ui.hit(x, y, w, node_h, Action::Hover);
+        let hovered = ui.hit(x, y, w, node_h, Action::Hover, format!("{first}, {second}"));
         let Some(c) = ui.c else { return Ok(hovered) };
         c.fill_round_rect(x, y, w, node_h, 6.0, if hovered { pal.card_hover } else { pal.window });
         c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, node_h - 1.0, 6.0, 1.0, pal.stroke);
@@ -456,7 +456,8 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
         // A link under the last box that shows the rest.
         let n = ui.text(&f("Show {0} more", &[&more]), 12.0, false, None)?;
         let (lx, ly) = (cx, top + rows_h + 8.0);
-        let hovered = ui.hit(lx - 6.0, ly - 4.0, n.width + 12.0, n.height + 8.0, Action::AllAgents(true));
+        let name = f("Show {0} more", &[&more]);
+        let hovered = ui.hit(lx - 6.0, ly - 4.0, n.width + 12.0, n.height + 8.0, Action::AllAgents(true), name);
         if let Some(c) = ui.c {
             if hovered {
                 c.fill_round_rect(lx - 6.0, ly - 4.0, n.width + 12.0, n.height + 8.0, 5.0, pal.row_hover);

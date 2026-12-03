@@ -70,6 +70,7 @@ pub(super) fn render<'a>(
         select,
         popup: None,
         budget_tip: None,
+        card: None,
     };
 
     // Navigation.
@@ -114,7 +115,8 @@ pub(super) fn render<'a>(
             let label = l.g.text(&tr(name), 13.0, NORMAL, None)?;
             c.text(&label, x + 42.0, y + (h - label.height) / 2.0, pal.text);
         }
-        l.push(x, y, w, h, Action::Page(i));
+        let desc = l.desc(&tr(name), crate::hits::Kind::Tab, Some(i == page));
+        l.push(x, y, w, h, Action::Page(i), desc);
         y += pitch;
     }
 
@@ -125,6 +127,7 @@ pub(super) fn render<'a>(
         c.text(&title, x, PAD - 6.0, pal.text);
     }
     // The page's "?": what's on it, and its part of the help page.
+    l.card = Some((tr(PAGES[page].0), String::new()));
     if let Some(tip) = crate::help::page_tip(PAGES[page].0) {
         let url = crate::help::page_url(PAGES[page].0);
         l.help_icon(url, tip, 14.0, x + title.width + 10.0, PAD - 6.0 + title.height / 2.0 + 1.0)?;

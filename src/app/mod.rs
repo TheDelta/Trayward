@@ -162,6 +162,10 @@ pub enum Event {
     FlyoutFocus(crate::hits::Step, bool),
     /// Enter or Space in the flyout: as a click on the focused area.
     FlyoutEnter,
+    /// A screen reader's Invoke on an area of the flyout (its index and what it does, written out).
+    FlyoutInvoke(usize, String),
+    /// A screen reader puts the keyboard's focus on an area of the flyout.
+    FlyoutFocusOn(usize, String),
     /// A right-click in the flyout: a session's row there counts as looked at.
     FlyoutRightClick(i32, i32),
     /// Mouse-wheel delta over the flyout.
@@ -236,6 +240,10 @@ pub enum Event {
     StatsFocus(crate::hits::Step),
     /// Enter in the statistics window: as a click on the focused area.
     StatsEnter,
+    /// A screen reader's Invoke on an area of the statistics window.
+    StatsInvoke(usize, String),
+    /// A screen reader puts the keyboard's focus on an area of the statistics window.
+    StatsFocusOn(usize, String),
     /// Space: as Enter, or typed into the search.
     StatsSpace,
     /// Text typed (or pasted) into the statistics window.
@@ -262,6 +270,8 @@ pub enum Event {
     SettingsFocus(crate::hits::Step, bool),
     /// A text field got the keyboard focus (clicked into, or a form opened).
     SettingsFieldFocus,
+    /// A screen reader puts the keyboard's focus on an area of the settings window.
+    SettingsFocusOn(usize, String),
     SettingsEscape,
     SettingsPaint,
     /// The settings window moved to a display with another scaling.
@@ -857,6 +867,20 @@ impl App {
                     self.show_flyout(false);
                 }
             }
+            Event::FlyoutInvoke(i, key) => {
+                let action = self.flyout.invoke(i, &key);
+                self.flyout_action(action);
+            }
+            Event::FlyoutFocusOn(i, key) => {
+                if self.flyout.focus_on(i, &key) {
+                    self.show_flyout(false);
+                }
+            }
+            Event::StatsInvoke(i, key) => {
+                let cmd = self.stats.invoke(i, &key);
+                self.stats_command(cmd);
+            }
+            Event::StatsFocusOn(i, key) => self.stats.focus_on(i, &key),
             Event::FlyoutEnter => {
                 let action = self.flyout.focused();
                 self.flyout_action(action);
@@ -1036,6 +1060,7 @@ impl App {
             Event::SettingsMouse(pos) => self.settings.set_mouse(pos),
             Event::SettingsFocus(step, tab) => self.settings.move_focus(step, tab),
             Event::SettingsFieldFocus => self.settings.field_focused(),
+            Event::SettingsFocusOn(i, key) => self.settings.focus_on(i, &key),
             Event::SettingsPaint => {
                 if let Some(h) = self.settings.hwnd {
                     // SAFETY: our own window.

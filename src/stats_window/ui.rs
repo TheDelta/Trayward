@@ -2,6 +2,7 @@
 //! and how numbers, times and paths are written.
 
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
+use crate::hits::Kind;
 use crate::i18n::{self, f, t};
 use crate::stats::{self, Activity, DAY, Failure, HOUR, Turn};
 use crate::theme::{Color, Palette};
@@ -12,6 +13,31 @@ use std::path::PathBuf;
 use windows::core::Result;
 
 use super::{A_MONDAY, Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
+
+/// What kind of control an area that does `action` is, for screen readers (rows of a
+/// list say so where they're laid out).
+fn kind_of(action: &Action) -> Kind {
+    match action {
+        Action::Nav(_) => Kind::Tab,
+        Action::Open(_) => Kind::Link,
+        Action::Reveal(_) => Kind::Row,
+        Action::Swap(_)
+        | Action::SortSessions(_)
+        | Action::SortFiles(_)
+        | Action::SortProjects(_)
+        | Action::SortWeeks(_)
+        | Action::WeeksByReset(_)
+        | Action::SortLimits(_)
+        | Action::CallsOldestFirst(_) => Kind::Choice,
+        Action::Hover => Kind::Info,
+        Action::Go(_)
+        | Action::Back
+        | Action::Export
+        | Action::ClearSearch
+        | Action::Copy(_)
+        | Action::AllAgents(_) => Kind::Button,
+    }
+}
 
 pub(super) struct Tip {
     x: f32,
@@ -47,11 +73,21 @@ impl Ui<'_> {
         self.g.text(s, size, if bold { SEMIBOLD } else { NORMAL }, max)
     }
 
-    /// Registers a clickable area; returns whether the mouse is on it.
-    pub(super) fn hit(&self, x: f32, y: f32, w: f32, h: f32, action: Action) -> bool {
+    /// Registers a clickable area named `name` (what it shows, translated); returns
+    /// whether the mouse is on it. Its kind, for screen readers, follows from what it does.
+    pub(super) fn hit(&self, x: f32, y: f32, w: f32, h: f32, action: Action, name: impl Into<String>) -> bool {
         let mut hits = self.hits.borrow_mut();
-        hits.push(Hit { x, y, w, h, action, tag: self.scrolls.get() });
+        let mut hit = Hit::new(x, y, w, h, action, self.scrolls.get()).named(name);
+        hit.desc.kind = kind_of(&hit.action);
+        hits.push(hit);
         self.hover == Some(hits.len() - 1)
+    }
+
+    /// Changes what a screen reader says about the area registered last.
+    pub(super) fn describe(&self, f: impl FnOnce(&mut crate::hits::Desc)) {
+        if let Some(h) = self.hits.borrow_mut().last_mut() {
+            f(&mut h.desc);
+        }
     }
 
     /// Registers an area that follows the mouse; returns the mouse if on it.
@@ -119,7 +155,9 @@ impl Ui<'_> {
             let l = self.text(label, 12.0, false, None)?;
             let chev = self.g.glyph(CHEVRON, 9.0)?;
             let lw = l.width + 4.0 + chev.width;
-            let hovered = self.hit(right - lw - 6.0, y + 6.0, lw + 12.0, t.height + 12.0, action);
+            // Named with its card's title, as the settings' buttons are.
+            let name = format!("{label} ({title})");
+            let hovered = self.hit(right - lw - 6.0, y + 6.0, lw + 12.0, t.height + 12.0, action, name);
             if let Some(c) = self.c {
                 c.fill_round_rect(x, y, w, h, 8.0, self.pal.card);
                 if hovered {
@@ -148,11 +186,16 @@ impl Ui<'_> {
     fn tile(&self, x: f32, y: f32, w: f32, h: f32, t: &Tile) -> Result<()> {
         let clickable = t.action.is_some();
         let explained = t.tip.is_some() || t.change.is_some();
+        let name = format!("{}: {}", t.label, t.value);
         let hovered = match (&t.action, explained) {
-            (Some(a), _) => self.hit(x, y, w, h, a.clone()),
-            (None, true) => self.hit(x, y, w, h, Action::Hover),
+            (Some(a), _) => self.hit(x, y, w, h, a.clone(), name),
+            (None, true) => self.hit(x, y, w, h, Action::Hover, name),
             _ => false,
         };
+        if clickable || explained {
+            let help = t.tip.clone().unwrap_or_default();
+            self.describe(|d| d.help = help);
+        }
         let Some(c) = self.c else { return Ok(()) };
         let tx = x + if t.accent.is_some() { 24.0 } else { 16.0 };
         // A clickable tile's chevron sits on the number's row, which is short: the
@@ -282,7 +325,8 @@ impl Ui<'_> {
             }
         }
         for (name, v) in items.iter().take(rows) {
-            let hovered = action(name).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a));
+            let said = || format!("{name}: {}", fmt(*v));
+            let hovered = action(name).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a, said()));
             if let Some(c) = self.c {
                 let value = self.text(&fmt(*v), 12.0, true, None)?;
                 let name_t = self.text(name, 12.0, false, Some(w * 0.42))?;
@@ -401,7 +445,7 @@ impl Ui<'_> {
         let w = 12.0 + g.width + 6.0 + t.width + 12.0;
         let h = 30.0;
         let x = right - w;
-        let hovered = self.hit(x, y, w, h, action);
+        let hovered = self.hit(x, y, w, h, action, label);
         if let Some(c) = self.c {
             c.fill_round_rect(x, y, w, h, 6.0, if hovered { self.pal.card_hover } else { self.pal.card });
             c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, self.pal.divider);
@@ -416,7 +460,8 @@ impl Ui<'_> {
     pub(super) fn search_box(&self, right: f32, y: f32, text: &str) -> Result<f32> {
         let (w, h) = (220.0, 30.0);
         let x = right - w;
-        let clear = (!text.is_empty()).then(|| self.hit(right - 30.0, y, 30.0, h, Action::ClearSearch));
+        let clear =
+            (!text.is_empty()).then(|| self.hit(right - 30.0, y, 30.0, h, Action::ClearSearch, t("Clear the search")));
         if let Some(c) = self.c {
             let pal = self.pal;
             c.fill_round_rect(x, y, w, h, 6.0, pal.card);
@@ -451,7 +496,8 @@ impl Ui<'_> {
         for (text, selected, action) in items {
             let t = self.text(text, 12.0, *selected, None)?;
             let w = t.width + 20.0;
-            let hovered = self.hit(x, y, w, h, action.clone());
+            let hovered = self.hit(x, y, w, h, action.clone(), text.as_str());
+            self.describe(|d| (d.state, d.help) = (Some(*selected), label.to_string()));
             if let Some(c) = self.c {
                 let pal = self.pal;
                 if *selected {
@@ -479,7 +525,8 @@ impl Ui<'_> {
                 cx = x;
                 cy += h + gap;
             }
-            let hovered = self.hit(cx, cy, cw, h, action.clone());
+            let hovered = self.hit(cx, cy, cw, h, action.clone(), label.as_str());
+            self.describe(|d| d.state = Some(*selected));
             if let Some(c) = self.c {
                 let (bg, fg) = match (selected, hovered) {
                     (true, _) => (self.pal.accent, self.pal.on_accent),
@@ -504,9 +551,10 @@ impl Ui<'_> {
             c.fill_round_rect(x, y, total, h, h / 2.0, self.pal.card);
         }
         x += 3.0;
-        for ((_, selected, action), t) in items.iter().zip(&texts) {
+        for ((label, selected, action), t) in items.iter().zip(&texts) {
             let sw = t.width + 24.0;
-            let hovered = self.hit(x, y + 3.0, sw, h - 6.0, action.clone());
+            let hovered = self.hit(x, y + 3.0, sw, h - 6.0, action.clone(), *label);
+            self.describe(|d| d.state = Some(*selected));
             if let Some(c) = self.c {
                 if *selected {
                     c.fill_round_rect(x, y + 3.0, sw, h - 6.0, (h - 6.0) / 2.0, self.pal.accent);
@@ -652,7 +700,12 @@ pub(super) fn turn_time(secs: i64) -> String {
 fn turn_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, t: &Turn, session: Option<(&str, &str)>) -> Result<()> {
     let h = 44.0;
     let action = session.map_or(Action::Hover, |(id, _)| Action::Go(Page::Session(id.to_string())));
-    let hovered = ui.hit(x, y, w, h, action);
+    let hovered = ui.hit(x, y, w, h, action, f("Turn of {0}", &[&turn_time(t.secs)]));
+    let help = match session {
+        Some((_, title)) => format!("{} · {title}", t.prompt),
+        None => t.prompt.clone(),
+    };
+    ui.describe(|d| (d.kind, d.help) = (if session.is_some() { Kind::Row } else { Kind::Info }, help));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -692,7 +745,8 @@ pub(super) fn failure_row(
     action: Action,
 ) -> Result<()> {
     let h = 44.0;
-    let hovered = ui.hit(x, y, w, h, action);
+    let hovered = ui.hit(x, y, w, h, action, format!("{}× {}", num(f.count.into()), f.signature));
+    ui.describe(|d| d.state = Some(selected));
     if !ui.shown(y, h) {
         return Ok(());
     }

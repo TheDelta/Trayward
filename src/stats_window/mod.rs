@@ -8,6 +8,7 @@ mod session;
 mod ui;
 mod weeks;
 
+use crate::a11y;
 use crate::alerts::Week;
 use crate::forecast;
 use crate::frame::{self, scale_of};
@@ -567,9 +568,10 @@ fn nav(ui: &Ui, v: &View) -> Result<()> {
         c.text(&title, PAD, PAD - 4.0, pal.text);
     }
     let nav_w = NAV_W - PAD;
-    let item = |y: f32, h: f32, target: Page, draw: &dyn Fn(&Canvas, f32, f32)| {
+    let item = |y: f32, h: f32, target: Page, name: String, draw: &dyn Fn(&Canvas, f32, f32)| {
         let selected = v.page.under(&target);
-        let hovered = ui.hit(PAD / 2.0, y, nav_w, h, Action::Nav(target));
+        let hovered = ui.hit(PAD / 2.0, y, nav_w, h, Action::Nav(target), name);
+        ui.describe(|d| d.state = Some(selected));
         if let Some(c) = ui.c {
             if selected {
                 c.fill_round_rect(PAD / 2.0, y, nav_w, h, 5.0, pal.row_hover.with_alpha(1.6));
@@ -589,8 +591,9 @@ fn nav(ui: &Ui, v: &View) -> Result<()> {
         (DRIVE, "Storage", Page::Storage),
     ] {
         let icon = ui.g.glyph(glyph, 16.0)?;
-        let label = ui.text(t(label), 13.0, false, None)?;
-        item(y, 38.0, target, &|c, y, h| {
+        let name = t(label).to_string();
+        let label = ui.text(&name, 13.0, false, None)?;
+        item(y, 38.0, target, name, &|c, y, h| {
             c.text(&icon, PAD / 2.0 + 14.0, y + (h - icon.height) / 2.0, pal.text);
             c.text(&label, PAD / 2.0 + 42.0, y + (h - label.height) / 2.0, pal.text);
         });
@@ -609,7 +612,8 @@ fn nav(ui: &Ui, v: &View) -> Result<()> {
         let t = ui.text(&e.title, 13.0, false, Some(nav_w - 40.0))?;
         let s = ui.text(&e.workspace, 11.5, false, Some(nav_w - 40.0))?;
         let color = pal.status(e.status);
-        item(y, 44.0, Page::Session(e.id.clone()), &|c, y, _| {
+        let name = format!("{}, {}", e.title, e.workspace);
+        item(y, 44.0, Page::Session(e.id.clone()), name, &|c, y, _| {
             c.fill_circle(PAD / 2.0 + 18.0, y + 13.0, 3.5, color);
             c.text(&t, PAD / 2.0 + 30.0, y + 5.0, pal.text);
             c.text(&s, PAD / 2.0 + 30.0, y + 6.0 + t.height, pal.text_dim);
@@ -626,7 +630,7 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
         let g = ui.g.glyph(BACK, 11.0)?;
         let t = ui.text(t("Back"), 12.0, false, None)?;
         let w = 10.0 + g.width + 6.0 + t.width + 10.0;
-        let hovered = ui.hit(X0 - 10.0, y - 4.0, w, 26.0, Action::Back);
+        let hovered = ui.hit(X0 - 10.0, y - 4.0, w, 26.0, Action::Back, crate::i18n::t("Back"));
         if let Some(c) = ui.c {
             if hovered {
                 c.fill_round_rect(X0 - 10.0, y - 4.0, w, 26.0, 5.0, ui.pal.row_hover);
@@ -1172,7 +1176,29 @@ impl StatsWindow {
     /// Moves the keyboard's focus to the next area (or the one before), wrapping
     /// around, and scrolls the page to show it.
     pub fn move_focus(&mut self, step: crate::hits::Step) {
-        self.focus = crate::hits::step(&self.layout.hits, self.focus, step, focusable);
+        let to = crate::hits::step(&self.layout.hits, self.focus, step, focusable);
+        self.focus_to(to);
+    }
+
+    /// A screen reader's Invoke on the `i`th area (`key` says which it was): what a
+    /// click on it does, the focus there.
+    pub fn invoke(&mut self, i: usize, key: &str) -> Option<Command> {
+        self.layout.hits.get(i).filter(|h| a11y::same(&h.action, key))?;
+        self.focus = Some(i);
+        self.click_at(i)
+    }
+
+    /// A screen reader puts the keyboard's focus on the `i`th area (`key` says which it
+    /// was), as Tab would.
+    pub fn focus_on(&mut self, i: usize, key: &str) {
+        if self.layout.hits.get(i).is_some_and(|h| focusable(h) && a11y::same(&h.action, key)) {
+            self.focus_to(Some(i));
+        }
+    }
+
+    /// The keyboard's focus to `to`, the page scrolled to show it.
+    fn focus_to(&mut self, to: Option<usize>) {
+        self.focus = to;
         self.keyboard = true;
         self.reset_focus = false;
         if let Some(h) = self.focus.and_then(|i| self.layout.hits.get(i)).filter(|h| h.tag) {
@@ -1427,6 +1453,13 @@ impl StatsWindow {
         frame::paint(hwnd, scale_of(hwnd), theme::palette(v.m.dark).window, |c| {
             let _ = render(Some(c), &v);
         });
+        a11y::publish(hwnd, || self.nodes(scale_of(hwnd)), self.focus);
+    }
+
+    /// What screen readers see of the window now, at `scale` pixels per DIP: the page's
+    /// areas where it's scrolled to, those scrolled out of view hidden.
+    fn nodes(&self, scale: f32) -> Vec<a11y::Node> {
+        a11y::nodes(&self.layout.hits, scale, |h| if h.tag { self.scroll } else { 0.0 }, view_h())
     }
 }
 
@@ -1996,6 +2029,13 @@ mod tests {
     /// clickable area and each chart under the mouse. Returns the layout.
     fn exercise(v: &View) -> Layout {
         let layout = render(None, v).unwrap();
+        // Screen readers have a name for each area.
+        let unnamed: Vec<_> = a11y::nodes(&layout.hits, 1.0, |_| 0.0, view_h())
+            .into_iter()
+            .filter(|n| n.desc.name.trim().is_empty())
+            .map(|n| n.key)
+            .collect();
+        assert!(unnamed.is_empty(), "{:?}: no name for {unnamed:?}", v.page);
         let max = (layout.content_h - view_h()).max(0.0);
         let near = |y: f32| (y - 120.0).clamp(0.0, max);
         let mut views = Vec::new();
@@ -2545,6 +2585,89 @@ mod tests {
         let max = (w.layout.content_h - view_h()).max(0.0);
         assert!(max < 300.0);
         assert_eq!((w.scroll, w.target), (max, max));
+    }
+
+    /// What screen readers get: each area named as it's drawn, of its kind, in pixels
+    /// (here at 150 %), the page's where it's scrolled to, those out of view hidden.
+    #[test]
+    fn screen_readers_hear_each_area_as_it_is_drawn() {
+        use crate::hits::Kind;
+        i18n::set(i18n::Choice::English);
+        let window = hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model(false));
+        let sessions = Page::Sessions { archived: None };
+        w.go(sessions.clone(), false);
+        let key = w.page.data_key();
+        w.set_data(&key, Data::Sessions(session_list(60)));
+        let heard = w.nodes(1.5);
+        assert_eq!(heard.len(), w.layout.hits.len());
+        assert!(heard.iter().all(|n| !n.desc.name.is_empty()), "{heard:?}");
+        let said = |w: &StatsWindow, heard: &[a11y::Node], a: &Action| {
+            let i = w.layout.hits.iter().position(|h| &h.action == a).unwrap();
+            (heard[i].desc.name.clone(), heard[i].desc.kind, heard[i].desc.state)
+        };
+        // The navigation: tabs, the page shown chosen.
+        assert_eq!(said(&w, &heard, &Action::Nav(sessions.clone())), ("All sessions".into(), Kind::Tab, Some(true)));
+        assert_eq!(said(&w, &heard, &Action::Nav(Page::Weeks)), ("Weeks".into(), Kind::Tab, Some(false)));
+        // A session's row: its title, its project after.
+        let row = w.layout.hits.iter().position(|h| h.action == Action::Go(Page::Session("s2".into()))).unwrap();
+        assert_eq!((heard[row].desc.name.as_str(), heard[row].desc.kind), ("Session 2 about the cart", Kind::Row));
+        assert_eq!(heard[row].desc.help, "docs · Copilot");
+        // Sorting: choices, one chosen.
+        let sorts: Vec<_> = heard.iter().filter(|n| n.desc.kind == Kind::Choice).collect();
+        assert!(sorts.len() > 2 && sorts.iter().filter(|n| n.desc.state == Some(true)).count() >= 1);
+        // Scrolled: the page's areas move up, the navigation's stay; what's out of view is hidden.
+        let h = w.layout.hits[row].clone();
+        let nav = w.layout.hits.iter().position(|h| !h.tag).unwrap();
+        w.scroll = h.y - 100.0;
+        let scrolled = w.nodes(1.5);
+        assert_eq!(scrolled[row].rect[1], (100.0f32 * 1.5).round() as i32);
+        assert_eq!(scrolled[nav].rect, heard[nav].rect);
+        assert!(!scrolled[row].hidden);
+        let last = w.layout.hits.iter().rposition(|h| h.tag).unwrap();
+        assert!(scrolled[last].hidden && !heard[nav].hidden);
+        // Searching: the search can be cleared.
+        w.type_text("cart");
+        assert_eq!(said(&w, &w.nodes(1.0), &Action::ClearSearch), ("Clear the search".into(), Kind::Button, None));
+        // A session's page: Back, and its areas named too.
+        w.clear_search();
+        w.go(Page::Session("s2".into()), false);
+        let key = w.page.data_key();
+        w.set_data(&key, Data::Session(Box::new(session("s2", 3))));
+        let heard = w.nodes(1.0);
+        assert!(heard.iter().all(|n| !n.desc.name.is_empty()), "{heard:?}");
+        assert!(heard.iter().any(|n| n.desc.kind == Kind::Info), "areas that only show a tooltip");
+        w.close();
+    }
+
+    /// A screen reader's Invoke does what a click does; its SetFocus moves the focus
+    /// as Tab does. Either only on the area it meant.
+    #[test]
+    fn a_screen_reader_clicks_and_focuses_the_area_it_meant() {
+        i18n::set(i18n::Choice::English);
+        let window = hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model(false));
+        let sessions = Page::Sessions { archived: None };
+        w.go(sessions.clone(), false);
+        let key = w.page.data_key();
+        w.set_data(&key, Data::Sessions(session_list(60)));
+        let go = Action::Go(Page::Session("s40".into()));
+        let row = w.layout.hits.iter().position(|h| h.action == go).unwrap();
+        let key = format!("{go:?}");
+        // Out of view: focused, the page scrolls to show it.
+        w.focus_on(row, "Back");
+        assert_eq!((w.focus, w.keyboard), (None, false), "another area by now");
+        w.focus_on(row, &key);
+        assert_eq!((w.focus, w.keyboard), (Some(row), true));
+        assert!(w.target > 0.0);
+        // Invoked: opens it, as a click.
+        assert_eq!(w.invoke(row, "Back"), None);
+        assert_eq!(w.invoke(row, &key), Some(Command::Load(Page::Session("s40".into()))));
+        w.close();
     }
 
     /// Tab moves the focus through the areas (scrolling to show it), Enter clicks

@@ -12,6 +12,7 @@ mod status;
 
 pub use status::{Status, Tone};
 
+use crate::a11y;
 use crate::frame::{self, scale_of};
 use crate::hits::{self, Step};
 use crate::i18n::t;
@@ -699,6 +700,29 @@ impl SettingsWindow {
         self.click_at(Some(i))
     }
 
+    /// A screen reader's Invoke on the `i`th area (`key` says which it was): what a
+    /// click on it does, the focus there.
+    pub fn invoke(&mut self, i: usize, key: &str) -> Option<Action> {
+        self.hits.get(i).filter(|h| a11y::same(&h.action, key))?;
+        self.focus = Some(i);
+        self.click_at(Some(i))
+    }
+
+    /// A screen reader puts the keyboard's focus on the `i`th area (`key` says which it
+    /// was), as Tab would.
+    pub fn focus_on(&mut self, i: usize, key: &str) {
+        if !self.hits.get(i).is_some_and(|h| a11y::same(&h.action, key)) {
+            return;
+        }
+        (self.focus, self.keyboard) = (Some(i), true);
+        if let (Some(hwnd), Some(_)) = (self.hwnd, self.fields.focused()) {
+            // Out of a text field: the keys come to the window again.
+            // SAFETY: our own window, active (its field had the focus).
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+        }
+        self.invalidate();
+    }
+
     /// What a click on the `i`th area (or on none) does.
     fn click_at(&mut self, i: Option<usize>) -> Option<Action> {
         let action = i.and_then(|i| self.hits.get(i)).map(|h| h.action.clone());
@@ -778,7 +802,13 @@ impl SettingsWindow {
                 ring(c, &pal, &drawn.hits, focus);
             }
         });
+        a11y::publish(hwnd, || nodes(&self.hits, scale_of(hwnd)), self.focus);
     }
+}
+
+/// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP.
+fn nodes(hits: &[Hit], scale: f32) -> Vec<a11y::Node> {
+    a11y::nodes(hits, scale, |_| 0.0, HEIGHT)
 }
 
 /// The keyboard focus's ring around the `focus`th of `hits`, over what's drawn.
@@ -1047,6 +1077,99 @@ mod tests {
         assert_eq!(w.focus, Some(w.hits.len() - 1));
         w.close();
         assert_eq!((w.focus, w.keyboard), (None, false));
+    }
+
+    /// What screen readers get from a page: each area named as it's drawn, of its kind,
+    /// in pixels (here at 150 %), in English and German.
+    #[test]
+    fn screen_readers_hear_each_area_as_it_is_drawn() {
+        use crate::hits::Kind;
+        use crate::i18n::{self, Choice};
+        let m = model();
+        i18n::set(Choice::English);
+        let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
+        let heard = nodes(&drawn.hits, 1.5);
+        assert_eq!(heard.len(), drawn.hits.len());
+        let at = |action: Action| drawn.hits.iter().position(|h| h.action == action).unwrap();
+        // The pages: tabs, the one shown chosen.
+        let tabs: Vec<_> = heard.iter().filter(|n| n.desc.kind == Kind::Tab).collect();
+        assert_eq!(tabs.len(), (0..PAGES.len()).filter(|&i| page_shown(i, &m.prefs)).count());
+        assert_eq!(
+            tabs.iter().filter(|n| n.desc.state == Some(true)).map(|n| n.desc.name.as_str()).collect::<Vec<_>>(),
+            ["General"]
+        );
+        // A switch: named by its card's title, its description after; on or off.
+        let n = &heard[at(Action::Autostart)];
+        assert_eq!(
+            (n.desc.name.as_str(), n.desc.help.as_str()),
+            ("Start with Windows", "Start the app when you sign in")
+        );
+        assert_eq!((n.desc.kind, n.desc.state), (Kind::Switch, Some(m.autostart)));
+        let h = &drawn.hits[at(Action::Autostart)];
+        assert_eq!(
+            n.rect,
+            [
+                (h.x * 1.5).round() as i32,
+                (h.y * 1.5).round() as i32,
+                (h.w * 1.5).round() as i32,
+                (h.h * 1.5).round() as i32
+            ]
+        );
+        // Choices: their own label, then whose they are.
+        let n = &heard[at(Action::Interval(120))];
+        assert_eq!(
+            (n.desc.name.as_str(), n.desc.kind, n.desc.state),
+            ("2m (Refresh usage every)", Kind::Choice, Some(true))
+        );
+        // The drop-down list: its card's title, what's chosen its value; closed.
+        let n = &heard[at(Action::Select(Select::Language))];
+        assert_eq!((n.desc.name.as_str(), n.desc.value.as_str()), ("Language", "System"));
+        assert_eq!((n.desc.kind, n.desc.state), (Kind::Select, Some(false)));
+        // The "?": the help on the card's topic, or the page's.
+        let help: Vec<&str> =
+            heard.iter().filter(|n| n.desc.kind == Kind::Link).map(|n| n.desc.name.as_str()).collect();
+        assert!(help.contains(&"Help (General)") && help.contains(&"Help (Language)"), "{help:?}");
+        // Every area of every page has a name.
+        for (page, (title, _)) in PAGES.iter().enumerate() {
+            let drawn = render(None, &m, page, None, None, None, None).unwrap();
+            let unnamed: Vec<_> = nodes(&drawn.hits, 1.0).into_iter().filter(|n| n.desc.name.is_empty()).collect();
+            assert!(unnamed.is_empty(), "{title}: {unnamed:?}");
+        }
+        // Open, its options: each of its kind, the chosen one so.
+        let open = render(None, &m, page::GENERAL, None, None, Some(Select::Language), None).unwrap();
+        let options = nodes(&open.hits, 1.0).split_off(open.top.unwrap());
+        let said: Vec<_> = options.iter().map(|n| (n.desc.name.as_str(), n.desc.kind, n.desc.state)).collect();
+        assert_eq!(said[0], ("System (Language)", Kind::Item, Some(true)));
+        assert_eq!(said[2], ("Deutsch (Language)", Kind::Item, Some(false)));
+        assert_eq!(nodes(&open.hits, 1.0)[at(Action::Select(Select::Language))].desc.state, Some(true));
+        // In German: the names as drawn, translated.
+        i18n::set(Choice::German);
+        let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
+        let heard = nodes(&drawn.hits, 1.0);
+        assert_eq!(heard[at(Action::Page(page::GENERAL))].desc.name, "Allgemein");
+        assert_eq!(heard[at(Action::Autostart)].desc.name, "Mit Windows starten");
+        i18n::set(Choice::English);
+    }
+
+    /// A screen reader's Invoke does what a click does; its SetFocus moves the focus
+    /// as Tab does. Either only on the area it meant.
+    #[test]
+    fn a_screen_reader_clicks_and_focuses_the_area_it_meant() {
+        let mut w = SettingsWindow::new();
+        w.hits = render(None, &model(), page::GENERAL, None, None, None, None).unwrap().hits;
+        let autostart = w.hits.iter().position(|h| h.action == Action::Autostart).unwrap();
+        let key = format!("{:?}", Action::Autostart);
+        assert_eq!(w.invoke(autostart, "Animations"), None, "another area by now");
+        assert_eq!(w.invoke(autostart, &key), Some(Action::Autostart));
+        assert_eq!((w.focus, w.keyboard), (Some(autostart), false));
+        w.focus_on(autostart + 1, &key);
+        assert_eq!(w.focus, Some(autostart));
+        w.focus_on(autostart, &key);
+        assert_eq!((w.focus, w.keyboard), (Some(autostart), true));
+        // A drop-down list opens, as with a click.
+        let select = w.hits.iter().position(|h| h.action == Action::Select(Select::Language)).unwrap();
+        assert_eq!(w.invoke(select, &format!("{:?}", Action::Select(Select::Language))), None);
+        assert_eq!(w.select, Some(Select::Language));
     }
 
     #[test]
