@@ -163,6 +163,7 @@ words:
   - premajor
   - preminor
   - prepatch
+  - procs
   - pullrequest
   - pushd
   - pycache

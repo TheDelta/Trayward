@@ -1,0 +1,683 @@
+//! What the settings and statistics windows' actions do, and what runs outside event handling (message
+//! boxes, the browser, Instant updates).
+
+use super::{APP_NAME, App, Event, POSTED_MAILBOX_DIR, POSTED_TRACKING, T_HOUSEKEEPING, dispatch, now, with};
+use crate::win::{self, SendHwnd, post_boxed};
+use crate::{
+    copilot, extensions, forge, i18n, mailbox, menu, settings, settings_window, sound, stats_window, tracking,
+    transcripts, usage,
+};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW,
+    SW_SHOWNORMAL, SetTimer,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+impl App {
+    pub(super) fn set_prefs(&mut self, p: settings::Prefs) {
+        settings::set_prefs(&p);
+        crate::i18n::set(p.language);
+        let poll_changed = p.session_poll_secs != self.prefs.session_poll_secs;
+        self.codex_on.store(p.codex, Ordering::Relaxed);
+        self.copilot_on.store(p.copilot, Ordering::Relaxed);
+        self.mailbox_on.store(p.mailbox, Ordering::Relaxed);
+        self.extensions_on.store(p.own_extensions, Ordering::Relaxed);
+        if p.own_extensions != self.prefs.own_extensions {
+            self.extensions = extensions::Snapshot::default();
+            self.extensions_poke.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut dir) = self.mailbox_dir.lock() {
+            dir.clone_from(&p.mailbox_dir);
+        }
+        // Switched on or off, or another folder: read again now; when on, with a
+        // turning arrow in the settings until the reader answered.
+        if p.mailbox != self.prefs.mailbox || p.mailbox_dir != self.prefs.mailbox_dir {
+            self.mailbox = mailbox::Snapshot::default();
+            self.mailbox_search = p.mailbox.then(|| (Instant::now(), false));
+            self.mailbox_poke.store(true, Ordering::Relaxed);
+        }
+        copilot::set_on(p.copilot);
+        self.copilot_quota_on.store(p.copilot && p.copilot_limit, Ordering::Relaxed);
+        // Codex's and Copilot's last readings stay while switched off (every
+        // view checks the switch): switched on again before their readers
+        // noticed, they'd have nothing new to say.
+        self.monitor_on.store(p.monitor.bits(), Ordering::Relaxed);
+        if p.monitor.bits() == 0 {
+            self.monitor.clear();
+        }
+        self.forge_on.store(p.forge, Ordering::Relaxed);
+        if !p.forge {
+            self.forge = forge::Snapshot::default();
+        }
+        let language_changed = p.language != self.prefs.language;
+        let transcripts_off = self.prefs.transcripts && !p.transcripts;
+        self.prefs = p;
+        if language_changed {
+            self.stats.retranslate();
+            self.settings.retitle();
+        }
+        if poll_changed {
+            // SAFETY: our own window; re-setting a timer id replaces it.
+            unsafe { SetTimer(Some(self.ctl), T_HOUSEKEEPING, self.prefs.session_poll_secs * 1000, None) };
+        }
+        if transcripts_off {
+            let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+            for id in ids {
+                self.sessions.set_stats(&id, transcripts::Stats::default());
+            }
+            self.save();
+        }
+        if !self.prefs.bubbles {
+            self.hide_bubble();
+        }
+        self.configure_mqtt();
+        self.request_snapshot(true);
+        self.refresh_views();
+    }
+
+    /// Opens the statistics window on `page`.
+    pub(super) fn open_stats(&mut self, page: stats_window::Page) {
+        self.stats_closed_at = None;
+        self.flyout.hide();
+        let (anchor, dpi) = self.widgets.anchor().unwrap_or((RECT::default(), 96));
+        self.stats.open(self.stats_model(), page.clone(), anchor, dpi);
+        self.compute_stats(page.data_key());
+    }
+
+    pub(super) fn stats_command(&self, cmd: Option<stats_window::Command>) {
+        match cmd {
+            Some(stats_window::Command::Load(page)) => self.compute_stats(page),
+            Some(stats_window::Command::Open(path)) => stats_window::explore(&path, false),
+            Some(stats_window::Command::Reveal(path)) => stats_window::explore(&path, true),
+            Some(stats_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
+            Some(stats_window::Command::Export { name, csv }) => {
+                // On a thread: Downloads can be a slow or redirected folder, and
+                // a message box is modal.
+                std::thread::spawn(move || {
+                    let path = win::downloads_folder().join(name);
+                    match std::fs::write(&path, csv) {
+                        Ok(()) => stats_window::explore(&path, true),
+                        Err(e) => {
+                            let text = i18n::f("Couldn't save {0}:\n{1}", &[&path.display(), &e]);
+                            message(&text, MB_ICONWARNING | MB_OK);
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+    }
+}
+
+// ---------- outside event handling (modal UI) ----------
+
+pub fn message(text: &str, style: MESSAGEBOX_STYLE) -> windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_RESULT {
+    // SAFETY: plain modal message box.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), APP_NAME, style | MB_SETFOREGROUND) }
+}
+
+/// Opens a web page in the default browser (https only: links come from
+/// GitLab's and GitHub's answers).
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let url = HSTRING::from(url);
+    // On a thread: starting the browser can take seconds, and can show a dialog of its own.
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::CoUninitialize;
+        use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        // SAFETY: COM for this thread, as ShellExecute wants, released after;
+        // the info struct and the URL outlive the call. NOASYNC: the thread
+        // ends right after, so the shell must be done when it returns.
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOASYNC,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(url.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let _ = ShellExecuteExW(&mut info);
+            if com {
+                CoUninitialize();
+            }
+        }
+    });
+}
+
+/// Turns Instant updates (the hooks) on or off after asking. Runs outside event handling.
+pub fn set_tracking(on: bool) {
+    let dir = usage::config_dir();
+    let path = tracking::settings_path(&dir);
+    if on {
+        let text = i18n::f(
+            "Instant updates add hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning Instant updates off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Instant updates?",
+            &[&path.display()],
+        );
+        if message(&text, MB_YESNO | MB_ICONINFORMATION) != IDYES {
+            return;
+        }
+    }
+    // The settings file is changed on a thread (it can be on a slow drive),
+    // and the app hears how the hooks are afterwards.
+    let Some(ctl) = with(|a| SendHwnd::new(a.ctl)) else { return };
+    std::thread::spawn(move || {
+        if let Err(e) = tracking::set(&dir, on) {
+            message(&i18n::f("Couldn't change Instant updates:\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
+        }
+        post_boxed(ctl, POSTED_TRACKING, tracking::current(&dir));
+    });
+}
+
+/// Fills the open form's fields from an address on the clipboard (the broker's
+/// parts, or the push service's); nothing is saved until Save.
+fn paste_into_form() {
+    use settings_window::{Field, Form};
+    let Some(Some(form)) = with(|a| a.settings.form) else { return };
+    let clip = win::clipboard_text().unwrap_or_default();
+    match form {
+        Form::Broker { .. } => match crate::mqtt::parse(&clip) {
+            Ok(b) => {
+                let default = if b.tls { 8883 } else { 1883 };
+                dispatch(Event::SettingsForm(Some(Form::Broker { tls: b.tls })));
+                dispatch(Event::SettingsFill(vec![
+                    (Field::MqttHost, b.host.clone()),
+                    (Field::MqttPort, if b.port == default { String::new() } else { b.port.to_string() }),
+                    (Field::MqttUser, b.user.clone().unwrap_or_default()),
+                    (Field::MqttPassword, b.password.clone().unwrap_or_default()),
+                ]));
+                dispatch(Event::MqttNote(None));
+            }
+            Err(e) => dispatch(Event::MqttNote(Some(e.text().into()))),
+        },
+        Form::Push { .. } => match crate::push::Config::from_address(&clip) {
+            Some(config) => {
+                use crate::push::Config;
+                dispatch(Event::SettingsForm(Some(Form::Push { service: config.service() })));
+                let fill = match config {
+                    Config::Ntfy { server, topic, token } => vec![
+                        (Field::PushServer, server),
+                        (Field::PushTopic, topic),
+                        (Field::PushToken, token.unwrap_or_default()),
+                    ],
+                    Config::Gotify { server, token } => vec![(Field::PushServer, server), (Field::PushToken, token)],
+                    Config::Discord { address } | Config::Slack { address } | Config::Webhook { address } => {
+                        vec![(Field::PushAddress, address)]
+                    }
+                };
+                dispatch(Event::SettingsFill(fill));
+                dispatch(Event::PushStatus(None));
+            }
+            None => {
+                let why = i18n::t("No http:// or https:// address on the clipboard");
+                dispatch(Event::PushStatus(Some(settings_window::Status::bad(why))));
+            }
+        },
+        // Their forms have no Paste: there's nothing to take from an address.
+        Form::AwayMinutes | Form::DayBudgets => {}
+    }
+}
+
+/// Saves what's typed into the open form's fields, and closes it; or says
+/// what's wrong and leaves it open.
+fn save_form(mut p: settings::Prefs) {
+    use settings_window::{Field, Form};
+    let Some(Some(form)) = with(|a| a.settings.form) else { return };
+    let text = |f: Field| with(|a| a.settings.field_text(f)).unwrap_or_default();
+    let done = |p: settings::Prefs| {
+        dispatch(Event::SetPrefs(Box::new(p)));
+        dispatch(Event::SettingsForm(None));
+    };
+    match form {
+        Form::Broker { tls } => {
+            let typed = text(Field::MqttPassword);
+            // Left empty, the saved password stays.
+            let password = if typed.is_empty() { settings::mqtt_password() } else { Some(typed) };
+            let (host, port, user) = (text(Field::MqttHost), text(Field::MqttPort), text(Field::MqttUser));
+            match crate::mqtt::Broker::new(tls, &host, &port, &user, password.as_deref()) {
+                Ok(b) => {
+                    settings::set_mqtt_password(b.password.as_deref());
+                    p.mqtt_broker = Some(b.shown());
+                    done(p);
+                    // Connects again with the new broker or password.
+                    dispatch(Event::MqttNote(None));
+                }
+                Err(e) => dispatch(Event::MqttNote(Some(e.text().into()))),
+            }
+        }
+        Form::AwayMinutes => {
+            // Digits only; more than the most is the most, nothing typed keeps it as it was.
+            if let Ok(minutes) = text(Field::AwayMinutes).trim().parse::<u64>() {
+                p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
+            }
+            done(p);
+        }
+        Form::DayBudgets => {
+            // Digits only, each up to the most; an empty field (or not a number) shares the rest.
+            let typed: crate::forecast::DayBudgets = std::array::from_fn(|d| {
+                let n = text(Field::DayBudget(d)).trim().parse::<u64>().ok()?;
+                Some(u8::try_from(n.min(u64::from(settings::DAY_BUDGET_MAX))).unwrap_or(settings::DAY_BUDGET_MAX))
+            });
+            p.day_budgets = crate::forecast::own_budgets(typed);
+            done(p);
+        }
+        Form::Push { service } => {
+            let fields = crate::push::Fields {
+                server: text(Field::PushServer),
+                topic: text(Field::PushTopic),
+                token: text(Field::PushToken),
+                address: text(Field::PushAddress),
+            };
+            // Secrets left empty stay as saved.
+            match crate::push::Config::build(service, &fields, p.push.as_ref()) {
+                Ok(config) => {
+                    p.push = Some(config);
+                    done(p);
+                    dispatch(Event::PushStatus(None));
+                }
+                Err(why) => dispatch(Event::PushStatus(Some(settings_window::Status::bad(why)))),
+            }
+        }
+    }
+}
+
+/// Carries out a click in the settings window. Runs outside event handling,
+/// because some settings ask first or open a file picker.
+pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
+    use settings::SoundChoice;
+    use settings_window::Action;
+    let Some(Some(m)) = with(|a| a.settings.model().cloned()) else { return };
+    let mut p = m.prefs.clone();
+    let set = |p: settings::Prefs| dispatch(Event::SetPrefs(Box::new(p)));
+    // The settings as they are after a question or the file picker: while it was
+    // open, the widget's menu may have changed some (Mute, Slim), and the copy from
+    // before would undo that.
+    let after_dialog = |p: settings::Prefs| with(|a| a.prefs.clone()).unwrap_or(p);
+    let sound_of = |p: &settings::Prefs, kind: sound::Kind| p.sound(kind).1;
+    let set_sound = |p: &mut settings::Prefs, kind: sound::Kind, choice: Option<SoundChoice>| match (kind, choice) {
+        (sound::Kind::Cache, choice) => p.cache_sound = choice,
+        (sound::Kind::NeedsYou, Some(choice)) => p.needs_sound = choice,
+        (sound::Kind::Done, Some(choice)) => p.done_sound = choice,
+        (_, None) => {}
+    };
+    // Plays what `p` has for `kind`, as a preview.
+    let preview = |p: &settings::Prefs, kind: sound::Kind| {
+        let (from, choice) = p.sound(kind);
+        sound::play(from, &choice, p.volume, true);
+    };
+    match action {
+        Action::Page(i) => dispatch(Event::SettingsPage(i)),
+        Action::Autostart => {
+            if let Err(e) = settings::set_autostart(!m.autostart) {
+                message(&i18n::f("Couldn't change \"Start with Windows\":\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
+            }
+            dispatch(Event::AutostartChanged(settings::autostart()));
+        }
+        Action::Interval(secs) => dispatch(Event::SetInterval(secs)),
+        Action::Bars(b) => dispatch(Event::SetBars(b)),
+        Action::Solid => dispatch(Event::SetSolidBackground(!m.solid)),
+        Action::Place(p) => dispatch(Event::SetPlace(p)),
+        Action::Taskbars(t) => dispatch(Event::SetTaskbars(t)),
+        Action::Display(id) => dispatch(Event::ToggleDisplay(id)),
+        Action::Hooks => set_tracking(m.tracking != tracking::State::On),
+        Action::Slim(slim) => {
+            p.slim = slim;
+            set(p);
+        }
+        Action::TurnSecs(secs) => {
+            p.turn_secs = secs;
+            set(p);
+        }
+        Action::DailyBudget(budget) => {
+            p.daily_budget = budget;
+            set(p);
+        }
+        Action::WeekBar(bar) => {
+            p.week_bar = bar;
+            set(p);
+        }
+        Action::Animations => {
+            p.animations = !p.animations;
+            set(p);
+        }
+        Action::Transcripts => {
+            p.transcripts = !p.transcripts;
+            set(p);
+        }
+        Action::Wsl => {
+            p.wsl = !p.wsl;
+            set(p);
+        }
+        Action::HideArchived => {
+            p.hide_archived = !p.hide_archived;
+            set(p);
+        }
+        Action::MonitorOn => {
+            let m = &mut p.monitor;
+            m.on = !m.on;
+            // Switched on with nothing chosen: CPU and memory to start with.
+            if m.on && m.chosen() == 0 {
+                m.cpu = true;
+                m.ram = true;
+            }
+            set(p);
+        }
+        Action::Monitor(bit) => {
+            use crate::sysmon::{CPU, DISK, GPU, NET, RAM};
+            let m = &mut p.monitor;
+            match bit {
+                CPU => m.cpu = !m.cpu,
+                RAM => m.ram = !m.ram,
+                GPU => m.gpu = !m.gpu,
+                NET => m.net = !m.net,
+                DISK => m.disk = !m.disk,
+                _ => {}
+            }
+            set(p);
+        }
+        Action::MonitorShow(bit, way) => {
+            use crate::sysmon::{DISK, GPU, RAM};
+            let m = &mut p.monitor;
+            let (on, other) = match bit {
+                RAM => (&mut m.ram, &mut m.ram_gb),
+                GPU => (&mut m.gpu, &mut m.gpu_memory),
+                DISK => (&mut m.disk, &mut m.disk_rates),
+                _ => return,
+            };
+            *on = way.is_some();
+            if let Some(w) = way {
+                *other = w;
+            }
+            set(p);
+        }
+        Action::MonitorGraphs => {
+            p.monitor.graphs = !p.monitor.graphs;
+            set(p);
+        }
+        Action::GpgTimer => {
+            p.gpg_timer = !p.gpg_timer;
+            set(p);
+        }
+        Action::SimulateFiveHour => {
+            p.simulate_five_hour = !p.simulate_five_hour;
+            set(p);
+        }
+        Action::Bubbles => {
+            p.bubbles = !p.bubbles;
+            set(p);
+        }
+        Action::Poll(secs) => {
+            p.session_poll_secs = secs;
+            set(p);
+        }
+        Action::WarnWeekly(v) => {
+            p.warn_weekly = v;
+            set(p);
+        }
+        Action::WarnFiveHour(v) => {
+            p.warn_five_hour = v;
+            set(p);
+        }
+        Action::WarnPace => {
+            p.warn_pace = !p.warn_pace;
+            set(p);
+        }
+        Action::CountdownAt(v) => {
+            p.countdown_at = v;
+            set(p);
+        }
+        Action::NotifyFree => {
+            p.notify_free = !p.notify_free;
+            set(p);
+        }
+        Action::Fable => {
+            p.fable = !p.fable;
+            set(p);
+        }
+        Action::Codex => {
+            p.codex = !p.codex;
+            set(p);
+        }
+        Action::Copilot(sessions, limit) => {
+            p.copilot = sessions;
+            p.copilot_limit = limit;
+            set(p);
+        }
+        Action::Forge => {
+            p.forge = !p.forge;
+            set(p);
+        }
+        Action::PasteToken(forge, host) => {
+            let note = |tone, text: String| {
+                dispatch(Event::ForgeNote(Some((host.clone(), settings_window::Status::new(tone, text)))))
+            };
+            let text = win::clipboard_text().unwrap_or_default();
+            let token = text.trim();
+            if crate::demo::active() {
+                note(settings_window::Tone::Plain, i18n::t("The demo keeps no tokens").into());
+            } else if !forge::looks_like_token(token) {
+                note(settings_window::Tone::Warn, i18n::t("No token on the clipboard").into());
+            } else {
+                match forge::save_token(forge, &host, token) {
+                    Ok(()) => {
+                        // Not left lying around for the next paste.
+                        win::empty_clipboard(hwnd);
+                        note(settings_window::Tone::Busy, i18n::t("Token saved, checking…").into());
+                    }
+                    Err(e) => note(settings_window::Tone::Bad, i18n::f("Not saved: {0}", &[&e])),
+                }
+            }
+        }
+        Action::RemoveToken(forge, host) => {
+            let ask = i18n::f(
+                "Remove Trayward's token for {0}? {1} then uses its own login there again.",
+                &[&host, &forge::program(forge)],
+            );
+            if message(&ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let status = match forge::remove_token(forge, &host) {
+                    Ok(()) => {
+                        settings_window::Status::new(settings_window::Tone::Busy, i18n::t("Token removed, checking…"))
+                    }
+                    Err(e) => settings_window::Status::new(settings_window::Tone::Bad, e),
+                };
+                dispatch(Event::ForgeNote(Some((host, status))));
+            }
+        }
+        Action::ForgeBubbles => {
+            p.forge_bubbles = !p.forge_bubbles;
+            // Not neither: without bubbles, merge requests show in the flyout.
+            p.forge_flyout |= !p.forge_bubbles;
+            set(p);
+        }
+        Action::ForgeShows { flyout, bubbles } => {
+            p.forge_flyout = flyout;
+            p.forge_bubbles = bubbles;
+            set(p);
+        }
+        Action::WeekSummary => {
+            p.week_summary = !p.week_summary;
+            set(p);
+        }
+        Action::Away => {
+            p.away = !p.away;
+            set(p);
+        }
+        Action::AwayAfter(m) => {
+            p.away_minutes = m;
+            set(p);
+        }
+        Action::AwayDone => {
+            p.away_done = !p.away_done;
+            set(p);
+        }
+        Action::AwayCache => {
+            p.away_cache = !p.away_cache;
+            set(p);
+        }
+        Action::DayBudgetsAuto => {
+            p.day_budgets = None;
+            set(p);
+            dispatch(Event::SettingsForm(None));
+        }
+        Action::TestPush => dispatch(Event::TestPush),
+        Action::RemovePush => {
+            let ask =
+                i18n::t("Remove the push service? Its token or address is forgotten; to use it again, enter it again.");
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.push = None;
+                set(p);
+                dispatch(Event::PushStatus(None));
+            }
+        }
+        Action::RemoveBroker => {
+            let ask = i18n::t("Remove the MQTT broker? Its address and password are forgotten; Trayward disconnects.");
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                settings::set_mqtt_password(None);
+                let mut p = after_dialog(p);
+                p.mqtt_broker = None;
+                set(p);
+                dispatch(Event::MqttNote(None));
+            }
+        }
+        Action::FormService(service) => {
+            dispatch(Event::SettingsForm(Some(settings_window::Form::Push { service })));
+            dispatch(Event::PushStatus(None));
+        }
+        Action::Mqtt => {
+            p.mqtt = !p.mqtt;
+            set(p);
+        }
+        Action::Mailbox => {
+            p.mailbox = !p.mailbox;
+            set(p);
+        }
+        Action::OwnExtensions => {
+            p.own_extensions = !p.own_extensions;
+            set(p);
+        }
+        Action::Extension(id) => {
+            match p.extensions_on.iter().position(|on| *on == id) {
+                Some(i) => drop(p.extensions_on.remove(i)),
+                None => p.extensions_on.push(id),
+            }
+            set(p);
+        }
+        Action::ExtensionsFolder => {
+            if let Some(dir) = extensions::dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                stats_window::explore(&dir, false);
+            }
+        }
+        // The demo's path is made up: it opens nothing of the user's.
+        Action::ShowExe => {
+            if let Some(exe) = std::env::current_exe().ok().filter(|_| !crate::demo::active()) {
+                stats_window::explore(&exe, true);
+            }
+        }
+        Action::PasteMailbox => {
+            // A path as Explorer copies it ("Copy as path" puts quotes around it).
+            let text = win::clipboard_text().unwrap_or_default();
+            let path = text.trim().trim_matches('"').trim().to_string();
+            // Looked at on a thread: a network folder can take a minute to answer (a NAS
+            // that's off), and one in WSL starts its distribution.
+            let Some(ctl) = with(|a| SendHwnd::new(a.ctl)) else { return };
+            std::thread::spawn(move || {
+                let folder = (!path.is_empty() && std::path::Path::new(&path).is_dir()).then_some(path);
+                post_boxed(ctl, POSTED_MAILBOX_DIR, folder);
+            });
+        }
+        Action::FindMailbox => {
+            p.mailbox_dir = None;
+            set(p);
+            dispatch(Event::MailboxNote(None));
+        }
+        Action::TestMqtt => dispatch(Event::MqttTest),
+        Action::Edit(form) => {
+            dispatch(Event::MqttNote(None));
+            dispatch(Event::PushStatus(None));
+            dispatch(Event::SettingsForm(Some(form)));
+        }
+        Action::FormTls(tls) => dispatch(Event::SettingsForm(Some(settings_window::Form::Broker { tls }))),
+        Action::CancelForm => {
+            dispatch(Event::SettingsForm(None));
+            dispatch(Event::MqttNote(None));
+            dispatch(Event::PushStatus(None));
+        }
+        Action::PasteForm => paste_into_form(),
+        Action::SaveForm => save_form(p),
+        Action::UpdateCheck => {
+            p.update_check = !p.update_check;
+            set(p);
+        }
+        Action::CheckNow => dispatch(Event::CheckUpdate),
+        Action::KeepStats => {
+            p.keep_stats = !p.keep_stats;
+            // Switched off: what was kept goes too.
+            if !p.keep_stats {
+                crate::keep::set_enabled(false);
+                std::thread::spawn(crate::keep::delete_all);
+            }
+            set(p);
+        }
+        Action::Open(url) => open_url(&url),
+        // Handled by the window: it opens and closes the list.
+        Action::Select(_) => {}
+        Action::Shows(s) => {
+            p.taskbar_shows = s;
+            set(p);
+        }
+        Action::Language(l) => {
+            p.language = l;
+            set(p);
+        }
+        Action::Volume(v) => {
+            p.volume = v;
+            p.muted = false;
+            // Let the user hear the new volume.
+            sound::play(sound::Kind::Done, &p.done_sound, v, true);
+            set(p);
+        }
+        Action::Mute => {
+            p.muted = true;
+            set(p);
+        }
+        Action::Snooze(minutes) => dispatch(Event::Snooze(minutes.map(|m| menu::snooze_until(m, now())))),
+        Action::Sound(kind, n) => {
+            let choice = match n {
+                0 => Some(Some(SoundChoice::Off)),
+                1..=3 => Some(Some(SoundChoice::Builtin(n))),
+                // The cache's: the same as "needs you".
+                settings_window::SAME_SOUND => Some(None),
+                // Custom: keep the chosen file, or ask for one.
+                _ => match (kind, sound_of(&p, kind)) {
+                    (sound::Kind::Cache, file @ SoundChoice::File(_)) if p.cache_sound.is_some() => Some(Some(file)),
+                    (sound::Kind::NeedsYou | sound::Kind::Done, file @ SoundChoice::File(_)) => Some(Some(file)),
+                    _ => settings_window::pick_wav(hwnd).map(|path| Some(SoundChoice::File(path))),
+                },
+            };
+            if let Some(choice) = choice {
+                let mut p = after_dialog(p);
+                set_sound(&mut p, kind, choice);
+                preview(&p, kind);
+                set(p);
+            }
+        }
+        Action::ChooseFile(kind) => {
+            if let Some(path) = settings_window::pick_wav(hwnd) {
+                let mut p = after_dialog(p);
+                set_sound(&mut p, kind, Some(SoundChoice::File(path)));
+                preview(&p, kind);
+                set(p);
+            }
+        }
+        Action::Play(kind) => preview(&p, kind),
+    }
+}

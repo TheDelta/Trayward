@@ -231,12 +231,19 @@ pub mod testing {
         }
     }
 
-    /// Every text the code in `dir` passes to `t(…)` / `f(…)` (its tests left
-    /// out) has a German translation in `own` or this crate's tables.
+    /// Every text the code in `dir` and its folders (`app/`, `os/`; not the tables in
+    /// `i18n/`) passes to `t(…)` / `f(…)` (its tests left out) has a German translation
+    /// in `own` or this crate's tables.
     pub fn check_code_translated(dir: &std::path::Path, own: &German) {
         let mut missing = Vec::new();
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                if !path.ends_with("i18n") {
+                    files.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+                }
+                continue;
+            }
             if path.extension().is_none_or(|e| e != "rs") || path.ends_with("i18n.rs") {
                 continue;
             }
