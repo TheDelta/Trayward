@@ -299,8 +299,10 @@ pub fn describe(c: &Config) -> String {
     }
 }
 
-/// The most characters of a reply that are kept and sent (its end, see [`tail`]).
-pub const REPLY_MAX: usize = 2000;
+/// The most characters of a reply that are kept (its end, see [`markdown::cut`]), and the
+/// most the JSON webhook's `reply` gets: agents' replies often run long, and what's
+/// there is the user's own server's to cut further.
+pub const REPLY_MAX: usize = 8000;
 
 /// ntfy takes a message of up to 4,096 bytes (a longer one becomes an attachment).
 const NTFY_BYTES: usize = 4096;
@@ -310,13 +312,55 @@ const DISCORD_UNITS: usize = 2000;
 /// Slack cuts a long `text` and asks to keep it short: 3,000 characters, as Slack
 /// shows them (`&`, `<`, `>` escaped).
 const SLACK_CHARS: usize = 3000;
-/// Gotify has no limit of its own: the line and a whole kept reply, with room to spare.
-const GOTIFY_CHARS: usize = 4000;
+/// Gotify has no limit of its own that matters: its API takes a message of any length
+/// and keeps it as text (MySQL's `TEXT`, the smallest of its databases' columns, holds
+/// 65,535 bytes: four times this). The line and a whole kept reply, with room for the
+/// Markdown's escapes.
+const GOTIFY_CHARS: usize = 10_000;
+
+/// How far a cut's start moves on to the next line's start: a fifth of what's kept,
+/// at most this many characters.
+const LINE_REACH: usize = 300;
+/// How far it moves on past the rest of a word: half of what's kept, at most this
+/// many characters. A longer run without a space (a link, a hash, text in a script
+/// written without spaces) is cut between characters.
+const WORD_REACH: usize = 50;
+
+/// Where a cut that would start at `start` (a byte offset into `text`) starts instead,
+/// so that it splits no word: there when it's the start of the text or of a line,
+/// else at the next line's start if one comes soon (within a fifth of what's kept, at
+/// most 300 characters), else after the next white space (within half of it, at most
+/// 50; at the start of a line when the white space holds a line break), else there.
+/// Shared by [`tail`] and [`markdown::cut`].
+pub fn boundary(text: &str, start: usize) -> usize {
+    let Some(rest) = text.get(start..) else { return start };
+    let before = text.get(..start).and_then(|b| b.chars().next_back());
+    if before.is_none_or(|c| c == '\n') {
+        return start;
+    }
+    let kept = rest.chars().count();
+    let next_line = rest.char_indices().take((kept / 5).min(LINE_REACH)).find(|(_, c)| *c == '\n');
+    if let Some((i, _)) = next_line {
+        return start + i + 1;
+    }
+    let space = if before.is_some_and(char::is_whitespace) {
+        Some(0)
+    } else {
+        rest.char_indices().take((kept / 2).min(WORD_REACH)).find(|(_, c)| c.is_whitespace()).map(|(i, _)| i)
+    };
+    let Some(space) = space else { return start };
+    let from = rest.get(space..).unwrap_or_default();
+    let white = from.len() - from.trim_start().len();
+    let white_text = from.get(..white).unwrap_or_default();
+    start + space + white_text.rfind('\n').map_or(white, |i| i + 1)
+}
 
 /// The end of `text` that fits into `room`, each character counting `size`:
-/// all of it when it fits, else `…` and as much of its end as fits with it
-/// (cut between characters, never inside one). Empty when not even that fits.
-/// The end, not the start: a reply ends with its question or its summary.
+/// all of it when it fits, else `…` and as much of its end as fits with it,
+/// starting between words ([`boundary`]; between characters, never inside one, where
+/// no word ends soon). A whole line goes on a line of its own after the `…`, so it
+/// stays a heading or a list's item. Empty when not even that fits. The end, not
+/// the start: a reply ends with its question or its summary.
 pub fn tail(text: &str, room: usize, size: impl Fn(char) -> usize) -> String {
     if text.chars().map(&size).sum::<usize>() <= room {
         return text.to_string();
@@ -328,8 +372,30 @@ pub fn tail(text: &str, room: usize, size: impl Fn(char) -> usize) -> String {
         left = rest;
         start = i;
     }
-    let kept = text.get(start..).unwrap_or_default().trim_start();
-    if kept.is_empty() { String::new() } else { format!("…{kept}") }
+    // A whole line from `at`, from its indent after any empty lines, if it fits with "…\n".
+    let whole_line = |at: usize| {
+        let kept = text.get(at..)?;
+        let body = kept.trim_start();
+        let white = kept.get(..kept.len() - body.len())?;
+        let line = kept.get(white.rfind('\n').map_or(0, |i| i + 1)..)?;
+        let fits = line.chars().chain(['…', '\n']).map(&size).sum::<usize>() <= room;
+        (text.get(..at)?.ends_with('\n') && fits).then_some(line)
+    };
+    let mut start = boundary(text, start);
+    if text.get(..start).is_some_and(|b| b.ends_with('\n')) && whole_line(start).is_none() {
+        // Right at a line's start, without room for the "…"'s line: from the next line or
+        // word if one comes soon, else right after the "…".
+        let next = boundary(text, start + text.get(start..).and_then(|k| k.chars().next()).map_or(0, char::len_utf8));
+        if text.get(..next).and_then(|b| b.chars().next_back()).is_some_and(char::is_whitespace) {
+            start = next;
+        }
+    }
+    let body = text.get(start..).unwrap_or_default().trim_start();
+    match whole_line(start) {
+        _ if body.is_empty() => String::new(),
+        Some(line) => format!("…\n{line}"),
+        None => format!("…{body}"),
+    }
 }
 
 /// How long a character is in Slack's text: `&`, `<` and `>` go escaped.
@@ -371,7 +437,7 @@ fn gotify_text(line: &str, reply: Option<&str>) -> String {
 /// The text a service gets for a push: the line ("shop needs you ✋") and, when
 /// there's one, the agent's last reply after it, cut to the service's limit:
 /// ntfy 4,096 bytes, Discord 2,000 characters, Slack 3,000 (escaped), Gotify
-/// 4,000. Gotify's is Markdown, made safe ([`markdown`]); the others' is plain
+/// 10,000. Gotify's is Markdown, made safe ([`markdown`]); the others' is plain
 /// text. The JSON webhook keeps the line alone in `message` (the reply has its own
 /// field, see [`request`]).
 pub fn text(service: Service, line: &str, reply: Option<&str>) -> String {
@@ -653,6 +719,38 @@ mod tests {
     }
 
     #[test]
+    fn cuts_between_words() {
+        let one = |_: char| 1;
+        // "eta gamma" fits: never "…eta", the next word instead.
+        assert_eq!(tail("alpha beta gamma", 10, one), "…gamma");
+        assert_eq!(tail("alpha beta gamma", 12, one), "…beta gamma");
+        // Multi-byte words, counted in bytes or characters: whole words only.
+        assert_eq!(tail("Größe über Straße", 12, char::len_utf8), "…Straße");
+        assert_eq!(tail("Größe über Straße", 10, one), "…Straße");
+        // A line's start soon after the cut: from there, the "…" on a line of its own.
+        assert_eq!(tail("first line\nsecond line", 15, one), "…\nsecond line");
+        // A whole line kept with its indent, after the empty lines before it.
+        assert_eq!(tail("intro\n\n  - item one\n  - item two", 27, one), "…\n  - item one\n  - item two");
+        // Without room for the "…"'s own line: right after it.
+        assert_eq!(tail("ab\ncd", 3, one), "…cd");
+        // No space within reach (a link, a hash, text without spaces): between characters.
+        let hash = format!("see {}", "f".repeat(200));
+        assert_eq!(tail(&hash, 101, one), format!("…{}", "f".repeat(100)));
+        assert_eq!(tail(&"語".repeat(50), 11, one), format!("…{}", "語".repeat(10)));
+        // A long reply: from a line's start within 300 characters, else between words.
+        let lines = "This is one of many lines in a long reply.\n".repeat(400);
+        let kept = tail(&lines, 4000, one);
+        assert!(kept.starts_with("…\nThis is one") && kept.chars().count() <= 4000, "{kept}");
+        let words = "Größe über Straße ".repeat(500);
+        let kept = tail(&words, 4000, one);
+        assert!(kept.starts_with("…Größe ") || kept.starts_with("…über ") || kept.starts_with("…Straße "), "{kept}");
+        assert!(kept.chars().count() >= 4000 - 8, "at most the rest of a word is dropped");
+        // A cut right at a line's start stays there.
+        assert_eq!(boundary("ab\ncd", 3), 3);
+        assert_eq!(boundary("ab cd", 0), 0);
+    }
+
+    #[test]
     fn each_service_gets_what_it_takes() {
         let line = "shop needs you ✋";
         let bytes = |s: &str| s.len();
@@ -681,17 +779,26 @@ mod tests {
         let s = text(Service::Slack, "a<b", Some(&"<!channel> & ".repeat(400)));
         assert!(s.chars().count() <= SLACK_CHARS && s.chars().count() >= SLACK_CHARS - 5, "{}", s.chars().count());
         assert!(s.starts_with("a&lt;b\n\n…") && !s.contains("<!channel>") && s.contains("&lt;!channel&gt; &amp;"));
-        // Gotify: the line and a whole kept reply.
+        // From a word's start: never "…channel&gt;" or "…amp;".
+        assert!(s.starts_with("a&lt;b\n\n…&lt;!channel&gt;") || s.starts_with("a&lt;b\n\n…&amp;"), "{s}");
+        // ntfy and Discord cut between words too.
+        let words = "word ".repeat(2000);
+        assert!(text(Service::Ntfy, line, Some(&words)).starts_with(&format!("{line}\n\n…word word")));
+        assert!(text(Service::Discord, line, Some(&words)).starts_with(&format!("{line}\n\n…word word")));
+        // Gotify: the line and a whole kept reply, a long one too.
         let kept = "x".repeat(REPLY_MAX);
         assert_eq!(text(Service::Gotify, line, Some(&kept)), format!("{line}\n\n{kept}"));
-        assert_eq!(text(Service::Gotify, line, Some(&"y".repeat(5000))).chars().count(), GOTIFY_CHARS);
-        // Counted after the escapes, and a code block cut open is opened again.
-        let tags = text(Service::Gotify, line, Some(&"<b>".repeat(2000)));
+        let long = "A reply with many words. ".repeat(200);
+        assert_eq!(long.chars().count(), 5000);
+        assert_eq!(text(Service::Gotify, line, Some(&long)), format!("{line}\n\n{}", long.trim()));
+        assert_eq!(text(Service::Gotify, line, Some(&"y".repeat(12_000))).chars().count(), GOTIFY_CHARS);
+        // Counted after the escapes, and a code block cut open is opened again, from a whole line.
+        let tags = text(Service::Gotify, line, Some(&"<b>".repeat(4000)));
         assert!(tags.chars().count() <= GOTIFY_CHARS && tags.chars().count() > GOTIFY_CHARS - 5);
-        let code = text(Service::Gotify, line, Some(&format!("```rust\n{}```", "let x = 1;\n".repeat(500))));
-        assert!(code.starts_with(&format!("{line}\n\n…\n```rust\n")) && code.ends_with("let x = 1;\n```"));
+        let code = text(Service::Gotify, line, Some(&format!("```rust\n{}```", "let x = 1;\n".repeat(1000))));
+        assert!(code.starts_with(&format!("{line}\n\n…\n```rust\nlet x = 1;\n")) && code.ends_with("let x = 1;\n```"));
         assert!(code.chars().count() <= GOTIFY_CHARS);
-        // The webhook: the line alone; its reply field at most REPLY_MAX characters.
+        // The webhook: the line alone; its reply field, the whole kept reply, at most REPLY_MAX characters.
         assert_eq!(text(Service::Webhook, line, Some("hi")), line);
         assert_eq!(webhook_reply(Some(&"é".repeat(REPLY_MAX + 1))).unwrap().chars().count(), REPLY_MAX);
         // Without a reply, or one that doesn't fit at all: the line as before.

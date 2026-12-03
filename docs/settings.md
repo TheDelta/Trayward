@@ -654,12 +654,14 @@ own server or a protected topic, and leave it off for projects whose code mustn'
 
 The reply is the text of the agent's last message in this turn (not its tool calls, its thinking
 or a subagent's), read from the session's transcript; Trayward keeps it only in memory, never on
-disk. A long one is cut at its start (`…`), so its end, where the question is, stays: at most 2,000
-characters, and less where the service takes less (ntfy 4,096 bytes, Discord 2,000 characters, Slack
-3,000, Gotify 4,000). It goes as plain text, but to Gotify as Markdown, so its formatting shows
-there; nothing in it loads anything (an image becomes a link to it, HTML stays text), and a code
-block the cut falls into is opened again. The JSON webhook gets it in a field of its own,
-`reply`; `message` stays as it was. Codex and Copilot sessions are pushed without a reply. Needs
+disk. A long one is cut at its start (`…`), so its end, where the question is, stays: about 8,000
+characters are kept, and less goes where the service takes less (ntfy 4,096 bytes, Discord 2,000
+characters, Slack 3,000). Gotify takes 10,000, a whole kept reply. The cut starts at a line's start
+or between words, never inside a word. It goes as plain text, but to Gotify as Markdown, so its
+formatting shows there; nothing in it loads anything (an image becomes a link to it, HTML stays
+text), a `<br>` breaks the line (in a table's cell it becomes `·`, so the table stays whole), and
+a code block the cut falls into is opened again. The JSON webhook gets the whole kept reply in a
+field of its own, `reply`; `message` stays as it was. Codex and Copilot sessions are pushed without a reply. Needs
 [Session details](#session-details) on (it reads the transcripts). With it on, **Test** sends a sample reply too.
 
 ## MQTT page

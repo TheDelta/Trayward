@@ -8,16 +8,24 @@
 //!   address could carry what a prompt injection wanted out. Links stay links:
 //!   they load nothing until tapped.
 //! - **HTML** stays text: a `<` that starts a tag (`<img`, `</div`, `<!--`) is
-//!   escaped. Autolinks (`<https://…>`) stay.
+//!   escaped. Autolinks (`<https://…>`) stay. Entities (`&nbsp;`, `&lt;`) stay too:
+//!   Markdown shows them as the character they stand for, never as HTML.
+//! - **`<br>`** (`<br/>`, `<br />`, any case), which agents put into table cells,
+//!   breaks the line, as it would in HTML: a hard break (two spaces and a line
+//!   break), or ` · ` in a table's row, where a line break would end the table
+//!   (`line_break`). What follows a break doesn't start a block (a fence, a heading).
 //! - **Code** stays as it is: in fenced code blocks and code spans nothing is
 //!   changed (`vec![1]` keeps its `!`). Where it's unclear whether a backtick opens
 //!   a code span (one without its closing one on the same line), the text after it
 //!   counts as text: an image there becomes a link rather than slip through.
-//! - **The cut** keeps the reply's end ([`tail`]). Starting inside a fenced code
+//! - **The cut** keeps the reply's end ([`tail`]), starting at a line's start or
+//!   between words ([`push::boundary`]). Starting inside a fenced code
 //!   block, its opening line comes again first; a block left open at the end is
 //!   closed. A cut inside a fence's own line starts after it.
 //! - **The push's own line** (a session's name and state) is text: what would be
 //!   markup in it is escaped ([`escape_line`]).
+
+use crate::push;
 
 /// An open fenced code block: its fence's character and length, and its
 /// opening line (as written, without its indent).
@@ -68,23 +76,21 @@ fn after(open: Option<Fence>, line: &str) -> (Option<Fence>, bool) {
     }
 }
 
-/// The end of `reply` in at most `budget` characters (before [`closed`] and
-/// [`safe`]): all of it when it fits, else `…` and its end, with a code block the
-/// cut falls into opened again.
-fn cut(reply: &str, budget: usize) -> String {
+/// The end of `reply` in about `budget` characters (before `closed` and
+/// `safe`): all of it when it fits, else `…` and its end, starting between words
+/// or at a line's start ([`push::boundary`]), with a code block the cut falls into
+/// opened again (its fence's line on top of the budget). Away mode keeps a reply's
+/// end with it ([`push::REPLY_MAX`]), so that a cut into code stays code.
+pub fn cut(reply: &str, budget: usize) -> String {
     let total = reply.chars().count();
     if total <= budget {
         return reply.to_string();
     }
     // Room for the "…".
     let Some(keep) = budget.checked_sub(1) else { return String::new() };
-    let Some((mut start, _)) = reply.char_indices().nth(total - keep) else { return String::new() };
-    // Nothing but spaces left of the line: from the next one (a fence there stays whole).
-    if let Some((head, _)) = reply.get(start..).and_then(|rest| rest.split_once('\n')) {
-        if head.trim().is_empty() {
-            start += head.len() + 1;
-        }
-    }
+    let Some((start, _)) = reply.char_indices().nth(total - keep) else { return String::new() };
+    // Never inside a word; at a line's start when one comes soon (a fence there stays whole).
+    let mut start = push::boundary(reply, start);
     let (mut open, mut at) = (None, 0);
     let mut line_start = false;
     for line in reply.split_inclusive('\n') {
@@ -167,12 +173,99 @@ fn span_end(chars: &[char], from: usize, n: usize) -> Option<usize> {
     None
 }
 
+/// Where a `<br>` whose `<` is `chars[at]` ends: `<br>`, `<br/>`, `<br />`, in any case.
+fn br_end(chars: &[char], at: usize) -> Option<usize> {
+    let mut i = at + 1;
+    for want in ['b', 'r'] {
+        chars.get(i).filter(|c| c.eq_ignore_ascii_case(&want))?;
+        i += 1;
+    }
+    i += chars.get(i..).unwrap_or_default().iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+    if chars.get(i) == Some(&'/') {
+        i += 1;
+    }
+    (chars.get(i) == Some(&'>')).then_some(i + 1)
+}
+
+/// Where text that goes on at a line's start from `chars[at]` needs a backslash so
+/// that it starts no block: a fence (which would turn what follows into code, or
+/// code into text), a heading, a quote, a list's item, a thematic break or a
+/// heading's underline. None where it starts none.
+fn block_marker(chars: &[char], at: usize) -> Option<usize> {
+    let c = *chars.get(at)?;
+    let rest = chars.get(at..).unwrap_or_default();
+    // Up to the line's end or its next `<br>`, which ends it too.
+    let len = rest.iter().enumerate().position(|(k, c)| *c == '\n' || (*c == '<' && br_end(chars, at + k).is_some()));
+    let line = rest.get(..len.unwrap_or(rest.len())).unwrap_or_default();
+    let ends = |i: usize| chars.get(i).is_none_or(|c| c.is_whitespace());
+    match c {
+        '`' | '~' if run(chars, at, c) >= 3 => Some(at),
+        '#' if (1..=6).contains(&run(chars, at, '#')) && ends(at + run(chars, at, '#')) => Some(at),
+        '>' | '=' => Some(at),
+        '-' | '+' | '*' if ends(at + 1) => Some(at),
+        '-' | '*' | '_' if line.iter().all(|x| *x == c || matches!(x, ' ' | '\t' | '\r')) => Some(at),
+        '0'..='9' => {
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            let delimiter = at + digits;
+            (digits <= 9 && matches!(chars.get(delimiter), Some('.' | ')')) && ends(delimiter + 1)).then_some(delimiter)
+        }
+        _ => None,
+    }
+}
+
+/// Text that goes on at a line's start from `chars[at]`, its first block marker
+/// escaped ([`block_marker`]): where to read on (after the escaped character, so
+/// that it isn't read again as markup).
+fn at_line_start(chars: &[char], at: usize, out: &mut String) -> usize {
+    match block_marker(chars, at) {
+        Some(marker) => {
+            out.extend(chars.get(at..marker).unwrap_or_default());
+            out.push('\\');
+            out.extend(chars.get(marker));
+            marker + 1
+        }
+        None => at,
+    }
+}
+
+/// A `<br>` in text, ending before `chars[end]`, as a line break that renders
+/// without HTML, into `out` (whose part from `from` is this line's so far); and
+/// where to read on. In a table's row (`cell`): ` · ` between a cell's words, as a
+/// line break would end the table and a space would run them together. Elsewhere a
+/// hard break, two spaces before the line break (a backslash would show where the
+/// paragraph ends anyway), none at the line's start (no line to break there).
+fn line_break(chars: &[char], end: usize, cell: bool, from: usize, out: &mut String) -> usize {
+    let next = end + chars.get(end..).unwrap_or_default().iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+    // The spaces around it go: the break or the separator has its own.
+    let kept = out.trim_end_matches([' ', '\t']).len().max(from);
+    out.truncate(kept);
+    let before = out.get(from..).unwrap_or_default();
+    let after = chars.get(next);
+    let line_end = after.is_none_or(|c| matches!(c, '\n' | '\r'));
+    if cell {
+        let between = !before.trim().is_empty() && !before.ends_with(['|', '·']) && !line_end && after != Some(&'|');
+        out.push_str(if between { " · " } else { " " });
+        return next;
+    }
+    if before.trim().is_empty() {
+        return at_line_start(chars, next, out);
+    }
+    if line_end {
+        out.push_str("  ");
+        return next;
+    }
+    out.push_str("  \n");
+    at_line_start(chars, next, out)
+}
+
 /// One line outside fenced code, made safe into `out`. `unsure`: a backtick
 /// earlier in the paragraph had no closing one on its line, so a renderer may
 /// pair the ones here differently: nothing counts as code (images become links
 /// in code spans too, rather than one slipping through).
 fn safe_line(line: &str, unsure: &mut bool, out: &mut String) {
     let chars: Vec<char> = line.chars().collect();
+    // A pipe: maybe a table's row, where a `<br>` mustn't become a line break.
+    let (cell, from) = (line.contains('|'), out.len());
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         match c {
@@ -205,10 +298,13 @@ fn safe_line(line: &str, unsure: &mut bool, out: &mut String) {
                 }
                 i += 2;
             }
-            '<' if tag_at(&chars, i + 1) => {
-                out.push_str("\\<");
-                i += 1;
-            }
+            '<' if tag_at(&chars, i + 1) => match br_end(&chars, i) {
+                Some(end) => i = line_break(&chars, end, cell, from, out),
+                None => {
+                    out.push_str("\\<");
+                    i += 1;
+                }
+            },
             _ => {
                 out.push(c);
                 i += 1;
@@ -321,6 +417,61 @@ mod tests {
         assert_eq!(t("<!-- x --> </div> <?php <picture>"), "\\<!-- x --> \\</div> \\<?php \\<picture>");
         // Autolinks, addresses and comparisons stay.
         assert_eq!(t("<https://x.example> <me@x.example> a < b, 1<2"), "<https://x.example> <me@x.example> a < b, 1<2");
+        // Tags that only look like a <br> stay text.
+        assert_eq!(t("a<brx>b <b>c</br>"), "a\\<brx>b \\<b>c\\</br>");
+        // Entities stay: Markdown shows them as their character, as text.
+        assert_eq!(
+            t("a&nbsp;b &lt;img src=x&gt; &amp; &quot;q&quot; &#39;s"),
+            "a&nbsp;b &lt;img src=x&gt; &amp; &quot;q&quot; &#39;s"
+        );
+    }
+
+    #[test]
+    fn a_br_breaks_the_line() {
+        let t = |s: &str| tail(s, 1000);
+        // In a paragraph: a hard break, whichever way it's written; the spaces around it go.
+        for br in ["<br>", "<br/>", "<br />", "<BR>", "<Br  />"] {
+            assert_eq!(t(&format!("one{br}two")), "one  \ntwo", "{br}");
+        }
+        assert_eq!(t("one <br> two<br>three"), "one  \ntwo  \nthree");
+        // Two in a row: an empty line between.
+        assert_eq!(t("one<br><br>two"), "one  \n  \ntwo");
+        // At a line's end: the hard break before the line's own break; at its start: nothing to break.
+        assert_eq!(t("one<br>\ntwo"), "one  \ntwo");
+        assert_eq!(t("one\n<br>two"), "one\ntwo");
+        assert_eq!(t("<br>"), "");
+        // What follows doesn't start a block: no fence, heading, quote, list or rule.
+        assert_eq!(t("a<br>```\n![x](u)"), "a  \n\\```\n[x](u)");
+        assert_eq!(t("a<br>~~~"), "a  \n\\~~~");
+        assert_eq!(
+            t("a<br># b<br>> c<br>- d<br>* e<br>+ f<br>1. g<br>---<br>==="),
+            "a  \n\\# b  \n\\> c  \n\\- d  \n\\* e  \n\\+ f  \n1\\. g  \n\\---  \n\\==="
+        );
+        assert_eq!(t("<br>```"), "\\```");
+        // Text that starts none stays as it is.
+        assert_eq!(t("a<br>**b** #c 2026 -d `e`"), "a  \n**b** #c 2026 -d `e`");
+        // In a list's item, a quote: the same.
+        assert_eq!(t("- one<br>two"), "- one  \ntwo");
+        assert_eq!(t("> one<br>two"), "> one  \ntwo");
+    }
+
+    #[test]
+    fn a_br_in_a_table_keeps_the_table() {
+        let t = |s: &str| tail(s, 1000);
+        let table = "| Fix | Files |\n|---|---|\n| Cut<br>Limits | push.rs<br/>markdown.rs |\n| <br>Only | a<br> |";
+        assert_eq!(t(table), "| Fix | Files |\n|---|---|\n| Cut · Limits | push.rs · markdown.rs |\n| Only | a |");
+        // Two in a row: one separator.
+        assert_eq!(t("| a<br><br>b |"), "| a · b |");
+        // Without the leading pipe, too.
+        assert_eq!(t("a<br>b | c"), "a · b | c");
+    }
+
+    #[test]
+    fn a_br_in_code_stays() {
+        let t = |s: &str| tail(s, 1000);
+        assert_eq!(t("Use `a<br>b` here"), "Use `a<br>b` here");
+        assert_eq!(t("```html\n<p>a<br>b</p>\n```"), "```html\n<p>a<br>b</p>\n```");
+        assert_eq!(t("~~~\n| a<br>b |\n~~~"), "~~~\n| a<br>b |\n~~~");
     }
 
     #[test]
@@ -344,9 +495,9 @@ mod tests {
     #[test]
     fn a_cut_into_a_code_block_opens_it_again() {
         let reply = "Here's the fix:\n```rust\nfn first() {}\nfn second() {}\n```\nDone.";
-        // Cut inside a line of code: the block opens again, on its own lines after the "…".
-        // cspell:ignore necond
-        assert_eq!(tail(reply, 30), "…\n```rust\necond() {}\n```\nDone.");
+        // Cut inside a line of code: the block opens again, on its own lines after the "…",
+        // and it starts with a whole word.
+        assert_eq!(tail(reply, 30), "…\n```rust\n{}\n```\nDone.");
         assert_eq!(tail(reply, 45), "…\n```rust\nfirst() {}\nfn second() {}\n```\nDone.");
         // Cut inside the opening fence's own line: from the line after it.
         assert_eq!(cut(reply, 45), "…\n```rust\nfn first() {}\nfn second() {}\n```\nDone.");
@@ -359,6 +510,29 @@ mod tests {
         assert_eq!(tail("intro\n# Heading\ntext", 15), "…Heading\ntext");
         // In text: right after the "…".
         assert_eq!(tail("one two three", 6), "…three");
+    }
+
+    #[test]
+    fn the_cut_starts_at_a_line_or_a_word() {
+        // A cut into a line of code: from the next line, the block opened again.
+        let code = format!("Intro.\n```py\n{}```\nDone?", "value = compute(alpha, beta)\n".repeat(40));
+        let kept = tail(&code, 200);
+        assert!(kept.starts_with("…\n```py\nvalue = compute(alpha, beta)\n") && kept.ends_with("```\nDone?"), "{kept}");
+        assert!(kept.chars().count() <= 200);
+        // The next line is the closing fence's: the text after it, no empty block.
+        assert_eq!(
+            tail("```sh\nnpm run something-long\n```\nShall I push the branch now?", 38),
+            "…\nShall I push the branch now?"
+        );
+        // In text: whole words, multi-byte ones too.
+        assert_eq!(tail("Größe über Straße", 10), "…Straße");
+        let words = "Größe über Straße ".repeat(300);
+        for room in [20, 50, 333, 1000, 2001] {
+            let kept = tail(&words, room);
+            let rest = kept.strip_prefix('…').unwrap_or_default();
+            assert!(["Größe ", "über ", "Straße "].iter().any(|w| rest.starts_with(w)), "{room}: {kept}");
+            assert!(kept.chars().count() <= room);
+        }
     }
 
     #[test]

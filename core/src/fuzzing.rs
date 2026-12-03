@@ -83,6 +83,8 @@ pub fn agent_lines(data: &[u8]) {
     // What an agent wrote, as a reply that goes to Gotify as Markdown (cut to a room the first byte says).
     let room = usize::from(data.first().copied().unwrap_or(0)) * 4;
     let _ = crate::markdown::tail(&text, room);
+    let _ = crate::markdown::cut(&text, room);
+    let _ = crate::push::tail(&text, room, char::len_utf8);
     let _ = crate::markdown::escape_line(&text);
     let _ = crate::push::text(crate::push::Service::Gotify, &text, Some(&text));
 }

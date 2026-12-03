@@ -45,8 +45,8 @@ pub struct Stats {
     /// when a `SubagentStop` was missed (Trayward wasn't running). An agent
     /// continued later starts again after its end, so it counts again.
     pub agents_ended: Vec<(String, i64)>,
-    /// The text of the agent's last reply in the current turn (its end, at most
-    /// [`crate::push::REPLY_MAX`] characters), for away mode's pushes. Never
+    /// The text of the agent's last reply in the current turn (its end, about
+    /// [`crate::push::REPLY_MAX`] characters: [`crate::markdown::cut`]), for away mode's pushes. Never
     /// saved: it stays in memory, and is read again from the transcript.
     #[serde(skip)]
     pub last_reply: Option<String>,
@@ -312,7 +312,8 @@ impl Parser {
                 continue;
             }
             let joined = if r.text.is_empty() { text.to_string() } else { format!("{}\n\n{text}", r.text) };
-            r.text = crate::push::tail(&joined, crate::push::REPLY_MAX, |_| 1);
+            // Its end, cut as Markdown: a code block the cut falls into opens again.
+            r.text = crate::markdown::cut(&joined, crate::push::REPLY_MAX);
         }
     }
 
@@ -1025,11 +1026,16 @@ mod tests {
     #[test]
     fn keeps_the_end_of_a_long_reply() {
         let mut p = Parser::default();
-        let long = format!("{}The question?", "ä".repeat(3000));
+        let long = format!("{}The question?", "ä".repeat(9000));
         p.line(&said("m1", "01:00", &text_block(&long)));
         let kept = p.stats().last_reply.unwrap();
         assert_eq!(kept.chars().count(), crate::push::REPLY_MAX);
         assert!(kept.starts_with("…ä") && kept.ends_with("The question?"));
+        // Cut as Markdown: from a whole line, and a code block it falls into opens again.
+        let code = format!("Run this:\n```sh\n{}```\nShall I?", "npm test --workspace core\n".repeat(400));
+        p.line(&said("m2", "01:01", &serde_json::json!({ "type": "text", "text": code }).to_string()));
+        let kept = p.stats().last_reply.unwrap();
+        assert!(kept.starts_with("…\n```sh\nnpm test --workspace core\n") && kept.ends_with("```\nShall I?"), "{kept}");
         // Not saved with the rest.
         let saved = serde_json::to_string(&p.stats()).unwrap();
         assert!(!saved.contains("question") && !saved.contains("last_reply"));
