@@ -3648,7 +3648,10 @@ pub struct StatsWindow {
     scroll: f32,
     /// Where smooth scrolling is heading.
     target: f32,
-    history: Vec<Page>,
+    /// The pages Back returns to, with where each was scrolled to and what it searched.
+    history: Vec<(Page, f32, String)>,
+    /// Where to scroll once the page's data has come (Back to a page read again).
+    scroll_to: Option<f32>,
     search: String,
     order: Order,
     copied: Option<String>,
@@ -3681,6 +3684,7 @@ impl StatsWindow {
             scroll: 0.0,
             target: 0.0,
             history: Vec::new(),
+            scroll_to: None,
             search: String::new(),
             order: Order::default(),
             copied: None,
@@ -3872,6 +3876,9 @@ impl StatsWindow {
             new_data();
             self.loaded();
             self.relayout();
+            if let Some(to) = self.scroll_to.take() {
+                self.scroll_at(to);
+            }
         }
     }
 
@@ -3887,6 +3894,7 @@ impl StatsWindow {
         self.page = page;
         self.scroll = 0.0;
         self.target = 0.0;
+        self.scroll_to = None;
         if reload {
             self.loading();
         }
@@ -3899,7 +3907,7 @@ impl StatsWindow {
         let i = self.find(self.dips(x, y)?)?;
         match self.layout.hits[i].action.clone() {
             Action::Go(p) => {
-                self.history.push(self.page.clone());
+                self.history.push((self.page.clone(), self.target, self.search.clone()));
                 self.go(p, false).map(Command::Load)
             }
             Action::Nav(p) => {
@@ -4025,9 +4033,28 @@ impl StatsWindow {
         true
     }
 
+    /// Back to the page before, scrolled and searched as it was left.
     pub fn back(&mut self) -> Option<Command> {
-        let p = self.history.pop()?;
-        self.go(p, false).map(Command::Load)
+        let (page, scroll, search) = self.history.pop()?;
+        let load = self.go(page, false);
+        self.search = search;
+        if load.is_some() {
+            // Read again: scrolled there once it has come.
+            self.scroll_to = Some(scroll);
+            self.relayout();
+        } else {
+            self.scroll_at(scroll);
+        }
+        load.map(Command::Load)
+    }
+
+    /// Scrolls to `y` DIPs at once (as far as the page goes).
+    fn scroll_at(&mut self, y: f32) {
+        self.relayout();
+        let max = (self.layout.content_h - view_h()).max(0.0);
+        self.scroll = y.clamp(0.0, max);
+        self.target = self.scroll;
+        self.relayout();
     }
 
     /// Scrolls by `dy` DIPs (positive: down), gliding there.
@@ -5344,6 +5371,44 @@ mod tests {
     fn click(w: &mut StatsWindow, pick: impl Fn(&Action) -> bool) -> Option<Command> {
         let (x, y) = spot(w, pick);
         w.click(x, y)
+    }
+
+    /// Back returns to a list as it was left: searched, and scrolled where it was,
+    /// also when its data is read again.
+    #[test]
+    fn back_returns_to_where_the_list_was() {
+        i18n::set(i18n::Choice::English);
+        let window = hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model(false));
+        let load = |w: &mut StatsWindow, data: Data| {
+            let key = w.page.data_key();
+            w.set_data(&key, data);
+        };
+        let sessions = Page::Sessions { archived: None };
+        assert_eq!(w.go(sessions.clone(), false), Some(sessions.clone()));
+        load(&mut w, Data::Sessions(session_list(60)));
+        w.type_text("cart");
+        w.scroll_by(300.0);
+        assert_eq!(w.target, 300.0);
+        let row = |a: &Action| matches!(a, Action::Go(Page::Session(_)));
+        let Some(Command::Load(Page::Session(id))) = click(&mut w, row) else { panic!("no session opened") };
+        assert_eq!((w.search.as_str(), w.target), ("", 0.0));
+        load(&mut w, Data::Session(Box::new(session(&id, 3))));
+        // The list is read again: searched at once, scrolled once it has come.
+        assert_eq!(w.back(), Some(Command::Load(sessions.clone())));
+        assert_eq!(w.search, "cart");
+        load(&mut w, Data::Sessions(session_list(60)));
+        assert_eq!((w.scroll, w.target), (300.0, 300.0));
+        // Shorter when it comes again: as far as it goes.
+        let Some(Command::Load(Page::Session(id))) = click(&mut w, row) else { panic!("no session opened") };
+        load(&mut w, Data::Session(Box::new(session(&id, 3))));
+        assert_eq!(w.back(), Some(Command::Load(sessions)));
+        load(&mut w, Data::Sessions(session_list(4)));
+        let max = (w.layout.content_h - view_h()).max(0.0);
+        assert!(max < 300.0);
+        assert_eq!((w.scroll, w.target), (max, max));
     }
 
     #[test]
