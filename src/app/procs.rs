@@ -11,6 +11,8 @@ use super::{
 };
 use crate::bubble::{self, Bubble};
 use crate::flyout::{self, Flyout};
+use crate::frame::key_repeats;
+use crate::hits::Step;
 use crate::hook::{self, HookMessage};
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
@@ -33,14 +35,14 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT,
-    VK_PRIOR, VK_UP,
+    VK_PRIOR, VK_RETURN, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
-    SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
     WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -295,6 +297,14 @@ fn flush_state() {
     });
 }
 
+/// Whether `wp` (a WM_KEYDOWN's) is one of `keys`.
+fn key_in(wp: WPARAM, keys: &[VIRTUAL_KEY]) -> bool {
+    keys.iter().any(|k| wp.0 == usize::from(k.0))
+}
+
+/// A text field (an edit control) sends this (in WM_COMMAND) when it gets the keyboard focus.
+const EN_SETFOCUS: usize = 0x0100;
+
 fn mouse_pos(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
@@ -531,6 +541,22 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             dispatch(Event::FlyoutHide);
             LRESULT(0)
         }
+        // Tab and Shift+Tab: from area to area; Up and Down: from row to row.
+        WM_KEYDOWN if key_in(wp, &[VK_TAB, VK_UP, VK_DOWN]) => {
+            let (step, rows) = match VIRTUAL_KEY(wp.0 as u16) {
+                VK_TAB => (Step::of(win::shift_down()), false),
+                VK_UP => (Step::Back, true),
+                _ => (Step::Next, true),
+            };
+            dispatch(Event::FlyoutFocus(step, rows));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if key_in(wp, &[VK_RETURN, VK_SPACE]) => {
+            if !key_repeats(lp) {
+                dispatch(Event::FlyoutEnter);
+            }
+            LRESULT(0)
+        }
         WM_ACTIVATE => {
             if u32::from(wp.0 as u16) == WA_INACTIVE {
                 // Activation changes arrive in the middle of other calls; hide afterwards.
@@ -665,6 +691,21 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             LRESULT(0)
         }
+        WM_KEYDOWN if wp.0 == usize::from(VK_TAB.0) => {
+            dispatch(Event::StatsFocus(Step::of(win::shift_down())));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_RETURN.0) => {
+            if !key_repeats(lp) {
+                dispatch(Event::StatsEnter);
+            }
+            LRESULT(0)
+        }
+        // Space clicks the focused area, or is typed into the search (held down: typed).
+        WM_CHAR if wp.0 == usize::from(b' ') && !key_repeats(lp) => {
+            dispatch(Event::StatsSpace);
+            LRESULT(0)
+        }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
                 dispatch(Event::StatsType(ch.to_string()));
@@ -753,6 +794,32 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             LRESULT(0)
         }
+        WM_KEYDOWN if key_in(wp, &[VK_TAB, VK_UP, VK_DOWN]) => {
+            let (step, tab) = match VIRTUAL_KEY(wp.0 as u16) {
+                VK_TAB => (Step::of(win::shift_down()), true),
+                VK_UP => (Step::Back, false),
+                _ => (Step::Next, false),
+            };
+            dispatch(Event::SettingsFocus(step, tab));
+            LRESULT(0)
+        }
+        // Tab in a text field: on to the next stop, a field or a drawn area.
+        crate::edit::TAB => {
+            dispatch(Event::SettingsFocus(Step::of(wp.0 == 1), true));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if key_in(wp, &[VK_RETURN, VK_SPACE]) => {
+            if !key_repeats(lp) {
+                if let Some(Some(action)) = with(|a| a.settings.activate()) {
+                    settings_click(hwnd, action);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND if (wp.0 >> 16) & 0xFFFF == EN_SETFOCUS && lp.0 != 0 => {
+            dispatch(Event::SettingsFieldFocus);
+            LRESULT(0)
+        }
         WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
             // An open form is cancelled first, as Escape in its fields does: the
             // window closes with the next one.
@@ -788,6 +855,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         crate::edit::SUBMIT => {
             let action =
                 if wp.0 == 1 { settings_window::Action::SaveForm } else { settings_window::Action::CancelForm };
+            with(|a| a.settings.keys_used());
             settings_click(hwnd, action);
             LRESULT(0)
         }

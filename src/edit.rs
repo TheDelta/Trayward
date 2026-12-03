@@ -3,7 +3,8 @@
 //! methods and screen readers; the window only says where they go.
 //!
 //! Enter and Escape in a field are posted to the window as [`SUBMIT`]
-//! (wParam 1: save, 0: cancel); Tab goes to the next field.
+//! (wParam 1: save, 0: cancel); Tab and Shift+Tab as [`TAB`], so the focus goes
+//! on through the window's Tab order: its drawn areas and fields alike.
 
 use crate::theme::Color;
 use std::cell::RefCell;
@@ -13,18 +14,21 @@ use windows::Win32::Graphics::Gdi::{
     FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SetBkColor, SetTextColor,
 };
 use windows::Win32::UI::Controls::SetWindowTheme;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, ES_PASSWORD, GWL_STYLE, GetNextDlgTabItem,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, SetWindowTextW, WM_APP, WM_CHAR, WM_KEYDOWN, WM_PASTE, WM_SETFONT, WS_CHILD, WS_EX_LEFT, WS_TABSTOP,
-    WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_NUMBER, ES_PASSWORD, GWL_STYLE, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowTextW, PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos,
+    SetWindowTextW, WM_APP, WM_CHAR, WM_KEYDOWN, WM_PASTE, WM_SETFONT, WS_CHILD, WS_EX_LEFT, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// Posted to the window by a field: Enter (wParam 1) or Escape (wParam 0).
 pub const SUBMIT: u32 = WM_APP + 0x51;
+/// Posted to the window by a field: Tab (wParam 0) or Shift+Tab (wParam 1).
+pub const TAB: u32 = WM_APP + 0x52;
 
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_REPLACESEL: u32 = 0x00C2;
@@ -203,6 +207,20 @@ impl<F: Copy + PartialEq> Fields<F> {
         }
     }
 
+    /// The field with the keyboard focus, if one has it.
+    pub fn focused(&self) -> Option<F> {
+        // SAFETY: a plain query.
+        let hwnd = unsafe { GetFocus() };
+        self.list.iter().find(|f| f.hwnd == hwnd && !hwnd.is_invalid()).map(|f| f.id)
+    }
+
+    /// Puts the keyboard focus into a field.
+    pub fn focus(&self, id: F) {
+        if let Some(field) = self.list.iter().find(|f| f.id == id) {
+            focus(field.hwnd);
+        }
+    }
+
     /// What's typed into a field.
     pub fn text(&self, id: F) -> Option<String> {
         let hwnd = self.list.iter().find(|f| f.id == id)?.hwnd;
@@ -267,13 +285,13 @@ pub fn focus(hwnd: HWND) {
     let _ = unsafe { SetFocus(Some(hwnd)) };
 }
 
-/// The fields' keys: Enter saves, Escape cancels (both told to the window), Tab
-/// moves to the next field (Shift+Tab: the one before).
 /// The digits of `text`, the rest left out.
 fn digits(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
 
+/// The fields' keys: Enter saves, Escape cancels, Tab and Shift+Tab move the focus
+/// on (all told to the window).
 unsafe extern "system" fn keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     let key = wp.0 as u16;
     match msg {
@@ -287,12 +305,11 @@ unsafe extern "system" fn keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: 
             LRESULT(0)
         }
         WM_KEYDOWN if key == VK_TAB.0 => {
-            // SAFETY: plain queries and focus changes among our own windows.
+            // SAFETY: a plain query, and posting to the field's parent, our settings window.
             unsafe {
                 let back = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
-                let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd);
-                if let Ok(next) = parent.and_then(|parent| GetNextDlgTabItem(parent, Some(hwnd), back)) {
-                    let _ = SetFocus(Some(next));
+                if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
+                    let _ = PostMessageW(Some(parent), TAB, WPARAM(usize::from(back)), LPARAM(0));
                 }
             }
             LRESULT(0)

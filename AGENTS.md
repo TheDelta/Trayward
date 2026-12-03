@@ -121,8 +121,8 @@ src/                 the Windows app
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
-                     a window opens, WM_PAINT
-  hits.rs            clickable areas of the flyout, settings and statistics windows
+                     a window opens, WM_PAINT, the keyboard focus's ring
+  hits.rs            clickable areas of the flyout, settings and statistics windows, and the keyboard's focus
   win.rs, menu.rs    Win32 helpers (window messages, clipboard, the hook's delivery), the menu
 core/src/            the core (trayward-core): no UI, nothing Windows-only outside os/
   lib.rs             what's in it
@@ -237,6 +237,13 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   onto Windows' Widgets button (UI Automation id `WidgetsButton`; Windows keeps the app
   buttons away from it, the one way to have reserved room: Windows has no API for it),
   and recreated after Explorer restarts (`TaskbarCreated`).
+- **Keyboard focus:** each drawn window (flyout, settings, statistics) keeps `focus`, an index
+  into its hits like `hover`. Tab and Shift+Tab move it in layout order, wrapping around, and a new
+  layout keeps it on the same action (`hits::step`, `hits::keep`); Enter and Space go through the
+  same path as a click. The ring (`frame::focus_ring`, the one helper all three draw with, after the
+  content) shows only after a key moved the focus and hides on a click, as Windows does. The
+  settings' text fields are stops at their place in that order: `edit.rs` posts Tab to the window
+  (`edit::TAB`), which moves on to a field or a drawn area.
 - **Settings** live in the registry (`settings.rs`), state in a JSON file
   (`store.rs`). Every settings card has help: a `### <card title>` section in
   `docs/settings.md` and its short text in `help.rs` (its German in `i18n/de.rs`); a test

@@ -497,6 +497,8 @@ struct View<'a> {
     period: Period,
     back: bool,
     hover: Option<usize>,
+    /// The keyboard's focus, while its ring shows.
+    focus: Option<usize>,
     /// Mouse in window DIPs.
     mouse: Option<(f32, f32)>,
     scroll: f32,
@@ -536,9 +538,17 @@ fn render<'a>(c: Option<&'a Canvas<'a>>, v: &View) -> Result<Layout> {
     let bottom = page(&ui, v)?;
     ui.draw_tip()?;
     let content_h = bottom + PAD;
+    // The focus's ring: in the page (scrolled, inside it) or in the navigation.
+    let focused = v.focus.and_then(|i| ui.hits.borrow().get(i).cloned());
+    if let (Some(c), Some(hit)) = (c, focused.as_ref().filter(|h| h.tag)) {
+        frame::focus_ring(c, hit, ui.pal.text);
+    }
     if let Some(c) = c {
         c.set_offset(0.0, 0.0);
         c.pop_clip();
+        if let Some(hit) = focused.as_ref().filter(|h| !h.tag) {
+            frame::focus_ring(c, hit, ui.pal.text);
+        }
         let view = view_h();
         if content_h > view {
             let track = view - 16.0;
@@ -869,6 +879,12 @@ pub struct StatsWindow {
     data: Data,
     layout: Layout,
     hover: Option<usize>,
+    /// The keyboard's focus: an index into the layout's hits, like `hover`.
+    focus: Option<usize>,
+    /// The keyboard was used (the focus ring shows) since the last click.
+    keyboard: bool,
+    /// Another page: the focus goes to its first area once it's laid out.
+    reset_focus: bool,
     /// Mouse in window DIPs.
     mouse: Option<(f32, f32)>,
     in_zone: bool,
@@ -901,6 +917,9 @@ impl StatsWindow {
             data: Data::Loading,
             layout: Layout::default(),
             hover: None,
+            focus: None,
+            keyboard: false,
+            reset_focus: false,
             mouse: None,
             in_zone: false,
             scroll: 0.0,
@@ -989,6 +1008,7 @@ impl StatsWindow {
         self.page = page;
         self.loading();
         self.scroll = 0.0;
+        (self.focus, self.keyboard, self.reset_focus) = (None, false, false);
         self.model = None;
         self.set_model(model);
         // SAFETY: Win32 calls on our own window.
@@ -1010,6 +1030,7 @@ impl StatsWindow {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         self.hover = None;
+        (self.focus, self.keyboard, self.reset_focus) = (None, false, false);
         // Lists can be large; they're computed again when the window opens.
         self.data = Data::Loading;
         new_data();
@@ -1025,6 +1046,7 @@ impl StatsWindow {
             period: self.period,
             back: !self.history.is_empty(),
             hover: self.hover,
+            focus: self.focus.filter(|_| self.keyboard),
             mouse: self.mouse,
             scroll: self.scroll,
             search: &self.search,
@@ -1047,10 +1069,21 @@ impl StatsWindow {
     fn relayout(&mut self) {
         let layout = self.view().map(|v| render(None, &View { hover: None, ..v }).unwrap_or_default());
         if let Some(l) = layout {
-            self.layout = l;
+            let old = std::mem::replace(&mut self.layout, l);
             let max = (self.layout.content_h - view_h()).max(0.0);
             self.scroll = self.scroll.min(max);
             self.target = self.target.min(max);
+            let hits = &self.layout.hits;
+            self.focus = if self.reset_focus {
+                // The first area of the page that shows where it's heading (a page gone
+                // back to shows where it was left); none if it has none (Tab starts at the top).
+                let target = self.target;
+                hits.iter().position(|h| h.tag && h.y >= target && focusable(h))
+            } else {
+                crate::hits::keep(&old.hits, self.focus, hits, focusable)
+            };
+            // Until the page's data has come, and it's scrolled to where it goes.
+            self.reset_focus &= self.data == Data::Loading || self.scroll_to.is_some();
         }
         self.update_hover();
         self.invalidate();
@@ -1109,16 +1142,59 @@ impl StatsWindow {
         reload.then(|| self.page.data_key())
     }
 
-    /// Handles a click at client pixel (x, y).
+    /// Handles a click at client pixel (x, y). The focus goes there, its ring
+    /// away (until the keyboard is used again).
     pub fn click(&mut self, x: i32, y: i32) -> Option<Command> {
+        if self.keyboard {
+            self.keyboard = false;
+            self.invalidate();
+        }
         let i = self.find(self.dips(x, y)?)?;
-        match self.layout.hits[i].action.clone() {
+        self.focus = Some(i);
+        self.click_at(i)
+    }
+
+    /// Enter (or Space): what a click on the focused area does, while its ring shows.
+    pub fn activate(&mut self) -> Option<Command> {
+        let i = self.focus.filter(|_| self.keyboard)?;
+        self.click_at(i)
+    }
+
+    /// Space: as Enter, unless something is being searched (then it's typed).
+    pub fn space(&mut self) -> Option<Command> {
+        if self.search.is_empty() && self.keyboard && self.focus.is_some() {
+            return self.activate();
+        }
+        self.type_text(" ");
+        None
+    }
+
+    /// Moves the keyboard's focus to the next area (or the one before), wrapping
+    /// around, and scrolls the page to show it.
+    pub fn move_focus(&mut self, step: crate::hits::Step) {
+        self.focus = crate::hits::step(&self.layout.hits, self.focus, step, focusable);
+        self.keyboard = true;
+        self.reset_focus = false;
+        if let Some(h) = self.focus.and_then(|i| self.layout.hits.get(i)).filter(|h| h.tag) {
+            // A little room around it, so its ring shows too.
+            let to = crate::hits::reveal(h.y - 12.0, h.h + 24.0, self.target, view_h());
+            self.scroll_by(to - self.target);
+        }
+        self.invalidate();
+    }
+
+    /// What a click on the `i`th area does.
+    fn click_at(&mut self, i: usize) -> Option<Command> {
+        let action = self.layout.hits.get(i)?.action.clone();
+        match action {
             Action::Go(p) => {
                 self.history.push((self.page.clone(), self.target, self.search.clone()));
+                self.reset_focus = true;
                 self.go(p, false).map(Command::Load)
             }
             Action::Nav(p) => {
                 self.history.clear();
+                self.reset_focus = true;
                 // Clicking the current entry again reads the transcripts again.
                 self.go(p, true).map(Command::Load)
             }
@@ -1245,6 +1321,8 @@ impl StatsWindow {
         let (page, scroll, search) = self.history.pop()?;
         let load = self.go(page, false);
         self.search = search;
+        // The focus to the first area that shows, once it's scrolled there.
+        self.reset_focus = true;
         if load.is_some() {
             // Read again: scrolled there once it has come.
             self.scroll_to = Some(scroll);
@@ -1350,6 +1428,11 @@ impl StatsWindow {
             let _ = render(Some(c), &v);
         });
     }
+}
+
+/// Whether the keyboard's focus goes to `h`: not to what only shows a tooltip.
+fn focusable(h: &Hit) -> bool {
+    h.action != Action::Hover
 }
 
 /// Whether `path` is one Explorer may be shown: a whole path on a drive or in a
@@ -1879,6 +1962,7 @@ mod tests {
             period: Period::Week,
             back: false,
             hover: None,
+            focus: None,
             mouse: None,
             scroll: 0.0,
             search: "",
@@ -1925,7 +2009,9 @@ mod tests {
         }
         for (i, h) in layout.hits.iter().enumerate() {
             let scroll = if h.tag { near(h.y) } else { 0.0 };
-            views.push(View { hover: Some(i), mouse: Some((h.x + h.w / 2.0, h.y + h.h / 2.0 - scroll)), scroll, ..*v });
+            let mouse = Some((h.x + h.w / 2.0, h.y + h.h / 2.0 - scroll));
+            // Hovered, and with the keyboard's focus (its ring drawn).
+            views.push(View { hover: Some(i), focus: Some(i), mouse, scroll, ..*v });
         }
         for z in &layout.zones {
             let scroll = near(z[1]);
@@ -2459,6 +2545,62 @@ mod tests {
         let max = (w.layout.content_h - view_h()).max(0.0);
         assert!(max < 300.0);
         assert_eq!((w.scroll, w.target), (max, max));
+    }
+
+    /// Tab moves the focus through the areas (scrolling to show it), Enter clicks
+    /// it; another page puts it on that page's first area.
+    #[test]
+    fn the_keyboard_moves_the_focus_and_clicks_what_it_is_on() {
+        use crate::hits::Step;
+        i18n::set(i18n::Choice::English);
+        let window = hidden();
+        let mut w = StatsWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model(false));
+        let load = |w: &mut StatsWindow, data: Data| {
+            let key = w.page.data_key();
+            w.set_data(&key, data);
+        };
+        let sessions = Page::Sessions { archived: None };
+        w.go(sessions.clone(), false);
+        load(&mut w, Data::Sessions(session_list(60)));
+        // Nothing focused yet: Enter and Space do nothing (Space types, but there's no search).
+        assert_eq!(w.activate(), None);
+        assert_eq!(w.space(), None);
+        assert_eq!(w.search, " ");
+        w.clear_search();
+        // Shift+Tab from nothing: the last area, at the bottom of the list, scrolled into view.
+        w.move_focus(Step::Back);
+        let last = w.layout.hits.iter().rposition(focusable).unwrap();
+        assert_eq!(w.focus, Some(last));
+        assert!(w.target > 0.0);
+        let h = &w.layout.hits[last];
+        assert!(h.y >= w.target && h.y + h.h <= w.target + view_h());
+        // Round to the first (the navigation's Overview), and back.
+        w.move_focus(Step::Next);
+        assert_eq!(w.focus, w.layout.hits.iter().position(focusable));
+        w.move_focus(Step::Back);
+        assert_eq!(w.focus, Some(last));
+        // Enter on a session's row opens it; the focus goes to the new page's first area.
+        let row = w.layout.hits.iter().position(|h| matches!(h.action, Action::Go(Page::Session(_)))).unwrap();
+        w.focus = Some(row);
+        let Some(Command::Load(Page::Session(id))) = w.activate() else { panic!("no session opened") };
+        load(&mut w, Data::Session(Box::new(session(&id, 3))));
+        assert_eq!(w.focus.map(|i| &w.layout.hits[i].action), Some(&Action::Back));
+        // Space as Enter: back to the list.
+        assert_eq!(w.space(), Some(Command::Load(sessions)));
+        // Searching, Space is typed.
+        load(&mut w, Data::Sessions(session_list(60)));
+        w.type_text("cart");
+        assert_eq!(w.space(), None);
+        assert_eq!(w.search, "cart ");
+        // A click hides the ring: Enter does nothing until the keyboard is used again.
+        let (x, y) = spot(&mut w, |a| matches!(a, Action::Nav(Page::Weeks)));
+        w.click(x, y);
+        assert!(!w.keyboard);
+        assert_eq!(w.activate(), None);
+        w.close();
+        assert_eq!((w.focus, w.keyboard), (None, false));
     }
 
     #[test]

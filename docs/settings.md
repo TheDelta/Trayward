@@ -11,6 +11,13 @@ mouse is on it. The settings are kept for your Windows
 account (in the registry, `HKCU\Software\Trayward`). Where a number comes from and what Trayward
 does to get it: [How Trayward works](how-it-works.md).
 
+**Keyboard:** Tab moves to the next control and Shift+Tab to the one before, text fields included;
+a ring shows where you are once you use the keyboard (a click hides it). Enter or Space does what a
+click does, Escape closes an open list, a form or the window. In the sidebar, Tab goes on into the
+page and Up and Down to the other pages. The flyout and the statistics window work the same way:
+in the flyout Up and Down go from row to row, and in the statistics window the page scrolls to
+what has the focus (Space is typed into a search instead).
+
 - [General](#general-page): starting with Windows, how often usage is read, animations, language
 - [Taskbar](#taskbar-page): where the widget sits and how it looks
 - [Sessions](#sessions-page): how sessions are found and what's read about them
@@ -627,7 +634,7 @@ Click **Edit** and fill in the broker as Home Assistant's MQTT settings show it:
 - **User name** and **Password:** empty when the broker takes anyone. A saved password isn't shown;
   leaving the field empty keeps it.
 
-Enter saves, Escape cancels, Tab goes to the next field. **Paste address** fills the fields from a
+Enter saves, Escape cancels, Tab goes on to the next field or button. **Paste address** fills the fields from a
 copied `mqtt://user:password@host:1883` (or `mqtts://…:8883`). **Remove** (red) forgets the broker
 and its password after asking, and Trayward disconnects. The password is kept encrypted for your Windows account. **Test**, shown while MQTT is
 on, connects now and the card says how it went. With TLS, Windows checks the broker's certificate:

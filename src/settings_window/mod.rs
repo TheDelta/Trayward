@@ -13,6 +13,7 @@ mod status;
 pub use status::{Status, Tone};
 
 use crate::frame::{self, scale_of};
+use crate::hits::{self, Step};
 use crate::i18n::t;
 use crate::settings::{self, Bars, Prefs, Taskbars, Volume};
 use crate::sound::Kind;
@@ -22,6 +23,7 @@ use layout::{Hit, Rect, inside};
 use pages::render;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
     SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX,
@@ -355,12 +357,47 @@ pub enum Action {
     MonitorGraphs,
 }
 
+/// A place the Tab key stops at: a drawn area (by its index in the hits), or a text field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    Hit(usize),
+    Field(Field),
+}
+
+/// The settings' Tab order: the areas in layout order, each text field at its
+/// place among them (`fields`: before which hit). With a list open (its options
+/// from `top`), only its options. With `tab`, of the sidebar's pages only the
+/// one shown, so Tab goes from it into the page; Up and Down go through them all.
+fn stops(hits: &[Hit], fields: &[(usize, Field)], top: Option<usize>, page: usize, tab: bool) -> Vec<Stop> {
+    if let Some(top) = top {
+        return (top..hits.len()).map(Stop::Hit).collect();
+    }
+    let mut out = Vec::new();
+    for i in 0..=hits.len() {
+        out.extend(fields.iter().filter(|(at, _)| *at == i).map(|(_, id)| Stop::Field(*id)));
+        let other_page = |h: &Hit| matches!(h.action, Action::Page(p) if p != page);
+        if hits.get(i).is_some_and(|h| !(tab && other_page(h))) {
+            out.push(Stop::Hit(i));
+        }
+    }
+    out
+}
+
 pub struct SettingsWindow {
     pub hwnd: Option<HWND>,
     pub page: usize,
     model: Option<Model>,
     hits: Vec<Hit>,
     hover: Option<usize>,
+    /// The keyboard's focus: an index into `hits`, like `hover`; none while a
+    /// text field has it.
+    focus: Option<usize>,
+    /// The keyboard was used (the focus ring shows) since the last click.
+    keyboard: bool,
+    /// Where each text field comes in the Tab order: before the hit at this index.
+    field_at: Vec<(usize, Field)>,
+    /// The open drop-down list's chosen option.
+    chosen: Option<usize>,
     /// The setting being edited in text fields, if any.
     pub form: Option<Form>,
     /// The text fields on screen.
@@ -383,6 +420,10 @@ impl SettingsWindow {
             model: None,
             hits: Vec::new(),
             hover: None,
+            focus: None,
+            keyboard: false,
+            field_at: Vec::new(),
+            chosen: None,
             form: None,
             fields: crate::edit::Fields::new(),
             tips: Vec::new(),
@@ -447,6 +488,9 @@ impl SettingsWindow {
             )
         };
         let was_visible = self.visible();
+        if !was_visible {
+            (self.focus, self.keyboard) = (None, false);
+        }
         self.set_model(model);
         // SAFETY: Win32 calls on our own window.
         unsafe {
@@ -466,6 +510,7 @@ impl SettingsWindow {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         self.hover = None;
+        (self.focus, self.keyboard) = (None, false);
         self.form = None;
         self.select = None;
         self.fields.clear();
@@ -494,6 +539,9 @@ impl SettingsWindow {
             self.form = None;
             self.select = None;
             self.relayout();
+            // The focus on the page's entry in the sidebar: Tab goes on into the page,
+            // Up and Down to the other pages.
+            self.focus = self.hits.iter().position(|h| h.action == Action::Page(page));
         }
     }
 
@@ -501,9 +549,16 @@ impl SettingsWindow {
     /// closes them.
     pub fn set_form(&mut self, form: Option<Form>) {
         if form != self.form {
+            let was = self.form;
             self.form = form;
             self.hover = None;
             self.relayout();
+            // Closed: the focus back on its Edit button.
+            if let (None, Some(was)) = (form, was) {
+                let same = |f: &Form| std::mem::discriminant(f) == std::mem::discriminant(&was);
+                let edit = self.hits.iter().position(|h| matches!(&h.action, Action::Edit(f) if same(f)));
+                self.focus = edit.or(self.focus);
+            }
         }
     }
 
@@ -516,8 +571,11 @@ impl SettingsWindow {
     fn relayout(&mut self) {
         let (Some(hwnd), Some(m)) = (self.hwnd, &self.model) else { return };
         let drawn = render(None, m, self.page, None, self.form, self.select, None).unwrap_or_default();
+        self.focus = hits::keep(&self.hits, self.focus, &drawn.hits, |_| true);
         self.hits = drawn.hits;
         self.top = drawn.top;
+        self.chosen = drawn.chosen;
+        self.field_at = drawn.field_at.into_iter().zip(drawn.fields.iter().map(|f| f.id)).collect();
         self.tips = drawn.tips;
         self.tip = self.mouse.and_then(|m| self.tips.iter().position(|r| inside(*r, m)));
         // The areas may have moved (a page shown or hidden in the sidebar): what's
@@ -534,8 +592,15 @@ impl SettingsWindow {
             .collect();
         let pal = theme::palette(m.dark);
         crate::edit::set_colors(pal.text, pal.window);
+        let in_field = self.fields.focused().is_some();
         if let Some(first) = self.fields.sync(hwnd, &wanted, (13.0 * s).round() as i32, m.dark) {
             crate::edit::focus(first);
+            self.focus = None;
+        } else if in_field && self.fields.focused().is_none() {
+            // The field with the keyboard focus is gone (its form closed): the keys
+            // come to the window again, or nothing would get them.
+            // SAFETY: our own window, active (one of its fields had the focus).
+            let _ = unsafe { SetFocus(Some(hwnd)) };
         }
         self.invalidate();
     }
@@ -576,9 +641,17 @@ impl SettingsWindow {
     /// Opens a drop-down list, or closes the open one.
     fn set_select(&mut self, select: Option<Select>) {
         if select != self.select {
+            let was = self.select;
             self.select = select;
             self.hover = None;
             self.relayout();
+            // The focus goes into the list, onto its chosen option, and back onto its
+            // box when it closes.
+            self.focus = match (select, was) {
+                (Some(_), _) => self.chosen.or(self.top),
+                (None, Some(was)) => self.hits.iter().position(|h| h.action == Action::Select(was)).or(self.focus),
+                (None, None) => self.focus,
+            };
         }
     }
 
@@ -606,9 +679,29 @@ impl SettingsWindow {
     }
 
     /// What a click at (`x`, `y`) does. A click on a drop-down list opens it;
-    /// while it's open, any click closes it, and one on an option picks it.
+    /// while it's open, any click closes it, and one on an option picks it. The
+    /// focus goes there, its ring away (until the keyboard is used again).
     pub fn click(&mut self, x: i32, y: i32) -> Option<Action> {
-        let action = self.find(x, y).map(|i| self.hits[i].action.clone());
+        let i = self.find(x, y);
+        if self.keyboard {
+            self.keyboard = false;
+            self.invalidate();
+        }
+        if i.is_some() {
+            self.focus = i;
+        }
+        self.click_at(i)
+    }
+
+    /// Enter or Space: what a click on the focused area does, while its ring shows.
+    pub fn activate(&mut self) -> Option<Action> {
+        let i = self.focus.filter(|_| self.keyboard)?;
+        self.click_at(Some(i))
+    }
+
+    /// What a click on the `i`th area (or on none) does.
+    fn click_at(&mut self, i: Option<usize>) -> Option<Action> {
+        let action = i.and_then(|i| self.hits.get(i)).map(|h| h.action.clone());
         if self.close_select() {
             return action;
         }
@@ -617,6 +710,55 @@ impl SettingsWindow {
             return None;
         }
         action
+    }
+
+    /// Moves the keyboard's focus to the next stop (or the one before), wrapping
+    /// around: with `tab` (Tab, or Tab in a text field) through the areas and the
+    /// text fields, else (Up and Down) through the areas.
+    pub fn move_focus(&mut self, step: Step, tab: bool) {
+        let stops = stops(&self.hits, &self.field_at, self.top, self.page, tab);
+        let field = self.fields.focused();
+        let at = field.map(Stop::Field).or(self.focus.map(Stop::Hit));
+        let from = at.and_then(|s| stops.iter().position(|x| *x == s)).or_else(|| {
+            // On an area that isn't a stop (another page's entry, reached with Up and
+            // Down): on from where it is.
+            let i = self.focus?;
+            match step {
+                Step::Next => stops.iter().rposition(|s| matches!(s, Stop::Hit(j) if *j < i)),
+                Step::Back => stops.iter().position(|s| matches!(s, Stop::Hit(j) if *j > i)),
+            }
+        });
+        let Some(to) = hits::step_by(stops.len(), from, step, |_| true).and_then(|i| stops.get(i)) else { return };
+        self.keyboard = true;
+        match *to {
+            Stop::Hit(i) => {
+                self.focus = Some(i);
+                if let (Some(hwnd), Some(_)) = (self.hwnd, field) {
+                    // Out of a text field: the keys come to the window again.
+                    // SAFETY: our own window, active (its field had the focus).
+                    let _ = unsafe { SetFocus(Some(hwnd)) };
+                }
+            }
+            Stop::Field(id) => {
+                self.focus = None;
+                self.fields.focus(id);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// A text field got the keyboard focus (clicked into, or reached with Tab):
+    /// no area has it now.
+    pub fn field_focused(&mut self) {
+        if self.focus.take().is_some() && self.keyboard {
+            self.invalidate();
+        }
+    }
+
+    /// Enter or Escape in a text field: the keyboard is in use, so the focus ring
+    /// shows where the focus goes next (the form's Edit button, when it closes).
+    pub fn keys_used(&mut self) {
+        self.keyboard = true;
     }
 
     pub fn model(&self) -> Option<&Model> {
@@ -629,9 +771,20 @@ impl SettingsWindow {
             frame::paint_nothing(hwnd);
             return;
         };
-        frame::paint(hwnd, scale_of(hwnd), theme::palette(m.dark).window, |c| {
-            let _ = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse);
+        let pal = theme::palette(m.dark);
+        let focus = self.focus.filter(|_| self.keyboard);
+        frame::paint(hwnd, scale_of(hwnd), pal.window, |c| {
+            if let Ok(drawn) = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse) {
+                ring(c, pal, &drawn.hits, focus);
+            }
         });
+    }
+}
+
+/// The keyboard focus's ring around the `focus`th of `hits`, over what's drawn.
+fn ring(c: &crate::gfx::Canvas, pal: &theme::Palette, hits: &[Hit], focus: Option<usize>) {
+    if let Some(hit) = focus.and_then(|i| hits.get(i)) {
+        frame::focus_ring(c, hit, pal.text);
     }
 }
 
@@ -796,6 +949,104 @@ mod tests {
         assert!(w.close_select());
         w.close();
         assert_eq!((w.form, w.select, w.hover), (None, None, None));
+    }
+
+    #[test]
+    fn tab_goes_through_the_areas_and_the_text_fields_in_their_order() {
+        let m = model();
+        let drawn = render(None, &m, page::MQTT, None, Some(Form::Broker { tls: false }), None, None).unwrap();
+        let fields: Vec<_> = drawn.field_at.iter().copied().zip(drawn.fields.iter().map(|f| f.id)).collect();
+        assert!(!fields.is_empty());
+        let all = stops(&drawn.hits, &fields, None, page::MQTT, false);
+        let tab = stops(&drawn.hits, &fields, None, page::MQTT, true);
+        // Every area and every field, once.
+        assert_eq!(all.len(), drawn.hits.len() + fields.len());
+        // Each field between the areas laid out before and after it.
+        for (at, id) in &fields {
+            let pos = all.iter().position(|s| *s == Stop::Field(*id)).unwrap();
+            if *at > 0 {
+                assert!(all[..pos].contains(&Stop::Hit(at - 1)), "{id:?}");
+            }
+            assert!(!all[..pos].contains(&Stop::Hit(*at)), "{id:?}");
+        }
+        // Tab: of the sidebar's pages only the one shown.
+        let pages = |s: &[Stop]| {
+            s.iter().filter(|s| matches!(s, Stop::Hit(i) if matches!(drawn.hits[*i].action, Action::Page(_)))).count()
+        };
+        assert_eq!(pages(&tab), 1);
+        assert!(pages(&all) > 5);
+        assert!(
+            tab.contains(&Stop::Hit(drawn.hits.iter().position(|h| h.action == Action::Page(page::MQTT)).unwrap()))
+        );
+        // An open list: only its options.
+        assert_eq!(stops(&drawn.hits, &fields, Some(drawn.hits.len() - 2), page::MQTT, true).len(), 2);
+    }
+
+    /// As the window paints it: the page, then the ring around the focused area,
+    /// which shows wherever it is.
+    #[test]
+    fn the_focus_ring_shows_on_each_area() {
+        let m = model();
+        let (page, form) = (page::MQTT, Some(Form::Broker { tls: false }));
+        let laid = render(None, &m, page, None, form, None, None).unwrap();
+        let paint = |focus: Option<usize>| {
+            let mut hits = Vec::new();
+            let pixels = crate::gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+                let drawn = render(Some(c), &m, page, None, form, None, None).unwrap();
+                ring(c, theme::palette(m.dark), &drawn.hits, focus);
+                hits = drawn.hits;
+            })
+            .unwrap();
+            (pixels, hits.into_iter().map(|h| (h.action, [h.x, h.y, h.w, h.h])).collect::<Vec<_>>())
+        };
+        let (plain, hits) = paint(None);
+        assert_eq!(hits, laid.hits.iter().map(|h| (h.action.clone(), [h.x, h.y, h.w, h.h])).collect::<Vec<_>>());
+        for (i, hit) in laid.hits.iter().enumerate() {
+            let (ringed, same) = paint(Some(i));
+            assert_ne!(ringed, plain, "no ring around {:?}", hit.action);
+            assert_eq!(same, hits);
+        }
+        crate::gfx::take_cut();
+    }
+
+    #[test]
+    fn a_list_opened_with_the_keyboard_has_the_focus_on_its_chosen_option() {
+        let m = model();
+        let page = page::GENERAL;
+        let open = render(None, &m, page, None, None, Some(Select::Language), None).unwrap();
+        let (top, chosen) = (open.top.unwrap(), open.chosen.unwrap());
+        assert!(chosen >= top && chosen < open.hits.len());
+        assert!(matches!(open.hits[chosen].action, Action::Language(c) if c == m.prefs.language));
+    }
+
+    #[test]
+    fn enter_does_what_a_click_on_the_focused_area_does() {
+        let mut w = SettingsWindow::new();
+        w.hits = render(None, &model(), page::GENERAL, None, None, None, None).unwrap().hits;
+        // Nothing focused, or its ring hidden (after a click): nothing.
+        assert_eq!(w.activate(), None);
+        let autostart = w.hits.iter().position(|h| h.action == Action::Autostart).unwrap();
+        w.focus = Some(autostart);
+        assert_eq!(w.activate(), None);
+        // Tab from there: on to the next stop; Enter clicks it.
+        w.move_focus(Step::Back, true);
+        w.move_focus(Step::Next, true);
+        assert_eq!(w.focus, Some(autostart));
+        assert_eq!(w.activate(), Some(Action::Autostart));
+        // A drop-down list opens (no action yet), the focus on its chosen option.
+        let select = w.hits.iter().position(|h| h.action == Action::Select(Select::Language)).unwrap();
+        w.focus = Some(select);
+        assert_eq!(w.activate(), None);
+        assert_eq!(w.select, Some(Select::Language));
+        // A click hides the ring, and closes the list.
+        assert_eq!(w.click(-1, -1), None);
+        assert!(!w.keyboard && w.select.is_none());
+        // Shift+Tab from the start: round to the end.
+        w.focus = None;
+        w.move_focus(Step::Back, true);
+        assert_eq!(w.focus, Some(w.hits.len() - 1));
+        w.close();
+        assert_eq!((w.focus, w.keyboard), (None, false));
     }
 
     #[test]

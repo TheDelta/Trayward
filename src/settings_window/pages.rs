@@ -63,6 +63,7 @@ pub(super) fn render<'a>(
         help_topic: None,
         help_tip: None,
         fields: Vec::new(),
+        field_at: Vec::new(),
         mouse,
         tips: Vec::new(),
         desc_tip: None,
