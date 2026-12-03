@@ -257,7 +257,8 @@ impl Collector {
         let mut archived = None;
         let due = req.force || self.wsl_checked.is_none_or(|t| t.elapsed() >= WSL_EVERY);
         if due {
-            vscode_exe = vscode::running_exe();
+            // (Not in the demo: it shows nothing of the user's, not even which VS Code runs.)
+            vscode_exe = (!crate::demo::active()).then(vscode::running_exe).flatten();
             archived = crate::vscode_state::archived_sessions();
             self.wsl_checked = Some(Instant::now());
         }
@@ -356,7 +357,8 @@ impl Collector {
             Vec::new()
         };
 
-        let user_template = vscode::user_window_title();
+        // The demo's window names don't follow the user's own `window.title`.
+        let user_template = if crate::demo::active() { None } else { vscode::user_window_title() };
         let mut workspaces = Vec::new();
         for (id, cwd, distro) in &targets {
             let name = self.window_name(distro.as_deref(), cwd, user_template.as_deref());
