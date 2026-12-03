@@ -1060,6 +1060,19 @@ fn when(t: i64, now: i64) -> String {
 /// where a shell expands nothing (in double quotes, a folder called `$(…)` would
 /// run). A quote in it is written the shell's way: doubled for PowerShell, closed
 /// and escaped for the shell in a WSL distribution (`wsl`). A word of plain characters stays as it is.
+/// The command that continues session `id` in its folder `cwd`: for PowerShell, or
+/// for a WSL session's shell there (`wsl`).
+fn resume_command(id: &str, cwd: &str, wsl: bool) -> String {
+    // PowerShell's `cd` reads `[ ]` as wildcards, quoted or not: such a folder by its
+    // literal path. (Quoted, a Linux shell doesn't.)
+    let cd = if !wsl && cwd.contains(['[', ']']) { "cd -LiteralPath" } else { "cd" };
+    let word = |text: &str| shell_word(text, wsl);
+    match id.strip_prefix(crate::copilot::ID_PREFIX) {
+        Some(id) => format!("{cd} {}; copilot --resume {}", word(cwd), word(id)),
+        None => format!("{cd} {}; claude --resume {}", word(cwd), word(id)),
+    }
+}
+
 fn shell_word(text: &str, wsl: bool) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c) || (!wsl && (c == ':' || c == '\\'));
     if !text.is_empty() && text.chars().all(plain) {
@@ -2347,12 +2360,7 @@ fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result<f32> {
         sub.push(t("transcript deleted, statistics kept").to_string());
     }
     if let Some(cwd) = s.cwd.as_ref().filter(|_| !d.kept) {
-        // A WSL session's command is for its shell there, a Windows one's for PowerShell.
-        let word = |text: &str| shell_word(text, d.distro.is_some());
-        let resume = match d.id.strip_prefix(crate::copilot::ID_PREFIX) {
-            Some(id) => format!("cd {}; copilot --resume {}", word(cwd), word(id)),
-            None => format!("cd {}; claude --resume {}", word(cwd), word(&d.id)),
-        };
+        let resume = resume_command(&d.id, cwd, d.distro.is_some());
         let done = v.copied == Some(resume.as_str());
         let (glyph, label) = if done { (CHECK, t("Copied")) } else { (COPY, t("Resume command")) };
         right -= ui.button(right, y + 2.0, glyph, label, Action::Copy(resume))? + 8.0;
@@ -4949,6 +4957,18 @@ mod tests {
             assert!(has(&layout, &Action::Back));
             assert!(draw_at(&[v], 1.0));
         }
+    }
+
+    #[test]
+    fn resumes_in_a_folder_with_brackets() {
+        let windows = resume_command("s1", r"C:\dev\app [old]", false);
+        assert_eq!(windows, r"cd -LiteralPath 'C:\dev\app [old]'; claude --resume s1");
+        assert_eq!(resume_command("s1", r"C:\dev\shop", false), r"cd C:\dev\shop; claude --resume s1");
+        assert_eq!(resume_command("s1", "/home/me/app [old]", true), "cd '/home/me/app [old]'; claude --resume s1");
+        assert_eq!(
+            resume_command("copilot:abc", r"C:\x [1]", false),
+            r"cd -LiteralPath 'C:\x [1]'; copilot --resume abc"
+        );
     }
 
     #[test]
