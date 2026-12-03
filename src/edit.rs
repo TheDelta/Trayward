@@ -52,9 +52,17 @@ pub struct Want<F> {
     pub text: String,
 }
 
+/// A field on screen, with the theme (dark) and hint it was given.
+struct Field<F> {
+    id: F,
+    hwnd: HWND,
+    dark: bool,
+    hint: String,
+}
+
 /// The fields on screen, in the order they were wanted (the Tab order).
 pub struct Fields<F> {
-    list: Vec<(F, HWND)>,
+    list: Vec<Field<F>>,
     font: Option<(HFONT, i32)>,
 }
 
@@ -127,8 +135,8 @@ impl<F: Copy + PartialEq> Fields<F> {
                 FF_DONTCARE.0 as u32,
                 w!("Segoe UI"),
             );
-            for (_, hwnd) in &self.list {
-                SendMessageW(*hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            for field in &self.list {
+                SendMessageW(field.hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
             }
             if let Some((old, _)) = self.font.replace((font, height)) {
                 let _ = DeleteObject(HGDIOBJ(old.0));
@@ -145,65 +153,71 @@ impl<F: Copy + PartialEq> Fields<F> {
         // First, while `list` still has the fields: a font of another size replaces
         // the old one in each of them before the old one is deleted.
         let font = (!wanted.is_empty()).then(|| self.font(font_px));
-        let keep: Vec<(F, HWND)> = std::mem::take(&mut self.list);
-        for (id, hwnd) in &keep {
-            if !wanted.iter().any(|w| w.id == *id) {
+        let mut keep: Vec<Field<F>> = std::mem::take(&mut self.list);
+        for field in &keep {
+            if !wanted.iter().any(|w| w.id == field.id) {
                 // SAFETY: a child window we created.
-                let _ = unsafe { DestroyWindow(*hwnd) };
+                let _ = unsafe { DestroyWindow(field.hwnd) };
             }
         }
         let font = font?;
         for want in wanted {
             let (x, y, w, h) = px(want.rect);
-            let existing = keep.iter().find(|(id, _)| *id == want.id).map(|(_, h)| *h);
-            let hwnd = match existing {
+            let existing = keep.iter().position(|f| f.id == want.id).map(|i| keep.swap_remove(i));
+            let (hwnd, given) = match existing {
                 // SAFETY: a child window we created.
-                Some(hwnd) => unsafe {
-                    let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                    hwnd
+                Some(field) => unsafe {
+                    let _ = SetWindowPos(field.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                    (field.hwnd, Some((field.dark, field.hint)))
                 },
                 None => match create(parent, want, font) {
-                    Some(hwnd) => hwnd,
+                    Some(hwnd) => (hwnd, None),
                     None => continue,
                 },
             };
+            // Only when new or changed: setting the theme repaints the field, and this
+            // runs with every change of the window (a spinner: 30 times a second).
             // SAFETY: our child window; the theme name and hint are copied.
             unsafe {
-                let theme = if dark { w!("DarkMode_CFD") } else { PCWSTR::null() };
-                let _ = SetWindowTheme(hwnd, theme, PCWSTR::null());
-                let hint = HSTRING::from(want.hint.as_str());
-                SendMessageW(hwnd, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(hint.as_ptr() as isize)));
+                if given.as_ref().is_none_or(|(was_dark, _)| *was_dark != dark) {
+                    let theme = if dark { w!("DarkMode_CFD") } else { PCWSTR::null() };
+                    let _ = SetWindowTheme(hwnd, theme, PCWSTR::null());
+                }
+                if given.as_ref().is_none_or(|(_, hint)| *hint != want.hint) {
+                    let hint = HSTRING::from(want.hint.as_str());
+                    SendMessageW(hwnd, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(hint.as_ptr() as isize)));
+                }
             }
-            self.list.push((want.id, hwnd));
+            self.list.push(Field { id: want.id, hwnd, dark, hint: want.hint.clone() });
         }
-        was_empty.then(|| self.list.first().map(|(_, h)| *h)).flatten()
+        was_empty.then(|| self.list.first().map(|f| f.hwnd)).flatten()
     }
 
     /// Removes every field.
     pub fn clear(&mut self) {
-        for (_, hwnd) in self.list.drain(..) {
+        for field in self.list.drain(..) {
             // SAFETY: a child window we created.
-            let _ = unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { DestroyWindow(field.hwnd) };
         }
     }
 
     /// What's typed into a field.
     pub fn text(&self, id: F) -> Option<String> {
-        let (_, hwnd) = self.list.iter().find(|(f, _)| *f == id)?;
+        let hwnd = self.list.iter().find(|f| f.id == id)?.hwnd;
         // SAFETY: our child window; the buffer is as long as the text and its NUL.
         unsafe {
-            let n = GetWindowTextLengthW(*hwnd).max(0) as usize;
+            let n = GetWindowTextLengthW(hwnd).max(0) as usize;
             let mut buf = vec![0u16; n + 1];
-            let got = GetWindowTextW(*hwnd, &mut buf).max(0) as usize;
+            let got = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
             Some(String::from_utf16_lossy(buf.get(..got.min(n)).unwrap_or_default()))
         }
     }
 
     /// Replaces a field's text.
     pub fn set_text(&self, id: F, text: &str) {
-        if let Some((_, hwnd)) = self.list.iter().find(|(f, _)| *f == id) {
+        if let Some(field) = self.list.iter().find(|f| f.id == id) {
             // SAFETY: our child window; the text is copied.
-            let _ = unsafe { SetWindowTextW(*hwnd, &HSTRING::from(text)) };
+            let _ = unsafe { SetWindowTextW(field.hwnd, &HSTRING::from(text)) };
         }
     }
 }
