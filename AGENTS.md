@@ -99,7 +99,12 @@ src/                 the Windows app
   stats_window.rs    the statistics window: pages, charts, lists, CSV
   sysmon.rs          the optional system monitor: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
-  settings_window.rs the settings window
+  settings_window/   the settings window:
+    mod.rs           the window, what it shows (Model) and what a click does (Action)
+    layout.rs        its cards and controls (Layout): switches, choices, buttons, lists, text fields
+    pages.rs         the sidebar and each page's cards
+    forms.rs         the settings edited in fields (broker, push service, budgets), the inbox list
+    status.rs        the cards' status lines and their tones (Status, Tone)
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's

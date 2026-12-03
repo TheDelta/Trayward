@@ -302,7 +302,7 @@ pub const DE: Table = &[
     ("Until tomorrow morning", "Bis morgen früh"),
     ("About Trayward", "Über Trayward"),
     ("Version {0} is out: download", "Version {0} ist da: herunterladen"),
-    // From settings_window.rs:
+    // From settings_window/:
     ("Trayward Settings", "Trayward-Einstellungen"),
     ("General", "Allgemein"),
     ("Taskbar", "Taskleiste"),
