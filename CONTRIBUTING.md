@@ -35,11 +35,14 @@ git clone https://github.com/TheDelta/Trayward.git
 cd trayward
 npm ci                                   # the tools for docs and configs, and the Git hooks
 python -m venv .venv                     # the Python tools (Ruff, zizmor, actionlint, ShellCheck)
-.venv\Scripts\pip install --require-hashes -r requirements-dev.txt
+.venv\Scripts\pip install --require-hashes --only-binary :all: --no-binary actionlint-py -r requirements-dev.txt
 cargo install --locked cargo-deny@0.21.0 # checks the crates (advisories, licenses, sources)
 cargo build --release                    # target\release\trayward.exe
 .\target\release\trayward.exe --demo     # made-up sessions and usage, nothing of yours
 ```
+
+The Python tools install as in CI: wheels only, so no package's setup script runs, except
+actionlint-py, which downloads the actionlint binary (docs/maintenance.md).
 
 While working on it:
 
