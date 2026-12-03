@@ -98,6 +98,7 @@ const POSTED_PROVIDERS: u32 = 15;
 const POSTED_TRACKING: u32 = 16;
 const POSTED_MAILBOX: u32 = 17;
 const POSTED_EXTENSIONS: u32 = 18;
+const POSTED_MAILBOX_DIR: u32 = 19;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -225,6 +226,8 @@ pub enum Event {
     Mailbox(Box<mailbox::Snapshot>),
     /// Why a pasted mailbox folder wasn't taken (or nothing to say).
     MailboxNote(Option<String>),
+    /// A pasted mailbox folder, looked at off the UI thread: its path if it's a folder.
+    MailboxPasted(Option<String>),
     /// What happened to a token just pasted or removed (the host, and what to
     /// say); asks GitLab and GitHub again when one was (a note under way).
     ForgeNote(Option<(String, settings_window::Status)>),
@@ -784,6 +787,18 @@ impl App {
             }
             Event::MailboxNote(note) => {
                 self.mailbox_note = note;
+                self.refresh_views();
+            }
+            Event::MailboxPasted(path) => {
+                if let Some(path) = path {
+                    // Into the settings as they are now: others may have changed meanwhile.
+                    let mut p = self.prefs.clone();
+                    p.mailbox_dir = Some(path);
+                    self.set_prefs(p);
+                    self.mailbox_note = None;
+                } else {
+                    self.mailbox_note = Some(i18n::t("No folder's path on the clipboard").into());
+                }
                 self.refresh_views();
             }
             Event::ForgeNote(note) => {
@@ -3867,6 +3882,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_FORGE => boxed(value).map(Event::Forge),
         POSTED_MAILBOX => boxed(value).map(Event::Mailbox),
         POSTED_EXTENSIONS => boxed(value).map(Event::Extensions),
+        POSTED_MAILBOX_DIR => boxed::<Option<String>>(value).map(|path| Event::MailboxPasted(*path)),
         POSTED_COPILOT => boxed(value).map(|s| Event::Copilot(*s)),
         POSTED_COPILOT_QUOTA => boxed(value).map(|q| Event::CopilotQuota(*q)),
         POSTED_CODEX => boxed(value).map(Event::Codex),
@@ -4665,13 +4681,13 @@ fn settings_click(hwnd: HWND, action: settings_window::Action) {
             // A path as Explorer copies it ("Copy as path" puts quotes around it).
             let text = win::clipboard_text().unwrap_or_default();
             let path = text.trim().trim_matches('"').trim().to_string();
-            if !path.is_empty() && std::path::Path::new(&path).is_dir() {
-                p.mailbox_dir = Some(path);
-                set(p);
-                dispatch(Event::MailboxNote(None));
-            } else {
-                dispatch(Event::MailboxNote(Some(i18n::t("No folder's path on the clipboard").into())));
-            }
+            // Looked at on a thread: a network folder can take a minute to answer (a NAS
+            // that's off), and one in WSL starts its distribution.
+            let Some(ctl) = with(|a| SendHwnd::new(a.ctl)) else { return };
+            std::thread::spawn(move || {
+                let folder = (!path.is_empty() && std::path::Path::new(&path).is_dir()).then_some(path);
+                post_boxed(ctl, POSTED_MAILBOX_DIR, folder);
+            });
         }
         Action::FindMailbox => {
             p.mailbox_dir = None;
