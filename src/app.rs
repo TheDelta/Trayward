@@ -1053,7 +1053,11 @@ impl App {
                 if let stats_window::Data::Weeks(weeks) = &data {
                     self.save_weeks(weeks);
                 }
-                self.stats.set_data(&page, data);
+                // Closed before it came (Escape while "All time" loads): not kept in the
+                // hidden window, where nothing would free it until it opens again.
+                if self.stats.visible() {
+                    self.stats.set_data(&page, data);
+                }
             }
             Event::StatsMouse(pos) => self.stats.set_mouse(pos),
             Event::StatsPaint => {
