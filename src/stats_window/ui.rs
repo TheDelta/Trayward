@@ -23,7 +23,7 @@ pub(super) struct Tip {
 pub(super) struct Ui<'a> {
     pub(super) c: Option<&'a Canvas<'a>>,
     pub(super) g: std::rc::Rc<gfx::Gfx>,
-    pub(super) pal: &'static Palette,
+    pub(super) pal: Palette,
     pub(super) hover: Option<usize>,
     /// Mouse in page coordinates, when over the page.
     pub(super) mouse: Option<(f32, f32)>,

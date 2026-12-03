@@ -456,7 +456,7 @@ pub fn render<'a>(
     v: &View,
 ) -> Result<Layout> {
     let g = gfx::get()?;
-    let pal: &Palette = theme::palette(m.dark);
+    let pal: &Palette = &theme::palette(m.dark);
     let inner = WIDTH - 2.0 * PAD;
     let mut hits = Hits { list: Vec::new(), hover, focus, canvas: c, tip: None };
     let mut y = PAD;
@@ -2831,7 +2831,7 @@ mod tests {
     /// green while it keeps to its own budget, in both styles.
     #[test]
     fn a_day_keeping_its_budget_is_green_on_a_week_running_out() {
-        let pal = theme::palette(true);
+        let pal = &theme::palette(true);
         // A window from midnight (UTC, as `forecast::plan` has its days).
         let reset = (NOW / 86_400 + 6) * 86_400;
         let start = reset - forecast::WEEK;
@@ -3106,7 +3106,7 @@ mod tests {
             .collect();
         assert_eq!(texts.len(), 8);
         assert!(texts.iter().all(|t| !t.is_empty()));
-        let pal = theme::palette(true);
+        let pal = &theme::palette(true);
         assert_eq!(checks_color(pal, None, true), pal.plan_to);
         assert_eq!(checks_color(pal, Some(forge::Checks::Canceled), false), pal.text_dim);
         assert_eq!(cache_time(3000), "50m");

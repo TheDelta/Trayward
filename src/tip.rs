@@ -69,7 +69,7 @@ pub enum Ink {
 /// Lays out the tip and returns its size in DIPs. With a canvas it also draws.
 fn render(c: Option<&Canvas>, m: &Model) -> Result<(f32, f32)> {
     let g = gfx::get()?;
-    let pal: &Palette = theme::palette(m.dark);
+    let pal: &Palette = &theme::palette(m.dark);
     let heading = |i: usize| m.headings.contains(&i);
     let mut rows = Vec::new();
     for (i, (label, value)) in m.rows.iter().enumerate() {

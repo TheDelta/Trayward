@@ -775,7 +775,7 @@ impl SettingsWindow {
         let focus = self.focus.filter(|_| self.keyboard);
         frame::paint(hwnd, scale_of(hwnd), pal.window, |c| {
             if let Ok(drawn) = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse) {
-                ring(c, pal, &drawn.hits, focus);
+                ring(c, &pal, &drawn.hits, focus);
             }
         });
     }
@@ -993,7 +993,7 @@ mod tests {
             let mut hits = Vec::new();
             let pixels = crate::gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
                 let drawn = render(Some(c), &m, page, None, form, None, None).unwrap();
-                ring(c, theme::palette(m.dark), &drawn.hits, focus);
+                ring(c, &theme::palette(m.dark), &drawn.hits, focus);
                 hits = drawn.hits;
             })
             .unwrap();

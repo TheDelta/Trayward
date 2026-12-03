@@ -81,7 +81,7 @@ pub(super) fn daily_budget_card(
     let desc = match set.len() {
         0 => t("Adaptive: a day's rest goes on").to_string(),
         _ if total > 100 => {
-            l.desc_style = Some(DescStyle { color: tone_color(l.pal, Tone::Warn), spin: None });
+            l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
             f("Set days: {0} %, too much", &[&total])
         }
         7 => t("Every day set").to_string(),
@@ -246,7 +246,7 @@ pub(super) fn broker_form(
 ) -> Result<f32> {
     use crate::edit::Kind;
     let status = m.mqtt_line.clone().unwrap_or_else(|| Status::new(Tone::Plain, t("Enter saves, Escape cancels")));
-    l.desc_style = Some(DescStyle { color: tone_color(l.pal, status.tone), spin: None });
+    l.desc_style = Some(DescStyle { color: tone_color(&l.pal, status.tone), spin: None });
     let desc = status.text;
     let (x, y, w) = l.card(y, BROKER_FORM_H, "Broker", &desc, false, 0.0)?;
     let (cx, cw) = (x + 18.0, w - 36.0);

@@ -935,7 +935,7 @@ The app:
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
-| `src/theme.rs`           | Light and dark colours                                                               |
+| `src/theme.rs`           | Light and dark colours, and a contrast theme's                                       |
 | `src/collector.rs`       | Background thread: session lists, transcripts, window names                          |
 | `src/uia.rs`             | Where the taskbar buttons end and the clocks of other taskbars start (UI Automation) |
 | `src/bubble.rs`          | The "done" / "needs you" bubble                                                      |

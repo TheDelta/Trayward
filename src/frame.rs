@@ -11,9 +11,11 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT,
+    RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, WINDOW_EX_STYLE, WINDOW_STYLE};
+use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetClientRect, WINDOW_EX_STYLE, WINDOW_STYLE};
 use windows::core::BOOL;
 
 /// Pixels per DIP at `dpi`; never below 1.
@@ -39,6 +41,18 @@ pub fn set_dark(hwnd: HWND, dark: bool) {
             std::mem::size_of::<BOOL>() as u32,
         )
     };
+}
+
+/// Draws every window of this thread again, with their children (the settings' text
+/// fields): after the colours changed in a way their models don't show (a contrast theme).
+pub fn repaint_all() {
+    unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> BOOL {
+        // SAFETY: a window of this thread, handed over by EnumThreadWindows.
+        let _ = unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
+        BOOL::from(true)
+    }
+    // SAFETY: the callback only marks the windows it's given to be drawn again.
+    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(0)) };
 }
 
 /// Round corners for a popup, as Windows 11 gives its own.

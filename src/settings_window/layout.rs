@@ -83,7 +83,7 @@ pub(super) type Hit = crate::hits::Hit<Action>;
 pub(super) struct Layout<'a> {
     pub(super) c: Option<&'a Canvas<'a>>,
     pub(super) g: std::rc::Rc<gfx::Gfx>,
-    pub(super) pal: &'static Palette,
+    pub(super) pal: Palette,
     pub(super) hits: Vec<Hit>,
     /// Hovered hit index from the previous layout.
     pub(super) hover: Option<usize>,
@@ -200,13 +200,13 @@ impl Layout<'_> {
                 c.fill_round_rect(x, y, w, h, 5.0, pal.crit.with_alpha(if hovered { 0.16 } else { 0.06 }));
                 c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.0, 1.0, pal.crit);
             } else {
-                c.fill_round_rect(x, y, w, h, 5.0, pal.row_hover.with_alpha(if hovered { 2.6 } else { 1.6 }));
+                c.fill_round_rect(x, y, w, h, 5.0, if hovered { pal.button_hover } else { pal.button });
                 c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.0, 1.0, pal.divider.with_alpha(2.0));
             }
             let color = match (primary, destructive) {
                 (true, _) => pal.on_accent,
                 (false, true) => pal.crit,
-                (false, false) => pal.text,
+                (false, false) => pal.button_text,
             };
             let mut tx = x + 12.0;
             if let Some(i) = &icon {
@@ -263,7 +263,7 @@ impl Layout<'_> {
             }
         }
         if let (Some(c), Some((card, plan)), None) = (self.c, self.budget_tip.take(), self.help_tip) {
-            budget_tip(c, &self.g, self.pal, card, plan.as_ref())?;
+            budget_tip(c, &self.g, &self.pal, card, plan.as_ref())?;
         }
         if let (Some(c), Some((x, y, tip))) = (self.c, self.help_tip) {
             let pal = self.pal;
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn each_tone_has_its_colour_and_removing_is_red() {
-        let pal = theme::palette(true);
+        let pal = &theme::palette(true);
         let colors: Vec<Color> =
             [Tone::Plain, Tone::Busy, Tone::Good, Tone::Warn, Tone::Bad].iter().map(|&t| tone_color(pal, t)).collect();
         assert_eq!(colors, [pal.text_dim, pal.accent, pal.done, pal.warn, pal.crit]);
