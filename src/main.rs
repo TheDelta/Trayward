@@ -13,7 +13,7 @@
 // The logic, from the core crate: `crate::sessions`, `crate::usage` and so on
 // work in this crate as if they were its own modules.
 use trayward_core::{
-    alerts, codex, copilot, demo, extensions, forecast, forge, gpg, hook, keep, mailbox, mqtt, push, registry,
+    alerts, codex, copilot, demo, extensions, forecast, forge, gpg, hook, keep, live, mailbox, mqtt, push, registry,
     sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage,
 };
 
@@ -28,6 +28,7 @@ mod gfx;
 mod help;
 mod hits;
 mod i18n;
+mod live_window;
 mod logo;
 mod menu;
 mod plan;

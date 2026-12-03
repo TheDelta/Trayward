@@ -546,6 +546,44 @@ answer to `KEYINFO`. The setup is looked up again every 10 minutes, the agent as
 seconds. While the timer is off, nothing is run: git and GnuPG are only looked for, in `PATH` and
 `Program Files`, every 10 minutes.
 
+## Live view
+
+The live view (an extension, off by default) shows what one Claude Code session's agent writes, as
+it writes it. Its entries come from the session's transcript, the same file the session details
+read, by `core/src/live.rs`:
+
+| Entry     | From the transcript                                                                                                                                                                                                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prompt    | A `user` line that is a prompt of the user's own (as for the last prompt: no task notifications, other sessions' messages or summaries)                                                                                                                                                                                |
+| Reply     | The `text` blocks of an `assistant` line; blocks of the same message, written as lines of their own, join one entry                                                                                                                                                                                                    |
+| Tool call | A `tool_use` block: the tool and a one-line summary from its input (the command for Bash and PowerShell, `file_path` for Read, Edit and Write, the pattern for Grep and Glob, the address for WebFetch, the query for WebSearch, the description for Agent, the question for AskUserQuestion; nothing for other tools) |
+| Result    | The `tool_result` with the call's id: an error or not (`is_error`), and its first two non-empty lines                                                                                                                                                                                                                  |
+
+Thinking, Claude Code's own notes (model `<synthetic>`), subagents' lines (`isSidechain`) and every
+other kind of line are left out. A line written again (Claude Code does that) counts once, by the id
+of its call, its message and text, or its prompt line; a line more than 10 minutes older than the
+newest one read is such a repeat from before where reading started. A line still being written waits
+for its end. Every text is cut at a character, never inside one: an entry to 1,000 characters, a
+call's summary to one line of 300, each result line to 200. The feed keeps the last 300 entries.
+
+**Reading:** while the window is open, a thread of its own reads that one transcript (found as for
+the session details; a WSL session's in its distribution): first its last 8 MB (the first line there,
+cut, is skipped), then only what's added, through the same reader as the other transcripts
+(`jsonl::Tail`). It waits for Windows to say something in the transcript's folder changed (a
+second at most, half a second where the folder can't be watched), then reads; each time the feed
+changed, it's handed to the window. A delay of a second or so. Closing the window, or opening
+another session's, ends the thread; a feed it sent before it ended is dropped. A transcript written
+anew is read anew. Nothing is kept: the feed is in memory while the window is open.
+
+**Waiting for you:** while the session needs you (as its state in the flyout says), the window
+shows a banner with what Claude Code's Notification hook said (with
+[Instant updates](#instant-updates-hooks): e.g. "Claude needs your permission to use Bash"; kept in
+memory only, and only while the session still waits since that notification) and the call it waits
+on: the newest tool call without a result, when nothing but calls came after it.
+
+**The demo** (`--demo`): the first session ("Checkout flow redesign") goes on while its live view is
+open: a line is added to its transcript every few seconds, so the view moves.
+
 ## Sounds
 
 The built-in sounds are synthesised (no audio files): soft bell, marimba and wood tones, a few sine
@@ -985,6 +1023,7 @@ The app:
 | `src/hits.rs`            | Clickable areas of the flyout, the settings and the statistics window; Tab's order   |
 | `src/a11y.rs`            | Screen readers: the drawn windows' areas, names and states for UI Automation         |
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
+| `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
 | `src/theme.rs`           | Light and dark colours, and a contrast theme's                                       |
@@ -1018,6 +1057,7 @@ The core, in `core/src/`:
 | `registry.rs`    | Claude Code's session lists on Windows and in WSL                                |
 | `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work    |
 | `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)   |
+| `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows |
 | `codex.rs`       | Codex: limits and sessions from its files                                        |
 | `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                   |
 | `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                     |

@@ -26,6 +26,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "A thin line under the widget shows how long your GPG key stays unlocked. Only when git signs commits (commit.gpgsign); the card says what's missing.",
     ),
     (
+        "Live view",
+        "Off by default. A button on Claude Code sessions (flyout, statistics) opens a window with what the agent writes and what it waits for, as it happens.",
+    ),
+    (
         "Simulate a 5-hour limit",
         "Five-hour windows, each allowed a seventh of the weekly limit. Changes nothing on plans with a real 5-hour limit.",
     ),

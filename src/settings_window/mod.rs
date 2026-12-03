@@ -258,6 +258,8 @@ pub enum Action {
     Mailbox,
     /// The user's own extensions, as a whole.
     OwnExtensions,
+    /// The live view of a session.
+    LiveView,
     /// One of them, by its id.
     Extension(String),
     /// Open their folder.

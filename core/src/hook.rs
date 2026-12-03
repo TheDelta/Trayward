@@ -21,6 +21,9 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Longest prompt excerpt kept, in characters.
 const PROMPT_CHARS: usize = 160;
 
+/// Longest notification text kept, in characters.
+const MESSAGE_CHARS: usize = 200;
+
 /// Hook input can include whole tool outputs; anything beyond this is dropped.
 const MAX_INPUT: u64 = 32 * 1024 * 1024;
 
@@ -45,6 +48,9 @@ pub struct HookMessage {
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notification_type: Option<String>,
+    /// A notification's text, e.g. "Claude needs your permission to use Bash".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +88,11 @@ impl HookMessage {
             title: text("session_title").filter(|t| !t.trim().is_empty()),
             prompt: text("prompt").map(|p| excerpt(&p, PROMPT_CHARS)).filter(|p| !p.is_empty()),
             notification_type: text("notification_type"),
+            message: if event == "Notification" {
+                text("message").map(|m| excerpt(&m, MESSAGE_CHARS)).filter(|m| !m.is_empty())
+            } else {
+                None
+            },
             agent_id: if agent_event { text("agent_id") } else { None },
             agent_type: if agent_event { text("agent_type") } else { None },
             claude_pid: origin.claude_pid,
@@ -176,6 +187,24 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("Fix bug"));
         assert_eq!(m.agent_id, None);
         assert_eq!(m.at_ms, 5);
+    }
+
+    /// A notification keeps its text (what the live view's banner says); other events don't.
+    #[test]
+    fn keeps_a_notifications_text() {
+        let input = json!({"hook_event_name": "Notification", "session_id": "s", "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use Bash"});
+        let m = HookMessage::from_input(&input, Origin::default(), 0).unwrap();
+        assert_eq!(m.message.as_deref(), Some("Claude needs your permission to use Bash"));
+        let long = json!({"hook_event_name": "Notification", "session_id": "s", "message": "x ".repeat(500)});
+        let m = HookMessage::from_input(&long, Origin::default(), 0).unwrap();
+        assert_eq!(m.message.map(|t| t.chars().count()), Some(MESSAGE_CHARS));
+        let stop = json!({"hook_event_name": "Stop", "session_id": "s", "message": "not a notification"});
+        assert_eq!(HookMessage::from_input(&stop, Origin::default(), 0).unwrap().message, None);
+        // From an app without it: none.
+        let old: HookMessage =
+            serde_json::from_str(r#"{"event":"Notification","session_id":"s","cwd":"","at_ms":1}"#).unwrap();
+        assert_eq!(old.message, None);
     }
 
     #[test]

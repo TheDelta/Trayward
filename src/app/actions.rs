@@ -1,11 +1,13 @@
 //! What the settings and statistics windows' actions do, and what runs outside event handling (message
 //! boxes, the browser, Instant updates).
 
-use super::{APP_NAME, App, Event, POSTED_MAILBOX_DIR, POSTED_TRACKING, T_HOUSEKEEPING, dispatch, now, with};
+use super::{
+    APP_NAME, App, Event, POSTED_LIVE, POSTED_MAILBOX_DIR, POSTED_TRACKING, T_HOUSEKEEPING, dispatch, now, with,
+};
 use crate::win::{self, SendHwnd, post_boxed};
 use crate::{
-    copilot, extensions, forge, i18n, mailbox, menu, settings, settings_window, sound, stats_window, tracking,
-    transcripts, usage,
+    copilot, extensions, forge, i18n, live_window, mailbox, menu, settings, settings_window, sound, stats_window,
+    tracking, transcripts, usage,
 };
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -58,6 +60,7 @@ impl App {
         self.prefs = p;
         if language_changed {
             self.stats.retranslate();
+            self.live.retranslate();
             self.settings.retitle();
         }
         if poll_changed {
@@ -88,12 +91,61 @@ impl App {
         self.compute_stats(page.data_key());
     }
 
+    /// Whether the live view is there: switched on, and the transcripts it reads are read.
+    pub(super) fn live_on(&self) -> bool {
+        self.prefs.live_view && self.prefs.transcripts
+    }
+
+    /// Opens the live view of the Claude Code session `id`, and has its transcript read
+    /// while it's open (Codex's and Copilot's sessions have none).
+    pub(super) fn open_live(&mut self, id: &str) {
+        if !self.live_on() {
+            return;
+        }
+        let Some(s) = self.sessions.get(id) else { return };
+        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
+        let Some(model) = self.live_model_of(id) else { return };
+        self.flyout.hide();
+        let (anchor, dpi) = self.widgets.anchor().unwrap_or((RECT::default(), 96));
+        let same = self.live.session() == Some(id) && self.live_watch.is_some();
+        self.live.open(model, anchor, dpi);
+        if same {
+            return;
+        }
+        // Another session: the watch of the one before ends, its feeds are dropped.
+        self.live_gen += 1;
+        let (generation, ctl) = (self.live_gen, SendHwnd::new(self.ctl));
+        let (config_dir, wsl) = (self.config_dir.clone(), self.prefs.wsl && !crate::demo::active());
+        let session = id.to_string();
+        // Looked for on the watch's thread: a WSL distribution's folders take a while.
+        let find = move || match &distro {
+            None => crate::transcripts::find(&config_dir, &session, &cwd),
+            Some(_) if wsl => {
+                crate::stats::locate(&super::stats_roots(config_dir.clone(), true), &session).map(|(_, path)| path)
+            }
+            Some(_) => None,
+        };
+        let post = move |feed| post_boxed(ctl, POSTED_LIVE, (generation, feed));
+        self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
+    }
+
+    /// Does what the live view asks.
+    pub(super) fn live_command(&mut self, cmd: Option<live_window::Command>) {
+        match cmd {
+            Some(live_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
+            Some(live_window::Command::Open(id)) => self.open_session(&id),
+            Some(live_window::Command::Closed) => self.live_watch = None,
+            None => {}
+        }
+    }
+
     pub(super) fn stats_command(&self, cmd: Option<stats_window::Command>) {
         match cmd {
             Some(stats_window::Command::Load(page)) => self.compute_stats(page),
             Some(stats_window::Command::Open(path)) => stats_window::explore(&path, false),
             Some(stats_window::Command::Reveal(path)) => stats_window::explore(&path, true),
             Some(stats_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
+            Some(stats_window::Command::Live(id)) => dispatch(Event::OpenLive(id)),
             Some(stats_window::Command::Export { name, csv }) => {
                 // On a thread: Downloads can be a slow or redirected folder, and
                 // a message box is modal.
@@ -575,6 +627,10 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::OwnExtensions => {
             p.own_extensions = !p.own_extensions;
+            set(p);
+        }
+        Action::LiveView => {
+            p.live_view = !p.live_view;
             set(p);
         }
         Action::Extension(id) => {

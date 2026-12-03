@@ -107,6 +107,7 @@ rows say where theirs is):
 | [Away mode](#away-mode)                                            | A session that needs you goes to your phone while you're away from the PC        |
 | [Home Assistant and MQTT](#home-assistant-and-mqtt)                | Limits and sessions as sensors and events in your smart home                     |
 | [GPG key timer](#gpg-key-timer)                                    | How long git can still sign commits without asking for the key                   |
+| [Live view](#live-view)                                            | What a session's agent writes and what it waits for, as it happens               |
 | [Session mailbox](#session-mailbox)                                | Unread messages between sessions that leave each other notes in a shared folder  |
 | [Your own extensions](#your-own-extensions)                        | What your own programs report (a backup, a job, a build), from JSON files        |
 | [Instant updates](docs/how-it-works.md#instant-updates-hooks)      | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
@@ -322,6 +323,16 @@ automation:
   it coming before a commit stops to ask for the passphrase.
 - Switch it on in Settings → **Extensions** → **GPG key timer**.
 
+### Live view
+
+- A window that follows one Claude Code session: your prompts, the agent's replies, its
+  tool calls with what they returned, and a banner while it waits for you (what it wants,
+  and the call it waits on). It stays at the newest entry until you scroll up.
+- Opened with the eye on a session's row in the flyout, or **Live view** on its page in
+  the statistics window. Read from the session's transcript, a second or so behind.
+- Switch it on in Settings → **Extensions** → **Live view** (it needs **Session details**
+  on). Codex and Copilot sessions have none.
+
 ### Session mailbox
 
 - For a particular setup: Claude Code sessions that can't message each other (one in
@@ -429,6 +440,7 @@ cargo build --release
 | Right-click a bubble                  | Closes it without switching; a finished session counts as seen                                                          |
 | Right-click a session                 | Marks a finished session as seen, without switching to it                                                               |
 | Pin on a session                      | Shows it in the taskbar too; again to unpin                                                                             |
+| Eye on a session                      | Its live view: what its agent writes and what it waits for (with the Live view extension)                               |
 | **↻**                                 | Updates usage and sessions now (then rests 15 s: the usage service is rate-limited)                                     |
 | Chart button                          | Statistics, for all sessions or (on a session) for that one                                                             |
 | **⚙**, or right-click → **Settings…** | Settings                                                                                                                |
@@ -442,7 +454,7 @@ cargo build --release
 | Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume and mute · snooze                                                                                                                              |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even, your own percentage for any weekday · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary |
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                                 |
-| Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · away mode · MQTT · mailbox · your own extensions                                                                                                  |
+| Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · your own extensions                                                                                      |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                                            |
 | Away              | Away mode · after 5 to 30 minutes without input, or any time up to 10 hours (0: always) · the push service · notify when done, when a cache runs out: ntfy, Gotify, Discord, Slack or a webhook (edit, paste, test, remove) · ntfy's and Gotify's priority for each kind                     |
 | MQTT              | On or off · the broker (edit, test, remove); Home Assistant finds the entities by itself                                                                                                                                                                                                     |

@@ -30,7 +30,9 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   ("2× resets") after Weekly in the flyout, opening the usage page. Waits for the usage endpoint
   to report them: today it doesn't. Only when resets are there, never as a button that's always
   shown.
-- **Codex and Copilot sessions:** jump to them like to Claude Code's.
+- **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
+- **Live view:** a subagent's own steps under its call (its transcript is a file of its own), and
+  answering a permission prompt from the window (Claude Code offers no way in from outside).
 - **Clippy's `indexing_slicing`:** text is no longer cut by position (`string_slice` is on) and no
   list is cut by a range. About 100 places still take a list's item by its number (the week's seven
   days, the logo's path numbers, a click's place among the clickable areas); each was read and
@@ -53,6 +55,8 @@ Parts that are tested in code but haven't been seen working for real yet.
   Windows' Widgets button. Windows has no API that reserves taskbar space for another app, so a
   better way is still to be found.
 - **A PC without Claude Code** (no `~/.claude`), with only Codex or Copilot.
+- **The live view with a real session:** how fast entries come (Windows' folder notifications for a
+  file that's appended to), a session in WSL, and the notification texts Claude Code sends.
 - **Codex CLI, Copilot and other agents:** Trayward has only been used with Claude Code so far;
   Codex's and Copilot's limits, sessions and statistics are only tested in code. Among them:
   Copilot's 2-second pause that ends a turn (on an answer with several turns) and its tool names

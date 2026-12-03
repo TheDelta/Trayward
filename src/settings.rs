@@ -596,6 +596,8 @@ pub struct Prefs {
     pub own_extensions: bool,
     /// Their ids switched on; a new one is off until switched on.
     pub extensions_on: Vec<String>,
+    /// The live view of a session (`live_window.rs`): off by default. Needs `transcripts`.
+    pub live_view: bool,
     /// The system monitor in the widget (`sysmon`): which values, and graphs.
     pub monitor: Monitor,
 }
@@ -812,6 +814,7 @@ impl Prefs {
             mailbox_dir: None,
             own_extensions: false,
             extensions_on: Vec::new(),
+            live_view: false,
             monitor: Monitor {
                 on: false,
                 cpu: false,
@@ -903,6 +906,8 @@ pub fn prefs() -> Prefs {
         extensions_on: private_string("ExtensionsOn")
             .map(|s| s.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect())
             .unwrap_or_default(),
+        // Off unless switched on.
+        live_view: read_dword("LiveView") == Some(1),
         // Off unless switched on: an extra next to what Trayward is about.
         monitor: Monitor {
             // Before the switch existed, the values alone decided.
@@ -1008,6 +1013,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("OwnExtensions", u32::from(p.own_extensions));
     // Ids have no commas (`extensions::parse`).
     write_string("ExtensionsOn", &p.extensions_on.join(","));
+    write_dword("LiveView", u32::from(p.live_view));
     write_dword(
         "Language",
         match p.language {
@@ -1102,6 +1108,7 @@ mod tests {
     fn defaults_keep_to_themselves() {
         let p = Prefs::defaults();
         assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.copilot_limit);
+        assert!(!p.live_view);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());
         // Pushes carry no reply until that's switched on.
         assert!(!p.away_reply);

@@ -12,7 +12,7 @@ fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
 }
 
 /// Claude Code's transcript lines: the session tracker's parser, the statistics (also
-/// as Copilot's events) and what a session loads before its first reply; a subagent's
+/// as Copilot's events), the live view's feed and what a session loads before its first reply; a subagent's
 /// `meta.json` and gh's answer for Copilot's limit. Cut into lines as the reader cuts a
 /// growing file (`jsonl`): in parts of a size the first byte says, so lines and
 /// characters are cut where a read ends.
@@ -21,9 +21,11 @@ pub fn transcript(data: &[u8]) {
     let mut stats = crate::stats::Stats::default();
     let mut copilot = crate::stats::Stats::default();
     let mut setup = crate::setup::Setup::default();
+    let mut feed = crate::live::Feed::default();
     let mut i = 0;
     let mut each = |line: &str| {
         parser.line(line);
+        feed.line(line);
         stats.line(line);
         copilot.copilot_line(line);
         setup.line(line, i < 8);
@@ -39,6 +41,8 @@ pub fn transcript(data: &[u8]) {
     for chunk in data.chunks(part) {
         crate::jsonl::whole_lines(&mut carry, chunk, &mut each);
     }
+    let entries = feed.snapshot(crate::live::Found::Read).entries;
+    let _ = crate::live::waiting_call(&entries).map(crate::live::Entry::full_text);
 }
 
 /// A session list file (`~/.claude/sessions/*.json`), and a hook's input.

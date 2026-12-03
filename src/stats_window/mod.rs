@@ -129,6 +129,7 @@ const SEARCH: char = '\u{E721}';
 const DOWNLOAD: char = '\u{E896}';
 const COPY: char = '\u{E8C8}';
 const CHECK: char = '\u{E73E}';
+const EYE: char = '\u{E890}';
 /// Monday 2026-11-09, noon UTC: for weekday names.
 const A_MONDAY: i64 = 1_794_225_600;
 
@@ -411,6 +412,8 @@ pub struct Model {
     pub weekly_reset: Option<i64>,
     /// The weekly limit's windows, the current one first, as far as it is.
     pub limit_weeks: Vec<forecast::LimitWeek>,
+    /// The live view is on: a Claude Code session's page has a button to it.
+    pub live: bool,
 }
 
 /// A list with a line saying what it covers.
@@ -449,6 +452,8 @@ pub enum Command {
     Export { name: String, csv: String },
     /// Put text on the clipboard.
     Copy(String),
+    /// Open a session's live view.
+    Live(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -466,6 +471,8 @@ enum Action {
     Export,
     ClearSearch,
     Copy(String),
+    /// Open a session's live view.
+    Live(String),
     SortSessions(SessionSort),
     SortFiles(FileSort),
     SortProjects(ProjectSort),
@@ -1297,6 +1304,7 @@ impl StatsWindow {
                 self.clear_search();
                 None
             }
+            Action::Live(id) => Some(Command::Live(id)),
             Action::Hover => None,
         }
     }
@@ -1634,6 +1642,7 @@ mod tests {
             history: crate::demo::history(NOW),
             weekly_reset: Some(NOW + 2 * DAY + 7 * HOUR),
             limit_weeks: limit_weeks(),
+            live: true,
         }
     }
 
@@ -2215,6 +2224,15 @@ mod tests {
         assert!(has(&layout, &Action::Open(PathBuf::from(r"C:\dev\shop"))));
         assert!(has(&layout, &Action::Open(PathBuf::from(r"C:\nowhere\.claude\projects\C--dev-shop"))));
         assert!(has(&layout, &Action::Reveal(PathBuf::from(r"C:\nowhere\.claude\projects\C--dev-shop\s1.jsonl"))));
+        // Its live view, while that's on.
+        assert!(has(&layout, &Action::Live("s1".into())));
+        let off = Model { live: false, ..m.clone() };
+        let data = Data::Session(Box::new(session("s1", 14)));
+        let without = render(None, &view(&off, &page, &data)).unwrap();
+        assert_eq!(count(&without, |a| matches!(a, Action::Live(_))), 0);
+        // A session that doesn't run any more: nothing to watch.
+        let ended = layout_of(session("ended", 0), Order::default(), None);
+        assert_eq!(count(&ended, |a| matches!(a, Action::Live(_))), 0);
         // Files it changed, by the names that tell them apart; the failed write changed nothing.
         assert!(has(&layout, &Action::Reveal(PathBuf::from(r"C:\dev\shop\src\cart.rs"))));
         assert!(has(&layout, &Action::Reveal(PathBuf::from(r"C:\dev\shop\src\ui\mod.rs"))));
@@ -2241,6 +2259,7 @@ mod tests {
         assert!(has(&layout, &Action::Copy("cd '/home/me/my shop'; copilot --resume abc".into())));
         assert!(has(&layout, &Action::Open(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\my shop"))));
         assert_eq!(count(&layout, |a| matches!(a, Action::AllAgents(_))), 0);
+        assert_eq!(count(&layout, |a| matches!(a, Action::Live(_))), 0, "no live view of Copilot's");
 
         // Kept statistics: its transcript is gone, so it can't be resumed or shown.
         let mut d = session("s2", 0);
@@ -2253,6 +2272,7 @@ mod tests {
         let layout = layout_of(d, Order::default(), None);
         assert_eq!(count(&layout, |a| matches!(a, Action::Copy(_))), 0);
         assert_eq!(count(&layout, |a| matches!(a, Action::Open(_))), 1, "only the project's folder");
+        assert_eq!(count(&layout, |a| matches!(a, Action::Live(_))), 0);
     }
 
     #[test]
