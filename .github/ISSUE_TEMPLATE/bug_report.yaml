@@ -49,7 +49,18 @@ body:
         - Bubbles and sounds
         - Hooks (instant updates)
         - Sessions in WSL
+        - Codex
+        - Copilot
+        - MQTT and Home Assistant
+        - Away mode (push)
+        - Merge requests and pipelines
+        - System monitor
+        - Session mailbox
+        - GPG key timer
+        - Your own extensions
+        - Update check
         - Documentation
+        - Something else
     validations:
       required: true
 
