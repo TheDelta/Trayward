@@ -1,0 +1,392 @@
+//! Where a request goes. The core holds no page of its own: the app supplies the page's
+//! files and the JSON answers ([`Site`]).
+//!
+//! Without a paired device's key, only the page's files, `POST /pair` and the
+//! certificate (`/certificate.crt`: it's public, the handshake sends it to anyone) are
+//! served; everything under `/api/` answers 401. Nothing changes anything on the PC:
+//! pairing is the one `POST`.
+
+use super::checks::{self, Kind, Origins};
+use super::events::Topic;
+use super::http::{Method, Request, Response, Status};
+use super::pairing::{self, Auth, Pairing, Refused};
+use serde::Deserialize;
+use std::borrow::Cow;
+use std::net::IpAddr;
+use std::sync::{Mutex, PoisonError};
+
+/// Where the certificate can be downloaded, to install it on the phone.
+pub const CERTIFICATE_PATH: &str = "/certificate.crt";
+
+/// A file of the page.
+pub struct Asset {
+    pub content_type: &'static str,
+    pub body: Cow<'static, [u8]>,
+}
+
+/// What the app serves: the page and the answers of the API (JSON). Called on the
+/// server's threads, never the UI thread: answer from what's at hand, quickly.
+pub trait Site: Send + Sync + 'static {
+    /// The page's file at `path` (`/` is the page itself); `None`: 404.
+    fn asset(&self, path: &str) -> Option<Asset>;
+    /// Limits and sessions, as the flyout shows them.
+    fn status(&self) -> Vec<u8>;
+    /// The live view of the session `id` (its shape checked already); `None` if there's
+    /// no such session.
+    fn live(&self, id: &str) -> Option<Vec<u8>>;
+}
+
+/// What to do with a request.
+pub enum Route {
+    Respond(Response),
+    /// An event stream of the topic, for the device (by its id).
+    Stream(Topic, String),
+}
+
+/// What routing needs to know.
+pub struct Context<'a> {
+    pub origins: &'a Origins,
+    pub pairing: &'a Mutex<Pairing>,
+    pub site: &'a dyn Site,
+    /// The certificate (DER).
+    pub certificate: &'a [u8],
+    /// Where the request came from.
+    pub from: IpAddr,
+    /// Now (unix milliseconds).
+    pub now: i64,
+}
+
+/// Where `request` goes.
+pub fn route(request: &Request, cx: &Context<'_>) -> Route {
+    let api = request.method == Method::Post || request.path == "/api" || request.path.starts_with("/api/");
+    if let Err(status) = checks::check(request, cx.origins, if api { Kind::Api } else { Kind::Page }) {
+        return Route::Respond(Response::error(status));
+    }
+    if request.method == Method::Post {
+        return Route::Respond(match request.path.as_str() {
+            "/pair" => pair(request, cx),
+            _ => Response::error(Status::MethodNotAllowed),
+        });
+    }
+    if !api {
+        return Route::Respond(if request.path == CERTIFICATE_PATH {
+            let mut response = Response::file("application/x-x509-ca-cert", cx.certificate.to_vec());
+            response.headers.push(("Content-Disposition", "attachment; filename=\"trayward.crt\"".into()));
+            response
+        } else {
+            match cx.site.asset(&request.path) {
+                Some(asset) => Response::file(asset.content_type, asset.body.into_owned()),
+                None => Response::error(Status::NotFound),
+            }
+        });
+    }
+    let auth = lock(cx.pairing).authenticate(cx.from, request.header("cookie"), cx.now);
+    let device = match auth {
+        Auth::Device(id) => id,
+        Auth::None | Auth::Refused(Refused::Wrong) => return Route::Respond(Response::error(Status::Unauthorized)),
+        Auth::Refused(refused) => return Route::Respond(refusal(refused)),
+    };
+    let path = request.path.as_str();
+    if path == "/api/status" {
+        return Route::Respond(Response::json(cx.site.status()));
+    }
+    if path == "/api/events" {
+        return Route::Stream(Topic::Status, device);
+    }
+    let Some(rest) = path.strip_prefix("/api/live/") else { return Route::Respond(Response::error(Status::NotFound)) };
+    let (id, events) = match rest.strip_suffix("/events") {
+        Some(id) => (id, true),
+        None => (rest, false),
+    };
+    let found = session_id_ok(id).then(|| cx.site.live(id)).flatten();
+    match (found, events) {
+        (None, _) => Route::Respond(Response::error(Status::NotFound)),
+        (Some(_), true) => Route::Stream(Topic::Live(id.to_string()), device),
+        (Some(json), false) => Route::Respond(Response::json(json)),
+    }
+}
+
+/// A session's id as the agents make them: letters, digits, `-` and `_`, at most 64.
+pub fn session_id_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// What `POST /pair` sends.
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// `POST /pair`: the one-time code (JSON, `{"code": …, "name": …}`) for a key of the
+/// device's own, in a cookie.
+fn pair(request: &Request, cx: &Context<'_>) -> Response {
+    let json = request
+        .header("content-type")
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
+    let Some(body) = json.then(|| serde_json::from_slice::<PairRequest>(&request.body).ok()).flatten() else {
+        return Response::error(Status::BadRequest);
+    };
+    let paired = lock(cx.pairing).pair(cx.from, &body.code, &body.name, cx.now);
+    pairing::wipe(body.code.into_bytes());
+    match paired {
+        Ok((device, key)) => {
+            let answer = serde_json::json!({ "device": device.id, "name": device.name });
+            let mut response = Response::json(answer.to_string().into_bytes());
+            let cookie = pairing::set_cookie(&key);
+            response.headers.push(("Set-Cookie", cookie.expose().to_string()));
+            response.secret = true;
+            response
+        }
+        Err(Refused::Wrong) => Response::error(Status::Forbidden),
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// A lockout (429, with when to come back) or a failure of the system (503).
+fn refusal(refused: Refused) -> Response {
+    match refused {
+        Refused::Locked(secs) => {
+            let mut response = Response::error(Status::TooManyRequests);
+            response.headers.push(("Retry-After", secs.to_string()));
+            response
+        }
+        Refused::Wrong => Response::error(Status::Unauthorized),
+        Refused::Failed => Response::error(Status::Unavailable),
+    }
+}
+
+fn lock(pairing: &Mutex<Pairing>) -> std::sync::MutexGuard<'_, Pairing> {
+    pairing.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// A site with a page, a style sheet, a status and one session, `s-1`.
+    pub struct TestSite;
+
+    impl Site for TestSite {
+        fn asset(&self, path: &str) -> Option<Asset> {
+            match path {
+                "/" => Some(Asset {
+                    content_type: "text/html; charset=utf-8",
+                    body: Cow::Borrowed(b"<!doctype html>page"),
+                }),
+                "/app.css" => Some(Asset { content_type: "text/css", body: Cow::Owned(b"body{}".to_vec()) }),
+                _ => None,
+            }
+        }
+
+        fn status(&self) -> Vec<u8> {
+            br#"{"limits":[]}"#.to_vec()
+        }
+
+        fn live(&self, id: &str) -> Option<Vec<u8>> {
+            (id == "s-1").then(|| br#"{"entries":[]}"#.to_vec())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::TestSite;
+    use super::*;
+    use crate::web::pairing::{COOKIE, Memory, Secret};
+
+    const NOW: i64 = 1_800_000_000_000;
+    const HOST: &str = "desk-pc:47832";
+
+    struct Fixture {
+        origins: Origins,
+        pairing: Mutex<Pairing>,
+    }
+
+    impl Fixture {
+        fn new() -> Fixture {
+            Fixture {
+                origins: Origins::new(&["desk-pc".into()], &[], 47832),
+                pairing: Mutex::new(Pairing::new(Box::new(Memory::default()))),
+            }
+        }
+
+        fn route(&self, method: Method, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Route {
+            let mut all: Vec<(String, String)> = vec![("host".into(), HOST.into())];
+            all.extend(headers.iter().map(|(n, v)| ((*n).into(), (*v).into())));
+            let request =
+                Request { method, path: path.into(), query: String::new(), headers: all, body: body.to_vec() };
+            let cx = Context {
+                origins: &self.origins,
+                pairing: &self.pairing,
+                site: &TestSite,
+                certificate: b"\x30\x00",
+                from: "192.168.1.30".parse().unwrap(),
+                now: NOW,
+            };
+            route(&request, &cx)
+        }
+
+        fn get(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+            match self.route(Method::Get, path, headers, b"") {
+                Route::Respond(r) => r,
+                Route::Stream(..) => panic!("a stream for {path}"),
+            }
+        }
+
+        fn pair(&self, body: &str) -> Response {
+            let headers = [("origin", "https://desk-pc:47832"), ("content-type", "application/json; charset=utf-8")];
+            match self.route(Method::Post, "/pair", &headers, body.as_bytes()) {
+                Route::Respond(r) => r,
+                Route::Stream(..) => panic!(),
+            }
+        }
+
+        fn paired(&self) -> String {
+            let code: Secret = self.pairing.lock().unwrap().start(NOW).unwrap();
+            let response = self.pair(&format!(r#"{{"code":"{}","name":"Pixel"}}"#, code.expose()));
+            assert_eq!(response.status, Status::Ok);
+            assert!(response.secret);
+            let set = &response.headers.iter().find(|(n, _)| *n == "Set-Cookie").unwrap().1;
+            set.split(';').next().unwrap().to_string()
+        }
+    }
+
+    #[test]
+    fn serves_the_page_to_anyone() {
+        let f = Fixture::new();
+        let page = f.get("/", &[("sec-fetch-site", "none")]);
+        assert_eq!(
+            (page.status, page.content_type, page.body.as_slice()),
+            (Status::Ok, "text/html; charset=utf-8", &b"<!doctype html>page"[..])
+        );
+        assert!(!page.no_store);
+        assert_eq!(f.get("/app.css", &[("sec-fetch-site", "same-origin")]).body, b"body{}");
+        assert_eq!(f.get("/missing.js", &[]).status, Status::NotFound);
+        assert_eq!(f.get("/", &[("sec-fetch-site", "cross-site")]).status, Status::Forbidden);
+        let cert = f.get(CERTIFICATE_PATH, &[]);
+        assert_eq!(
+            (cert.status, cert.content_type, cert.body.as_slice()),
+            (Status::Ok, "application/x-x509-ca-cert", &b"\x30\x00"[..])
+        );
+        assert!(cert.headers.iter().any(|(n, v)| *n == "Content-Disposition" && v.contains("trayward.crt")));
+    }
+
+    #[test]
+    fn the_api_needs_a_paired_device() {
+        let f = Fixture::new();
+        for path in ["/api/status", "/api/events", "/api/live/s-1", "/api/live/s-1/events", "/api", "/api/nothing"] {
+            assert_eq!(f.get(path, &[]).status, Status::Unauthorized, "{path}");
+        }
+        assert_eq!(f.get("/api/status", &[("cookie", &format!("{COOKIE}=bad"))]).status, Status::Unauthorized);
+        let cookie = f.paired();
+        let with = [("cookie", cookie.as_str()), ("sec-fetch-site", "same-origin")];
+        let status = f.get("/api/status", &with);
+        assert_eq!(
+            (status.status, status.body.as_slice(), status.no_store),
+            (Status::Ok, &br#"{"limits":[]}"#[..], true)
+        );
+        assert_eq!(f.get("/api/live/s-1", &with).body, br#"{"entries":[]}"#);
+        for missing in [
+            "/api/live/s-2",
+            "/api/live/s-2/events",
+            "/api/live/",
+            "/api/live/a b",
+            "/api/live/s-1/x",
+            "/api/nothing",
+            "/api",
+        ] {
+            assert_eq!(f.get(missing, &with).status, Status::NotFound, "{missing}");
+        }
+        let long = format!("/api/live/{}", "a".repeat(65));
+        assert_eq!(f.get(&long, &with).status, Status::NotFound);
+        assert!(matches!(f.route(Method::Get, "/api/events", &with, b""), Route::Stream(Topic::Status, _)));
+        assert!(
+            matches!(f.route(Method::Get, "/api/live/s-1/events", &with, b""), Route::Stream(Topic::Live(id), _) if id == "s-1")
+        );
+        // Opened directly (not by the page): refused even with the key.
+        assert_eq!(
+            f.get("/api/status", &[("cookie", cookie.as_str()), ("sec-fetch-site", "none")]).status,
+            Status::Forbidden
+        );
+        // Another host name: refused before anything else.
+        let wrong_host = Request {
+            method: Method::Get,
+            path: "/api/status".into(),
+            query: String::new(),
+            headers: vec![("host".into(), "evil:47832".into()), ("cookie".into(), cookie.clone())],
+            body: vec![],
+        };
+        let cx = Context {
+            origins: &f.origins,
+            pairing: &f.pairing,
+            site: &TestSite,
+            certificate: &[],
+            from: "192.168.1.30".parse().unwrap(),
+            now: NOW,
+        };
+        assert!(matches!(route(&wrong_host, &cx), Route::Respond(r) if r.status == Status::Misdirected));
+    }
+
+    #[test]
+    fn pairing_takes_the_code_once() {
+        let f = Fixture::new();
+        let code = f.pairing.lock().unwrap().start(NOW).unwrap();
+        let body = format!(r#"{{"code":"{}","name":"Pixel"}}"#, code.expose());
+        // Not JSON, or not said to be: refused, the code stays.
+        let plain = [("origin", "https://desk-pc:47832"), ("content-type", "text/plain")];
+        assert!(
+            matches!(f.route(Method::Post, "/pair", &plain, body.as_bytes()), Route::Respond(r) if r.status == Status::BadRequest)
+        );
+        let no_type = [("origin", "https://desk-pc:47832")];
+        assert!(
+            matches!(f.route(Method::Post, "/pair", &no_type, body.as_bytes()), Route::Respond(r) if r.status == Status::BadRequest)
+        );
+        assert_eq!(f.pair("{").status, Status::BadRequest);
+        assert_eq!(f.pair(r#"{"name":"x"}"#).status, Status::BadRequest);
+        // From another site: refused.
+        let elsewhere = [("origin", "https://evil.example"), ("content-type", "application/json")];
+        assert!(
+            matches!(f.route(Method::Post, "/pair", &elsewhere, body.as_bytes()), Route::Respond(r) if r.status == Status::Forbidden)
+        );
+        let ok = f.pair(&body);
+        assert_eq!(ok.status, Status::Ok);
+        let answer: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
+        assert_eq!(answer["name"], "Pixel");
+        let cookie = &ok.headers.iter().find(|(n, _)| *n == "Set-Cookie").unwrap().1;
+        assert!(
+            cookie.starts_with("__Host-trayward=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict")
+        );
+        // Used up.
+        assert_eq!(f.pair(&body).status, Status::Forbidden);
+        // Only /pair takes a POST.
+        let headers = [("origin", "https://desk-pc:47832"), ("content-type", "application/json")];
+        assert!(
+            matches!(f.route(Method::Post, "/api/status", &headers, b"{}"), Route::Respond(r) if r.status == Status::MethodNotAllowed)
+        );
+        // Too many wrong codes: locked out, with when to come back.
+        for _ in 0..5 {
+            f.pair(r#"{"code":"wrong"}"#);
+        }
+        let locked = f.pair(&body);
+        assert_eq!(locked.status, Status::TooManyRequests);
+        assert!(locked.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "600"));
+        assert_eq!(f.get("/api/status", &[("cookie", &format!("{COOKIE}=x"))]).status, Status::TooManyRequests);
+        assert_eq!(refusal(Refused::Failed).status, Status::Unavailable);
+        assert_eq!(refusal(Refused::Wrong).status, Status::Unauthorized);
+    }
+
+    #[test]
+    fn session_ids_have_one_shape() {
+        assert!(
+            session_id_ok("0b5c3f6e-1234-4abc-9def-0123456789ab")
+                && session_id_ok("a_b")
+                && session_id_ok(&"a".repeat(64))
+        );
+        for bad in ["", "a/b", "a.b", "..", "a%2e", "ä", &"a".repeat(65)] {
+            assert!(!session_id_ok(bad), "{bad}");
+        }
+    }
+}

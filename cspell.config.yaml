@@ -152,7 +152,9 @@ words:
   - nocapture
   - nodelay
   - nologo
+  - nonblocking
   - nonoverlapping
+  - nosniff
   - ntdll
   - Ntfy
   - ntfy

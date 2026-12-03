@@ -187,10 +187,9 @@ step by step (Source Control → its icon), so it always fits.
 Scopes are optional; commitlint accepts these (`commitlint.config.mjs`): `widget` (in
 the taskbar), `flyout`, `sessions` (finding and following sessions), `usage` (limits,
 forecast), `stats` (statistics), `settings`, `notifications` (bubbles, sounds),
-`hooks`, `i18n` (translations), `demo`, `ci` (workflows), `security`, `release`,
-`deps`, `deps-dev`. A
-breaking change gets a `!` (`feat!: settings in a file`) and a `BREAKING CHANGE:` line
-in the description.
+`web` (the web companion), `hooks`, `i18n` (translations), `demo`, `ci` (workflows),
+`security`, `release`, `deps`, `deps-dev`. A breaking change gets a `!`
+(`feat!: settings in a file`) and a `BREAKING CHANGE:` line in the description.
 
 Pull requests are **squash merged**: the title becomes the one commit on `main`, so
 the title is what counts (checked in CI; if it fails, a comment on the pull request

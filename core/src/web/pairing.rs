@@ -1,0 +1,655 @@
+//! Pairing a phone and recognising it again, without passwords:
+//!
+//! 1. Trayward shows a QR code with a one-time code ([`Pairing::start`]): 128 random
+//!    bits, valid for [`CODE_MINUTES`] minutes, for one phone, at most one at a time,
+//!    and gone after [`CODE_TRIES`] wrong tries.
+//! 2. The phone sends it (`POST /pair`, with a name for itself) and gets a key of its
+//!    own (256 random bits) once, in a cookie only the browser holds (`HttpOnly`,
+//!    `Secure`, `SameSite=Strict`, `__Host-`).
+//! 3. Every request after that is recognised by that key: Trayward keeps only its
+//!    SHA-256 hash (never the key), and compares hashes in constant time.
+//!
+//! Each phone can be removed on its own, or all at once. Wrong codes and unknown keys
+//! count against the address they came from: after [`FAILURES_MAX`] within
+//! [`WINDOW_MINUTES`] minutes it's refused for [`LOCKOUT_MINUTES`] minutes, and after
+//! [`GLOBAL_FAILURES_MAX`] from anywhere, pairing is closed for that long. A known key
+//! always works: guessing one is hopeless, so a lockout would only let others lock a
+//! phone out.
+
+use crate::os;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+/// How long a pairing code is valid.
+pub const CODE_MINUTES: i64 = 5;
+/// Wrong tries a pairing code takes before it's gone.
+pub const CODE_TRIES: u32 = 5;
+/// Failures from one address within [`WINDOW_MINUTES`] before it's locked out.
+pub const FAILURES_MAX: u32 = 5;
+/// Failures from all addresses within [`WINDOW_MINUTES`] before pairing is closed.
+pub const GLOBAL_FAILURES_MAX: u32 = 50;
+pub const WINDOW_MINUTES: i64 = 10;
+pub const LOCKOUT_MINUTES: i64 = 10;
+/// Addresses whose failures are kept; when there are more, pairing closes.
+const ADDRESSES_MAX: usize = 1024;
+/// Most characters of a device's name.
+pub const NAME_MAX: usize = 40;
+/// The cookie that holds a device's key.
+pub const COOKIE: &str = "__Host-trayward";
+/// How long the browser keeps it: 400 days, the most browsers take.
+pub const COOKIE_DAYS: i64 = 400;
+/// A device's "last seen" is saved when it moved this far (not on every request).
+const SEEN_SAVE_MS: i64 = 10 * 60_000;
+
+const MINUTE_MS: i64 = 60_000;
+
+/// A secret (a pairing code or a device's key) as text: overwritten when dropped,
+/// never shown in debug output.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // Base64 is ASCII: zeros keep it valid UTF-8 while it's wiped.
+        let bytes = std::mem::take(&mut self.0).into_bytes();
+        wipe(bytes);
+    }
+}
+
+/// Overwrites `bytes` before they're freed.
+pub(crate) fn wipe(mut bytes: Vec<u8>) {
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
+/// Whether `a` and `b` are the same, taking as long whichever byte differs.
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// URL-safe base64 without padding.
+pub fn base64url(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            let index = ((n >> (18 - 6 * i)) & 63) as usize;
+            out.push(char::from(ALPHABET.get(index).copied().unwrap_or(b'A')));
+        }
+    }
+    out
+}
+
+/// URL-safe base64 without padding, read back strictly (no padding, no other
+/// characters, unused bits zero).
+pub fn from_base64url(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            let value = ALPHABET.iter().position(|&a| a == c)? as u32;
+            n |= value << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        let keep = chunk.len() - 1;
+        // What's left over of the last character must be zero: one spelling per value.
+        if bytes.iter().skip(1 + keep).any(|&b| b != 0) {
+            return None;
+        }
+        out.extend(bytes.iter().skip(1).take(keep));
+    }
+    Some(out)
+}
+
+/// A paired phone (or other device), as kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Device {
+    /// Its own id (random, 16 hex digits), to remove it by.
+    pub id: String,
+    /// The name it gave itself.
+    pub name: String,
+    /// The SHA-256 hash of its key, as hex; the key itself is never kept.
+    pub key_hash: String,
+    /// When it was paired and last seen (unix milliseconds).
+    pub paired_at: i64,
+    pub last_seen: i64,
+}
+
+/// Where the paired devices are kept: the app's state, or memory in tests.
+pub trait Devices: Send {
+    fn load(&mut self) -> Vec<Device>;
+    fn save(&mut self, devices: &[Device]);
+}
+
+/// Devices kept in memory only.
+#[derive(Default)]
+pub struct Memory(pub std::sync::Arc<std::sync::Mutex<Vec<Device>>>);
+
+impl Devices for Memory {
+    fn load(&mut self) -> Vec<Device> {
+        self.0.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    fn save(&mut self, devices: &[Device]) {
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = devices.to_vec();
+        }
+    }
+}
+
+/// Why pairing or a key was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The code or key is wrong (or the code ran out).
+    Wrong,
+    /// Too many failures: try again after this many seconds.
+    Locked(u64),
+    /// No random numbers or hash from the system.
+    Failed,
+}
+
+/// Who a request is from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    /// A paired device, by its id.
+    Device(String),
+    /// No key sent.
+    None,
+    Refused(Refused),
+}
+
+/// The one pairing code that may be open.
+struct Code {
+    hash: [u8; 32],
+    expires: i64,
+    wrong: u32,
+}
+
+/// Failures within a window, and a lockout.
+#[derive(Clone, Copy, Default)]
+struct Count {
+    since: i64,
+    failures: u32,
+    locked_until: i64,
+}
+
+impl Count {
+    /// One more failure at `now`; locks when it's the `max`th within the window.
+    fn fail(&mut self, now: i64, max: u32) {
+        if now - self.since > WINDOW_MINUTES * MINUTE_MS {
+            self.since = now;
+            self.failures = 0;
+        }
+        self.failures += 1;
+        if self.failures >= max {
+            self.locked_until = now + LOCKOUT_MINUTES * MINUTE_MS;
+            self.failures = 0;
+        }
+    }
+
+    /// Seconds left of its lockout, if locked.
+    fn locked(&self, now: i64) -> Option<u64> {
+        (self.locked_until > now).then(|| ((self.locked_until - now) as u64).div_ceil(1000))
+    }
+
+    fn stale(&self, now: i64) -> bool {
+        self.locked(now).is_none() && now - self.since > WINDOW_MINUTES * MINUTE_MS
+    }
+}
+
+/// Pairing codes, paired devices and failures.
+pub struct Pairing {
+    store: Box<dyn Devices>,
+    devices: Vec<Device>,
+    code: Option<Code>,
+    per_address: HashMap<IpAddr, Count>,
+    global: Count,
+}
+
+impl Pairing {
+    /// With the devices `store` keeps.
+    pub fn new(mut store: Box<dyn Devices>) -> Pairing {
+        let devices = store.load();
+        Pairing { store, devices, code: None, per_address: HashMap::new(), global: Count::default() }
+    }
+
+    /// A new pairing code, in place of any open one; Trayward shows it (in the QR
+    /// code) and forgets it: only its hash is kept.
+    pub fn start(&mut self, now: i64) -> Result<Secret, String> {
+        self.code = None;
+        let mut bytes = [0u8; 16];
+        os::random(&mut bytes)?;
+        let code = Secret(base64url(&bytes));
+        bytes.fill(0);
+        self.code = Some(Code {
+            hash: os::sha256(code.expose().as_bytes())?,
+            expires: now + CODE_MINUTES * MINUTE_MS,
+            wrong: 0,
+        });
+        Ok(code)
+    }
+
+    /// Closes the open pairing code (the window showing it closed).
+    pub fn cancel(&mut self) {
+        self.code = None;
+    }
+
+    /// Whether a pairing code is open.
+    pub fn code_open(&self, now: i64) -> bool {
+        self.code.as_ref().is_some_and(|c| c.expires > now)
+    }
+
+    /// The paired devices.
+    pub fn devices(&self) -> &[Device] {
+        &self.devices
+    }
+
+    /// Pairs the device at `from` that sent `code` and named itself `name`: the device
+    /// as kept, and its key (to hand over once, in the cookie).
+    pub fn pair(&mut self, from: IpAddr, code: &str, name: &str, now: i64) -> Result<(Device, Secret), Refused> {
+        let from = bucket(from);
+        if let Some(secs) = self.locked(from, now) {
+            return Err(Refused::Locked(secs));
+        }
+        if let Some(secs) = self.global.locked(now) {
+            return Err(Refused::Locked(secs));
+        }
+        let hash = os::sha256(code.as_bytes()).map_err(|_| Refused::Failed)?;
+        let right = self.code.as_ref().is_some_and(|c| c.expires > now && same(&c.hash, &hash));
+        if !right {
+            if let Some(c) = self.code.as_mut() {
+                c.wrong += 1;
+                if c.wrong >= CODE_TRIES || c.expires <= now {
+                    self.code = None;
+                }
+            }
+            self.fail(from, now);
+            return Err(Refused::Wrong);
+        }
+        self.code = None;
+        let mut key = [0u8; 32];
+        let mut id = [0u8; 8];
+        os::random(&mut key).and_then(|()| os::random(&mut id)).map_err(|_| Refused::Failed)?;
+        let key_hash = os::sha256(&key).map_err(|_| Refused::Failed);
+        let secret = Secret(base64url(&key));
+        key.fill(0);
+        let device = Device {
+            id: id.iter().map(|b| format!("{b:02x}")).collect(),
+            name: clean_name(name),
+            key_hash: hex(&key_hash?),
+            paired_at: now,
+            last_seen: now,
+        };
+        self.per_address.remove(&from);
+        self.devices.push(device.clone());
+        self.store.save(&self.devices);
+        Ok((device, secret))
+    }
+
+    /// Who sent a request from `from` with the `Cookie` header `cookie`.
+    pub fn authenticate(&mut self, from: IpAddr, cookie: Option<&str>, now: i64) -> Auth {
+        let Some(key) = cookie.and_then(cookie_value) else { return Auth::None };
+        let from = bucket(from);
+        let hash = from_base64url(key).filter(|k| k.len() == 32).map(|mut k| {
+            let hash = os::sha256(&k);
+            k.fill(0);
+            hash
+        });
+        let hash = match hash {
+            Some(Ok(hash)) => Some(hash),
+            Some(Err(_)) => return Auth::Refused(Refused::Failed),
+            None => None,
+        };
+        // Every device is compared, found or not: as long either way.
+        let mut found = None;
+        if let Some(hash) = hash {
+            let hash = hex(&hash);
+            for (i, device) in self.devices.iter().enumerate() {
+                if same(device.key_hash.as_bytes(), hash.as_bytes()) {
+                    found = Some(i);
+                }
+            }
+        }
+        let Some(device) = found.and_then(|i| self.devices.get_mut(i)) else {
+            if let Some(secs) = self.locked(from, now) {
+                return Auth::Refused(Refused::Locked(secs));
+            }
+            self.fail(from, now);
+            return Auth::Refused(Refused::Wrong);
+        };
+        let save = now - device.last_seen >= SEEN_SAVE_MS;
+        device.last_seen = device.last_seen.max(now);
+        let id = device.id.clone();
+        if save {
+            self.store.save(&self.devices);
+        }
+        Auth::Device(id)
+    }
+
+    /// Removes the device `id`; whether it was there.
+    pub fn revoke(&mut self, id: &str) -> bool {
+        let before = self.devices.len();
+        self.devices.retain(|d| d.id != id);
+        let removed = self.devices.len() != before;
+        if removed {
+            self.store.save(&self.devices);
+        }
+        removed
+    }
+
+    /// Removes every device.
+    pub fn revoke_all(&mut self) {
+        self.devices.clear();
+        self.store.save(&self.devices);
+    }
+
+    /// Seconds `from` is still locked out for, if it is.
+    fn locked(&self, from: IpAddr, now: i64) -> Option<u64> {
+        self.per_address.get(&from).and_then(|c| c.locked(now))
+    }
+
+    /// A failure from `from`.
+    fn fail(&mut self, from: IpAddr, now: i64) {
+        self.global.fail(now, GLOBAL_FAILURES_MAX);
+        if !self.per_address.contains_key(&from) && self.per_address.len() >= ADDRESSES_MAX {
+            self.per_address.retain(|_, c| !c.stale(now));
+            if self.per_address.len() >= ADDRESSES_MAX {
+                // Failures from more addresses than can be followed: close pairing.
+                self.global.locked_until = now + LOCKOUT_MINUTES * MINUTE_MS;
+                return;
+            }
+        }
+        self.per_address.entry(from).or_default().fail(now, FAILURES_MAX);
+    }
+}
+
+/// Where failures are counted: an IPv4 address, or an IPv6 address's network (its
+/// first 64 bits: one device can pick any address in it).
+fn bucket(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets.iter_mut().skip(8).for_each(|b| *b = 0);
+                IpAddr::from(octets)
+            }
+        },
+        v4 => v4,
+    }
+}
+
+/// The key in a `Cookie` header, if it has one.
+fn cookie_value(header: &str) -> Option<&str> {
+    header.split(';').find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// The `Set-Cookie` header's value that hands `key` over.
+pub fn set_cookie(key: &Secret) -> Secret {
+    Secret(format!(
+        "{COOKIE}={}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+        key.expose(),
+        COOKIE_DAYS * 86_400
+    ))
+}
+
+/// A device's name as kept: one line of at most [`NAME_MAX`] printable characters.
+fn clean_name(name: &str) -> String {
+    let flat: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let words: Vec<&str> = flat.split_whitespace().collect();
+    words.join(" ").chars().take(NAME_MAX).collect::<String>().trim_end().to_string()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    const T0: i64 = 1_800_000_000_000;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    fn pairing() -> (Pairing, Arc<Mutex<Vec<Device>>>) {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        (Pairing::new(Box::new(Memory(kept.clone()))), kept)
+    }
+
+    fn cookie(key: &Secret) -> String {
+        format!("other=1; {COOKIE}={}", key.expose())
+    }
+
+    #[test]
+    fn base64url_both_ways() {
+        for len in 0..40usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let text = base64url(&data);
+            assert_eq!(text.len(), (len * 4).div_ceil(3));
+            assert!(!text.contains(['+', '/', '=']));
+            assert_eq!(from_base64url(&text), Some(data));
+        }
+        assert_eq!(base64url(b"\xfb\xff"), "-_8");
+        for bad in ["A", "AB=", "AB+C", "A B", "-_9", "ä", "AAAAA"] {
+            assert_eq!(from_base64url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn compares_in_constant_time() {
+        assert!(same(b"abc", b"abc") && same(b"", b""));
+        assert!(!same(b"abc", b"abd") && !same(b"abc", b"ab") && !same(b"xbc", b"abc"));
+    }
+
+    #[test]
+    fn a_code_pairs_one_device_once() {
+        let (mut p, kept) = pairing();
+        assert!(!p.code_open(T0));
+        let code = p.start(T0).unwrap();
+        assert_eq!(code.expose().len(), 22);
+        assert_eq!(format!("{code:?}"), "Secret(…)");
+        assert!(p.code_open(T0));
+        let (device, key) = p.pair(ip("192.168.1.30"), code.expose(), "  Pixel\t8\n  phone ", T0 + 1000).unwrap();
+        assert_eq!((device.name.as_str(), device.paired_at, device.id.len()), ("Pixel 8 phone", T0 + 1000, 16));
+        assert_eq!(key.expose().len(), 43);
+        // Kept: the hash of the key, never the key.
+        let stored = kept.lock().unwrap().clone();
+        assert_eq!(stored, std::slice::from_ref(&device));
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(!json.contains(key.expose()) && !json.contains(code.expose()));
+        assert_eq!(device.key_hash, hex(&os::sha256(&from_base64url(key.expose()).unwrap()).unwrap()));
+        // Used: gone.
+        assert!(!p.code_open(T0 + 1000));
+        assert_eq!(p.pair(ip("192.168.1.31"), code.expose(), "x", T0 + 2000).err(), Some(Refused::Wrong));
+        // The key works, from anywhere.
+        assert_eq!(p.authenticate(ip("10.0.0.9"), Some(&cookie(&key)), T0 + 3000), Auth::Device(device.id.clone()));
+        // Found again after a restart.
+        let mut again = Pairing::new(Box::new(Memory(kept)));
+        assert_eq!(again.authenticate(ip("10.0.0.9"), Some(&cookie(&key)), T0), Auth::Device(device.id));
+        let cookie_header = set_cookie(&key);
+        assert_eq!(
+            cookie_header.expose(),
+            format!("__Host-trayward={}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000", key.expose())
+        );
+    }
+
+    #[test]
+    fn a_code_runs_out() {
+        let (mut p, _) = pairing();
+        let code = p.start(T0).unwrap();
+        let expired = T0 + CODE_MINUTES * MINUTE_MS;
+        assert!(p.code_open(expired - 1) && !p.code_open(expired));
+        assert_eq!(p.pair(ip("192.168.1.30"), code.expose(), "x", expired).err(), Some(Refused::Wrong));
+        assert!(p.code.is_none());
+        // A new code replaces the old one; cancelling closes it.
+        let old = p.start(T0).unwrap();
+        let new = p.start(T0).unwrap();
+        assert_eq!(p.pair(ip("192.168.1.30"), old.expose(), "x", T0).err(), Some(Refused::Wrong));
+        p.cancel();
+        assert_eq!(p.pair(ip("192.168.1.31"), new.expose(), "x", T0).err(), Some(Refused::Wrong));
+    }
+
+    #[test]
+    fn a_code_dies_after_wrong_tries() {
+        let (mut p, _) = pairing();
+        let code = p.start(T0).unwrap();
+        // Wrong tries from different addresses (none of them locked out).
+        for i in 0..CODE_TRIES {
+            assert!(p.code_open(T0));
+            assert_eq!(p.pair(ip(&format!("192.168.1.{i}")), "wrong", "x", T0).err(), Some(Refused::Wrong));
+        }
+        assert!(!p.code_open(T0));
+        assert_eq!(p.pair(ip("192.168.1.99"), code.expose(), "x", T0).err(), Some(Refused::Wrong));
+    }
+
+    #[test]
+    fn locks_out_an_address_that_keeps_failing() {
+        let (mut p, _) = pairing();
+        let bad = ip("192.168.1.66");
+        for _ in 0..FAILURES_MAX {
+            assert_eq!(p.authenticate(bad, Some(&format!("{COOKIE}=nope")), T0), Auth::Refused(Refused::Wrong));
+        }
+        let code = p.start(T0).unwrap();
+        let lockout = (LOCKOUT_MINUTES * 60) as u64;
+        assert_eq!(p.pair(bad, code.expose(), "x", T0).err(), Some(Refused::Locked(lockout)));
+        assert_eq!(
+            p.authenticate(bad, Some(&format!("{COOKIE}=nope")), T0 + 1000),
+            Auth::Refused(Refused::Locked(lockout - 1))
+        );
+        // Its whole IPv6 network goes with it, not its neighbours.
+        let six = ip("fd00:1:2:3::1");
+        for _ in 0..FAILURES_MAX {
+            p.authenticate(six, Some(&format!("{COOKIE}=x")), T0);
+        }
+        assert!(matches!(
+            p.authenticate(ip("fd00:1:2:3::99"), Some(&format!("{COOKIE}=x")), T0),
+            Auth::Refused(Refused::Locked(_))
+        ));
+        assert_eq!(
+            p.authenticate(ip("fd00:1:2:4::1"), Some(&format!("{COOKIE}=x")), T0),
+            Auth::Refused(Refused::Wrong)
+        );
+        // Others pair meanwhile; and after the lockout, so does it.
+        let (_, key) = p.pair(ip("192.168.1.67"), code.expose(), "x", T0).unwrap();
+        // A known key works even from a locked-out address.
+        assert!(matches!(p.authenticate(bad, Some(&cookie(&key)), T0), Auth::Device(_)));
+        let later = T0 + LOCKOUT_MINUTES * MINUTE_MS;
+        let code = p.start(later).unwrap();
+        assert!(p.pair(bad, code.expose(), "x", later).is_ok());
+        // Failures spread out over more than the window don't add up.
+        let slow = ip("192.168.1.70");
+        for i in 0..(FAILURES_MAX * 2) {
+            let at = T0 + i64::from(i) * (WINDOW_MINUTES * MINUTE_MS / 2 + 1);
+            assert_eq!(p.authenticate(slow, Some(&format!("{COOKIE}=x")), at), Auth::Refused(Refused::Wrong), "{i}");
+        }
+    }
+
+    #[test]
+    fn closes_pairing_after_many_failures_anywhere() {
+        let (mut p, _) = pairing();
+        let code = p.start(T0).unwrap();
+        for i in 0..GLOBAL_FAILURES_MAX {
+            p.authenticate(ip(&format!("10.0.{}.{}", i / 200, i % 200)), Some(&format!("{COOKIE}=x")), T0);
+        }
+        assert!(matches!(p.pair(ip("10.9.9.9"), code.expose(), "x", T0), Err(Refused::Locked(_))));
+        // Too many addresses to follow: closed too.
+        let (mut p, _) = pairing();
+        for i in 0..ADDRESSES_MAX as u32 {
+            let at = T0 + i64::from(i) * (WINDOW_MINUTES * MINUTE_MS / 40);
+            p.authenticate(IpAddr::from((0x0a00_0000 + i).to_be_bytes()), Some(&format!("{COOKIE}=x")), at);
+        }
+        assert!(p.per_address.len() <= ADDRESSES_MAX);
+        let (mut p, _) = pairing();
+        for i in 0..=ADDRESSES_MAX as u32 {
+            p.per_address.insert(
+                IpAddr::from((0x0b00_0000 + i).to_be_bytes()),
+                Count { since: T0, failures: 1, locked_until: 0 },
+            );
+        }
+        let code = p.start(T0).unwrap();
+        p.authenticate(ip("12.0.0.1"), Some(&format!("{COOKIE}=x")), T0);
+        assert!(matches!(p.pair(ip("12.0.0.2"), code.expose(), "x", T0), Err(Refused::Locked(_))));
+    }
+
+    #[test]
+    fn no_key_is_no_failure() {
+        let (mut p, _) = pairing();
+        for header in [None, Some(""), Some("other=1"), Some("__Host-trayward_x=1"), Some("trayward=abc")] {
+            assert_eq!(p.authenticate(ip("192.168.1.5"), header, T0), Auth::None, "{header:?}");
+        }
+        assert!(p.per_address.is_empty());
+        // A key of the wrong length or spelling is a wrong one.
+        assert_eq!(p.authenticate(ip("192.168.1.5"), Some(&format!("{COOKIE}=")), T0), Auth::Refused(Refused::Wrong));
+        assert_eq!(
+            p.authenticate(ip("192.168.1.5"), Some(&format!("{COOKIE}={}", base64url(&[1; 31]))), T0),
+            Auth::Refused(Refused::Wrong)
+        );
+    }
+
+    #[test]
+    fn revokes_one_or_all() {
+        let (mut p, kept) = pairing();
+        let mut keys = Vec::new();
+        for name in ["a", "b", "c"] {
+            let code = p.start(T0).unwrap();
+            keys.push(p.pair(ip("192.168.1.30"), code.expose(), name, T0).unwrap());
+        }
+        assert_eq!(p.devices().len(), 3);
+        assert!(p.revoke(&keys[0].0.id) && !p.revoke(&keys[0].0.id));
+        assert_eq!(kept.lock().unwrap().len(), 2);
+        assert_eq!(p.authenticate(ip("192.168.1.30"), Some(&cookie(&keys[0].1)), T0), Auth::Refused(Refused::Wrong));
+        assert!(matches!(p.authenticate(ip("192.168.1.30"), Some(&cookie(&keys[1].1)), T0), Auth::Device(_)));
+        p.revoke_all();
+        assert!(p.devices().is_empty() && kept.lock().unwrap().is_empty());
+        assert_eq!(p.authenticate(ip("192.168.1.31"), Some(&cookie(&keys[2].1)), T0), Auth::Refused(Refused::Wrong));
+    }
+
+    #[test]
+    fn saves_last_seen_now_and_then() {
+        let (mut p, kept) = pairing();
+        let code = p.start(T0).unwrap();
+        let (device, key) = p.pair(ip("192.168.1.30"), code.expose(), "x", T0).unwrap();
+        p.authenticate(ip("192.168.1.30"), Some(&cookie(&key)), T0 + 1000);
+        assert_eq!(p.devices()[0].last_seen, T0 + 1000);
+        assert_eq!(kept.lock().unwrap()[0].last_seen, T0);
+        p.authenticate(ip("192.168.1.30"), Some(&cookie(&key)), T0 + 1000 + SEEN_SAVE_MS);
+        assert_eq!(kept.lock().unwrap()[0].last_seen, T0 + 1000 + SEEN_SAVE_MS);
+        assert_eq!(device.last_seen, T0);
+    }
+
+    #[test]
+    fn names_are_one_short_line() {
+        assert_eq!(clean_name(&"x".repeat(100)).chars().count(), NAME_MAX);
+        assert_eq!(clean_name("a\u{0}b\u{1b}[31m"), "a b [31m");
+        assert_eq!(clean_name(&format!("{}  b", "a".repeat(NAME_MAX - 1))), "a".repeat(NAME_MAX - 1));
+        assert_eq!(clean_name(""), "");
+        assert_eq!(bucket(ip("::ffff:10.1.2.3")), ip("10.1.2.3"));
+        assert_eq!(bucket(ip("fd00:1:2:3:4:5:6:7")), ip("fd00:1:2:3::"));
+    }
+}

@@ -15,6 +15,7 @@ export const SCOPES = [
   "settings",
   "stats",
   "usage",
+  "web",
   "widget",
 ];
 

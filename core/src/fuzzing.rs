@@ -121,6 +121,62 @@ pub fn addresses(data: &[u8]) {
     let _ = crate::sessions::ListedState::parse(&text);
 }
 
+/// A site with nothing on it, for [`web`].
+struct NoSite;
+
+impl crate::web::router::Site for NoSite {
+    fn asset(&self, _path: &str) -> Option<crate::web::router::Asset> {
+        None
+    }
+
+    fn status(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn live(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// What anyone on the network can send the web companion: requests, read in parts of a
+/// size the first byte says (0: all at once; the requests are what follows it), as a
+/// connection reads them, and routed (the checks, the cookie, a pairing request's JSON);
+/// and a certificate's names as read back.
+pub fn web(data: &[u8]) {
+    use crate::web::{checks::Origins, http, pairing, router};
+    let _ = pairing::from_base64url(&text(data));
+    let _ = crate::web::cert::read_alt_names(data);
+    let Some((&size, requests)) = data.split_first() else { return };
+    let origins = Origins::new(&["pc".into()], &[std::net::IpAddr::from([192, 168, 1, 2])], 47832);
+    let pairing = std::sync::Mutex::new(pairing::Pairing::new(Box::new(pairing::Memory::default())));
+    if let Ok(mut p) = pairing.lock() {
+        let _ = p.start(0);
+    }
+    let cx = router::Context {
+        origins: &origins,
+        pairing: &pairing,
+        site: &NoSite,
+        certificate: &[],
+        from: std::net::IpAddr::from([192, 168, 1, 3]),
+        now: 0,
+    };
+    let part = if size == 0 { requests.len().max(1) } else { usize::from(size) };
+    let mut buf = Vec::new();
+    for chunk in requests.chunks(part) {
+        buf.extend_from_slice(chunk);
+        loop {
+            match http::parse(&buf) {
+                http::Parsed::Done(request, used) => {
+                    let _ = router::route(&request, &cx);
+                    buf.drain(..used.min(buf.len()));
+                }
+                http::Parsed::Bad(_) => return,
+                http::Parsed::Incomplete => break,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,13 +184,15 @@ mod tests {
     /// Every entry point takes a few odd inputs, the way the fuzzer starts.
     #[test]
     fn takes_anything() {
-        let inputs: [&[u8]; 6] = [
+        let inputs: [&[u8]; 8] = [
             b"",
             b"\xff\xfe not text",
             b"{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T10:00:00Z\",\"message\":{\"id\":\"m\",\"usage\":{}}}",
             b"{\"sessionId\":\"0b5c\",\"pid\":-1,\"cwd\":7}\n{\"hook_event_name\":\"Stop\"}",
             b"mqtts://user:pa%ss@[::1]:99999999",
             b"{\"version\":1,\"rows\":[{\"type\":\"progress\",\"value\":-1e999}]}",
+            b"\x10GET /api/status HTTP/1.1\r\nHost: pc:47832\r\nCookie: __Host-trayward=AAAA\r\n\r\nGET / HTTP/1.1\r\n\r\n",
+            b"\x00POST /pair HTTP/1.1\r\nHost: pc:47832\r\nOrigin: https://pc:47832\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"code\":\"x\"}",
         ];
         for data in inputs {
             transcript(data);
@@ -144,6 +202,7 @@ mod tests {
             agent_lines(data);
             state(data);
             addresses(data);
+            web(data);
         }
     }
 }

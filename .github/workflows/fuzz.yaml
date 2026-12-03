@@ -1,6 +1,7 @@
 # The fuzzer (cargo-fuzz, libFuzzer) feeds random bytes to the core's parsers: the
-# agents' files, the usage endpoint's answer, the state file, addresses. Any panic
-# fails the run, and the input that caused it is kept as the run's artifact.
+# agents' files, the usage endpoint's answer, the state file, addresses, the web
+# companion's requests. Any panic fails the run, and the input that caused it is kept
+# as the run's artifact.
 # Locally (Linux or WSL): see CONTRIBUTING.md.
 name: Fuzzing
 

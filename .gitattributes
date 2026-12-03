@@ -19,6 +19,9 @@
 *.gif   binary
 *.wav   binary
 *.exe   binary
+# Fuzz seeds as sent: HTTP requests keep their CRLF, DER is bytes
+*.http  binary
+*.der   binary
 
 Cargo.lock -diff linguist-generated
 package-lock.json -diff linguist-generated

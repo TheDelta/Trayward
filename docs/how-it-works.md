@@ -946,6 +946,71 @@ attribute), a "Needs you" binary sensor and a "Session" event entity. Entities o
 versions, whose keys didn't name a provider (`weekly`, `plan`, …), are removed. Only names and states
 go out: workspace names, no prompts, replies, titles or paths.
 
+## The web companion
+
+Experimental and off by default: a small page on the local network, so a phone can see what the
+flyout shows and a session's live view. This part is the server in the core (`core/src/web/`); the
+app starts it with the addresses, the page's files and the answers (`router::Site`), and stops it.
+It's the one server Trayward runs, so it's built to take as little as it can:
+
+- **HTTPS only.** The port never speaks plain HTTP (a plain request gets no answer, the connection
+  closes). TLS 1.2 or 1.3 through Windows' SChannel (`os::tls::ServerStream`), as MQTT's client does.
+- **Its own certificate** (`web/cert.rs`, made by `os::cert`): an ECDSA P-256 key made by Windows'
+  key storage provider (CNG) with the user's profile, never exportable, and a self-signed
+  certificate "Trayward web companion" for two years, kept in a certificate store of the user's own
+  (`Trayward`, not "Personal"). It names the PC's host name, its local addresses, `localhost` and
+  127.0.0.1. It's made again only when it runs out within 30 days or on renew (a new key: every
+  phone sees a new fingerprint); one that doesn't name a new address is kept, and the app can say
+  so (`Certificate::covers`). The phone warns about it until the user compares its SHA-256
+  fingerprint with the one Trayward shows, or installs it (`/certificate.crt`, served to anyone:
+  the handshake sends it anyway). For that it's marked a certificate authority (`CA:true`):
+  Android installs a certificate without a key only as a "CA certificate", and refuses one without
+  the flag. So that it can't vouch for anything else, its key usage is `digitalSignature` only
+  (no `keyCertSign`: it may not sign certificates) and its path length 0. No
+  `Strict-Transport-Security`: with HSTS, a renewed certificate would lock the browser out with no
+  way past the warning.
+- **Strict HTTP/1.1** (`web/http.rs`): `GET` and `POST` only (405 for others), an absolute path
+  decoded once (no `.` or `..` segments, no control characters or backslashes, no broken escapes:
+  400), request line and headers at most 8 KB (414 or 431), at most 50 headers (431), no folded
+  headers, a single `Host`, `Content-Length`, `Cookie`, `Origin`; no `Transfer-Encoding`; a body
+  only for `POST`, at most 1 KB (413). A refused request is answered and the connection closes.
+  Every answer has a fixed `Content-Security-Policy` (only its own scripts, styles, images and
+  connections; no frames; no base or form elsewhere), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`; API answers `Cache-Control: no-store`; no CORS headers, ever.
+- **Where a request is from** (`web/checks.rs`), before it's routed: `Host` must be one of the
+  server's own names or addresses with its port (421 otherwise: a page of another site pointed at
+  this PC by DNS sends its own name); a `POST` must come with the server's own `Origin`; and
+  `Sec-Fetch-Site`, when sent, must be `same-origin` (for the page itself also `none`, opened
+  directly, or anything for a top-level navigation, `Sec-Fetch-Mode: navigate` and
+  `Sec-Fetch-Dest: document`: a camera app hands the QR code's address to the browser as if from
+  another site; the page holds nothing, and it can't be framed). 403 otherwise.
+- **Pairing** (`web/pairing.rs`): Trayward shows a QR code with a one-time code (128 random bits
+  from the system, `os::random`; valid 5 minutes, one at a time, for one device, gone after 5 wrong
+  tries). The phone sends it (`POST /pair`, JSON `{"code", "name"}`) and gets a key of its own (256
+  random bits), once, in a cookie `__Host-trayward` (`Secure; HttpOnly; SameSite=Strict; Path=/`,
+  400 days). Trayward keeps only each key's SHA-256 hash with the device's id, name (one line, at
+  most 40 characters), when it was paired and last seen; the app keeps that list (the `Devices`
+  trait). Every request's key is hashed and compared with every device's in constant time. A
+  device can be removed on its own (its streams end at once) or all of them.
+- **Lockouts**: wrong codes and unknown keys count against the address they came from (an IPv6
+  address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
+  anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
+  a request without a key is no failure (401).
+- **Routes** (`web/router.rs`): without a key, only the page's files, `POST /pair` and the
+  certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
+  session's id is letters, digits, `-` and `_`, at most 64), and their event streams
+  `/api/events` and `/api/live/<session>/events` (`text/event-stream`). Everything else under
+  `/api/` is 401 without a key, 404 with one.
+- **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
+  of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
+  and publishing never waits. A heartbeat comment every 15 seconds keeps the connection open.
+- **Limits** (`web/server.rs`): one thread accepts connections on every address; each connection has
+  a thread of its own (never the UI thread). At most 16 connections (more are closed at once) and 8
+  streams (503); 10 seconds for the handshake and for each request in all (reads wait 100 ms at a
+  time, then the thread looks at the time: one that sends a byte now and then is cut off too), 10
+  seconds for a write, 8 requests per connection. A port that's taken is said so. Stopping closes
+  the listeners and every stream and connection within a moment.
+
 ## Update check
 
 Once a day (and when "Check now" in Settings → About is clicked), `GET
@@ -1076,7 +1141,7 @@ The core, in `core/src/`:
 | ---------------- | -------------------------------------------------------------------------------- |
 | `lib.rs`         | What the core is: the logic without the UI                                       |
 | `os/mod.rs`      | What it asks of the system; the clock, running and finding programs              |
-| `os/windows/`    | Windows: processes, local time, language, folder changes, HTTPS, TLS (SChannel)  |
+| `os/windows/`    | Windows: processes, time, language, folder changes, HTTPS, TLS, certificates     |
 | `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run           |
 | `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`              |
 | `stats.rs`       | Statistics from transcripts, prices, disk usage                                  |
@@ -1098,6 +1163,7 @@ The core, in `core/src/`:
 | `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
 | `update.rs`      | The update check: GitHub's latest release, compared with this version            |
 | `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
+| `web/`           | The web companion's server: certificate, HTTP, checks, pairing, routes, events   |
 | `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |
 | `gpg.rs`         | The GPG signing key's cache                                                      |
 | `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                              |

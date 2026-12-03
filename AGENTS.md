@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the one platform today: the `windows` crate,
-  serde, `schannel` (TLS for MQTT) and `pulldown-cmark` (Markdown in the live view); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). A new crate needs a good reason and
   an MIT or Apache-2.0 license.
@@ -36,7 +36,14 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   Trayward or else the tool's own login, Copilot's limit always with gh's own login), and
   away mode, which posts a
   session's name and state (and, if switched on, its last reply) to the push service the user set up (`push.rs`), and MQTT,
-  which publishes limits, session names and states to the user's broker (`mqtt.rs`).
+  which publishes limits, session names and states to the user's broker (`mqtt.rs`), and
+  the web companion (`core/src/web/`, experimental), the one server Trayward runs: a
+  read-only page with limits, sessions and the live view for the user's own phone on the
+  local network. It listens only on the addresses the app gives it (the PC's private
+  ones, never all of them), speaks HTTPS only (a certificate Trayward makes itself, its
+  key never leaving the PC), and answers only devices paired with a one-time code from a
+  QR code (each with a key of its own, revocable on its own); nothing on the page
+  changes anything on the PC.
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
@@ -131,7 +138,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   lib.rs             what's in it
   os/                what it asks of the system: mod.rs (the clock, running and finding programs),
                      windows/ (processes, local time, language, folder changes, HTTPS over WinHTTP,
-                     TLS over SChannel, secrets in Credential Manager),
+                     TLS over SChannel as client and server, secrets in Credential Manager,
+                     certificates and keys over CNG, randomness and SHA-256),
                      other.rs (fallbacks elsewhere, so the core builds and its tests run there)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
@@ -157,6 +165,10 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
+  web/               the web companion's server (off by default): mod.rs (what it is), cert.rs (its
+                     certificate), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
+                     pairing.rs (codes, device keys, lockouts), router.rs (routes; the app's `Site`),
+                     events.rs (server-sent events), server.rs (listening, threads, limits, stop)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
@@ -385,7 +397,8 @@ without Claude Code.
   is measured in CI (cargo-llvm-cov, coverage.py) and aims at 80 % (SonarQube Cloud;
   what it leaves out, and why, is in `sonar-project.properties`).
 - **Fuzzing** (`fuzz/`, cargo-fuzz): random bytes into the core's parsers (the agents'
-  files, the usage endpoint's answer, the state file, addresses) through
+  files, the usage endpoint's answer, the state file, addresses, the web companion's
+  requests) through
   `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).

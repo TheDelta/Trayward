@@ -69,3 +69,10 @@ path = "fuzz_targets/addresses.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "web"
+path = "fuzz_targets/web.rs"
+test = false
+doc = false
+bench = false

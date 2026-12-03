@@ -1,8 +1,12 @@
-//! TLS over a TCP connection, for `mqtts://`: Windows' own SChannel through the
-//! `schannel` crate (the one `native-tls` uses on Windows), TLS 1.2 or 1.3. The
-//! server's certificate is checked by Windows: its chain against the certificate store
-//! and its name against the host (the crate), and whether it was revoked, asking the
-//! certificate authority where it can be reached (`revoked`).
+//! TLS over a TCP connection: Windows' own SChannel through the `schannel` crate (the
+//! one `native-tls` uses on Windows), TLS 1.2 or 1.3.
+//!
+//! - As a client, for `mqtts://`: the server's certificate is checked by Windows: its
+//!   chain against the certificate store and its name against the host (the crate),
+//!   and whether it was revoked, asking the certificate authority where it can be
+//!   reached (`revoked`).
+//! - As a server, for the web companion: with a certificate Trayward made itself
+//!   (`cert.rs`); clients show no certificate of their own.
 
 use schannel::RawPointer;
 use schannel::schannel_cred::{Direction, Protocol, SchannelCred};
@@ -34,6 +38,85 @@ impl TlsStream {
             HandshakeError::Interrupted(_) => io::ErrorKind::TimedOut.into(),
         })?;
         Ok(TlsStream(stream))
+    }
+}
+
+/// The server's side of a TLS connection. Its reads wait at most the socket's read time
+/// limit, then say `WouldBlock` (what was read so far is kept): the caller looks at
+/// the time and whether to stop, and reads on. (On Windows, a socket shut down from
+/// another thread doesn't wake a read waiting on it: the reading thread has to look.)
+pub struct ServerStream(schannel::tls_stream::TlsStream<Polled>);
+
+/// A TCP stream whose reads that run out of time say `WouldBlock`.
+struct Polled(TcpStream);
+
+impl Read for Polled {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.0.read(out).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => io::ErrorKind::WouldBlock.into(),
+            _ => e,
+        })
+    }
+}
+
+impl Write for Polled {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl ServerStream {
+    /// Makes the server's side of the handshake over `tcp`, while `go_on()` says so (asked
+    /// each time the socket's read time limit passes).
+    pub fn accept(tcp: TcpStream, cred: &ServerCred, go_on: impl Fn() -> bool) -> io::Result<ServerStream> {
+        let mut made = Builder::new().accept(cred.0.clone(), Polled(tcp));
+        loop {
+            match made {
+                Ok(stream) => return Ok(ServerStream(stream)),
+                Err(HandshakeError::Failure(e)) => return Err(e),
+                Err(HandshakeError::Interrupted(_)) if !go_on() => return Err(io::ErrorKind::TimedOut.into()),
+                Err(HandshakeError::Interrupted(mid)) => made = mid.handshake(),
+            }
+        }
+    }
+
+    /// Ends the connection the TLS way (a close notification), before it closes.
+    pub fn close(&mut self) {
+        let _ = self.0.shutdown();
+    }
+}
+
+impl Read for ServerStream {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.0.read(out)
+    }
+}
+
+impl Write for ServerStream {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// A server's credentials: its certificate and key, for [`ServerStream::accept`].
+#[derive(Clone)]
+pub struct ServerCred(SchannelCred);
+
+impl ServerCred {
+    pub fn new(cert: &super::cert::Stored) -> io::Result<ServerCred> {
+        let cred = SchannelCred::builder()
+            .enabled_protocols(&[Protocol::Tls12, Protocol::Tls13])
+            .cert(cert.context().clone())
+            .acquire(Direction::Inbound)?;
+        Ok(ServerCred(cred))
     }
 }
 
