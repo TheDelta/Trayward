@@ -932,7 +932,7 @@ The app:
 | `src/help.rs`            | The settings' "?": short help on hover, its section of docs/settings.md on click     |
 | `src/i18n.rs`            | The app's translations (all its German in `i18n/de.rs`), on top of the core's        |
 | `src/hits.rs`            | Clickable areas of the flyout, the settings and the statistics window                |
-| `src/stats_window.rs`    | The statistics window: pages, charts with tooltips, lists                            |
+| `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
 | `src/theme.rs`           | Light and dark colours                                                               |

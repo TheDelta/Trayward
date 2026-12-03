@@ -593,7 +593,7 @@ pub const DE: Table = &[
     ("Programs of your own show what they do in the tooltip and the flyout: each writes a JSON file into this folder. Trayward only reads it; nothing in it is run, opened or sent anywhere.", "Eigene Programme zeigen im Tooltip und im Flyout, was sie tun: Jedes schreibt eine JSON-Datei in diesen Ordner. Trayward liest sie nur; nichts darin wird ausgeführt, geöffnet oder irgendwohin gesendet."),
     ("No extension files found yet. The page's \"?\" has the format, and an example.", "Noch keine Erweiterungsdateien gefunden. Das „?“ der Seite hat das Format und ein Beispiel."),
     ("Only the first {0} files (by name) are read", "Nur die ersten {0} Dateien (nach Name) werden gelesen"),
-    // From stats_window.rs:
+    // From stats_window/:
     // Window and navigation.
     ("Trayward Statistics", "Trayward-Statistik"),
     ("Statistics", "Statistik"),
