@@ -1,6 +1,7 @@
 // Builds and runs Trayward on this PC, saying each step as it goes.
 //   node scripts/run.mjs start   stop the running Trayward, build the release, start it
-//   node scripts/run.mjs demo    build and start the demo (made-up data, next to the real one)
+//   node scripts/run.mjs demo    close the running demo, build and start it (made-up data, next to
+//                                the real one)
 //   node scripts/run.mjs stop    stop the running Trayward (not the demo)
 //   node scripts/run.mjs build   build the release
 // Stopping is the same as Exit in its menu: its hidden control window is asked to close, and it
@@ -9,7 +10,7 @@
 // Windows PowerShell. Elsewhere (Linux, macOS) Trayward can't run, and it says so.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { root } from "./tools.mjs";
 
 /** In WSL: Linux, with Windows' programs reachable under /mnt. */
@@ -96,11 +97,15 @@ function run(cmd, args) {
   info(`done in ${seconds(Date.now() - begin)}`);
 }
 
-/** The running Trayward processes (not the demo, not a hook): id and exe. */
-function running() {
+/**
+ * The running Trayward processes, the real one's or the demo's (`demo`): id and exe. Not the
+ * moments it starts itself for (a hook, looking at a terminal).
+ */
+function running(demo = false) {
   return powershellOut(
     "Get-CimInstance Win32_Process -Filter \"Name='trayward.exe'\" | " +
-      "Where-Object { $_.CommandLine -notmatch '--demo|trayward-hook' } | " +
+      "Where-Object { $_.CommandLine -notmatch 'trayward-hook|trayward-terminal' } | " +
+      `Where-Object { ($_.CommandLine -match '--demo') -eq $${demo} } | ` +
       'ForEach-Object { "$($_.ProcessId)`t$($_.ExecutablePath)" }',
   )
     .split(/\r?\n/)
@@ -112,16 +117,20 @@ function running() {
     });
 }
 
+/** Whether two paths are the same file (Windows: whatever the case). */
+const samePath = (a, b) => Boolean(a && b) && resolve(a).toLowerCase() === resolve(b).toLowerCase();
+
 /**
- * Posts WM_CLOSE to Trayward's control window (not the demo's, which has its own class).
- * Returns whether the window was there.
+ * Posts WM_CLOSE to Trayward's control window, or the demo's (`demo`: it has a class of its
+ * own). Returns whether the window was there.
  */
-function askToClose() {
+function askToClose(demo = false) {
+  const windowClass = demo ? "Trayward.Control.Demo" : "Trayward.Control";
   const out = powershellOut(
     "Add-Type -Namespace Trayward -Name Win -MemberDefinition '" +
       '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);' +
       '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);' +
-      "'; $h = [Trayward.Win]::FindWindowW('Trayward.Control', [NullString]::Value); " +
+      `'; $h = [Trayward.Win]::FindWindowW('${windowClass}', [NullString]::Value); ` +
       "if ($h -eq [IntPtr]::Zero) { 'none' } else { [void][Trayward.Win]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); 'sent' }",
   );
   return out.trim() === "sent";
@@ -149,22 +158,36 @@ const CLOSE_WAIT_MS = 10_000;
 /** Asks the running Trayward to close (it saves its state), and waits for it. */
 async function stop() {
   say("Closing the running Trayward");
-  const found = running();
+  await close(false);
+  // A demo started from the release build holds that exe too: the build couldn't replace it.
+  if (running(true).some((p) => samePath(p.exe, release))) {
+    info(`the demo runs from ${shown(release)} too, which the build replaces:`);
+    await close(true);
+  }
+}
+
+/**
+ * Closes the running Trayward, or the running demo (`demo`; only one demo runs at a time), as
+ * Exit in its menu would, and waits for it; ends it if it doesn't close in time.
+ */
+async function close(demo) {
+  const what = demo ? "demo" : "Trayward";
+  const found = running(demo);
   if (found.length === 0) {
-    info("none is running");
+    info(`no ${what} is running`);
     return;
   }
   for (const p of found) {
     info(`process ${p.id}: ${p.exe ? shown(p.exe) : "trayward.exe"}`);
   }
-  info("asking it to close (as Exit in its menu: it saves its state)…");
-  if (!askToClose()) {
+  info("asking it to close (as Exit in its menu)…");
+  if (!askToClose(demo)) {
     info("its window wasn't found (still starting?)");
   }
   const begin = Date.now();
   let lastNote = 0;
   await waitFor(
-    () => running().length === 0,
+    () => running(demo).length === 0,
     CLOSE_WAIT_MS,
     (waited) => {
       if (waited - lastNote >= 2000) {
@@ -173,14 +196,14 @@ async function stop() {
       }
     },
   );
-  const left = running();
+  const left = running(demo);
   if (left.length > 0) {
     info(`it didn't close within ${seconds(CLOSE_WAIT_MS)}: ending it (taskkill /F)`);
     spawnSync(taskkill, ["/F", ...left.flatMap((p) => ["/PID", p.id])], { stdio: "ignore" });
     await sleep(500);
   }
-  if (running().length > 0) {
-    console.error("\n✗ Trayward is still running; close it from its menu (right-click → Exit).");
+  if (running(demo).length > 0) {
+    console.error(`\n✗ The ${what} is still running; close it from its menu (right-click → Exit).`);
     process.exit(1);
   }
   info(`closed in ${seconds(Date.now() - begin)}`);
@@ -227,7 +250,11 @@ switch (command) {
     launch(release);
     break;
   case "demo":
-    steps = 2;
+    steps = 3;
+    // Only one demo runs at a time: a second one would end at once, and the running one
+    // holds the exe the build replaces.
+    say("Closing the running demo");
+    await close(true);
     say("Building the debug build");
     run("cargo", ["build", "--locked"]);
     launch(debug, ["--demo"]);
