@@ -57,7 +57,7 @@ impl App {
         });
         let (needs, done) = (needs.is_some(), done.is_some());
         if let Some(m) = &bubble {
-            self.push_away(&m.headline, Away::of(m.status));
+            self.push_away(&m.headline, Away::of(m.status), Some(&m.session_id));
             let kind = if m.status == Status::NeedsInput { "needs_you" } else { "done" };
             let name = self.sessions.get(&m.session_id).map(crate::sessions::Session::display_name);
             self.mqtt_event(kind, name, &m.headline);
@@ -77,8 +77,9 @@ impl App {
     /// Away mode: while nobody has touched mouse or keyboard for the chosen
     /// time, a session that needs the user goes to the phone too, and one that's
     /// done or whose cache runs out when the settings say so. Snoozing stops it;
-    /// presenting and Do not disturb don't (that's this PC).
-    fn push_away(&mut self, text: &str, event: Away) {
+    /// presenting and Do not disturb don't (that's this PC). `session`: a Claude
+    /// Code session's id, whose last reply goes along when the settings say so.
+    fn push_away(&mut self, text: &str, event: Away, session: Option<&str>) {
         let p = &self.prefs;
         let wanted = match event {
             Away::NeedsYou => true,
@@ -92,7 +93,37 @@ impl App {
         if win::idle_secs() < u64::from(p.away_minutes) * 60 {
             return;
         }
-        self.send_push(config, event.text(text), false);
+        let line = event.text(text);
+        // The reply is read from the transcript, which may lag behind a hook's event:
+        // the push waits until the transcript has been read past it (see `send_away`).
+        match session.filter(|_| p.away_reply && p.transcripts && event.with_reply()) {
+            None => self.send_push(config, line, None, false),
+            Some(id) => {
+                let after_ms = self.read_at.unwrap_or_else(now_ms);
+                self.away_pending.push(AwayPush { config, line, session: id.to_string(), after_ms });
+                if self.read_at.is_none() {
+                    self.request_snapshot(false);
+                }
+            }
+        }
+    }
+
+    /// Sends the pushes waiting for their reply: those whose transcript a pass that
+    /// started reading at `read_ms` has read, and any that waited too long already
+    /// (they take the reply as it was read by then).
+    pub(super) fn send_away(&mut self, read_ms: Option<i64>) {
+        if self.away_pending.is_empty() {
+            return;
+        }
+        let late = now_ms() - AWAY_WAIT_MS;
+        let (due, waiting): (Vec<AwayPush>, Vec<AwayPush>) = std::mem::take(&mut self.away_pending)
+            .into_iter()
+            .partition(|a| read_ms.is_some_and(|r| a.after_ms <= r) || a.after_ms <= late);
+        self.away_pending = waiting;
+        for a in due {
+            let reply = self.sessions.get(&a.session).and_then(|s| s.stats.last_reply.clone());
+            self.send_push(a.config, a.line, reply, false);
+        }
     }
 
     /// The update check: once a day (unless switched off), or now when asked,
@@ -155,11 +186,12 @@ impl App {
     }
 
     /// Sends a push on a background thread; the result comes back as `Pushed`.
-    pub(super) fn send_push(&self, config: crate::push::Config, text: String, test: bool) {
+    /// The reply only goes into the request: it's never logged or shown.
+    pub(super) fn send_push(&self, config: crate::push::Config, text: String, reply: Option<String>, test: bool) {
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
             win::background_thread();
-            let r = crate::push::send(&config, &text);
+            let r = crate::push::send(&config, &text, reply.as_deref());
             post_boxed(ctl, POSTED_PUSH, (test, r));
         });
     }
@@ -223,7 +255,8 @@ impl App {
             detail: s.title.clone(),
             badge: None,
         };
-        self.push_away(&model.headline, Away::of(status));
+        // Codex's and Copilot's readers don't keep what their agent wrote: no reply.
+        self.push_away(&model.headline, Away::of(status), None);
         let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
         self.mqtt_event(kind, Some(format!("{name} · {}", s.project())), &model.headline);
         self.play(if status == Status::NeedsInput { sound::Kind::NeedsYou } else { sound::Kind::Done });
@@ -536,7 +569,7 @@ impl App {
             detail: s.description().unwrap_or_default().to_string(),
             badge: None,
         };
-        self.push_away(&model.headline, Away::Cache);
+        self.push_away(&model.headline, Away::Cache, Some(&id));
         self.play(sound::Kind::Cache);
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);
@@ -644,6 +677,20 @@ impl App {
     }
 }
 
+/// How long a push with a reply waits for its transcript to be read, at most (ms).
+const AWAY_WAIT_MS: i64 = 10_000;
+
+/// An away push that waits for its session's transcript to be read up to its
+/// event, so that the reply it carries is the one that came with it.
+pub(super) struct AwayPush {
+    config: crate::push::Config,
+    /// The bubble's headline and the state's emoji.
+    line: String,
+    session: String,
+    /// A pass of the collector that started reading after this (ms) has read it.
+    after_ms: i64,
+}
+
 /// What away mode pushes: "needs you" always, the others when the Away page says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Away {
@@ -657,6 +704,12 @@ impl Away {
     /// A session's new state: it needs the user, or it's done.
     fn of(status: Status) -> Away {
         if status == Status::NeedsInput { Away::NeedsYou } else { Away::Done }
+    }
+
+    /// Whether the push carries the last reply (when that's on): "needs you" and "done" do,
+    /// the warning that a cache runs out doesn't.
+    fn with_reply(self) -> bool {
+        matches!(self, Away::NeedsYou | Away::Done)
     }
 
     /// The push's text: the bubble's headline, and at its end an emoji for the
@@ -680,5 +733,7 @@ mod tests {
         assert_eq!(Away::of(Status::NeedsInput).text("shop needs you"), "shop needs you ✋");
         assert_eq!(Away::of(Status::Done).text("shop is done"), "shop is done ✅");
         assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
+        // Only a session that needs you or is done sends its last reply along.
+        assert!(Away::NeedsYou.with_reply() && Away::Done.with_reply() && !Away::Cache.with_reply());
     }
 }

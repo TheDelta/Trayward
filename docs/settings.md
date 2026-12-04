@@ -572,7 +572,8 @@ that installs it: `winget install --id GitHub.cli`.
 While you're away from the PC, a session that needs you (and, if you want, one that's done or whose
 cache runs out: see [Notify when done](#notify-when-done)) is pushed to your phone too, through the [push service](#push-service). Off by default, because it
 sends to an address outside your PC. Only the session's name and state go out, e.g. "shop needs
-you ✋": no prompts, replies or paths. Each push ends with an emoji for its state: ✋ needs you, ✅
+you ✋", and the agent's last reply only if you switch on [Include the last reply](#include-the-last-reply):
+no prompts or paths. Each push ends with an emoji for its state: ✋ needs you, ✅
 done, ⏳ a cache running out. Snoozing notifications stops the pushes too; presenting and Do
 not disturb don't. Details: [Away mode](how-it-works.md#away-mode).
 
@@ -594,7 +595,8 @@ Where the pushes go. Click **Edit**, pick the service, and fill in what it needs
 - **Discord**: a channel's webhook address (the channel's settings → **Integrations** →
   **Webhooks**).
 - **Slack**: an incoming webhook's address (`https://hooks.slack.com/…`).
-- **Webhook**: any address that takes JSON (`{"title", "message", "source"}`).
+- **Webhook**: any address that takes JSON (`{"title", "message", "source"}`, and `reply` with
+  [Include the last reply](#include-the-last-reply)).
 
 **Save** keeps it (Enter too), **Cancel** or Escape doesn't. **Paste address** fills the form from a
 copied address and picks its service: an ntfy topic's
@@ -620,6 +622,26 @@ session that needs you; that one is always pushed.
 Off by default. On: the warning that the prompt cache of a session waiting for you runs out in a few
 minutes ("shop: cache expires in 4m") is sent too, the same one the bubble shows. It comes once per
 cache.
+
+### Include the last reply
+
+Off by default, and switching it on asks first. On: a Claude Code session's "needs you" and "done"
+pushes carry what the agent wrote last, after their line: usually the question it asks you, or the
+summary of what it did. The warning that a cache runs out never does.
+
+**Think about what that sends.** A reply can hold your code, file paths, project names, and secrets
+the agent printed (a token in a command's output, say). It goes to your push service, which keeps
+it, and to your phone, which may show it on its lock screen. On ntfy.sh, a topic without an access
+token is open: anyone who knows the topic can read it. While it's on, the card warns in yellow. Use your
+own server or a protected topic, and leave it off for projects whose code mustn't leave your PC.
+
+The reply is the text of the agent's last message in this turn (not its tool calls, its thinking
+or a subagent's), read from the session's transcript; Trayward keeps it only in memory, never on
+disk. A long one is cut at its start (`…`), so its end, where the question is, stays: at most 2,000
+characters, and less where the service takes less (ntfy 4,096 bytes, Discord 2,000 characters, Slack
+3,000). It goes as plain text, also to Gotify. The JSON webhook gets it in a field of its own,
+`reply`; `message` stays as it was. Codex and Copilot sessions are pushed without a reply. Needs
+[Session details](#session-details) on (it reads the transcripts). With it on, **Test** sends a sample reply too.
 
 ## MQTT page
 

@@ -612,7 +612,7 @@ pub(super) fn render<'a>(
             }
         }
         page::AWAY => {
-            // Lower cards than elsewhere: five of them, and the note under them.
+            // Lower cards than elsewhere: six of them, and the note under them.
             const H: f32 = AWAY_CARD_H;
             y += l.toggle_card_h(
                 y,
@@ -689,12 +689,31 @@ pub(super) fn render<'a>(
                     Action::AwayCache,
                 )?;
             }
-            let note = l.g.wrapped(
-                t("ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). Only the session's name and state go out."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
+            if room(y) {
+                // Off: what it does. On: a warning, in yellow: what a reply can hold, and where it
+                // goes (on ntfy.sh's open topics, anyone who knows the topic reads along).
+                let desc = if !p.away_reply {
+                    "Adds what the agent wrote last to its pushes"
+                } else {
+                    l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
+                    if target.is_some_and(crate::push::Config::public) {
+                        "Goes to ntfy.sh too: anyone who knows your topic can read it"
+                    } else {
+                        "Replies can hold code, paths and secrets: they go to your push service too"
+                    }
+                };
+                y += l.toggle_card_h(y, H, "Include the last reply", desc, p.away_reply, Action::AwayReply)?;
+            }
+            let note = if p.away_reply {
+                t(
+                    "ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). The session's name, its state and its last reply go out.",
+                )
+            } else {
+                t(
+                    "ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). Only the session's name and state go out.",
+                )
+            };
+            let note = l.g.wrapped(note, 12.0, NORMAL, WIDTH - x - PAD - 8.0)?;
             if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
                 c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
             }
@@ -912,6 +931,39 @@ mod tests {
         "%",
         "github.com/TheDelta",
     ];
+
+    /// Away: the reply's switch says what it does while it's off, and warns in yellow while it's
+    /// on: what a reply can hold, or that an open ntfy.sh topic can be read by anyone who knows it.
+    #[test]
+    fn the_reply_switch_says_where_it_goes() {
+        let help = |push: &str| {
+            let prefs = Prefs { push: crate::push::Config::from_address(push), away_reply: true, ..model().prefs };
+            let m = Model { prefs, ..model() };
+            let drawn = render(None, &m, page::AWAY, None, None, None, None).unwrap();
+            let hit = drawn.hits.iter().find(|h| h.action == Action::AwayReply).expect("the switch is shown");
+            assert!(hit.y + hit.h <= HEIGHT);
+            hit.desc.help.clone()
+        };
+        assert_eq!(help("https://ntfy.sh/my-phone"), "Goes to ntfy.sh too: anyone who knows your topic can read it");
+        let off = Model { prefs: Prefs { away_reply: false, ..model().prefs }, ..model() };
+        let drawn = render(None, &off, page::AWAY, None, None, None, None).unwrap();
+        let hit = drawn.hits.iter().find(|h| h.action == Action::AwayReply).expect("the switch is shown");
+        assert_eq!(hit.desc.help, "Adds what the agent wrote last to its pushes");
+        assert_eq!(
+            help("https://ntfy.example.org/alerts"),
+            "Replies can hold code, paths and secrets: they go to your push service too"
+        );
+        assert_eq!(
+            help("https://hooks.slack.com/services/a"),
+            "Replies can hold code, paths and secrets: they go to your push service too"
+        );
+        let protected = crate::push::Config::Ntfy {
+            server: crate::push::NTFY_SERVER.into(),
+            topic: "t".into(),
+            token: Some("tk_1".into()),
+        };
+        assert!(!protected.public() && crate::push::Config::from_address("https://ntfy.sh/t").unwrap().public());
+    }
 
     #[test]
     fn many_displays_fit() {

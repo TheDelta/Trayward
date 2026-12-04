@@ -322,6 +322,7 @@ pub enum Action {
     AwayAfter(u32),
     AwayDone,
     AwayCache,
+    AwayReply,
     /// No day has a budget of its own any more: all of them share.
     DayBudgetsAuto,
     TestPush,

@@ -1,7 +1,8 @@
 //! Away mode's pushes to the phone: a POST to the service the user set up in
 //! the settings: an ntfy topic, a Gotify server, a Discord or Slack webhook, or
 //! any address that takes JSON. Only a short text goes out: a session's name
-//! and state.
+//! and state, and (when the settings say so) the agent's last reply, its end
+//! cut to what the service takes ([`text`]).
 //!
 //! The settings keep a [`Config`] (encrypted, as JSON). An address pasted, or
 //! saved by an earlier version, becomes one through [`Config::from_address`].
@@ -271,6 +272,11 @@ impl Config {
         self.address().is_some_and(|a| !a.secure)
     }
 
+    /// ntfy.sh without an access token: an open topic, anyone who knows it can read what's sent.
+    pub fn public(&self) -> bool {
+        matches!(self, Config::Ntfy { token: None, .. }) && self.address().is_some_and(|a| a.host == "ntfy.sh")
+    }
+
     /// The server's address, for the form (not a secret: it doesn't say where to send).
     pub fn server(&self) -> Option<&str> {
         match self {
@@ -293,6 +299,85 @@ pub fn describe(c: &Config) -> String {
     }
 }
 
+/// The most characters of a reply that are kept and sent (its end, see [`tail`]).
+pub const REPLY_MAX: usize = 2000;
+
+/// ntfy takes a message of up to 4,096 bytes (a longer one becomes an attachment).
+const NTFY_BYTES: usize = 4096;
+/// Discord takes `content` of up to 2,000 characters (counted here in UTF-16 units,
+/// never fewer than Discord counts).
+const DISCORD_UNITS: usize = 2000;
+/// Slack cuts a long `text` and asks to keep it short: 3,000 characters, as Slack
+/// shows them (`&`, `<`, `>` escaped).
+const SLACK_CHARS: usize = 3000;
+/// Gotify has no limit of its own: the line and a whole kept reply, with room to spare.
+const GOTIFY_CHARS: usize = 4000;
+
+/// The end of `text` that fits into `room`, each character counting `size`:
+/// all of it when it fits, else `…` and as much of its end as fits with it
+/// (cut between characters, never inside one). Empty when not even that fits.
+/// The end, not the start: a reply ends with its question or its summary.
+pub fn tail(text: &str, room: usize, size: impl Fn(char) -> usize) -> String {
+    if text.chars().map(&size).sum::<usize>() <= room {
+        return text.to_string();
+    }
+    let Some(mut left) = room.checked_sub(size('…')) else { return String::new() };
+    let mut start = text.len();
+    for (i, c) in text.char_indices().rev() {
+        let Some(rest) = left.checked_sub(size(c)) else { break };
+        left = rest;
+        start = i;
+    }
+    let kept = text.get(start..).unwrap_or_default().trim_start();
+    if kept.is_empty() { String::new() } else { format!("…{kept}") }
+}
+
+/// How long a character is in Slack's text: `&`, `<` and `>` go escaped.
+fn slack_size(c: char) -> usize {
+    match c {
+        '&' => 5,
+        '<' | '>' => 4,
+        _ => 1,
+    }
+}
+
+/// Slack's escaping: without it `<!channel>` in a reply would notify a whole channel.
+fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The line, and after an empty line as much of the reply's end as fits into `room`.
+fn joined(line: &str, reply: Option<&str>, room: usize, size: impl Fn(char) -> usize) -> String {
+    let used = line.chars().chain(['\n', '\n']).map(&size).sum::<usize>();
+    let reply = reply.map(str::trim).filter(|r| !r.is_empty());
+    match reply.map(|r| tail(r, room.saturating_sub(used), &size)).filter(|r| !r.is_empty()) {
+        Some(reply) => format!("{line}\n\n{reply}"),
+        None => line.to_string(),
+    }
+}
+
+/// The text a service gets for a push: the line ("shop needs you ✋") and, when
+/// there's one, the agent's last reply after it, cut to the service's limit:
+/// ntfy 4,096 bytes, Discord 2,000 characters, Slack 3,000 (escaped). Plain text
+/// everywhere, Gotify too: rendered as Markdown, a reply cut inside a code block
+/// would come out garbled, and its links and images could be loaded by the phone.
+/// The JSON webhook keeps the line alone in `message` (the reply has its own
+/// field, see [`request`]).
+pub fn text(service: Service, line: &str, reply: Option<&str>) -> String {
+    match service {
+        Service::Ntfy => joined(line, reply, NTFY_BYTES, char::len_utf8),
+        Service::Gotify => joined(line, reply, GOTIFY_CHARS, |_| 1),
+        Service::Discord => joined(line, reply, DISCORD_UNITS, char::len_utf16),
+        Service::Slack => slack_escape(&joined(line, reply, SLACK_CHARS, slack_size)),
+        Service::Webhook => line.to_string(),
+    }
+}
+
+/// The JSON webhook's `reply`: the reply's end, [`REPLY_MAX`] characters at most.
+fn webhook_reply(reply: Option<&str>) -> Option<String> {
+    reply.map(str::trim).filter(|r| !r.is_empty()).map(|r| tail(r, REPLY_MAX, |_| 1))
+}
+
 /// One push: where it goes, its headers and JSON body.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
@@ -304,11 +389,12 @@ pub struct Request {
     pub body: String,
 }
 
-/// The request for a text.
-pub fn request(c: &Config, text: &str) -> Option<Request> {
+/// The request for a line and, if it goes along, the agent's last reply.
+pub fn request(c: &Config, line: &str, reply: Option<&str>) -> Option<Request> {
     let a = c.address()?;
     let base = a.path.trim_end_matches('/');
     let mut headers = vec![("Content-Type", "application/json".to_string())];
+    let text = text(c.service(), line, reply);
     let (path, body) = match c {
         Config::Ntfy { topic, token, .. } => {
             if let Some(token) = token {
@@ -322,18 +408,26 @@ pub fn request(c: &Config, text: &str) -> Option<Request> {
             // Priority 5: a notification on the phone (Gotify's default for apps is 0, silent on Android).
             (format!("{base}/message"), json!({ "title": "Trayward", "message": text, "priority": 5 }))
         }
-        Config::Discord { .. } => (a.path.clone(), json!({ "username": "Trayward", "content": text })),
+        // No pings: an "@everyone" in a session's name or reply stays text.
+        Config::Discord { .. } => {
+            (a.path.clone(), json!({ "username": "Trayward", "content": text, "allowed_mentions": { "parse": [] } }))
+        }
         Config::Slack { .. } => (a.path.clone(), json!({ "text": text })),
         Config::Webhook { .. } => {
-            (a.path.clone(), json!({ "title": "Trayward", "message": text, "source": "trayward" }))
+            let mut body = json!({ "title": "Trayward", "message": text, "source": "trayward" });
+            if let Some(reply) = webhook_reply(reply) {
+                body["reply"] = json!(reply);
+            }
+            (a.path.clone(), body)
         }
     };
     Some(Request { host: a.host, port: a.port, secure: a.secure, path, headers, body: body.to_string() })
 }
 
-/// Sends a text (blocking: call it on a background thread).
-pub fn send(c: &Config, text: &str) -> Result<(), String> {
-    let r = request(c, text).ok_or_else(|| t("That isn't an http:// or https:// address"))?;
+/// Sends a line and maybe a reply (blocking: call it on a background thread).
+/// Neither is logged anywhere: they only go into the request.
+pub fn send(c: &Config, line: &str, reply: Option<&str>) -> Result<(), String> {
+    let r = request(c, line, reply).ok_or_else(|| t("That isn't an http:// or https:// address"))?;
     if crate::demo::active() {
         return Err(t("The demo sends nothing"));
     }
@@ -433,11 +527,11 @@ mod tests {
     #[test]
     fn shapes_the_request_per_service() {
         let body = |c: &Config| {
-            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you").unwrap().body).unwrap()
+            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you", None).unwrap().body).unwrap()
         };
         let ntfy =
             Config::Ntfy { server: "https://ntfy.sh".into(), topic: "my-phone".into(), token: Some("tk_x".into()) };
-        let r = request(&ntfy, "x").unwrap();
+        let r = request(&ntfy, "x", None).unwrap();
         assert_eq!((r.host.as_str(), r.port, r.path.as_str()), ("ntfy.sh", 443, "/"));
         assert!(r.headers.contains(&("Authorization", "Bearer tk_x".into())));
         assert_eq!(
@@ -446,7 +540,7 @@ mod tests {
         );
         // Gotify: the token in a header, not the address.
         let gotify = Config::Gotify { server: "http://192.168.1.20:8080/gotify".into(), token: "AbC".into() };
-        let r = request(&gotify, "x").unwrap();
+        let r = request(&gotify, "x", None).unwrap();
         assert_eq!((r.secure, r.port, r.path.as_str()), (false, 8080, "/gotify/message"));
         assert!(r.headers.contains(&("X-Gotify-Key", "AbC".into())) && !r.path.contains("AbC"));
         assert_eq!(body(&gotify)["priority"], 5);
@@ -459,6 +553,101 @@ mod tests {
             "shop needs you"
         );
         assert_eq!(body(&Config::Webhook { address: "https://example.com/hook".into() })["message"], "shop needs you");
+        // Without a reply, no reply field; Discord never pings.
+        assert!(body(&Config::Webhook { address: "https://example.com/hook".into() }).get("reply").is_none());
+        let discord = body(&Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() });
+        assert_eq!(discord["allowed_mentions"]["parse"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn the_reply_goes_after_the_line() {
+        let reply = Some("Tests pass.\nShall I push the branch?");
+        let body = |c: &Config, reply: Option<&str>| {
+            serde_json::from_str::<serde_json::Value>(&request(c, "shop needs you ✋", reply).unwrap().body).unwrap()
+        };
+        let both = "shop needs you ✋\n\nTests pass.\nShall I push the branch?";
+        let ntfy = Config::Ntfy { server: NTFY_SERVER.into(), topic: "t".into(), token: None };
+        assert_eq!(body(&ntfy, reply)["message"], both);
+        let gotify = Config::Gotify { server: "https://push.example.org".into(), token: "AbC".into() };
+        let g = body(&gotify, reply);
+        assert_eq!((g["title"].as_str(), g["message"].as_str()), (Some("Trayward"), Some(both)));
+        // Plain text: no Markdown asked for.
+        assert!(g.get("extras").is_none());
+        assert_eq!(
+            body(&Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() }, reply)["content"],
+            both
+        );
+        assert_eq!(body(&Config::Slack { address: "https://hooks.slack.com/services/a".into() }, reply)["text"], both);
+        // The JSON webhook: `message` as before, the reply in its own field.
+        let w = body(&Config::Webhook { address: "https://example.com/hook".into() }, reply);
+        assert_eq!((w["message"].as_str(), w["reply"].as_str()), (Some("shop needs you ✋"), reply));
+        // An empty reply is none.
+        assert_eq!(body(&ntfy, Some("  \n "))["message"], "shop needs you ✋");
+        assert!(
+            body(&Config::Webhook { address: "https://example.com/hook".into() }, Some(" ")).get("reply").is_none()
+        );
+    }
+
+    #[test]
+    fn keeps_the_end_of_a_reply() {
+        let one = |_: char| 1;
+        assert_eq!(tail("planet", 6, one), "planet");
+        assert_eq!(tail("planets", 5, one), "…nets");
+        assert_eq!(tail("go planet", 8, one), "…planet", "no space after the ellipsis");
+        assert_eq!(tail("planet", 1, one), "");
+        assert_eq!(tail("planet", 0, one), "");
+        // Bytes: "…" is 3 of them, "é" 2, "🙂" 4; never a cut inside a character.
+        assert_eq!(tail("aé🙂", 7, char::len_utf8), "aé🙂");
+        assert_eq!(tail("aé🙂", 6, char::len_utf8), "");
+        assert_eq!(tail("ééé🙂", 9, char::len_utf8), "…é🙂");
+        assert_eq!(tail("ééé🙂", 8, char::len_utf8), "…🙂");
+        // UTF-16: "🙂" is two units.
+        assert_eq!(tail("ab🙂", 3, char::len_utf16), "…🙂");
+        assert_eq!(tail("ab🙂", 2, char::len_utf16), "");
+    }
+
+    #[test]
+    fn each_service_gets_what_it_takes() {
+        let line = "shop needs you ✋";
+        let bytes = |s: &str| s.len();
+        let units = |s: &str| s.encode_utf16().count();
+        // ntfy: 4,096 bytes at most, with a reply of three-byte characters.
+        let long = "語".repeat(3000);
+        let n = text(Service::Ntfy, line, Some(&long));
+        assert!(bytes(&n) <= NTFY_BYTES && bytes(&n) > NTFY_BYTES - 3, "{}", bytes(&n));
+        assert!(n.starts_with("shop needs you ✋\n\n…語") && n.ends_with('語'));
+        // Exactly at the limit: all of it; a byte more: cut.
+        let room = NTFY_BYTES - line.len() - 2;
+        let fits = "a".repeat(room);
+        assert_eq!(text(Service::Ntfy, line, Some(&fits)), format!("{line}\n\n{fits}"));
+        let over = text(Service::Ntfy, line, Some(&format!("b{fits}")));
+        assert_eq!(bytes(&over), NTFY_BYTES);
+        assert!(over.ends_with(&"a".repeat(room - 3)) && over.contains("\n\n…a"));
+        // Discord: 2,000 UTF-16 units, emoji counting two.
+        let emoji = "🙂".repeat(1500);
+        let d = text(Service::Discord, line, Some(&emoji));
+        assert!(units(&d) <= DISCORD_UNITS && units(&d) >= DISCORD_UNITS - 1, "{}", units(&d));
+        let room = DISCORD_UNITS - units(line) - 2;
+        let fits = "a".repeat(room);
+        assert_eq!(text(Service::Discord, line, Some(&fits)), format!("{line}\n\n{fits}"));
+        assert_eq!(units(&text(Service::Discord, line, Some(&format!("b{fits}")))), DISCORD_UNITS);
+        // Slack: 3,000 characters as Slack shows them, escaped.
+        let s = text(Service::Slack, "a<b", Some(&"<!channel> & ".repeat(400)));
+        assert!(s.chars().count() <= SLACK_CHARS && s.chars().count() >= SLACK_CHARS - 5, "{}", s.chars().count());
+        assert!(s.starts_with("a&lt;b\n\n…") && !s.contains("<!channel>") && s.contains("&lt;!channel&gt; &amp;"));
+        // Gotify: the line and a whole kept reply.
+        let kept = "x".repeat(REPLY_MAX);
+        assert_eq!(text(Service::Gotify, line, Some(&kept)), format!("{line}\n\n{kept}"));
+        assert_eq!(text(Service::Gotify, line, Some(&"y".repeat(5000))).chars().count(), GOTIFY_CHARS);
+        // The webhook: the line alone; its reply field at most REPLY_MAX characters.
+        assert_eq!(text(Service::Webhook, line, Some("hi")), line);
+        assert_eq!(webhook_reply(Some(&"é".repeat(REPLY_MAX + 1))).unwrap().chars().count(), REPLY_MAX);
+        // Without a reply, or one that doesn't fit at all: the line as before.
+        for service in Service::ALL {
+            assert_eq!(text(service, "shop is done ✅", None), "shop is done ✅");
+        }
+        let huge = "z".repeat(NTFY_BYTES);
+        assert_eq!(text(Service::Ntfy, &huge, Some("reply")), huge);
     }
 
     #[test]

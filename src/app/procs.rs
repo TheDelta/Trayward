@@ -167,6 +167,8 @@ pub fn run() {
             week_bubble: None,
             week_pending: None,
             push_status: None,
+            away_pending: Vec::new(),
+            read_at: None,
             update: None,
             kept_at: None,
             mqtt: crate::mqtt::spawn(move |s| post_boxed(mqtt_ctl, POSTED_MQTT, s)),

@@ -35,7 +35,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   talk to GitLab and GitHub: merge and pull requests with the token the user pasted for
   Trayward or else the tool's own login, Copilot's limit always with gh's own login), and
   away mode, which posts a
-  session's name and state to the push service the user set up (`push.rs`), and MQTT,
+  session's name and state (and, if switched on, its last reply) to the push service the user set up (`push.rs`), and MQTT,
   which publishes limits, session names and states to the user's broker (`mqtt.rs`).
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,

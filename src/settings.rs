@@ -535,6 +535,8 @@ pub struct Prefs {
     pub away_done: bool,
     /// Push the warning that a waiting session's cache runs out.
     pub away_cache: bool,
+    /// Send the agent's last reply along with each push (Claude Code's sessions).
+    pub away_reply: bool,
     /// Where pushes go: the service and what it needs (see `push`).
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
@@ -710,6 +712,7 @@ impl Prefs {
             away_minutes: 10,
             away_done: true,
             away_cache: false,
+            away_reply: false,
             push: None,
             update_check: true,
             keep_stats: true,
@@ -792,6 +795,7 @@ pub fn prefs() -> Prefs {
         away_minutes: read_dword("AwayMinutes").filter(|m| *m <= AWAY_MAX).unwrap_or(10),
         away_done: on("AwayDone"),
         away_cache: read_dword("AwayCache") == Some(1),
+        away_reply: read_dword("AwayReply") == Some(1),
         push: push_config(),
         update_check: on("UpdateCheck"),
         keep_stats: on("KeepStats"),
@@ -878,6 +882,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("AwayMinutes", p.away_minutes);
     write_dword("AwayDone", u32::from(p.away_done));
     write_dword("AwayCache", u32::from(p.away_cache));
+    write_dword("AwayReply", u32::from(p.away_reply));
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
     write_dword("KeepStats", u32::from(p.keep_stats));
@@ -996,6 +1001,8 @@ mod tests {
         let p = Prefs::defaults();
         assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.copilot_limit);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());
+        // Pushes carry no reply until that's switched on.
+        assert!(!p.away_reply);
         // Merge requests show somewhere when they're switched on.
         assert!(p.forge_flyout || p.forge_bubbles);
         assert!(WARN_WEEKLY.contains(&p.warn_weekly) && WARN_FIVE_HOUR.contains(&p.warn_five_hour));
