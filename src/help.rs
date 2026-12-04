@@ -199,6 +199,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Edit: pick ntfy, Gotify, Discord, Slack or a webhook and fill in what it needs, or paste an address there. Kept encrypted; Test sends one, Remove forgets it.",
     ),
     (
+        "ntfy priority",
+        "Default: none sent, ntfy uses its own (3). Min to Urgent are ntfy's priorities 1-5. In ntfy's Android app each has its channel: its sound, and whether it may break through Do Not Disturb.",
+    ),
+    (
         "Gotify priority",
         "Default: Gotify uses the priority set for the app there (Trayward sent 5 before). In Gotify's Android app: 0 no notification, 1-3 silent, 4-7 sound, 8-10 vibration too.",
     ),

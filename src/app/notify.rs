@@ -95,7 +95,7 @@ impl App {
             return;
         }
         let line = event.text(text);
-        let priority = p.gotify_priority(event);
+        let priority = p.push_priority(event);
         // The reply is read from the transcript, which may lag behind a hook's event:
         // the push waits until the transcript has been read past it (see `send_away`).
         match session.filter(|_| p.away_reply && p.transcripts && event.with_reply()) {
@@ -187,7 +187,7 @@ impl App {
         }
     }
 
-    /// Sends a push on a background thread, with Gotify's `priority` for its kind;
+    /// Sends a push on a background thread, with the service's `priority` for its kind;
     /// the result comes back as `Pushed`. The reply only goes into the request: it's
     /// never logged or shown.
     pub(super) fn send_push(
@@ -696,14 +696,14 @@ pub(super) struct AwayPush {
     config: crate::push::Config,
     /// The bubble's headline and the state's emoji.
     line: String,
-    /// Gotify's priority for its kind.
+    /// The service's priority for its kind.
     priority: Option<u8>,
     session: String,
     /// A pass of the collector that started reading after this (ms) has read it.
     after_ms: i64,
 }
 
-// What a push is about (`settings::Away`, where each kind's Gotify priority is chosen).
+// What a push is about (`settings::Away`, where each kind's priority is chosen).
 impl Away {
     /// A session's new state: it needs the user, or it's done.
     fn of(status: Status) -> Away {

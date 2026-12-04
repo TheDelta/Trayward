@@ -38,6 +38,16 @@ impl Service {
             Service::Webhook => "Webhook",
         }
     }
+
+    /// The priorities it takes, lowest to highest: ntfy 1 (min) to 5 (urgent),
+    /// Gotify 0 to 10. Discord, Slack and the JSON address take none.
+    pub fn priorities(self) -> Option<std::ops::RangeInclusive<u8>> {
+        match self {
+            Service::Ntfy => Some(1..=5),
+            Service::Gotify => Some(0..=10),
+            Service::Discord | Service::Slack | Service::Webhook => None,
+        }
+    }
 }
 
 /// Where pushes go: the service and what it needs. Tokens, topics and webhook
@@ -466,23 +476,27 @@ pub struct Request {
     pub body: String,
 }
 
-/// The highest priority Gotify takes.
-pub const GOTIFY_MAX_PRIORITY: u8 = 10;
-
 /// The request for a line and, if it goes along, the agent's last reply.
-/// `priority`: Gotify's for this push (0 to 10); none leaves it out, and Gotify
-/// uses the one set for the app there. The other services have none.
+/// `priority`: the service's for this push, kept within its
+/// [`Service::priorities`] (ntfy 1 to 5, Gotify 0 to 10); none leaves it out,
+/// and the service uses its own default (ntfy 3, Gotify the one set for the app
+/// there). The other services have none.
 pub fn request(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>) -> Option<Request> {
     let a = c.address()?;
     let base = a.path.trim_end_matches('/');
     let mut headers = vec![("Content-Type", "application/json".to_string())];
     let text = text(c.service(), line, reply);
+    let priority = priority.zip(c.service().priorities()).map(|(p, r)| p.clamp(*r.start(), *r.end()));
     let (path, body) = match c {
         Config::Ntfy { topic, token, .. } => {
             if let Some(token) = token {
                 headers.push(("Authorization", format!("Bearer {token}")));
             }
-            (format!("{base}/"), json!({ "topic": topic, "title": "Trayward", "message": text }))
+            let mut body = json!({ "topic": topic, "title": "Trayward", "message": text });
+            if let Some(priority) = priority {
+                body["priority"] = json!(priority);
+            }
+            (format!("{base}/"), body)
         }
         Config::Gotify { token, .. } => {
             // In a header, not the address: addresses end up in servers' logs.
@@ -491,7 +505,7 @@ pub fn request(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>
             let display = json!({ "client::display": { "contentType": "text/markdown" } });
             let mut body = json!({ "title": "Trayward", "message": text, "extras": display });
             if let Some(priority) = priority {
-                body["priority"] = json!(priority.min(GOTIFY_MAX_PRIORITY));
+                body["priority"] = json!(priority);
             }
             (format!("{base}/message"), body)
         }
@@ -511,7 +525,7 @@ pub fn request(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>
     Some(Request { host: a.host, port: a.port, secure: a.secure, path, headers, body: body.to_string() })
 }
 
-/// Sends a line and maybe a reply, with Gotify's `priority` (see [`request`];
+/// Sends a line and maybe a reply, with the service's `priority` (see [`request`];
 /// blocking: call it on a background thread). Neither is logged anywhere: they
 /// only go into the request.
 pub fn send(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>) -> Result<(), String> {
@@ -634,15 +648,25 @@ mod tests {
         // As Markdown; no priority unless one is chosen (Gotify then uses the app's own).
         assert_eq!(body(&gotify)["extras"]["client::display"]["contentType"], "text/markdown");
         assert!(body(&gotify).get("priority").is_none());
-        let with = |priority| {
-            let r = request(&gotify, "x", None, priority).unwrap();
+        let priority = |c: &Config, priority| {
+            let r = request(c, "x", None, priority).unwrap();
             serde_json::from_str::<serde_json::Value>(&r.body).unwrap().get("priority").cloned()
         };
+        let with = |p| priority(&gotify, p);
         assert_eq!(with(Some(0)), Some(serde_json::json!(0)));
         assert_eq!(with(Some(8)), Some(serde_json::json!(8)));
         assert_eq!(with(Some(200)), Some(serde_json::json!(10)));
-        // The other services take none.
+        // ntfy: none unless one is chosen (ntfy's default, 3), else 1 (min) to 5 (urgent).
         assert!(body(&ntfy).get("priority").is_none());
+        for p in 1..=5 {
+            assert_eq!(priority(&ntfy, Some(p)), Some(serde_json::json!(p)));
+        }
+        assert_eq!(priority(&ntfy, Some(0)), Some(serde_json::json!(1)));
+        assert_eq!(priority(&ntfy, Some(10)), Some(serde_json::json!(5)));
+        assert_eq!(body(&ntfy)["topic"], "my-phone");
+        assert_eq!(Service::Ntfy.priorities(), Some(1..=5));
+        assert_eq!(Service::Gotify.priorities(), Some(0..=10));
+        // The other services take none.
         for other in [
             Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() },
             Config::Slack { address: "https://hooks.slack.com/services/a".into() },
