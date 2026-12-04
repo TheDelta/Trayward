@@ -24,8 +24,9 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -54,15 +55,43 @@ pub struct Gfx {
     family: HSTRING,
     /// Windows' icon font.
     icon_family: HSTRING,
-    formats: RefCell<HashMap<(u32, i32, bool), IDWriteTextFormat>>,
+    /// A monospace font for code (Cascadia Mono, or Consolas on systems without it).
+    mono_family: HSTRING,
+    formats: RefCell<HashMap<(u32, i32, Family), IDWriteTextFormat>>,
     wic: RefCell<Option<IWICImagingFactory>>,
     icons: RefCell<HashMap<PathBuf, Option<Icon>>>,
     /// Laid-out text by (text, size, weight, icon font, max width or wrap width):
     /// the same labels are drawn on every frame.
     layouts: RefCell<HashMap<TextKey, Text>>,
+    /// Laid-out text with styled ranges (see [`Gfx::rich`]), the same way.
+    rich: RefCell<HashMap<RichKey, Text>>,
 }
 
 type TextKey = (String, u32, i32, bool, u32);
+/// (text, its runs, size, weight, monospace, wrap width).
+type RichKey = (String, Vec<Run>, u32, i32, bool, u32);
+
+/// Which font a text format uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Family {
+    Ui,
+    Icons,
+    Mono,
+}
+
+/// A range of a text laid out by [`Gfx::rich`] (in UTF-16 code units, as DirectWrite
+/// counts) and how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Run {
+    pub start: u32,
+    pub len: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub underline: bool,
+    /// The monospace font, a little smaller than the text around it.
+    pub mono: bool,
+}
 
 /// Layouts kept at most; the cache starts over beyond this.
 const MAX_LAYOUTS: usize = 4000;
@@ -120,15 +149,18 @@ impl Gfx {
         };
         let family = Self::pick_family(&dw, &["Segoe UI Variable Text", "Segoe UI"]);
         let icon_family = Self::pick_family(&dw, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
+        let mono_family = Self::pick_family(&dw, &["Cascadia Mono", "Consolas"]);
         Ok(Gfx {
             d2d,
             dw,
             family,
             icon_family,
+            mono_family,
             formats: RefCell::new(HashMap::new()),
             wic: RefCell::new(None),
             icons: RefCell::new(HashMap::new()),
             layouts: RefCell::new(HashMap::new()),
+            rich: RefCell::new(HashMap::new()),
         })
     }
 
@@ -155,11 +187,19 @@ impl Gfx {
     }
 
     fn format(&self, size: f32, weight: DWRITE_FONT_WEIGHT, icons: bool) -> Result<IDWriteTextFormat> {
-        let key = ((size * 100.0).round() as u32, weight.0, icons);
+        self.format_in(size, weight, if icons { Family::Icons } else { Family::Ui })
+    }
+
+    fn format_in(&self, size: f32, weight: DWRITE_FONT_WEIGHT, family: Family) -> Result<IDWriteTextFormat> {
+        let key = ((size * 100.0).round() as u32, weight.0, family);
         if let Some(f) = self.formats.borrow().get(&key) {
             return Ok(f.clone());
         }
-        let family = if icons { &self.icon_family } else { &self.family };
+        let family = match family {
+            Family::Ui => &self.family,
+            Family::Icons => &self.icon_family,
+            Family::Mono => &self.mono_family,
+        };
         // SAFETY: valid strings; the format is a COM object we keep.
         let f = unsafe {
             let f = self.dw.CreateTextFormat(
@@ -234,6 +274,61 @@ impl Gfx {
         }
     }
 
+    /// Lays out text wrapped into lines of at most `width`, its `runs` styled: bold,
+    /// italic, struck through, underlined, monospace. `mono` sets the monospace font for
+    /// all of it (a code block). Long words break where they must.
+    pub fn rich(
+        &self,
+        s: &str,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        mono: bool,
+        runs: &[Run],
+        width: f32,
+    ) -> Result<Text> {
+        let key = (s.to_string(), runs.to_vec(), (size * 100.0).round() as u32, weight.0, mono, (width * 4.0) as u32);
+        if let Some(t) = self.rich.borrow().get(&key) {
+            return Ok(t.clone());
+        }
+        let format = self.format_in(size, weight, if mono { Family::Mono } else { Family::Ui })?;
+        let utf16: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: valid buffers and strings; COM objects released on drop. Ranges past the
+        // text's end are DirectWrite's to ignore.
+        let t = unsafe {
+            let layout = self.dw.CreateTextLayout(&utf16, &format, width, 10_000.0)?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+            for r in runs.iter().filter(|r| r.len > 0) {
+                let range = DWRITE_TEXT_RANGE { startPosition: r.start, length: r.len };
+                if r.bold {
+                    let bolder = if weight.0 >= SEMIBOLD.0 { DWRITE_FONT_WEIGHT_BOLD } else { SEMIBOLD };
+                    layout.SetFontWeight(bolder, range)?;
+                }
+                if r.italic {
+                    layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
+                }
+                if r.strike {
+                    layout.SetStrikethrough(true, range)?;
+                }
+                if r.underline {
+                    layout.SetUnderline(true, range)?;
+                }
+                if r.mono && !mono {
+                    layout.SetFontFamilyName(&self.mono_family, range)?;
+                    layout.SetFontSize(size * 0.92, range)?;
+                }
+            }
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            Text { layout, width: m.width.min(width), height: m.height }
+        };
+        let mut cache = self.rich.borrow_mut();
+        if cache.len() >= MAX_LAYOUTS {
+            cache.clear();
+        }
+        cache.insert(key, t.clone());
+        Ok(t)
+    }
+
     fn layout(&self, s: &str, format: IDWriteTextFormat, max_width: Option<f32>) -> Result<Text> {
         let utf16: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: valid buffers; COM objects released on drop.
@@ -306,6 +401,28 @@ pub struct Text {
     layout: IDWriteTextLayout,
     pub width: f32,
     pub height: f32,
+}
+
+impl Text {
+    /// Where `len` characters from `start` (UTF-16 code units) are: a rectangle (x, y, w, h)
+    /// for each line they're on, from the text's top-left corner.
+    pub fn ranges(&self, start: u32, len: u32) -> Vec<(f32, f32, f32, f32)> {
+        let mut count = 0u32;
+        // SAFETY: a valid layout; the first call only asks how many rectangles there are
+        // (it fails for want of room, which is expected), the second fills a buffer that long.
+        unsafe {
+            let _ = self.layout.HitTestTextRange(start, len, 0.0, 0.0, None, &mut count);
+            if count == 0 {
+                return Vec::new();
+            }
+            let mut metrics = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+            if self.layout.HitTestTextRange(start, len, 0.0, 0.0, Some(&mut metrics), &mut count).is_err() {
+                return Vec::new();
+            }
+            metrics.truncate(count as usize);
+            metrics.iter().map(|m| (m.left, m.top, m.width, m.height)).collect()
+        }
+    }
 }
 
 /// A piece of a vector shape, in absolute coordinates (see `logo::parse`).
@@ -414,6 +531,32 @@ impl<'a> Canvas<'a> {
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             )
         };
+    }
+
+    /// Draws `t` in `c`, with some of its ranges in colours of their own: (start, length
+    /// in UTF-16 code units, colour).
+    pub fn text_colored(&self, t: &Text, x: f32, y: f32, c: Color, colored: &[(u32, u32, Color)]) {
+        // The layout is shared through the cache: its colours are set for this drawing
+        // only, with brushes of this render target, and taken off again after.
+        let ranges: Vec<DWRITE_TEXT_RANGE> = colored
+            .iter()
+            .filter_map(|&(start, length, color)| {
+                // SAFETY: a valid render target, between BeginDraw and EndDraw; the layout
+                // keeps the brush while it's set.
+                unsafe {
+                    let brush = self.rt.CreateSolidColorBrush(&d2d_color(color), None).ok()?;
+                    brush.SetOpacity(self.opacity.get());
+                    let range = DWRITE_TEXT_RANGE { startPosition: start, length };
+                    t.layout.SetDrawingEffect(&brush, range).ok()?;
+                    Some(range)
+                }
+            })
+            .collect();
+        self.text(t, x, y, c);
+        for range in ranges {
+            // SAFETY: a valid layout; no drawing effect is the layout's default.
+            let _ = unsafe { t.layout.SetDrawingEffect(None::<&windows::core::IUnknown>, range) };
+        }
     }
 
     /// A soft glow: `c` fading out from the centre to `radius`.
@@ -1008,6 +1151,44 @@ mod tests {
         assert!(draws(|c| c.text_stops(&t, 2.0, 2.0, &[(0.0, RED), (0.5, BLUE), (1.0, RED)])));
         // No colours: nothing drawn.
         assert!(!draws(|c| c.text_stops(&t, 2.0, 2.0, &[])));
+    }
+
+    /// Styled ranges: laid out once (from the cache the second time), found where they
+    /// are, drawn in colours of their own; a code block in the monospace font.
+    #[test]
+    fn draws_rich_text() {
+        let g = get().unwrap();
+        let text = "Plain bold italic gone code link";
+        let at = |word: &str| text.find(word).unwrap() as u32;
+        let run = |word: &str| Run { start: at(word), len: word.len() as u32, ..Run::default() };
+        let runs = [
+            Run { bold: true, ..run("bold") },
+            Run { italic: true, ..run("italic") },
+            Run { strike: true, ..run("gone") },
+            Run { mono: true, ..run("code") },
+            Run { underline: true, ..run("link") },
+            // Past the end: ignored.
+            Run { start: 500, len: 4, bold: true, ..Run::default() },
+        ];
+        let t = g.rich(text, 13.0, NORMAL, false, &runs, 400.0).unwrap();
+        let plain = g.wrapped(text, 13.0, NORMAL, 400.0).unwrap();
+        assert!(t.width > 100.0 && t.width <= 400.0 && t.height > 10.0);
+        assert_ne!(t.width, plain.width, "styled runs change the width");
+        assert_eq!(g.rich(text, 13.0, NORMAL, false, &runs, 400.0).unwrap().width, t.width);
+        // Narrow: wrapped onto more lines; a link over two lines has two rectangles.
+        let narrow = g.rich(text, 13.0, NORMAL, false, &runs, 40.0).unwrap();
+        assert!(narrow.height > 2.0 * t.height);
+        let link = t.ranges(at("link"), 4);
+        assert_eq!(link.len(), 1);
+        assert!(link[0].0 > 100.0 && link[0].2 > 5.0);
+        assert!(g.rich("abcdefghij", 13.0, NORMAL, false, &[], 30.0).unwrap().ranges(0, 10).len() > 1);
+        assert!(t.ranges(500, 4).len() <= 1);
+        let code = g.rich("fn main() {}\n    let x = 1;", 12.0, NORMAL, true, &[], 400.0).unwrap();
+        assert!(code.height > t.height);
+        assert!(draws(|c| c.text_colored(&t, 2.0, 2.0, RED, &[(at("link"), 4, BLUE), (900, 3, BLUE)])));
+        // Its colours were for that drawing only: drawn in one colour, no blue shows.
+        let px = testing::offscreen(420, 40, 96.0, |c| c.text(&t, 2.0, 2.0, RED)).unwrap();
+        assert!(!px.chunks(4).any(|p| p[0] > 200 && p[2] < 50));
     }
 
     #[test]

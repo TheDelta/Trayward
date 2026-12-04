@@ -52,6 +52,8 @@ pub const DE: Table = &[
     ("Enter the server's address", "Gib die Adresse des Servers ein"),
     ("The server isn't an http:// or https:// address", "Der Server ist keine http://- oder https://-Adresse"),
     ("Enter the app's token (Gotify → Apps)", "Gib das Token der App ein (Gotify → Apps)"),
+    // From rich.rs:
+    ("[image]", "[Bild]"),
     // From tracking.rs:
     ("Can't read {0}: {1}", "{0} lässt sich nicht lesen: {1}"),
     ("Can't write {0}: {1}", "{0} lässt sich nicht schreiben: {1}"),

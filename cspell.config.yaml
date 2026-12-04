@@ -52,6 +52,7 @@ words:
   - bitfield
   - bstr
   - bufs
+  - Cascadia
   - charliermarsh
   - chev
   - Claude
@@ -59,11 +60,13 @@ words:
   - Clippy
   - clippy
   - CLSID
+  - cmark
   - codegen
   - commitlint
   - commondir
   - Connack
   - connack
+  - Consolas
   - creds
   - davidanson
   - Deque
@@ -153,6 +156,7 @@ words:
   - ntdll
   - Ntfy
   - ntfy
+  - onclick
   - oneline
   - openpgp
   - ossf
@@ -212,6 +216,7 @@ words:
   - startswith
   - statsig
   - stdlib
+  - strikethrough
   - subsec
   - taiki
   - tamasfe

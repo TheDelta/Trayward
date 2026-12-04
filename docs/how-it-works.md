@@ -575,6 +575,26 @@ changed, it's handed to the window. A delay of a second or so. Closing the windo
 another session's, ends the thread; a feed it sent before it ended is dropped. A transcript written
 anew is read anew. Nothing is kept: the feed is in memory while the window is open.
 
+**Markdown:** prompts and replies are shown formatted, as Markdown (CommonMark with GitHub's
+tables, strikethrough and task lists), read by the `pulldown-cmark` crate into a small document
+(`core/src/rich.rs`: paragraphs, headings, list items with their bullet, number or box, code blocks
+with their language, block quotes, tables, rules; text bold, italic, struck through, code, links)
+that the window draws (`src/rich_view.rs`): code in Cascadia Mono (Consolas where it isn't
+installed) on a background of its own, long lines wrapped rather than cut off; a table's columns as
+wide as their widest cell, narrower in proportion when they don't fit, a cell's text wrapping in
+its column. Each entry is read once, when it comes or its text changes (a reply's next text block
+joins it), at most 4,000 characters of it. What it shows loads and opens nothing:
+
+- **Images** are their alt text (or "[image]"), in italics, never fetched: an image's address could
+  carry what a prompt injection wanted out of the PC.
+- **HTML**, a block or inline, is text, shown as written.
+- **Links** are underlined text in the accent colour; pointing at one shows its address, and a
+  screen reader hears the entry's links as its help. Nothing opens them: a click does nothing.
+
+Screen readers get each entry's text without the markup (an ordered list's numbers kept, a table's
+cells by commas). Copy copies the text as the agent wrote it, Markdown and all. Tool calls and their
+results stay plain text.
+
 **Waiting for you:** while the session needs you (as its state in the flyout says), the window
 shows a banner with what Claude Code's Notification hook said (with
 [Instant updates](#instant-updates-hooks): e.g. "Claude needs your permission to use Bash"; kept in
@@ -1024,6 +1044,7 @@ The app:
 | `src/a11y.rs`            | Screen readers: the drawn windows' areas, names and states for UI Automation         |
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
+| `src/rich_view.rs`       | Draws Markdown as `rich.rs` reads it: styled text, lists, code, quotes, tables       |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
 | `src/theme.rs`           | Light and dark colours, and a contrast theme's                                       |
@@ -1058,6 +1079,7 @@ The core, in `core/src/`:
 | `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work    |
 | `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)   |
 | `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows |
+| `rich.rs`        | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)   |
 | `codex.rs`       | Codex: limits and sessions from its files                                        |
 | `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                   |
 | `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                     |

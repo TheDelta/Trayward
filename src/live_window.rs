@@ -10,6 +10,11 @@
 //! windows, it lays out and draws in one function ([`render`]), works with the keyboard
 //! (Tab through its buttons, Page Up and Down, Home and End scroll) and tells screen
 //! readers each entry, its kind and its text.
+//!
+//! Prompts and replies are Markdown: read once per entry (`rich::parse`, kept by the
+//! entry's number while its text stays the same) and drawn formatted (`rich_view`).
+//! Screen readers get their text without the markup, and the links' addresses as help;
+//! a link shows its address on hover and opens nothing.
 
 use crate::a11y;
 use crate::frame::{self, scale_of};
@@ -17,8 +22,11 @@ use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::hits::{self, Kind, Step};
 use crate::i18n::{f, t};
 use crate::live::{self, Entry, Found, Snapshot, What};
+use crate::rich::{self, Doc};
+use crate::rich_view::{self, Link};
 use crate::sessions::Status;
 use crate::theme;
+use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -42,6 +50,8 @@ const GAP: f32 = 10.0;
 const INSET: f32 = 12.0;
 const COPY_W: f32 = 28.0;
 const WHEEL_STEP: f32 = 72.0;
+/// A link's address on hover: at most this wide.
+const TIP_W: f32 = 420.0;
 
 /// A frame that can be resized and maximised, unlike the statistics window's.
 pub const STYLE: WINDOW_STYLE =
@@ -124,10 +134,16 @@ enum Action {
 /// Tagged with whether it scrolls with the list.
 type Hit = hits::Hit<Action, bool>;
 
+/// Prompts' and replies' text read as Markdown, by the entry's number: the text it was
+/// read from, and the document.
+type Docs = HashMap<u64, (String, Doc)>;
+
 /// Laid-out areas, and the list's height and where it starts.
 #[derive(Default)]
 struct Layout {
     hits: Vec<Hit>,
+    /// Where the links are, scrolled with the list (like the areas tagged so).
+    links: Vec<Link>,
     /// From the list's top to its last entry's bottom.
     content_h: f32,
     list_top: f32,
@@ -136,6 +152,9 @@ struct Layout {
 struct View<'a> {
     m: &'a Model,
     feed: &'a Snapshot,
+    docs: &'a Docs,
+    /// The link under the mouse: its address, and the mouse (window DIPs).
+    tip: Option<(&'a str, (f32, f32))>,
     /// The client area (DIPs).
     w: f32,
     h: f32,
@@ -170,11 +189,15 @@ fn call_state(result: Option<&live::Done>, waits: bool) -> String {
     }
 }
 
-/// What a screen reader says about an entry: its kind and its text (a call: the tool,
-/// what it's about, its state and the first lines of its result).
-fn entry_name(e: &Entry, waits: bool) -> String {
+/// What a screen reader says about an entry: its kind and its text (a prompt's or a
+/// reply's without the Markdown, from `doc`; a call: the tool, what it's about, its
+/// state and the first lines of its result).
+fn entry_name(e: &Entry, waits: bool, doc: Option<&Doc>) -> String {
     match &e.what {
-        What::Prompt(text) | What::Reply(text) => format!("{}: {text}", kind_label(&e.what)),
+        What::Prompt(text) | What::Reply(text) => match doc {
+            Some(doc) => format!("{}: {}", kind_label(&e.what), doc.plain()),
+            None => format!("{}: {text}", kind_label(&e.what)),
+        },
         What::Call { tool, summary, result } => {
             let mut name = if summary.is_empty() {
                 f("Tool call {0}", &[tool])
@@ -295,19 +318,33 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         y += note(text, y + 20.0)? + 20.0 + GAP;
     }
     let waiting = live::waiting_call(&v.feed.entries).map(|e| e.seq).filter(|_| v.m.status == Status::NeedsInput);
+    let mut links: Vec<Link> = Vec::new();
+    let empty = Doc::default();
     for e in &v.feed.entries {
         let top = y;
         let waits = waiting == Some(e.seq);
         // Only what shows is drawn.
         let canvas = |eh: f32| c.filter(|_| top + eh >= v.scroll + list_top && top <= v.scroll + h);
+        // A prompt's or reply's Markdown, as read when the feed came (read now only if it wasn't).
+        let parsed;
+        let doc = match (&e.what, v.docs.get(&e.seq)) {
+            (What::Prompt(text) | What::Reply(text), Some((read, doc))) if read == text => Some(doc),
+            (What::Prompt(text) | What::Reply(text), _) => {
+                parsed = rich::parse(text);
+                Some(&parsed)
+            }
+            _ => None,
+        };
         let eh = match &e.what {
-            What::Prompt(text) | What::Reply(text) => {
+            What::Prompt(_) | What::Reply(_) => {
+                let doc = doc.unwrap_or(&empty);
                 let prompt = matches!(e.what, What::Prompt(_));
                 let caption = g.text(kind_label(&e.what), 11.0, SEMIBOLD, None)?;
                 let time = e.at.map(|at| crate::timefmt::local_time(at, false));
                 let time = time.map(|at| g.text(&at, 11.0, NORMAL, None)).transpose()?;
-                let body = g.wrapped(text, 13.0, NORMAL, text_w)?;
-                let eh = 8.0 + caption.height + 4.0 + body.height + 10.0;
+                let (bx, by) = (x0 + INSET, top + 8.0 + caption.height + 4.0);
+                let body_h = rich_view::render(None, &pal, doc, bx, by, text_w, pal.text, Some(&mut links))?;
+                let eh = 8.0 + caption.height + 4.0 + body_h + 10.0;
                 if let Some(c) = canvas(eh) {
                     if prompt {
                         c.fill_round_rect(x0, top, ew, eh, 8.0, pal.accent.with_alpha(0.12));
@@ -316,7 +353,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
                     if let Some(time) = &time {
                         c.text(time, x0 + INSET + caption.width + 8.0, top + 8.0, pal.text_dim);
                     }
-                    c.text(&body, x0 + INSET, top + 8.0 + caption.height + 4.0, pal.text);
+                    rich_view::render(Some(c), &pal, doc, bx, by, text_w, pal.text, None)?;
                 }
                 eh
             }
@@ -373,8 +410,12 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             What::Call { .. } => t("Copy the tool call"),
         };
         hits.push(Hit::new(cx, cy, cw, chh, Action::Copy(e.seq), true).named(copy_name));
-        let mut hit = Hit::new(x0, top, ew, eh, Action::Entry(e.seq), true).named(entry_name(e, waits));
+        let mut hit = Hit::new(x0, top, ew, eh, Action::Entry(e.seq), true).named(entry_name(e, waits, doc));
         hit.desc.kind = Kind::Info;
+        // Its links' addresses: shown on hover, said here.
+        if let Some(urls) = doc.map(Doc::links).filter(|u| !u.is_empty()) {
+            hit.desc.help = f("Links: {0}", &[&urls.join(", ")]);
+        }
         hits.push(hit);
         if let Some(c) = canvas(eh) {
             let pointed = mouse.is_some_and(|(mx, my)| mx >= x0 && mx < x0 + ew && my >= top && my < top + eh);
@@ -434,7 +475,19 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.text_dim.with_alpha(0.45));
         }
     }
-    Ok(Layout { hits, content_h, list_top })
+    // The link under the mouse: its address, over everything, below the mouse (above it
+    // near the window's bottom). Only shown: nothing opens it.
+    if let (Some(c), Some((url, (mx, my)))) = (c, v.tip) {
+        let tw = (w - 2.0 * PAD).clamp(60.0, TIP_W);
+        let text = g.wrapped(url, 12.0, NORMAL, tw - 20.0)?;
+        let (bw, bh) = (text.width + 20.0, text.height + 12.0);
+        let bx = (mx - 12.0).clamp(8.0, (w - bw - 8.0).max(8.0));
+        let by = if my + 22.0 + bh <= h - 4.0 { my + 22.0 } else { (my - 10.0 - bh).max(4.0) };
+        c.fill_round_rect(bx, by, bw, bh, 6.0, pal.window);
+        c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+        c.text(&text, bx + 10.0, by + 6.0, pal.text);
+    }
+    Ok(Layout { hits, links, content_h, list_top })
 }
 
 /// Whether the keyboard's focus goes to `h`: buttons, not what's only read.
@@ -447,6 +500,8 @@ pub struct LiveWindow {
     pub hwnd: Option<HWND>,
     model: Option<Model>,
     feed: Snapshot,
+    /// The feed's prompts and replies read as Markdown.
+    docs: Docs,
     layout: Layout,
     /// The client area (DIPs).
     size: (f32, f32),
@@ -463,6 +518,8 @@ pub struct LiveWindow {
     keyboard: bool,
     /// Mouse in window DIPs.
     mouse: Option<(f32, f32)>,
+    /// The link under the mouse (in the layout's links).
+    link: Option<usize>,
     copied: Option<u64>,
 }
 
@@ -472,6 +529,7 @@ impl LiveWindow {
             hwnd: None,
             model: None,
             feed: Snapshot::default(),
+            docs: Docs::new(),
             layout: Layout::default(),
             size: (WIDTH, HEIGHT),
             scroll: 0.0,
@@ -482,6 +540,7 @@ impl LiveWindow {
             focus: None,
             keyboard: false,
             mouse: None,
+            link: None,
             copied: None,
         }
     }
@@ -554,8 +613,9 @@ impl LiveWindow {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         self.feed = Snapshot::default();
+        self.docs.clear();
         self.layout = Layout::default();
-        (self.hover, self.focus, self.keyboard, self.copied) = (None, None, false, None);
+        (self.hover, self.focus, self.keyboard, self.copied, self.link) = (None, None, false, None, None);
     }
 
     pub fn set_model(&mut self, model: Model) {
@@ -577,6 +637,8 @@ impl LiveWindow {
         if let (Some(hwnd), Some(m)) = (self.hwnd, &self.model) {
             // SAFETY: our own window; the title is copied.
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(Self::title(m))) };
+            // An image without alt text says so in the language.
+            self.docs.clear();
             self.relayout();
         }
     }
@@ -599,9 +661,12 @@ impl LiveWindow {
     }
 
     fn view(&self) -> Option<View<'_>> {
+        let tip = self.link.and_then(|i| self.layout.links.get(i)).zip(self.mouse).map(|(l, m)| (l.url.as_str(), m));
         Some(View {
             m: self.model.as_ref()?,
             feed: &self.feed,
+            docs: &self.docs,
+            tip,
             w: self.size.0,
             h: self.size.1,
             scroll: self.scroll,
@@ -620,8 +685,24 @@ impl LiveWindow {
         }
     }
 
+    /// Reads the prompts and replies that are new or changed (a reply's next text block
+    /// joins it) as Markdown; forgets those that are gone.
+    fn read_docs(&mut self) {
+        let mut old = std::mem::take(&mut self.docs);
+        for e in &self.feed.entries {
+            if let What::Prompt(text) | What::Reply(text) = &e.what {
+                let doc = match old.remove(&e.seq) {
+                    Some((read, doc)) if read == *text => (read, doc),
+                    _ => (text.clone(), rich::parse(text)),
+                };
+                self.docs.insert(e.seq, doc);
+            }
+        }
+    }
+
     fn relayout(&mut self) {
-        if let Some(l) = self.view().map(|v| render(None, &View { hover: None, ..v }).unwrap_or_default()) {
+        self.read_docs();
+        if let Some(l) = self.view().map(|v| render(None, &View { hover: None, tip: None, ..v }).unwrap_or_default()) {
             let old = std::mem::replace(&mut self.layout, l);
             let max = self.max_scroll();
             if self.follow {
@@ -789,15 +870,22 @@ impl LiveWindow {
 
     fn update_hover(&mut self) {
         self.hover = self.mouse.and_then(|p| self.find(p));
+        // A link in the list, unless what's over the list ("New below") is there.
+        let over = self.hover.and_then(|i| self.layout.hits.get(i)).is_some_and(|h| !h.tag);
+        let (top, scroll) = (self.layout.list_top, self.scroll);
+        self.link = self
+            .mouse
+            .filter(|&(_, y)| y >= top && !over)
+            .and_then(|(x, y)| self.layout.links.iter().position(|l| l.contains(x, y + scroll)));
     }
 
     fn set_mouse(&mut self, pos: Option<(i32, i32)>) {
         self.mouse = pos.and_then(|(x, y)| self.dips(x, y));
-        let old = self.hover;
+        let old = (self.hover, self.link);
         self.update_hover();
-        // The entry under the mouse (an area too) shows its Copy button: drawn again when
-        // the mouse is on another one.
-        if old != self.hover {
+        // The entry under the mouse (an area too) shows its Copy button, a link its
+        // address: drawn again when the mouse is on another one, and along a link.
+        if old != (self.hover, self.link) || self.link.is_some() {
             self.invalidate();
         }
     }
@@ -921,6 +1009,107 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Replies and prompts with Markdown of every kind.
+    fn markdown_feed() -> Snapshot {
+        let reply = "## Done\n\nThe button **stays** where it is, *even* on ~~small~~ phones: `min-height` holds it. See [the docs](https://example.com/docs) and ![the chart](https://x.example/c.png).\n\n1. Fixed the layout\n2. Ran the tests\n   - [x] checkout\n   - [ ] cart\n\n> Note\n\n```css\n.summary { min-height: 4.5rem; }\n```\n\n| Test | Time |\n|---|--:|\n| checkout | 8.4 s |\n\n---\n\n<b>raw</b>";
+        let entries = vec![
+            entry(0, What::Prompt("Make the **checkout** button stay put:\n- on mobile\n- on desktop".into())),
+            entry(1, What::Reply(reply.into())),
+            call(2, "Bash", "npm test", Some((false, "12 passed"))),
+            entry(3, What::Reply("Plain text, no markup.".into())),
+        ];
+        Snapshot { entries, earlier: false, found: Found::Read }
+    }
+
+    /// Markdown drawn formatted, in light and dark, at 100 and 150 %, wide and narrow: the
+    /// same areas as laid out (one Copy button and one entry each, as for plain text),
+    /// as high when drawn as when laid out; screen readers hear the text without its
+    /// markup and the links' addresses.
+    #[test]
+    fn markdown_is_drawn_formatted_and_read_plain() {
+        i18n::set(i18n::Choice::English);
+        for dark in [false, true] {
+            for (size, scale) in [((WIDTH, HEIGHT), 1.0), ((MIN_W, MIN_H), 1.5)] {
+                let mut w = window(Model { dark, ..model(Status::Working, None) }, markdown_feed());
+                w.size = size;
+                w.relayout();
+                let actions: Vec<Action> = w.layout.hits.iter().map(|h| h.action.clone()).collect();
+                let mut expected = vec![Action::Open];
+                for seq in 0..4 {
+                    expected.extend([Action::Copy(seq), Action::Entry(seq)]);
+                }
+                assert_eq!(actions, expected);
+                let v = w.view().unwrap();
+                let (pw, ph) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+                let mut drawn = None;
+                let px = gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
+                assert!(gfx::testing::drew(&px));
+                let drawn = drawn.unwrap();
+                let at = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), h.y, h.h)).collect::<Vec<_>>();
+                assert_eq!(at(&drawn), at(&w.layout));
+                assert_eq!((drawn.content_h, drawn.links.len()), (w.layout.content_h, w.layout.links.len()));
+                assert!(w.layout.hits.iter().all(|h| h.x >= 0.0 && h.x + h.w <= size.0 + 0.5));
+            }
+        }
+        let w = window(model(Status::Working, None), markdown_feed());
+        let name = |seq: u64| w.layout.hits.iter().find(|h| h.action == Action::Entry(seq)).unwrap().desc.clone();
+        assert_eq!(name(0).name, "You: Make the checkout button stay put:\non mobile\non desktop");
+        let reply = name(1);
+        assert!(reply.name.starts_with("Claude: Done\nThe button stays where it is, even on small phones: min-height holds it. See the docs and the chart.\n1. Fixed the layout\n2. Ran the tests\n☑ checkout\n☐ cart\nNote\n.summary { min-height: 4.5rem; }\nTest, Time\ncheckout, 8.4 s\n<b>raw</b>"), "{}", reply.name);
+        for markup in ["**", "##", "```", "](", "|---", "x.example"] {
+            assert!(!reply.name.contains(markup), "{markup}");
+        }
+        assert_eq!(reply.help, "Links: https://example.com/docs");
+        assert_eq!((name(3).name.as_str(), name(3).help.as_str()), ("Claude: Plain text, no markup.", ""));
+        // Read once: the same document while the text stays, read again when it grows.
+        assert_eq!(w.docs.len(), 3);
+        let mut w = w;
+        let before = w.docs.get(&1).map(|(_, d)| d.clone());
+        w.relayout();
+        assert_eq!(w.docs.get(&1).map(|(_, d)| d.clone()), before);
+        let mut grown = markdown_feed();
+        grown.entries[3].what = What::Reply("Plain text, no markup.\n\n**More.**".into());
+        w.set_feed(grown);
+        assert!(w.docs.get(&3).is_some_and(|(read, d)| read.ends_with("**More.**") && d.blocks.len() == 2));
+        w.set_feed(Snapshot::default());
+        assert!(w.docs.is_empty());
+    }
+
+    /// A link shows its address on hover, over the list; nothing to click, no hand.
+    #[test]
+    fn a_link_shows_its_address_on_hover() {
+        i18n::set(i18n::Choice::English);
+        let window = crate::frame::testing::hidden();
+        let mut w = LiveWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model(Status::Working, None));
+        w.input(Input::Scroll(-1e6));
+        w.set_feed(markdown_feed());
+        w.input(Input::Scroll(-1e6));
+        let s = scale_of(window.0);
+        let link = w.layout.links.first().cloned().unwrap();
+        assert_eq!(link.url, "https://example.com/docs");
+        let (x, y) = (link.x + link.w / 2.0, link.y + link.h / 2.0 - w.scroll);
+        assert!(y >= w.layout.list_top, "in view: {y}");
+        let px = ((x * s).round() as i32, (y * s).round() as i32);
+        w.input(Input::Mouse(Some(px)));
+        assert_eq!(w.link, Some(0));
+        let v = w.view().unwrap();
+        assert_eq!(v.tip.map(|(url, _)| url), Some("https://example.com/docs"));
+        assert!(!w.hovering(), "not clickable");
+        let drawn = gfx::testing::offscreen(560, 680, 96.0, |c| {
+            let _ = render(Some(c), &v);
+        });
+        assert!(gfx::testing::drew(&drawn.unwrap()));
+        assert_eq!(w.input(Input::Click(px.0, px.1)), None);
+        // Away from it: no address.
+        w.input(Input::Mouse(Some((2, 2))));
+        assert_eq!(w.link, None);
+        assert!(w.view().unwrap().tip.is_none());
+        w.input(Input::Mouse(None));
+        assert!(!crate::frame::testing::shown(window.0));
     }
 
     /// The banner says what the session wants and the call it waits on; without the

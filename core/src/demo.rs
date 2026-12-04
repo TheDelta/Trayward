@@ -1072,6 +1072,32 @@ impl Stream {
     }
 }
 
+/// The end of the first session's turn in the live view: a reply with Markdown of every
+/// kind the view formats (a heading, lists, code, a table, a quote, a link, an image).
+const DONE_REPLY: &str = "## The checkout button stays put
+
+All **12 checkout tests** pass, and the button stays where it is while the total loads:
+
+1. `.summary` keeps a minimum height
+2. The total fades in instead of ~~jumping~~ resizing
+   - [x] mobile
+   - [x] desktop
+
+```css
+.summary {
+  min-height: 4.5rem;
+}
+```
+
+| Test | Result |
+|---|---|
+| checkout | 12 passed |
+| cart | 4 passed |
+
+> The layout shift is gone on every screen size.
+
+More in [the checkout notes](https://example.com/docs/checkout). ![The checkout on a phone](https://example.com/checkout.png)";
+
 /// The first session's turn, line by line: it looks at the checkout, a test fails, it
 /// fixes the layout, the tests pass, and the next prompt starts it over.
 fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
@@ -1114,7 +1140,9 @@ fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
         4 => result(3, "Exit code 1\n1 failed: checkout › the button stays in place on mobile".into(), true),
         5 => reply(
             5,
-            text("The summary grows when the total loads and pushes the button down. I'll give it a fixed height."),
+            text(
+                "The **summary** grows when the total loads and pushes the button down. I'll give `.summary` a fixed height.",
+            ),
         ),
         6 => reply(
             5,
@@ -1127,7 +1155,8 @@ fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
         7 => result(6, format!("The file {css} has been updated successfully."), false),
         8 => reply(8, tool(8, "Bash", test)),
         9 => result(8, "12 passed (8.4s)".into(), false),
-        10 => reply(10, text("All 12 checkout tests pass, and the button stays where it is while the total loads.")),
+        // In Markdown, as replies often are: the live view shows it formatted.
+        10 => reply(10, text(DONE_REPLY)),
         _ => {
             let prompts = PROJECTS[SPECS[0].project].prompts;
             let prompt = prompts.get(round as usize % prompts.len()).copied().unwrap_or("go on");
