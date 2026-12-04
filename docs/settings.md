@@ -14,13 +14,14 @@ does to get it: [How Trayward works](how-it-works.md).
 **Keyboard:** Tab moves to the next control and Shift+Tab to the one before, text fields included;
 a ring shows where you are once you use the keyboard (a click hides it). Enter or Space does what a
 click does, Escape closes an open list, a form or the window. In the sidebar, Tab goes on into the
-page and Up and Down to the other pages. The flyout and the statistics window work the same way:
-in the flyout Up and Down go from row to row, and in the statistics window the page scrolls to
-what has the focus (Space is typed into a search instead).
+page and Up and Down to the other pages. The flyout, the statistics window and the live view work
+the same way: in the flyout Up and Down go from row to row, and in the statistics window and the
+live view the list scrolls to what has the focus (Space is typed into a search instead).
 
 **Screen readers:** Narrator, NVDA and other screen readers read the settings, the statistics
-window and the flyout: each button, switch, choice, list and row by what it shows, a switch's or
-choice's state, and where the keyboard's focus is. They can press, switch or choose what they read.
+window, the live view and the flyout: each button, switch, choice, list and row by what it shows,
+a switch's or choice's state, and where the keyboard's focus is. They can press, switch or choose
+what they read.
 
 Trayward's colours follow Windows: light or dark mode, and a contrast theme (Windows' Settings →
 Accessibility → **Contrast themes**). With a contrast theme on, everything Trayward draws takes the
@@ -404,7 +405,7 @@ is switched only here: its page lists the extensions found).
   page, where its settings are explained: [System monitor](#system-monitor-page),
   [Away](#away-page), [MQTT](#mqtt-page), [Mailbox](#mailbox-page),
   [Custom extensions](#custom-extensions-page).
-- **Merge and pull requests** and the **GPG key timer**: below. Merge and pull requests also add
+- **Merge and pull requests**, the **GPG key timer** and the **Live view**: below. Merge and pull requests also add
   [Pipeline bubbles](#pipeline-bubbles) to the Notifications page.
 
 ### Merge and pull requests
@@ -449,6 +450,32 @@ The card says how git and GnuPG stand:
   answer from gpg-agent.
 
 Details: [GPG key timer](how-it-works.md#gpg-key-timer).
+
+### Live view
+
+Off by default. Switched on, each Claude Code session's row in the flyout gets an eye button (next
+to the pin), and its page in the statistics window a **Live view** button. Either opens a window
+that shows what the session's agent writes, as it writes it, a second or so later:
+
+- **Your prompts** (tinted), **the agent's replies**, and **its tool calls**: the tool and what it's
+  about (the command, the file, the pattern, the address, the subagent's task, the question), then
+  ✓ with the first lines of what it returned, ✗ when that was an error, or a ring while it runs.
+- **What it waits for:** while the session needs you, a yellow banner on top says what (the
+  notification Claude Code sent, e.g. "Claude needs your permission to use Bash", with
+  [Instant updates](#instant-updates) on) and the tool call it waits on. **Go to session** brings
+  you to its VS Code window or terminal, where you answer it.
+- **Following:** the list stays at the newest entry. Scroll up to read, and it stays where you are;
+  **New below** brings you back down when more came (so does End).
+- **Copy:** pointing at an entry (or Tab onto its button) shows a copy button: it copies the entry's
+  text as shown.
+
+It's for watching, not a copy of the transcript: every text is cut to 1,000 characters (a call's
+result to its first two lines), and the window keeps the last 300 entries, read from the last 8 MB
+of the transcript; a subagent's work shows as its call, not its steps. Keyboard: Tab goes through the
+buttons, Page Up, Page Down, Home and End scroll, Escape closes. Screen readers read each entry: its
+kind, then its text. Needs [Session details](#session-details) on (the card says so in yellow
+otherwise). Codex and Copilot sessions have no live view. Details:
+[Live view](how-it-works.md#live-view).
 
 ## System monitor page
 

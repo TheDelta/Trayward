@@ -103,6 +103,7 @@ src/                 the Windows app
     session.rs       one session's page: charts, agents, setup, the command that resumes it
     lists.rs         the lists of tool calls, files, sessions and projects; the storage page
     weeks.rs         the weeks, Monday to Sunday or from reset to reset
+  live_window.rs     the live view (an extension): one session's prompts, replies, tool calls, what it waits for
   sysmon.rs          the optional system monitor: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
   settings_window/   the settings window:
@@ -140,6 +141,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   registry.rs        Claude Code's session lists, on Windows and in WSL
   transcripts.rs     incremental transcript reading (title, model, tokens, agents, watchers)
   jsonl.rs           append-only JSON-lines files, read as they grow (transcripts, Copilot's events)
+  live.rs            the live view's feed of one transcript, and the thread that reads it while it's open
   usage.rs           the login and the usage endpoint
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
@@ -281,6 +283,10 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   read of a damaged file, setting the file aside as `state.bad.json`.
 - **HTTP** (`os::http`) doesn't follow redirects, so a request and its login header only
   reach the host they were meant for.
+- **The live view** reads its one transcript on a thread of its own (`live::watch`) only while its
+  window is open, from the last 8 MB, and posts the whole feed (300 entries at most, each cut to
+  1,000 characters) when it changed: the window replaces what it shows, and dropping the `Watch`
+  ends the thread. Its window is the one that can be resized: its layout follows the client area.
 - **The animation tick** (30 a second) only draws the widget and the open flyout again
   (`App::animate`); everything else follows events and the once-a-second tick.
 

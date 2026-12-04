@@ -799,6 +799,14 @@ pub(super) fn render<'a>(
             let gpg = gpg_status(p.gpg_timer, m.gpg_check);
             l.desc_style = Some(DescStyle { color: tone_color(pal, gpg.tone), spin: None });
             y += l.toggle_card_h(y, H, "GPG key timer", &gpg.text, p.gpg_timer, Action::GpgTimer)?;
+            // It reads the transcripts: without Session details it has nothing to show.
+            let desc = if p.transcripts {
+                "What a session's agent writes, as it writes it"
+            } else {
+                l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
+                "Needs Session details on (Sessions page)"
+            };
+            y += l.toggle_card_h(y, H, "Live view", desc, p.live_view, Action::LiveView)?;
             y += l.toggle_card_h(
                 y,
                 H,
@@ -979,6 +987,23 @@ mod tests {
         "%",
         "github.com/TheDelta",
     ];
+
+    /// Extensions: the live view's switch, off by default, says it needs Session details while
+    /// those are off; it fits with every other switch on the page.
+    #[test]
+    fn the_live_view_switch_says_what_it_needs() {
+        i18n::set(Choice::English);
+        let switch = |transcripts: bool| {
+            let m = Model { prefs: Prefs { transcripts, ..model().prefs }, ..model() };
+            let drawn = render(None, &m, page::EXTENSIONS, None, None, None, None).unwrap();
+            let hit = drawn.hits.iter().find(|h| h.action == Action::LiveView).expect("the switch is shown").clone();
+            assert!(hit.y + hit.h <= HEIGHT);
+            (hit.desc.help, hit.desc.state)
+        };
+        assert_eq!(switch(true), ("What a session's agent writes, as it writes it".into(), Some(false)));
+        assert_eq!(switch(false).0, "Needs Session details on (Sessions page)");
+        assert!(!Prefs::defaults().live_view);
+    }
 
     /// Away: the reply's switch says what it does while it's off, and warns in yellow while it's
     /// on: what a reply can hold, or that an open ntfy.sh topic can be read by anyone who knows it.

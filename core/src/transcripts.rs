@@ -60,7 +60,7 @@ impl Stats {
 }
 
 /// The text of a tool result (a string, or text parts).
-fn result_text(item: &Value) -> String {
+pub(crate) fn result_text(item: &Value) -> String {
     match &item["content"] {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),

@@ -35,6 +35,7 @@ fn kind_of(action: &Action) -> Kind {
         | Action::Export
         | Action::ClearSearch
         | Action::Copy(_)
+        | Action::Live(_)
         | Action::AllAgents(_) => Kind::Button,
     }
 }

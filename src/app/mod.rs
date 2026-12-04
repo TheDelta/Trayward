@@ -17,6 +17,7 @@ use crate::flyout::{self, Flyout};
 use crate::forge;
 use crate::hook::HookMessage;
 use crate::i18n;
+use crate::live_window::{self, LiveWindow};
 use crate::mailbox;
 use crate::sessions::{Session, Sessions, Status};
 use crate::settings_window::{self, SettingsWindow};
@@ -91,6 +92,7 @@ const POSTED_TRACKING: u32 = 16;
 const POSTED_MAILBOX: u32 = 17;
 const POSTED_EXTENSIONS: u32 = 18;
 const POSTED_MAILBOX_DIR: u32 = 19;
+const POSTED_LIVE: u32 = 20;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -235,6 +237,12 @@ pub enum Event {
     DemoPlan(usize),
     OpenSettings,
     OpenStats(Option<String>),
+    /// Open the live view of a session (by its id).
+    OpenLive(String),
+    /// What the live view's window was told: the mouse, keys, scrolling, screen readers.
+    Live(live_window::Input),
+    /// A new feed for the live view: which watch it's from, and the feed.
+    LiveFeed(Box<(u64, crate::live::Snapshot)>),
     StatsClick(i32, i32),
     /// Tab or Shift+Tab in the statistics window.
     StatsFocus(crate::hits::Step),
@@ -435,6 +443,11 @@ struct App {
     tip: tip::Tip,
     settings: SettingsWindow,
     stats: StatsWindow,
+    /// The live view, and the thread reading its session's transcript while it's open
+    /// (dropped: the thread ends); which watch it is, so a feed of an earlier one is dropped.
+    live: LiveWindow,
+    live_watch: Option<crate::live::Watch>,
+    live_gen: u64,
     /// When the statistics window was closed; their cache is released a while later.
     stats_closed_at: Option<i64>,
     /// Whether the UI Automation watcher should look at the taskbar.
@@ -995,6 +1008,18 @@ impl App {
                 let page = id.map_or(self.stats.overview(), stats_window::Page::Session);
                 self.open_stats(page);
             }
+            Event::OpenLive(id) => self.open_live(&id),
+            Event::Live(input) => {
+                let cmd = self.live.input(input);
+                self.live_command(cmd);
+            }
+            Event::LiveFeed(f) => {
+                let (generation, feed) = *f;
+                // From the watch of the session shown, while it's shown.
+                if generation == self.live_gen && self.live_watch.is_some() && self.live.visible() {
+                    self.live.set_feed(feed);
+                }
+            }
             Event::StatsClick(x, y) => {
                 let cmd = self.stats.click(x, y);
                 self.stats_command(cmd);
@@ -1138,6 +1163,7 @@ impl App {
             Some(flyout::Action::Refresh) => dispatch(Event::Refresh),
             Some(flyout::Action::Settings) => dispatch(Event::OpenSettings),
             Some(flyout::Action::Stats(id)) => dispatch(Event::OpenStats(id)),
+            Some(flyout::Action::Live(id)) => dispatch(Event::OpenLive(id)),
             Some(flyout::Action::Pin(id)) => {
                 self.pinned = if self.pinned.as_deref() == Some(id.as_str()) { None } else { Some(id) };
                 self.save();
@@ -1673,6 +1699,17 @@ impl App {
         if self.stats.visible() {
             let model = self.stats_model();
             self.stats.set_model(model);
+        }
+        if self.live.visible() {
+            // Switched off: closed. A session that ended keeps what it showed last.
+            match (self.live_on(), self.live_model()) {
+                (false, _) => {
+                    let closed = self.live.input(live_window::Input::Close);
+                    self.live_command(closed);
+                }
+                (true, Some(model)) => self.live.set_model(model),
+                (true, None) => {}
+            }
         }
         if self.settings.visible() {
             let model = self.settings_model();

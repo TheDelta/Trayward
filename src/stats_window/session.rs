@@ -16,7 +16,7 @@ use super::ui::{
     Bar, Ui, activity_lines, bucket_title, columns, duration, failures_card, header, list_card_h, local_path, num,
     plural, rows_card, tile, turns_card, when,
 };
-use super::{Action, CHART_H, CHECK, COPY, FOLDER, Filter, GAP, Page, View, W, X0, memo};
+use super::{Action, CHART_H, CHECK, COPY, EYE, FOLDER, Filter, GAP, Page, View, W, X0, memo};
 
 /// `text` as one word of a command to paste into a shell: in single quotes,
 /// where a shell expands nothing (in double quotes, a folder called `$(…)` would
@@ -89,6 +89,11 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         let done = v.copied == Some(resume.as_str());
         let (glyph, label) = if done { (CHECK, t("Copied")) } else { (COPY, t("Resume command")) };
         right -= ui.button(right, y + 2.0, glyph, label, Action::Copy(resume))? + 8.0;
+    }
+    // The live view of a Claude Code session that runs (one the flyout lists), while that's
+    // on; Copilot's have none.
+    if v.m.live && entry.is_some() && !d.kept && !d.id.starts_with(crate::copilot::ID_PREFIX) {
+        right -= ui.button(right, y + 2.0, EYE, t("Live view"), Action::Live(d.id.clone()))? + 8.0;
     }
     if let Some(dir) = d.transcript.parent().filter(|_| !d.kept) {
         right -= ui.button(right, y + 2.0, FOLDER, t("Transcripts"), Action::Open(dir.to_path_buf()))? + 8.0;

@@ -80,6 +80,8 @@ pub struct SessionRow {
     pub agents: usize,
     /// The context is getting full (see `transcripts::context_fill`).
     pub context: Option<crate::transcripts::Fill>,
+    /// It has a live view (the extension is on, and it's Claude Code's): a button opens it.
+    pub live: bool,
 }
 
 /// The session of the row at (`x`, `y`) (DIPs), from its own clickable area under
@@ -343,6 +345,8 @@ pub enum Action {
     Open(String),
     /// Pin a session to the taskbar, or unpin it.
     Pin(String),
+    /// Open a session's live view.
+    Live(String),
     EnableTracking,
     /// Show all sessions, or only the first few again.
     MoreSessions,
@@ -974,6 +978,26 @@ fn session_row(
             pin.desc.state = Some(row.pinned);
         }
     }
+    // Its live view, while that extension is on.
+    let live = row.live && buttons;
+    let eye = g.glyph('\u{E890}', 12.0)?;
+    let live_x = pin_x - close_w;
+    let live_hovered = live && hits.next_hovered();
+    if live {
+        let name = f("Live view of {0}", &[whose]);
+        hits.push(live_x, y + 2.0, close_w, h - 4.0, group, Action::Live(row.id.clone()), name);
+        hits.help(t("What its agent writes, as it writes it"));
+        if live_hovered {
+            hits.tip = Some(Tip {
+                x: live_x + close_w / 2.0,
+                y: y + h,
+                above: y,
+                title: t("Live view").to_string(),
+                note: String::new(),
+                lines: vec![(t("What its agent writes, as it writes it").to_string(), Ink::Dim)],
+            });
+        }
+    }
 
     // Archived sessions are faded, unless they need the user; the buttons are not.
     let fade = if row.archived && row.status != Status::NeedsInput { ARCHIVED_OPACITY } else { 1.0 };
@@ -1036,7 +1060,7 @@ fn session_row(
         }
         pill_x += w + 6.0;
     }
-    let shown_buttons = if buttons { 3.0 } else { f32::from(u8::from(stats_only)) };
+    let shown_buttons = if buttons { 3.0 + f32::from(u8::from(live)) } else { f32::from(u8::from(stats_only)) };
     let right = WIDTH - PAD - if row_hovered { shown_buttons * close_w } else { 0.0 };
     let icon = icon.filter(|_| row.vscode);
     // Sessions in a terminal: a prompt symbol where VS Code's icon would be.
@@ -1203,6 +1227,9 @@ fn session_row(
             if buttons {
                 button(&close, close_x, close_hovered, pal.crit, false);
                 button(&pin, pin_x, pin_hovered, pal.accent, row.pinned);
+            }
+            if live {
+                button(&eye, live_x, live_hovered, pal.done, false);
             }
             button(&stats, stats_x, stats_hovered, pal.plan_to, false);
         }
@@ -2233,6 +2260,7 @@ mod tests {
             watching: (i == 2).then(|| "Wait for the CI pipeline".into()),
             agents: if codex { 0 } else { [0, 1, 3, 2, 0][i % 5] },
             context: (i == 3).then_some(crate::transcripts::Fill { share: 0.91, soon: true }),
+            live: !codex && i != 2,
             pinned: i == 1,
             change: (i < 3).then(|| ChangeLine {
                 text: "!37 · Pipeline running".into(),
@@ -3341,6 +3369,10 @@ mod tests {
         // Pinned or not: a switch.
         assert_eq!(said(&Action::Pin("s1".into())).1, Kind::Switch);
         assert_eq!((said(&Action::Pin("s1".into())).2, said(&Action::Pin("s0".into())).2), (Some(true), Some(false)));
+        // Its live view, with the extension on; none on rows without it, nor on Codex's.
+        assert_eq!(said(&Action::Live("s1".into())), (format!("Live view of {title}"), Kind::Button, None));
+        let live = |id: &str| f.hits.iter().any(|h| h.action == Action::Live(id.into()));
+        assert!(live("s0") && !live("s2") && !live("s5"));
         // The archived one says so; the days of the weekly bar only tell (no click).
         assert!(said(&Action::Session("s4".into())).0.ends_with(", archived"));
         assert_eq!(said(&Action::Day(0)).1, Kind::Info);

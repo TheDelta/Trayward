@@ -98,6 +98,10 @@ pub struct Session {
     /// prompt was announced already, and isn't again.
     #[serde(skip)]
     pub restored: bool,
+    /// What the last Notification hook that made it need the user said ("Claude needs
+    /// your permission to use Bash"), and when (unix ms). Kept in memory only.
+    #[serde(skip)]
+    notice: Option<(String, i64)>,
 }
 
 impl Session {
@@ -126,7 +130,15 @@ impl Session {
             archived: false,
             tool_cleared: None,
             restored: false,
+            notice: None,
         }
+    }
+
+    /// What the session waits for, as its Notification hook said ("Claude needs your
+    /// permission to use Bash"), while it still needs the user since then.
+    pub fn waiting_for(&self) -> Option<&str> {
+        let (text, at) = self.notice.as_ref()?;
+        (self.status == Status::NeedsInput && *at >= self.since_ms).then_some(text.as_str())
     }
 
     fn set_status(&mut self, status: Status, at: i64) {
@@ -354,7 +366,12 @@ impl Sessions {
                 }
                 s.set_status(Status::Working, at);
             }
-            "Notification" if needs_input => s.set_status(Status::NeedsInput, at),
+            "Notification" if needs_input => {
+                s.set_status(Status::NeedsInput, at);
+                if m.message.is_some() {
+                    s.notice = m.message.clone().map(|text| (text, at));
+                }
+            }
             // Tool events run asynchronously and can arrive late, so they only
             // clear a pending prompt: they never undo "done".
             "PostToolUse" | "PostToolUseFailure" => {
@@ -645,6 +662,27 @@ mod tests {
         assert_eq!(status(&s), Status::NeedsInput);
         s.apply(&msg("PostToolUse", 3));
         assert_eq!(status(&s), Status::Working);
+    }
+
+    /// What the notification said shows while the session waits for that, not after.
+    #[test]
+    fn says_what_it_waits_for_while_it_waits() {
+        let mut s = Sessions::default();
+        s.apply(&msg("UserPromptSubmit", 1_000));
+        let mut n = msg("Notification", 2_000);
+        n.notification_type = Some("permission_prompt".into());
+        n.message = Some("Claude needs your permission to use Bash".into());
+        s.apply(&n);
+        let waits = |s: &Sessions| s.get("s1").and_then(Session::waiting_for).map(str::to_string);
+        assert_eq!(waits(&s).as_deref(), Some("Claude needs your permission to use Bash"));
+        // Answered: gone. Needing the user again later (the list says so): not that.
+        s.apply(&msg("PostToolUse", 3_000));
+        assert_eq!(waits(&s), None);
+        s.sync(&[listed(ListedState::Waiting, 9_000)], 9_000);
+        assert_eq!(status(&s), Status::NeedsInput);
+        assert_eq!(waits(&s), None);
+        // Kept in memory only.
+        assert!(!serde_json::to_string(&s).unwrap().contains("permission"));
     }
 
     #[test]

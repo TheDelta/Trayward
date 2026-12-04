@@ -4,10 +4,10 @@ use super::actions::{message, set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
     APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
-    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS,
-    POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE,
-    POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP,
-    WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT,
+    POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING,
+    POSTED_UPDATE, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT,
+    T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -15,6 +15,7 @@ use crate::flyout::{self, Flyout};
 use crate::frame::key_repeats;
 use crate::hits::Step;
 use crate::hook::{self, HookMessage};
+use crate::live_window::{self, LiveWindow};
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
 use crate::widget::{self, Widgets};
@@ -43,10 +44,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
-    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -80,6 +81,7 @@ pub fn run() {
             (tip::CLASS, tip_proc as WndProc, CS_DROPSHADOW),
             (settings_window::CLASS, settings_proc as WndProc, Default::default()),
             (stats_window::CLASS, stats_proc as WndProc, Default::default()),
+            (live_window::CLASS, live_proc as WndProc, Default::default()),
         ] {
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(proc_),
@@ -241,6 +243,9 @@ pub fn run() {
             tip,
             settings: SettingsWindow::new(),
             stats: StatsWindow::new(),
+            live: LiveWindow::new(),
+            live_watch: None,
+            live_gen: 0,
             stats_closed_at: None,
             uia_active: uia_active.clone(),
             last_sound: HashMap::new(),
@@ -440,6 +445,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_FETCHED => boxed(value).map(Event::Fetched),
         POSTED_SNAPSHOT => boxed(value).map(Event::Snapshot),
         POSTED_STATS => boxed(value).map(Event::StatsData),
+        POSTED_LIVE => boxed(value).map(Event::LiveFeed),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),
@@ -794,6 +800,143 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 )
             };
             dispatch(Event::StatsPaint);
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+/// The live view's window: its messages become [`live_window::Input`]s.
+unsafe extern "system" fn live_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use live_window::Input;
+    let live = |input: Input| dispatch(Event::Live(input));
+    match msg {
+        WM_PAINT => {
+            if with(|a| a.live.paint(hwnd)).is_none() {
+                // Busy: validate now, repaint once the current event is handled.
+                // SAFETY: our own window.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+                live(Input::Paint);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            live(Input::Resized);
+            LRESULT(0)
+        }
+        // Never smaller than its content needs.
+        WM_GETMINMAXINFO if lp.0 != 0 => {
+            // SAFETY: GetDpiForWindow on our own window.
+            let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
+            let (w, h) = crate::frame::outer_size(live_window::MIN_W, live_window::MIN_H, dpi, live_window::STYLE);
+            // SAFETY: for WM_GETMINMAXINFO, lParam (checked above) points to a MINMAXINFO to fill in.
+            let info = unsafe { &mut *(lp.0 as *mut windows::Win32::UI::WindowsAndMessaging::MINMAXINFO) };
+            info.ptMinTrackSize.x = w;
+            info.ptMinTrackSize.y = h;
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            live(Input::Mouse(Some(mouse_pos(lp))));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            live(Input::Mouse(None));
+            LRESULT(0)
+        }
+        WM_SETCURSOR if with(|a| a.live.hovering()) == Some(true) && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            // SAFETY: system cursor.
+            unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lp);
+            live(Input::Click(x, y));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            live(Input::Wheel((wp.0 >> 16) as u16 as i16));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == live_window::SCROLL_TIMER => {
+            live(Input::Tick);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_TAB.0) => {
+            live(Input::Focus(Step::of(win::shift_down())));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_RETURN.0) => {
+            if !key_repeats(lp) {
+                live(Input::Enter);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR if wp.0 == usize::from(b' ') => {
+            if !key_repeats(lp) {
+                live(Input::Enter);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if key_in(wp, &[VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_UP, VK_DOWN]) => {
+            let page = with(|a| a.live.page_height()).unwrap_or(400.0);
+            let dy = match VIRTUAL_KEY(wp.0 as u16) {
+                VK_PRIOR => -page,
+                VK_NEXT => page,
+                VK_HOME => -1e9,
+                VK_END => 1e9,
+                VK_UP => -40.0,
+                _ => 40.0,
+            };
+            live(Input::Scroll(dy));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => {
+            live(Input::Close);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            live(Input::Close);
+            LRESULT(0)
+        }
+        // Screen readers: the provider, and what they do with an area.
+        // SAFETY: default handling.
+        WM_GETOBJECT => a11y::answer(hwnd, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) }),
+        a11y::WM_INVOKE => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                live(Input::Invoke(i, key));
+            }
+            LRESULT(0)
+        }
+        a11y::WM_FOCUS => {
+            if let Some((i, key)) = a11y::posted(hwnd, wp, lp) {
+                live(Input::FocusOn(i, key));
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            a11y::forget(hwnd);
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
+            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+            // SAFETY: our own window.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            live(Input::Resized);
             LRESULT(0)
         }
         // SAFETY: default handling.

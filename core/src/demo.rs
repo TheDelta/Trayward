@@ -1035,9 +1035,151 @@ fn direct(config: &Path) {
     }
 }
 
+/// How often the first session's turn goes on while its live view is open, and how far.
+const STREAM_EVERY: std::time::Duration = std::time::Duration::from_millis(2_500);
+const STREAM_STEPS: u64 = 600;
+
+/// The first session ("Checkout flow redesign", working) goes on while its live view
+/// is open: a line every few seconds is added to its transcript, so the view moves.
+#[derive(Default)]
+pub struct Stream {
+    last: Option<std::time::Instant>,
+}
+
+/// How far the first session's turn has gone: it goes on from there when its live view
+/// opens again (lines with the ids of earlier ones would be taken for repeats).
+static STREAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Stream {
+    /// Adds the next line to the transcript at `path` when it's time, if it's the first
+    /// session's (`id`).
+    pub fn step(&mut self, id: &str, path: &Path) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let due = self.last.is_none_or(|t| t.elapsed() >= STREAM_EVERY);
+        let step = STREAMED.load(Relaxed);
+        if id != session_id(0) || step >= STREAM_STEPS || !due {
+            return;
+        }
+        self.last = Some(std::time::Instant::now());
+        let base = dir().and_then(|d| d.parent()).map_or_else(|| PathBuf::from("demo"), Path::to_path_buf);
+        let cwd = base.join("projects").join(PROJECTS[SPECS[0].project].folder).display().to_string();
+        let line = stream_line(step, id, &cwd, crate::os::now_ms() / 1000);
+        if let Ok(mut file) = std::fs::File::options().append(true).open(path) {
+            use std::io::Write;
+            let _ = file.write_all((line.to_string() + "\n").as_bytes());
+        }
+        STREAMED.store(step + 1, Relaxed);
+    }
+}
+
+/// The first session's turn, line by line: it looks at the checkout, a test fails, it
+/// fixes the layout, the tests pass, and the next prompt starts it over.
+fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
+    const BEATS: u64 = 12;
+    let (round, beat) = (step / BEATS, step % BEATS);
+    let file = |name: &str| format!("{cwd}\\{}", name.replace('/', "\\"));
+    let tool_id = |n: u64| format!("toolu_demo_live{round}_{n}");
+    let reply = |n: u64, content: Value| {
+        json!({
+            "type": "assistant",
+            "message": {
+                "id": format!("msg_demo_live{round}_{n}"),
+                "model": "claude-opus-5-5",
+                "usage": {"input_tokens": 4, "cache_read_input_tokens": 160_000 + step * 1_500,
+                          "cache_creation_input_tokens": 1_200, "output_tokens": 320},
+                "content": [content]
+            },
+            "promptCacheRequested": "1h"
+        })
+    };
+    let result = |n: u64, text: String, error: bool| {
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_id(n), "content": text, "is_error": error}
+        ]}})
+    };
+    let text = |t: &str| json!({"type": "text", "text": t});
+    let tool =
+        |n: u64, name: &str, input: Value| json!({"type": "tool_use", "id": tool_id(n), "name": name, "input": input});
+    let test = json!({"command": "npx playwright test checkout", "description": "Run the checkout tests"});
+    let css = file("src/styles/checkout.css");
+    let mut line = match beat {
+        0 => reply(0, text("While the agent looks for the totals, I'll check why the checkout button jumps.")),
+        1 => reply(0, tool(1, "Read", json!({"file_path": file("src/checkout/Cart.tsx")}))),
+        2 => result(
+            1,
+            "     1\timport { useCart } from './useCart';\n     2\timport { Summary } from './Summary';".into(),
+            false,
+        ),
+        3 => reply(3, tool(3, "Bash", test.clone())),
+        4 => result(3, "Exit code 1\n1 failed: checkout › the button stays in place on mobile".into(), true),
+        5 => reply(
+            5,
+            text("The summary grows when the total loads and pushes the button down. I'll give it a fixed height."),
+        ),
+        6 => reply(
+            5,
+            tool(
+                6,
+                "Edit",
+                json!({"file_path": css, "old_string": "min-height: 0;", "new_string": "min-height: 4.5rem;"}),
+            ),
+        ),
+        7 => result(6, format!("The file {css} has been updated successfully."), false),
+        8 => reply(8, tool(8, "Bash", test)),
+        9 => result(8, "12 passed (8.4s)".into(), false),
+        10 => reply(10, text("All 12 checkout tests pass, and the button stays where it is while the total loads.")),
+        _ => {
+            let prompts = PROJECTS[SPECS[0].project].prompts;
+            let prompt = prompts.get(round as usize % prompts.len()).copied().unwrap_or("go on");
+            json!({"type": "user", "uuid": format!("demo-live-{round}"), "message": {"role": "user", "content": prompt}})
+        }
+    };
+    line["timestamp"] = json!(rfc3339(now));
+    line["sessionId"] = json!(id);
+    line["cwd"] = json!(cwd);
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first session's stream: read as Claude Code's lines, a turn of replies, calls
+    /// and their results, then the next prompt; only that session's transcript grows.
+    #[test]
+    fn the_first_session_goes_on_while_it_is_watched() {
+        use crate::live::What;
+        let mut feed = crate::live::Feed::default();
+        let id = session_id(0);
+        for step in 0..14 {
+            feed.line(&stream_line(step, &id, "C:\\demo\\shop", 1_794_406_200 + step as i64).to_string());
+        }
+        let kinds: Vec<&str> = feed
+            .entries()
+            .map(|e| match &e.what {
+                What::Prompt(_) => "prompt",
+                What::Reply(_) => "reply",
+                What::Call { result: Some(d), .. } if d.error => "failed",
+                What::Call { result: Some(_), .. } => "ok",
+                What::Call { result: None, .. } => "running",
+            })
+            .collect();
+        assert_eq!(kinds, ["reply", "ok", "failed", "reply", "ok", "ok", "reply", "prompt", "reply", "running"]);
+        // The statistics read it as replies too.
+        let mut stats = crate::stats::Stats::default();
+        stats.line(&stream_line(0, &id, "C:\\demo\\shop", 1_794_406_200).to_string());
+        assert_eq!(stats.replies.len(), 1);
+        // Another session's transcript is left alone; the first one's gets a line per few seconds.
+        let path = std::env::temp_dir().join(format!("trayward-demo-stream-{}.jsonl", std::process::id()));
+        std::fs::write(&path, "").unwrap();
+        let mut s = Stream::default();
+        s.step(&session_id(1), &path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        s.step(&id, &path);
+        s.step(&id, &path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn transcripts_read_back() {

@@ -9,8 +9,8 @@ use crate::sessions::{Session, Status};
 use crate::usage::{self, Usage};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{
-    codex, copilot, extensions, flyout, forecast, forge, i18n, settings, settings_window, stats_window, timefmt, tip,
-    transcripts, widget,
+    codex, copilot, extensions, flyout, forecast, forge, i18n, live_window, settings, settings_window, stats_window,
+    timefmt, tip, transcripts, widget,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -669,6 +669,7 @@ impl App {
                 let mut row = session_row(s, at);
                 row.change = self.change_line(&s.cwd, &row.title);
                 row.pinned = self.pinned.as_deref() == Some(s.id.as_str());
+                row.live = self.live_on();
                 self.mark_mail(&mut row, &s.cwd);
                 (g, t, row)
             })
@@ -788,6 +789,27 @@ impl App {
         (u, simulate)
     }
 
+    /// The live view's session, as it is now; none once it ended.
+    pub(super) fn live_model(&self) -> Option<live_window::Model> {
+        self.live.session().and_then(|id| self.live_model_of(id))
+    }
+
+    /// The live view of session `id`: its name, project and state as the flyout shows
+    /// them, and what it waits for.
+    pub(super) fn live_model_of(&self, id: &str) -> Option<live_window::Model> {
+        let s = self.sessions.get(id)?;
+        let row = session_row(s, now_ms());
+        Some(live_window::Model {
+            dark: self.apps_dark,
+            id: s.id.clone(),
+            title: row.title,
+            project: row.workspace,
+            status: row.status,
+            status_text: row.status_text,
+            notice: s.waiting_for().map(str::to_string),
+        })
+    }
+
     pub(super) fn stats_model(&self) -> stats_window::Model {
         let at = now_ms();
         let sessions = self
@@ -812,6 +834,7 @@ impl App {
                 (self.prefs.daily_budget, self.prefs.day_budgets),
                 &timefmt::utc_offset,
             ),
+            live: self.live_on(),
         }
     }
 
@@ -957,6 +980,7 @@ fn other_row(s: &codex::Session, provider: &'static str, at_ms: i64) -> flyout::
         watching: None,
         agents: 0,
         context: None,
+        live: false,
     }
 }
 
@@ -1006,6 +1030,7 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
         watching,
         agents,
         context: s.stats.model.as_deref().and_then(|m| transcripts::context_fill(m, s.stats.context_tokens)),
+        live: false,
     }
 }
 
