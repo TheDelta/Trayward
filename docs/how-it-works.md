@@ -744,16 +744,40 @@ to an address outside the PC.
   thinking, a subagent's lines (`isSidechain`), Claude Code's own `<synthetic>` notes, or an earlier
   message written again. A message with tool calls only keeps the text before it (it says what the
   call is for); the user's next prompt clears it (a new turn). It's kept in memory only
-  (`Stats::last_reply`, never in the state file), its end at most 2,000 characters (`push::tail`:
-  cut between characters, `…` in front: the question or summary is at the end). A hook's event can
-  come before the transcript's last lines are read, so such a push waits until a pass of the
-  collector that started after the event has read them (at most 10 s, `App::send_away`). It goes
-  after the line, cut to what the service takes (`push::text`): ntfy 4,096 bytes, Discord 2,000
-  characters (counted in UTF-16), Slack 3,000 (with `&`, `<`, `>` escaped, so `<!channel>` notifies
-  nobody), Gotify 4,000. Plain text everywhere: Gotify could render Markdown
-  (`extras.client::display.contentType`), but a reply cut inside a code block would come out
-  garbled, and its images and links could be loaded by the phone. The JSON webhook gets it as
-  `reply`, its `message` unchanged. Codex's and Copilot's readers don't keep their agent's words:
+  (`Stats::last_reply`, never in the state file), its end, about 8,000 characters
+  (`push::REPLY_MAX`, `…` in front: the question or summary is at the end; agents often write more
+  than 2,000). It's cut as Markdown (`markdown::cut`): a code block the cut falls into opens again
+  after the `…`, so it stays code wherever it goes. A hook's event can come before the
+  transcript's last lines are read, so such a push waits until a pass of the collector that
+  started after the event has read them (at most 10 s, `App::send_away`). It goes after the line,
+  cut to what the service takes (`push::text`): ntfy 4,096 bytes, Discord 2,000 characters
+  (counted in UTF-16), Slack 3,000 (with `&`, `<`, `>` escaped, so `<!channel>` notifies nobody):
+  their APIs hold them to that. Gotify 10,000: it has no limit of its own that matters (its API
+  takes any length and stores the message as text; MySQL's `TEXT`, the smallest column of its
+  databases, holds 65,535 bytes), so the line and a whole kept reply go, with room for the
+  Markdown's escapes. **Every cut** starts between words (`push::boundary`): at the next line's
+  start if one comes within a fifth of what's kept (at most 300 characters), the `…` then on a
+  line of its own, so a heading or a list's item stays one; else after the next space within half
+  of it (at most 50). A longer run without a space (a link, a hash, text in a script written
+  without spaces) is cut between characters, never inside one. Plain text everywhere but Gotify,
+  which gets Markdown (`markdown::tail`): an image (`![alt](url)`, reference-style too) becomes a
+  link to it (an empty alt shows 🖼), and a `<` that starts an HTML tag is escaped, so showing the
+  push loads nothing (an image's address could carry what a prompt injection wanted out); links
+  stay links. Entities (`&nbsp;`, `&lt;`) stay as they are: Markdown shows them as their
+  character, as text. `<br>` (`<br/>`, `<br />`, any case), which agents put into table cells,
+  breaks the line as it would in HTML: a hard break (two spaces before a line break; a backslash
+  would show where a paragraph ends), or `·` in a line with a `|`, a table's row, which a line
+  break would end (a space would run the cell's lines together); none at a line's start. What
+  follows a break gets a backslash where it would start a block: a fence (which would make text
+  code or code text), a heading, a quote, a list's item, a rule. Code (fenced blocks, code spans)
+  stays as it is, its `<br>` too; where a backtick has no closing one on its line, a renderer
+  could pair it with one further on, so the rest of that paragraph isn't trusted as code. A cut
+  inside a fenced code block opens it again after the `…` (with its opening line), a cut inside a
+  fence's own line starts after it, and a block left open at the end is closed. The 10,000 count
+  after these changes. The push's own line is escaped (`markdown::escape_line`: `*`, `_`, `` ` ``,
+  `[`, `<`, `#`, a list's marker at its start), so a session's name shows as written. The JSON
+  webhook gets it as `reply` (the whole kept reply: the receiving end can cut it as it needs), its
+  `message` unchanged. Codex's and Copilot's readers don't keep their agent's words:
   their pushes go without a reply. Never logged; only the request carries it.
 - **Where:** a service picked in the settings (**Edit**) with what it needs, or taken from a
   pasted address (`push::Config::from_address`), kept in the registry as JSON, encrypted for this
@@ -764,8 +788,12 @@ to an address outside the PC.
   secrets. Per service:
   - **ntfy:** JSON publishing, `{"topic", "title", "message"}` to the server's root (or its path),
     with `Authorization: Bearer <token>` when there's an access token.
-  - **Gotify:** `{"title", "message", "priority": 5}` to `<server>/message`, the app's token in the
-    `X-Gotify-Key` header (not the query: addresses end up in servers' logs).
+  - **Gotify:** `{"title", "message", "extras": {"client::display": {"contentType":
+"text/markdown"}}}` to `<server>/message`, the app's token in the `X-Gotify-Key` header (not the
+    query: addresses end up in servers' logs). `priority` (0 to 10) only when the Away page sets
+    one for the push's kind (`GotifyPriorityNeedsYou`, `GotifyPriorityDone`, `GotifyPriorityCache`
+    in the registry; none, or 0xFFFFFFFF, is Default): without it Gotify uses the app's default
+    priority. Versions before sent `"priority": 5` always.
   - **Discord** `{"username", "content", "allowed_mentions": {"parse": []}}` (no pings from an
     `@everyone` in the text), **Slack** `{"text"}`, **Webhook** `{"title", "message", "source"}` (and
     `reply`), each to its address.
@@ -992,6 +1020,7 @@ The core, in `core/src/`:
 | `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change      |
 | `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                           |
 | `push.rs`        | Away mode's pushes: the services, their setup, the request per service           |
+| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
 | `update.rs`      | The update check: GitHub's latest release, compared with this version            |
 | `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
 | `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |

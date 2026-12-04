@@ -32,8 +32,10 @@ const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 
 /// The Notifications page's cards: up to seven.
 const NOTIFY_CARD_H: f32 = 56.0;
 
-/// The Away page's cards: four of them above the push service and its note.
+/// The Away page's cards: two of them above the push service, three under it, and its note.
 const AWAY_CARD_H: f32 = 56.0;
+/// The same with Gotify's priorities: a card more.
+const GOTIFY_AWAY_CARD_H: f32 = 48.0;
 
 /// Who made Trayward, and where.
 const AUTHOR: &str = "Alex 'Delta' Diller";
@@ -612,11 +614,13 @@ pub(super) fn render<'a>(
             }
         }
         page::AWAY => {
-            // Lower cards than elsewhere: six of them, and the note under them.
-            const H: f32 = AWAY_CARD_H;
+            // Gotify's priorities: a card of their own while the saved service is Gotify.
+            let gotify = matches!(p.push, Some(crate::push::Config::Gotify { .. }));
+            // Lower cards than elsewhere: six of them (seven with Gotify's), and the note under them.
+            let h = if gotify { GOTIFY_AWAY_CARD_H } else { AWAY_CARD_H };
             y += l.toggle_card_h(
                 y,
-                H,
+                h,
                 "Away mode",
                 "While you're away, notifications go to your phone too",
                 p.away,
@@ -639,7 +643,7 @@ pub(super) fn render<'a>(
                 } else {
                     "Without mouse or keyboard"
                 };
-                y += l.choice_card_h(y, H, "Away after", desc, &options)?;
+                y += l.choice_card_h(y, h, "Away after", desc, &options)?;
             }
             let target = p.push.as_ref();
             let (desc, tone) = match (&m.push_status, target) {
@@ -668,11 +672,29 @@ pub(super) fn render<'a>(
                 y += l.buttons_below_card(y, "Push service", &desc, &options)?;
             }
             // While the service's form is open, the switches that no longer fit under it wait.
-            let room = |y: f32| form.is_none() || y + H <= HEIGHT - 8.0;
+            let room = |y: f32| form.is_none() || y + h <= HEIGHT - 8.0;
+            if gotify && room(y) {
+                let lists = settings::Away::ALL.map(|kind| {
+                    let chosen = p.gotify_priority(kind);
+                    let mut options =
+                        vec![("Default".to_string(), Action::GotifyPriority(kind, None), chosen.is_none())];
+                    options.extend(
+                        (0..=crate::push::GOTIFY_MAX_PRIORITY)
+                            .map(|n| (n.to_string(), Action::GotifyPriority(kind, Some(n)), chosen == Some(n))),
+                    );
+                    let label = match kind {
+                        settings::Away::NeedsYou => "Needs you",
+                        settings::Away::Done => "Done",
+                        settings::Away::Cache => "Cache runs out",
+                    };
+                    (label, Select::GotifyPriority(kind), options)
+                });
+                y += l.selects_card(y, h, "Gotify priority", "", &lists)?;
+            }
             if room(y) {
                 y += l.toggle_card_h(
                     y,
-                    H,
+                    h,
                     "Notify when done",
                     "A session finished its turn",
                     p.away_done,
@@ -682,7 +704,7 @@ pub(super) fn render<'a>(
             if room(y) {
                 y += l.toggle_card_h(
                     y,
-                    H,
+                    h,
                     "Notify when a cache runs out",
                     "A session waiting for you, in its cache's last minutes",
                     p.away_cache,
@@ -702,7 +724,7 @@ pub(super) fn render<'a>(
                         "Replies can hold code, paths and secrets: they go to your push service too"
                     }
                 };
-                y += l.toggle_card_h(y, H, "Include the last reply", desc, p.away_reply, Action::AwayReply)?;
+                y += l.toggle_card_h(y, h, "Include the last reply", desc, p.away_reply, Action::AwayReply)?;
             }
             let note = if p.away_reply {
                 t(
@@ -963,6 +985,71 @@ mod tests {
             token: Some("tk_1".into()),
         };
         assert!(!protected.public() && crate::push::Config::from_address("https://ntfy.sh/t").unwrap().public());
+    }
+
+    /// Away: Gotify's priorities show only while the push service is Gotify, three drop-down
+    /// lists named for their kind, and the page still fits, with each list open too.
+    #[test]
+    fn gotify_priorities_show_for_gotify_only() {
+        use crate::settings::Away;
+        use crate::settings_window::layout::Hit;
+        let gotify = crate::push::Config::Gotify { server: "https://gotify.example.org".into(), token: "A1".into() };
+        let has_priorities =
+            |hits: &[Hit]| hits.iter().any(|h| matches!(h.action, Action::Select(Select::GotifyPriority(_))));
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let mut prefs = Prefs { push: Some(gotify.clone()), away_reply: true, ..model().prefs };
+            prefs.set_gotify_priority(Away::Done, Some(8));
+            let m = Model { prefs, ..model() };
+            for select in
+                [None, Some(Select::GotifyPriority(Away::NeedsYou)), Some(Select::GotifyPriority(Away::Cache))]
+            {
+                let drawn = draw(&m, page::AWAY, None, None, select, None);
+                assert!(gfx::take_cut().is_empty(), "{lang:?}: cut off");
+                let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
+                assert!(bottom <= HEIGHT, "{lang:?}: ends at {bottom}");
+                // Every card is there, the priorities' card among them.
+                for a in [Action::Away, Action::AwayDone, Action::AwayCache, Action::AwayReply, Action::TestPush] {
+                    assert!(drawn.hits.iter().any(|h| h.action == a), "{lang:?}: no {a:?}");
+                }
+                let boxes: Vec<&Hit> = drawn
+                    .hits
+                    .iter()
+                    .filter(|h| matches!(h.action, Action::Select(Select::GotifyPriority(_))))
+                    .collect();
+                assert_eq!(boxes.len(), 3);
+                if lang == Choice::English {
+                    let named: Vec<(&str, &str)> =
+                        boxes.iter().map(|h| (h.desc.name.as_str(), h.desc.value.as_str())).collect();
+                    assert_eq!(
+                        named,
+                        [
+                            ("Needs you (Gotify priority)", "Default"),
+                            ("Done (Gotify priority)", "8"),
+                            ("Cache runs out (Gotify priority)", "Default")
+                        ]
+                    );
+                }
+                // An open list: Default and 0 to 10, inside the window, the chosen one marked.
+                if let Some(Select::GotifyPriority(kind)) = select {
+                    let items: Vec<&Hit> = drawn.hits.get(drawn.top.unwrap()..).unwrap().iter().collect();
+                    assert_eq!(items.len(), 12);
+                    assert!(items.iter().all(|h| h.y >= 0.0 && h.y + h.h <= HEIGHT));
+                    assert_eq!(items[0].action, Action::GotifyPriority(kind, None));
+                    assert_eq!(items[11].action, Action::GotifyPriority(kind, Some(10)));
+                    let chosen = drawn.chosen.and_then(|i| drawn.hits.get(i)).map(|h| h.action.clone());
+                    assert_eq!(chosen, Some(Action::GotifyPriority(kind, None)));
+                }
+            }
+        }
+        i18n::set(Choice::English);
+        // Any other service, or none: no priorities.
+        for push in [crate::push::Config::from_address("https://ntfy.sh/my-phone"), None] {
+            let m = Model { prefs: Prefs { push, ..model().prefs }, ..model() };
+            assert!(!has_priorities(&render(None, &m, page::AWAY, None, None, None, None).unwrap().hits));
+        }
+        let m = Model { prefs: Prefs { push: Some(gotify), ..model().prefs }, ..model() };
+        assert!(has_priorities(&render(None, &m, page::AWAY, None, None, None, None).unwrap().hits));
     }
 
     #[test]

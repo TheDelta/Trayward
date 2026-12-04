@@ -1,0 +1,8 @@
+Done. Here is the chart:
+
+![chart](https://x.example/c.png) <img src=x>
+
+```rust
+let v = vec![1];
+```
+And `a` ![b][] \`c

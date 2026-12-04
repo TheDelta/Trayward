@@ -676,7 +676,10 @@ impl App {
                     // With the reply switched on, a sample of one, to see how the service shows it.
                     let reply =
                         self.prefs.away_reply.then(|| i18n::t("The agent's last reply comes here.").to_string());
-                    self.send_push(config, i18n::t("Trayward can reach your phone.").to_string(), reply, true);
+                    // As loud as a session that needs you.
+                    let priority = self.prefs.gotify_priority(settings::Away::NeedsYou);
+                    let text = i18n::t("Trayward can reach your phone.").to_string();
+                    self.send_push(config, text, reply, priority, true);
                 }
             }
             Event::PushStatus(s) => self.set_push_status(s),

@@ -5,6 +5,7 @@ use super::{
     VERSION, now, stats_roots,
 };
 use crate::sessions::{Session, Status};
+use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt, usage};
 use std::collections::HashMap;
@@ -94,13 +95,14 @@ impl App {
             return;
         }
         let line = event.text(text);
+        let priority = p.gotify_priority(event);
         // The reply is read from the transcript, which may lag behind a hook's event:
         // the push waits until the transcript has been read past it (see `send_away`).
         match session.filter(|_| p.away_reply && p.transcripts && event.with_reply()) {
-            None => self.send_push(config, line, None, false),
+            None => self.send_push(config, line, None, priority, false),
             Some(id) => {
                 let after_ms = self.read_at.unwrap_or_else(now_ms);
-                self.away_pending.push(AwayPush { config, line, session: id.to_string(), after_ms });
+                self.away_pending.push(AwayPush { config, line, priority, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
                     self.request_snapshot(false);
                 }
@@ -122,7 +124,7 @@ impl App {
         self.away_pending = waiting;
         for a in due {
             let reply = self.sessions.get(&a.session).and_then(|s| s.stats.last_reply.clone());
-            self.send_push(a.config, a.line, reply, false);
+            self.send_push(a.config, a.line, reply, a.priority, false);
         }
     }
 
@@ -185,13 +187,21 @@ impl App {
         }
     }
 
-    /// Sends a push on a background thread; the result comes back as `Pushed`.
-    /// The reply only goes into the request: it's never logged or shown.
-    pub(super) fn send_push(&self, config: crate::push::Config, text: String, reply: Option<String>, test: bool) {
+    /// Sends a push on a background thread, with Gotify's `priority` for its kind;
+    /// the result comes back as `Pushed`. The reply only goes into the request: it's
+    /// never logged or shown.
+    pub(super) fn send_push(
+        &self,
+        config: crate::push::Config,
+        text: String,
+        reply: Option<String>,
+        priority: Option<u8>,
+        test: bool,
+    ) {
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
             win::background_thread();
-            let r = crate::push::send(&config, &text, reply.as_deref());
+            let r = crate::push::send(&config, &text, reply.as_deref(), priority);
             post_boxed(ctl, POSTED_PUSH, (test, r));
         });
     }
@@ -686,20 +696,14 @@ pub(super) struct AwayPush {
     config: crate::push::Config,
     /// The bubble's headline and the state's emoji.
     line: String,
+    /// Gotify's priority for its kind.
+    priority: Option<u8>,
     session: String,
     /// A pass of the collector that started reading after this (ms) has read it.
     after_ms: i64,
 }
 
-/// What away mode pushes: "needs you" always, the others when the Away page says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Away {
-    NeedsYou,
-    Done,
-    /// A waiting session's cache runs out.
-    Cache,
-}
-
+// What a push is about (`settings::Away`, where each kind's Gotify priority is chosen).
 impl Away {
     /// A session's new state: it needs the user, or it's done.
     fn of(status: Status) -> Away {

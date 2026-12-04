@@ -224,6 +224,8 @@ pub enum Select {
     Language,
     /// The sound for a kind of notification.
     Sound(Kind),
+    /// Gotify's priority for a kind of push.
+    GotifyPriority(settings::Away),
 }
 
 /// A setting being edited in fields, instead of its card.
@@ -323,6 +325,8 @@ pub enum Action {
     AwayDone,
     AwayCache,
     AwayReply,
+    /// Gotify's priority for a kind of push: 0 to 10, or `None` (Default: the app's own in Gotify).
+    GotifyPriority(settings::Away, Option<u8>),
     /// No day has a budget of its own any more: all of them share.
     DayBudgetsAuto,
     TestPush,

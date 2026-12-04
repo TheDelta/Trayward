@@ -20,6 +20,7 @@ pub mod i18n;
 pub mod jsonl;
 pub mod keep;
 pub mod mailbox;
+pub mod markdown;
 pub mod mqtt;
 pub mod os;
 pub mod push;
