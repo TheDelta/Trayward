@@ -42,6 +42,15 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   week (the overview knows today, the last 7 or 30 days and all time, no other range).
 - **Memory:** idle use is about 15 to 22 MB private; Windows' software renderer keeps about 12 MB
   more after the flyout was open. Worth a look only if it matters to someone.
+- **Accessibility, the rest** (nice to have; the windows work with the keyboard, contrast themes
+  and screen readers already):
+  - the settings' text fields have no name for screen readers (their drawn labels aren't linked
+    to them);
+  - the flyout can't be opened from the keyboard, only used once it's open;
+  - tooltips and the settings' help boxes show on mouse hover only, not for the keyboard focus;
+  - text that can't be clicked (numbers, card descriptions) isn't its own element for screen
+    readers (descriptions reach them as the help text of their controls);
+  - notification bubbles aren't announced to screen readers.
 
 ## To investigate
 
