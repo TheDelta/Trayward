@@ -24,7 +24,7 @@ default-members = [".", "core"]
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order keeps the key order of ~/.claude/settings.json when hooks are installed.
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-windows = "0.62.2"
+windows = "0.101.0"
 
 [dependencies]
 trayward-core = { path = "core" }
