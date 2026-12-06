@@ -28,12 +28,12 @@
     "test": "cargo test --locked && python -m unittest discover -s scripts/tests"
   },
   "devDependencies": {
-    "@commitlint/cli": "21.2.4",
-    "@commitlint/config-conventional": "21.2.4",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@cspell/dict-de-de": "4.1.4",
-    "cspell": "10.5.2",
+    "cspell": "10.7.0",
     "husky": "9.1.7",
-    "lint-staged": "17.6.2",
+    "lint-staged": "17.6.3",
     "markdownlint-cli2": "0.24.2",
     "prettier": "3.10.1"
   },
