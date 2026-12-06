@@ -32,6 +32,132 @@ release's notes on GitHub are its section here.
     🔒 Security, 📚 Documentation, 📦 Dependencies, 🧰 Maintenance.
 -->
 
+## [0.3.0] - 2026-12-06
+
+### 🚀 Features
+
+- **flyout:** The weekly bar shows a day's use over its budget darker, and today wider by [@TheDelta](https://github.com/TheDelta) in [#28](https://github.com/TheDelta/Trayward/pull/28)
+- **flyout:** A day too narrow for its name in the weekly bar shows its first letter by [@TheDelta](https://github.com/TheDelta) in [#29](https://github.com/TheDelta/Trayward/pull/29)
+- **notifications:** A sound of its own when a cache runs out by [@TheDelta](https://github.com/TheDelta) in [#30](https://github.com/TheDelta/Trayward/pull/30)
+- **settings:** Mute and snooze on the Notifications page by [@TheDelta](https://github.com/TheDelta) in [#31](https://github.com/TheDelta/Trayward/pull/31)
+- **settings:** Away mode after any time up to 10 hours, or always by [@TheDelta](https://github.com/TheDelta) in [#32](https://github.com/TheDelta/Trayward/pull/32)
+- **notifications:** The widget and the flyout show when sounds are muted or notifications snoozed by [@TheDelta](https://github.com/TheDelta) in [#33](https://github.com/TheDelta/Trayward/pull/33)
+- **flyout:** What you missed stands out: done, not looked at in green, a cache running out in red by [@TheDelta](https://github.com/TheDelta) in [#34](https://github.com/TheDelta/Trayward/pull/34)
+- **flyout:** A right-click on a session marks it as seen by [@TheDelta](https://github.com/TheDelta) in [#35](https://github.com/TheDelta/Trayward/pull/35)
+- **flyout:** A merge or pull request's tooltip shows its branch and since when its state is by [@TheDelta](https://github.com/TheDelta) in [#36](https://github.com/TheDelta/Trayward/pull/36)
+- **flyout:** A finished session stays listed 65 minutes after you looked at it by [@TheDelta](https://github.com/TheDelta) in [#37](https://github.com/TheDelta/Trayward/pull/37)
+- **notifications:** Away mode can notify of a finished session and a cache running out, by switch by [@TheDelta](https://github.com/TheDelta) in [#39](https://github.com/TheDelta/Trayward/pull/39)
+- **notifications:** An away push ends with an emoji for its state by [@TheDelta](https://github.com/TheDelta) in [#40](https://github.com/TheDelta/Trayward/pull/40)
+- **settings:** Your own daily budget for any weekday, the other days share the rest by [@TheDelta](https://github.com/TheDelta) in [#41](https://github.com/TheDelta/Trayward/pull/41)
+- **stats:** The weeks can be sorted, and show their sessions as a column by [@TheDelta](https://github.com/TheDelta) in [#42](https://github.com/TheDelta/Trayward/pull/42)
+- **stats:** The weeks page shows the weekly limit's reset periods too, day by day by [@TheDelta](https://github.com/TheDelta) in [#43](https://github.com/TheDelta/Trayward/pull/43)
+- The connection to an MQTT broker speaks TLS 1.3 and refuses revoked certificates by [@TheDelta](https://github.com/TheDelta) in [#83](https://github.com/TheDelta/Trayward/pull/83)
+- The settings, statistics and flyout windows can be used with the keyboard by [@TheDelta](https://github.com/TheDelta) in [#119](https://github.com/TheDelta/Trayward/pull/119)
+- Trayward follows Windows' contrast themes by [@TheDelta](https://github.com/TheDelta) in [#120](https://github.com/TheDelta/Trayward/pull/120)
+- Screen readers can read and use the settings, statistics and flyout windows by [@TheDelta](https://github.com/TheDelta) in [#121](https://github.com/TheDelta/Trayward/pull/121)
+- **notifications:** Away mode can send the agent's last reply along by [@TheDelta](https://github.com/TheDelta) in [#123](https://github.com/TheDelta/Trayward/pull/123)
+- **notifications:** Pushes to Gotify render Markdown and take a priority for each kind by [@TheDelta](https://github.com/TheDelta) in [#124](https://github.com/TheDelta/Trayward/pull/124)
+- **notifications:** Pushes to ntfy take a priority for each kind by [@TheDelta](https://github.com/TheDelta) in [#125](https://github.com/TheDelta/Trayward/pull/125)
+- **sessions:** A live view shows what a session's agent writes and what it waits for by [@TheDelta](https://github.com/TheDelta) in [#128](https://github.com/TheDelta/Trayward/pull/128)
+- **sessions:** The live view shows replies and prompts as formatted Markdown by [@TheDelta](https://github.com/TheDelta) in [#129](https://github.com/TheDelta/Trayward/pull/129)
+
+### 🐛 Fixes
+
+- **flyout:** The darker part of a day over its budget starts at a straight edge by [@TheDelta](https://github.com/TheDelta) in [#28](https://github.com/TheDelta/Trayward/pull/28)
+- **flyout:** The Budgets bar colours each day by itself, not by the week's pace by [@TheDelta](https://github.com/TheDelta) in [#45](https://github.com/TheDelta/Trayward/pull/45)
+- **sessions:** A subagent that ran to its end no longer shows as running in the background by [@TheDelta](https://github.com/TheDelta) in [#54](https://github.com/TheDelta/Trayward/pull/54)
+- **sessions:** Lines Claude Code writes again no longer turn a session's context back by [@TheDelta](https://github.com/TheDelta) in [#55](https://github.com/TheDelta/Trayward/pull/55)
+- **stats:** A session's MCP tools, servers and agent types stay right after a restart by [@TheDelta](https://github.com/TheDelta) in [#56](https://github.com/TheDelta/Trayward/pull/56)
+- **notifications:** "free again" comes also when fresh numbers arrive right after the reset by [@TheDelta](https://github.com/TheDelta) in [#57](https://github.com/TheDelta/Trayward/pull/57)
+- **notifications:** The pace warning waits for the week's own pace, not the past weeks' by [@TheDelta](https://github.com/TheDelta) in [#58](https://github.com/TheDelta/Trayward/pull/58)
+- **settings:** A question or file picker no longer undoes what the widget's menu changed meanwhile by [@TheDelta](https://github.com/TheDelta) in [#59](https://github.com/TheDelta/Trayward/pull/59)
+- **settings:** Text fields follow the window to a display with other scaling by [@TheDelta](https://github.com/TheDelta) in [#60](https://github.com/TheDelta/Trayward/pull/60)
+- **settings:** A form keeps its typing focus after Alt+Tab, and Escape cancels it first by [@TheDelta](https://github.com/TheDelta) in [#61](https://github.com/TheDelta/Trayward/pull/61)
+- **settings:** The hover highlight follows the pointer when a page's cards move by [@TheDelta](https://github.com/TheDelta) in [#62](https://github.com/TheDelta/Trayward/pull/62)
+- **stats:** A session kept by two readers at once no longer loses the write by [@TheDelta](https://github.com/TheDelta) in [#70](https://github.com/TheDelta/Trayward/pull/70)
+- **stats:** Calls answered next to a failed one are forgotten, and a too-big error counts once by [@TheDelta](https://github.com/TheDelta) in [#71](https://github.com/TheDelta/Trayward/pull/71)
+- **sessions:** A session or reading in the state file that can't be read no longer loses the others by [@TheDelta](https://github.com/TheDelta) in [#73](https://github.com/TheDelta/Trayward/pull/73)
+- Extensions written all the time are still read, and a broken folder watch is made anew by [@TheDelta](https://github.com/TheDelta) in [#74](https://github.com/TheDelta/Trayward/pull/74)
+- **hooks:** A settings.json that links to a missing file stays a link by [@TheDelta](https://github.com/TheDelta) in [#75](https://github.com/TheDelta/Trayward/pull/75)
+- Looking up the GPG signing key never starts GnuPG's agent by [@TheDelta](https://github.com/TheDelta) in [#76](https://github.com/TheDelta/Trayward/pull/76)
+- A tool that takes too long is stopped with what it started by [@TheDelta](https://github.com/TheDelta) in [#77](https://github.com/TheDelta/Trayward/pull/77)
+- Huge numbers in transcripts and answers no longer overflow the times worked out from them by [@TheDelta](https://github.com/TheDelta) in [#78](https://github.com/TheDelta/Trayward/pull/78)
+- Merge and pull requests are found for many sessions on one host too by [@TheDelta](https://github.com/TheDelta) in [#81](https://github.com/TheDelta/Trayward/pull/81)
+- The system monitor no longer shows a network spike when an adapter comes up by [@TheDelta](https://github.com/TheDelta) in [#84](https://github.com/TheDelta/Trayward/pull/84)
+- **widget:** Putting the widget on a taskbar or taking it off never waits for Explorer by [@TheDelta](https://github.com/TheDelta) in [#85](https://github.com/TheDelta/Trayward/pull/85)
+- **widget:** A display that wakes up late no longer moves the widget to the main taskbar by [@TheDelta](https://github.com/TheDelta) in [#86](https://github.com/TheDelta/Trayward/pull/86)
+- **hooks:** The settings say when hooks can't arrive because Trayward runs as administrator by [@TheDelta](https://github.com/TheDelta) in [#87](https://github.com/TheDelta/Trayward/pull/87)
+- **sessions:** Switching to a session's terminal always gives the tab its title back by [@TheDelta](https://github.com/TheDelta) in [#88](https://github.com/TheDelta/Trayward/pull/88)
+- **sessions:** Sessions archived in VS Code stay archived while VS Code writes its state by [@TheDelta](https://github.com/TheDelta) in [#89](https://github.com/TheDelta/Trayward/pull/89)
+- **widget:** The widget's menu opens off the taskbar, wherever the taskbar is by [@TheDelta](https://github.com/TheDelta) in [#91](https://github.com/TheDelta/Trayward/pull/91)
+- **sessions:** Switching to a terminal lets only Trayward's helper take the foreground by [@TheDelta](https://github.com/TheDelta) in [#92](https://github.com/TheDelta/Trayward/pull/92)
+- The build picks the resource compiler for the machine it runs on by [@TheDelta](https://github.com/TheDelta) in [#93](https://github.com/TheDelta/Trayward/pull/93)
+- **settings:** Pasting a mailbox folder on a network drive no longer freezes Trayward by [@TheDelta](https://github.com/TheDelta) in [#95](https://github.com/TheDelta/Trayward/pull/95)
+- **stats:** Statistics that come after their window closed aren't kept by [@TheDelta](https://github.com/TheDelta) in [#96](https://github.com/TheDelta/Trayward/pull/96)
+- **usage:** A change of plan is noticed when the reset time wobbles too by [@TheDelta](https://github.com/TheDelta) in [#98](https://github.com/TheDelta/Trayward/pull/98)
+- **demo:** The demo no longer reads VS Code's own settings by [@TheDelta](https://github.com/TheDelta) in [#99](https://github.com/TheDelta/Trayward/pull/99)
+- A clock that was set back no longer stops the update check for a while by [@TheDelta](https://github.com/TheDelta) in [#100](https://github.com/TheDelta/Trayward/pull/100)
+- **notifications:** The weekly summary isn't lost when Trayward quits before it shows by [@TheDelta](https://github.com/TheDelta) in [#101](https://github.com/TheDelta/Trayward/pull/101)
+- **stats:** The command that resumes a session works in folders with brackets by [@TheDelta](https://github.com/TheDelta) in [#103](https://github.com/TheDelta/Trayward/pull/103)
+- **stats:** The context size chart keeps its peaks, its drops and its end by [@TheDelta](https://github.com/TheDelta) in [#104](https://github.com/TheDelta/Trayward/pull/104)
+- **settings:** Text fields no longer flicker while the settings window changes by [@TheDelta](https://github.com/TheDelta) in [#105](https://github.com/TheDelta/Trayward/pull/105)
+- **settings:** Number fields take only the digits of what's pasted by [@TheDelta](https://github.com/TheDelta) in [#106](https://github.com/TheDelta/Trayward/pull/106)
+- **settings:** The settings and statistics windows follow the apps' light or dark mode by [@TheDelta](https://github.com/TheDelta) in [#107](https://github.com/TheDelta/Trayward/pull/107)
+- **stats:** Going back returns to a list searched and scrolled as it was left by [@TheDelta](https://github.com/TheDelta) in [#108](https://github.com/TheDelta/Trayward/pull/108)
+- **notifications:** A pushed reply keeps more, is cut between words and breaks lines at `<br>` by [@TheDelta](https://github.com/TheDelta) in [#124](https://github.com/TheDelta/Trayward/pull/124)
+
+### ⚡ Performance
+
+- The state file is written every half minute at most, not every two seconds by [@TheDelta](https://github.com/TheDelta) in [#67](https://github.com/TheDelta/Trayward/pull/67)
+- **widget:** The week's plan is worked out once per frame, without copying the readings by [@TheDelta](https://github.com/TheDelta) in [#68](https://github.com/TheDelta/Trayward/pull/68)
+- **sessions:** Very long transcript lines are read in linear time by [@TheDelta](https://github.com/TheDelta) in [#72](https://github.com/TheDelta/Trayward/pull/72)
+- **widget:** The taskbar and terminal tabs are looked at for only the elements needed by [@TheDelta](https://github.com/TheDelta) in [#90](https://github.com/TheDelta/Trayward/pull/90)
+- **stats:** Clicking through the statistics counts one page at a time by [@TheDelta](https://github.com/TheDelta) in [#102](https://github.com/TheDelta/Trayward/pull/102)
+
+### 🔒 Security
+
+- A revoked certificate is refused for HTTPS by [@TheDelta](https://github.com/TheDelta) in [#82](https://github.com/TheDelta/Trayward/pull/82)
+
+### 📚 Documentation
+
+- The README and the flyout's screenshots show what changed since 0.2.1 by [@TheDelta](https://github.com/TheDelta) in [#49](https://github.com/TheDelta/Trayward/pull/49)
+- The bug form lists every part of Trayward to choose from by [@TheDelta](https://github.com/TheDelta) in [#112](https://github.com/TheDelta/Trayward/pull/112)
+- Sonar-project.properties and AGENTS.md say what the tests do now by [@TheDelta](https://github.com/TheDelta) in [#113](https://github.com/TheDelta/Trayward/pull/113)
+- The roadmap lists what accessibility still lacks, as nice to have by [@TheDelta](https://github.com/TheDelta) in [#127](https://github.com/TheDelta/Trayward/pull/127)
+
+### 📦 Dependencies
+
+- Bump the dev-tools group across 1 directory with 3 updates by [@dependabot](https://github.com/apps/dependabot) in [#46](https://github.com/TheDelta/Trayward/pull/46)
+- Bump the actions group across 1 directory with 3 updates by [@dependabot](https://github.com/apps/dependabot) in [#47](https://github.com/TheDelta/Trayward/pull/47)
+- Bump the dev-tools group across 1 directory with 3 updates by [@dependabot](https://github.com/apps/dependabot) in [#48](https://github.com/TheDelta/Trayward/pull/48)
+
+### 🧰 Maintenance
+
+- Npm start, demo, stop and build work from WSL too, with Windows' cargo by [@TheDelta](https://github.com/TheDelta) in [#50](https://github.com/TheDelta/Trayward/pull/50)
+- Npm 12 is fine besides npm 11, without a warning by [@TheDelta](https://github.com/TheDelta) in [#51](https://github.com/TheDelta/Trayward/pull/51)
+- The title help runs after the Pull request workflow, not on pull\_request\_target by [@TheDelta](https://github.com/TheDelta) in [#53](https://github.com/TheDelta/Trayward/pull/53)
+- **release:** The notes' spell check runs in a job of its own, away from the release bot's token by [@TheDelta](https://github.com/TheDelta) in [#63](https://github.com/TheDelta/Trayward/pull/63)
+- "Core on Linux" runs the core's tests too, not only Clippy by [@TheDelta](https://github.com/TheDelta) in [#64](https://github.com/TheDelta/Trayward/pull/64)
+- **hooks:** The pre-push hook works off Windows too, with the core's checks by [@TheDelta](https://github.com/TheDelta) in [#65](https://github.com/TheDelta/Trayward/pull/65)
+- The title help checks with a read-only token and comments from a job of its own by [@TheDelta](https://github.com/TheDelta) in [#66](https://github.com/TheDelta/Trayward/pull/66)
+- The fuzzer checks for overflows, and reaches the parsers it missed by [@TheDelta](https://github.com/TheDelta) in [#79](https://github.com/TheDelta/Trayward/pull/79)
+- **sessions:** The console title is the marker only while looking by [@TheDelta](https://github.com/TheDelta) in [#88](https://github.com/TheDelta/Trayward/pull/88)
+- **sessions:** The console title is the marker only while looking by [@TheDelta](https://github.com/TheDelta) in [#89](https://github.com/TheDelta/Trayward/pull/89)
+- **sessions:** Every VS Code database is read, and a failing query counts as unread by [@TheDelta](https://github.com/TheDelta) in [#89](https://github.com/TheDelta/Trayward/pull/89)
+- **sessions:** A tab that isn't there isn't selected by [@TheDelta](https://github.com/TheDelta) in [#90](https://github.com/TheDelta/Trayward/pull/90)
+- **sessions:** A busy runner's UI Automation time-out doesn't fail the tab test by [@TheDelta](https://github.com/TheDelta) in [#90](https://github.com/TheDelta/Trayward/pull/90)
+- **sessions:** The helper's answer is read, and a helper that can't start is an error by [@TheDelta](https://github.com/TheDelta) in [#92](https://github.com/TheDelta/Trayward/pull/92)
+- The apps' theme is read as well as the taskbar's by [@TheDelta](https://github.com/TheDelta) in [#107](https://github.com/TheDelta/Trayward/pull/107)
+- **stats:** The statistics window's layout and drawing are checked to match by [@TheDelta](https://github.com/TheDelta) in [#109](https://github.com/TheDelta/Trayward/pull/109)
+- Npm run demo closes the running demo before it builds by [@TheDelta](https://github.com/TheDelta) in [#110](https://github.com/TheDelta/Trayward/pull/110)
+- **release:** The release build stops after 45 minutes by [@TheDelta](https://github.com/TheDelta) in [#111](https://github.com/TheDelta/Trayward/pull/111)
+- The Python tools install on your PC as in CI, from wheels only by [@TheDelta](https://github.com/TheDelta) in [#114](https://github.com/TheDelta/Trayward/pull/114)
+- The windows share their frame code: DPI scale, title bar, corners, placing, painting by [@TheDelta](https://github.com/TheDelta) in [#115](https://github.com/TheDelta/Trayward/pull/115)
+- The shared frame code is tested on real windows, which are never shown by [@TheDelta](https://github.com/TheDelta) in [#115](https://github.com/TheDelta/Trayward/pull/115)
+- App.rs is split into state, window procedures, actions, notifications and views by [@TheDelta](https://github.com/TheDelta) in [#116](https://github.com/TheDelta/Trayward/pull/116)
+- **settings:** The settings window is split into its window, layout, pages, forms, status by [@TheDelta](https://github.com/TheDelta) in [#117](https://github.com/TheDelta/Trayward/pull/117)
+- **stats:** The statistics window is split into its window, shared parts and pages by [@TheDelta](https://github.com/TheDelta) in [#118](https://github.com/TheDelta/Trayward/pull/118)
+
 ## [0.2.1] - 2026-11-22
 
 ### 🐛 Fixes
@@ -160,7 +286,8 @@ and OpenSSF Scorecard, and the exe built by GitHub Actions with a provenance att
 - **Demo mode** (`--demo`): made-up sessions, usage and statistics, for screenshots
   and trying it out, as a Max or an Ultra plan.
 
-[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/TheDelta/Trayward/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/TheDelta/Trayward/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/TheDelta/Trayward/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/TheDelta/Trayward/releases/tag/v0.1.0
