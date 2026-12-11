@@ -25,7 +25,7 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement};
+use windows::core::{BOOL, BSTR, ComObject, Error, HRESULT, IUnknown, IUnknownImpl, PCWSTR, Result, implement};
 
 /// Posted to a window by a client's Invoke (or Toggle, Select, Expand): wParam the
 /// area's index, lParam the generation it was of. The window does what a click does.
@@ -106,7 +106,9 @@ fn lock(tree: &Shared) -> MutexGuard<'_, Tree> {
 struct Window {
     hwnd: HWND,
     tree: Shared,
-    root: IRawElementProviderSimple,
+    /// Kept as the object, not an interface: the children hold it, and they must be `Send` and
+    /// `Sync` (UI Automation calls them on its own threads).
+    root: ComObject<Root>,
     /// Published at least once since the client asked.
     published: bool,
 }
@@ -122,15 +124,16 @@ pub fn answer(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if lp.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let (root, new) = WINDOWS.with(|w| {
+    let (root, new): (IRawElementProviderSimple, bool) = WINDOWS.with(|w| {
         let mut list = w.borrow_mut();
         if let Some(found) = list.iter().find(|x| x.hwnd == hwnd) {
-            return (found.root.clone(), false);
+            return (found.root.to_interface(), false);
         }
         let tree: Shared = Arc::new(Mutex::new(Tree { hwnd: hwnd.0 as isize, ..Tree::default() }));
-        let root: IRawElementProviderSimple = Root { tree: tree.clone() }.into();
-        list.push(Window { hwnd, tree, root: root.clone(), published: false });
-        (root, true)
+        let root = ComObject::new(Root { tree: tree.clone() });
+        let simple = root.to_interface();
+        list.push(Window { hwnd, tree, root, published: false });
+        (simple, true)
     });
     if new {
         // Painted, it publishes what's in it.
@@ -154,7 +157,7 @@ pub fn forget(hwnd: HWND) {
         // SAFETY: the documented calls when a window with a provider goes away.
         unsafe {
             let _ = UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
-            let _ = UiaDisconnectProvider(&window.root);
+            let _ = UiaDisconnectProvider(&window.root.to_interface::<IRawElementProviderSimple>());
         }
     }
 }
@@ -209,10 +212,10 @@ pub fn publish(hwnd: HWND, nodes: impl FnOnce() -> Vec<Node>, focus: Option<usiz
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let Ok(root_fragment) = root.cast::<IRawElementProviderFragmentRoot>() else { return };
     let child = |index: usize| -> IRawElementProviderSimple {
-        Child { tree: tree.clone(), root: root_fragment.clone(), index, generation }.into()
+        Child { tree: tree.clone(), root: root.clone(), index, generation }.into()
     };
+    let root: IRawElementProviderSimple = root.to_interface();
     // SAFETY: raising events with our own providers; failures only mean nobody hears them.
     unsafe {
         if changes.others {
@@ -317,8 +320,7 @@ impl Root_Impl {
         }
         let generation = t.generation;
         drop(t);
-        let root: IRawElementProviderFragmentRoot = self.to_interface();
-        Ok(Child { tree: self.tree.clone(), root, index, generation }.into())
+        Ok(Child { tree: self.tree.clone(), root: self.to_object(), index, generation }.into())
     }
 }
 
@@ -412,7 +414,7 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
 )]
 struct Child {
     tree: Shared,
-    root: IRawElementProviderFragmentRoot,
+    root: ComObject<Root>,
     index: usize,
     generation: u32,
 }
@@ -500,7 +502,7 @@ impl IRawElementProviderFragment_Impl for Child_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
         self.node()?;
         match direction {
-            NavigateDirection_Parent => self.root.cast(),
+            NavigateDirection_Parent => Ok(self.root.to_interface()),
             NavigateDirection_NextSibling => self.sibling(self.index.checked_add(1)),
             NavigateDirection_PreviousSibling => self.sibling(self.index.checked_sub(1)),
             _ => none(),
@@ -550,7 +552,7 @@ impl IRawElementProviderFragment_Impl for Child_Impl {
     }
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
-        Ok(self.root.clone())
+        Ok(self.root.to_interface())
     }
 }
 
@@ -633,6 +635,7 @@ mod tests {
         PM_REMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETOBJECT,
         WM_QUIT, WNDCLASSW, WS_POPUP,
     };
+    use windows::core::Interface;
     use windows::core::w;
 
     #[derive(Clone, Debug, PartialEq)]
@@ -749,7 +752,7 @@ mod tests {
     }
 
     fn root_of(hwnd: HWND) -> IRawElementProviderSimple {
-        WINDOWS.with(|w| w.borrow().iter().find(|x| x.hwnd == hwnd).map(|x| x.root.clone())).unwrap()
+        WINDOWS.with(|w| w.borrow().iter().find(|x| x.hwnd == hwnd).map(|x| x.root.to_interface())).unwrap()
     }
 
     fn generation_of(hwnd: HWND) -> u32 {
@@ -770,7 +773,7 @@ mod tests {
         let v = property(e, UIA_NamePropertyId).unwrap();
         assert_eq!(v.vt(), windows::Win32::System::Variant::VT_BSTR);
         // SAFETY: a text, as just checked.
-        unsafe { v.Anonymous.Anonymous.Anonymous.bstrVal.to_string() }
+        unsafe { v.Anonymous.Anonymous.Anonymous.bstrVal.display().to_string() }
     }
 
     fn control(e: &IRawElementProviderFragment) -> i32 {
@@ -926,7 +929,7 @@ mod tests {
             toggle.Toggle().unwrap();
             assert_eq!(taken(hwnd).map(|(m, w, _)| (m, w)), Some((WM_INVOKE, 0)));
             let value: IValueProvider = pattern(&list, UIA_ValuePatternId).unwrap();
-            assert_eq!(value.Value().unwrap().to_string(), "English");
+            assert_eq!(value.Value().unwrap().display().to_string(), "English");
             assert!(value.IsReadOnly().unwrap().as_bool());
             assert!(value.SetValue(PCWSTR::null()).is_err());
             let open: IExpandCollapseProvider = pattern(&list, UIA_ExpandCollapsePatternId).unwrap();
@@ -1012,7 +1015,7 @@ mod tests {
             let children = element.FindAll(TreeScope_Children, &uia.CreateTrueCondition().unwrap()).unwrap();
             let mut names = Vec::new();
             for i in 0..children.Length().unwrap() {
-                names.push(children.GetElement(i).unwrap().CurrentName().unwrap().to_string());
+                names.push(children.GetElement(i).unwrap().CurrentName().unwrap().display().to_string());
             }
             let save = children.GetElement(0).unwrap();
             assert_eq!(save.CurrentControlType().unwrap(), UIA_ButtonControlTypeId);
