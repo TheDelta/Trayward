@@ -36,6 +36,15 @@ def no_details(numbers):
 def setUpModule():
     # In GitHub Actions the links would name the real repository: these tests' is o/r.
     os.environ.pop("GITHUB_REPOSITORY", None)
+    # Run from a git hook (pre-push in a worktree), git's GIT_DIR, GIT_INDEX_FILE and the like
+    # point at the real repository and win over `git -C <temporary folder>`: these tests'
+    # `git init`, commits and tags would land there. Git lists them itself.
+    if GIT:
+        names = subprocess.run(
+            [GIT, "rev-parse", "--local-env-vars"], capture_output=True, check=True, text=True
+        )
+        for name in names.stdout.split():
+            os.environ.pop(name, None)
 
 
 class Lines(unittest.TestCase):
