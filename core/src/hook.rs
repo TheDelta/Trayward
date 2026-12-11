@@ -117,8 +117,22 @@ fn excerpt(text: &str, max: usize) -> String {
     out
 }
 
-/// Shells that may sit between Claude Code and this process.
-const SHELLS: &[&str] = &["bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "env.exe"];
+/// Shells that may sit between Claude Code and this process (on Windows by their file
+/// name, on Linux by the kernel's name of the process).
+const SHELLS: &[&str] = &[
+    "bash.exe",
+    "sh.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "env.exe",
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "fish",
+    "env",
+];
 
 /// Finds the Claude Code process: our nearest ancestor that isn't a shell.
 fn claude_process() -> Option<u32> {

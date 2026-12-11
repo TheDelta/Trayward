@@ -134,13 +134,13 @@ impl Snapshot {
     }
 }
 
-/// The extensions' folder: `%LOCALAPPDATA%\Trayward\extensions` (the demo's own in the demo).
+/// The extensions' folder: `extensions` in Trayward's folder (`%LOCALAPPDATA%\Trayward`, see
+/// `os::data_dir`; the demo's own in the demo).
 pub fn dir() -> Option<PathBuf> {
     if crate::demo::active() {
         return crate::demo::extensions_dir();
     }
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("Trayward").join("extensions"))
+    Some(crate::os::data_dir()?.join("extensions"))
 }
 
 /// Text from a file, made safe to show: no control characters or
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn its_folder_is_in_the_apps_own() {
         // Where it would be: nothing in it is read or made.
-        assert!(dir().is_none_or(|d| d.ends_with(Path::new("Trayward").join("extensions"))));
+        assert!(dir().is_none_or(|d| d.ends_with("extensions") && d.parent() == crate::os::data_dir().as_deref()));
     }
 
     #[test]

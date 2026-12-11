@@ -82,7 +82,7 @@ impl fmt::Display for FetchError {
     }
 }
 
-/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, or `%USERPROFILE%\.claude`.
+/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder.
 pub fn config_dir() -> PathBuf {
     if let Some(d) = crate::demo::dir() {
         return d.clone();
@@ -90,8 +90,7 @@ pub fn config_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("USERPROFILE").unwrap_or_else(|| ".".into());
-    PathBuf::from(home).join(".claude")
+    crate::os::home().unwrap_or_else(|| ".".into()).join(".claude")
 }
 
 /// Extracts a usable access token from the contents of `.credentials.json`.

@@ -121,7 +121,7 @@ pub fn find_root(configured: Option<&Path>, hints: &[String], remembered: Option
     if let Some(dir) = remembered.filter(|d| d.is_dir()) {
         return Some(dir.to_path_buf());
     }
-    let home = PathBuf::from(std::env::var_os("USERPROFILE")?).join(FOLDER);
+    let home = crate::os::home()?.join(FOLDER);
     home.is_dir().then_some(home)
 }
 

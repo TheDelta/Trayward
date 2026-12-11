@@ -3042,7 +3042,7 @@ mod timing {
     #[test]
     #[ignore]
     fn all_time_on_real_data() {
-        let dir = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap()).join(".claude");
+        let dir = crate::os::home().unwrap().join(".claude");
         let roots = [crate::registry::Source { distro: None, config_dir: dir }];
         let now = crate::os::now_ms() / 1000;
         let kept = std::env::temp_dir().join(format!("trayward-timing-kept-{}", std::process::id()));

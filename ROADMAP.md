@@ -25,10 +25,31 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 - **More providers:** more AI coding agents, such as Gemini CLI (see "Providers and platforms" in
   [AGENTS.md](AGENTS.md)).
 - **Other operating systems:** the logic is in its own crate (`core/`), and what it needs from the
-  system goes through `core/src/os/`. Next: the drawing behind an interface the flyout, settings and
-  statistics windows can share; then macOS (a menu bar item, Claude Code's login from the Keychain,
-  a signed and notarized app); for Linux first a mode without windows that hands the numbers to
-  panel tools (Waybar, Polybar, GNOME and KDE extensions) as JSON.
+  system goes through `core/src/os/`. Linux first, on GNOME (Fedora, Wayland), where no program can
+  put a window into the top bar and there's no tray without an extension:
+  - next: what the Windows app does without windows (timers, refreshing with back-off, alerts,
+    notifications: `src/app/`, `src/collector.rs`) moves into the core, so a second app can share it.
+    Then one reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each
+    parse it, and they differ on a process that ended but wasn't waited for (a zombie).
+  - then a `trayward` service (a systemd user service): it reads, receives the hooks over a Unix
+    socket in `$XDG_RUNTIME_DIR` instead of `WM_COPYDATA`, notifies over
+    `org.freedesktop.Notifications`, keeps its settings in a file, and hands the status to a GNOME
+    Shell extension: the bars in the top bar and a menu with limits and sessions, the flyout. The
+    extension is JavaScript, an exception to "one native exe" that has to be written down; it lists
+    the Shell versions it runs on. The same status can go to other panels (Waybar, KDE).
+  - the windows a menu can't hold (settings, statistics, the live view, pairing a phone) are a GTK4
+    app in Rust with libadwaita, GNOME's own look, which the extension opens: it shares the core with
+    the service, runs on any desktop, and doesn't depend on the Shell's JavaScript, which changes
+    with every GNOME release. The crates (gtk4, libadwaita) are MIT; the exception is written down
+    with the extension's.
+  - later on Linux: certificates, secrets (Secret Service) and the PC's addresses, for the web
+    companion and the tokens for `glab` and `gh`; switching to a session; a phone typing into and
+    answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
+    TIOCSTI, so a terminal can't be typed into otherwise), to be extended later; a package (an RPM
+    through COPR rather than Flatpak, whose sandbox would stand between Trayward and the agents'
+    files and tools).
+  - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
+    app; the drawing behind an interface the flyout, settings and statistics windows can share.
 - **More languages** than English and German.
 - **Limit resets:** when claude.ai offers limit resets (a weekly or a Fable reset), show how many
   ("2× resets") after Weekly in the flyout, opening the usage page. Waits for the usage endpoint
