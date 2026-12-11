@@ -21,9 +21,9 @@ members = ["core"]
 default-members = [".", "core"]
 
 [workspace.dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 # preserve_order keeps the key order of ~/.claude/settings.json when hooks are installed.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 windows = "0.62.2"
 
 [dependencies]
