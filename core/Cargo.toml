@@ -26,6 +26,13 @@ serde_json = { workspace = true }
 # its default features: no HTML writer, no command line.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
+# Linux (os/linux/): HTTPS and TLS over the system's OpenSSL (its headers to build:
+# openssl-devel on Fedora, libssl-dev on Debian and Ubuntu), and the C library's
+# calls for processes, inotify and local time.
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = "0.10.82"
+libc = "0.2.191"
+
 # TLS for MQTT and the web companion over Windows' own SChannel (os/windows/tls.rs).
 [target.'cfg(windows)'.dependencies]
 schannel = "0.1.30"

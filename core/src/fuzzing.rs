@@ -60,11 +60,17 @@ pub fn session(data: &[u8]) {
     let _ = crate::tracking::state(&v, "trayward.exe");
 }
 
-/// The usage endpoint's and the profile's answers, and Claude Code's saved login.
+/// The usage endpoint's and the profile's answers, and Claude Code's saved login; on
+/// Linux also a server's whole answer as it comes over the connection (`os::http`),
+/// read as if more may come, the server closed, or the limit was reached.
 pub fn usage(data: &[u8]) {
     let _ = crate::usage::parse_usage(data);
     let _ = crate::usage::parse_plan(data);
     let _ = crate::usage::access_token(&text(data), 0);
+    #[cfg(target_os = "linux")]
+    for end in [crate::os::http::End::Open, crate::os::http::End::Closed, crate::os::http::End::Full] {
+        let _ = crate::os::http::parse(data, end);
+    }
 }
 
 /// An extension's JSON file.
@@ -194,7 +200,7 @@ mod tests {
     /// Every entry point takes a few odd inputs, the way the fuzzer starts.
     #[test]
     fn takes_anything() {
-        let inputs: [&[u8]; 8] = [
+        let inputs: [&[u8]; 9] = [
             b"",
             b"\xff\xfe not text",
             b"{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T10:00:00Z\",\"message\":{\"id\":\"m\",\"usage\":{}}}",
@@ -203,6 +209,7 @@ mod tests {
             b"{\"version\":1,\"rows\":[{\"type\":\"progress\",\"value\":-1e999}]}",
             b"\x10GET /api/status HTTP/1.1\r\nHost: pc:47832\r\nCookie: __Host-trayward=AAAA\r\n\r\nGET / HTTP/1.1\r\n\r\n",
             b"\x00POST /pair HTTP/1.1\r\nHost: pc:47832\r\nOrigin: https://pc:47832\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"code\":\"x\"}",
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{}",
         ];
         for data in inputs {
             transcript(data);

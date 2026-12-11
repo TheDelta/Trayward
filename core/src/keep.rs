@@ -67,7 +67,7 @@ fn base() -> Option<PathBuf> {
         if crate::demo::active() {
             return None;
         }
-        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Trayward").join("kept"))
+        crate::os::data_dir().map(|d| d.join("kept"))
     }
 }
 

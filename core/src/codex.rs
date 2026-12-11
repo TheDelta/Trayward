@@ -91,7 +91,7 @@ pub fn home() -> Option<PathBuf> {
     } else if let Some(h) = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
         PathBuf::from(h)
     } else {
-        PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")
+        crate::os::home()?.join(".codex")
     };
     dir.join("sessions").is_dir().then_some(dir)
 }
@@ -386,6 +386,15 @@ pub fn spawn(send: impl Fn(Snapshot) + Send + 'static, on: std::sync::Arc<std::s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without `CODEX_HOME`, Codex's folder is `.codex` in the home folder, and only
+    /// when Codex was used there.
+    #[test]
+    fn looks_in_the_home_folder() {
+        if std::env::var_os("CODEX_HOME").is_none() {
+            assert!(home().is_none_or(|d| d.ends_with(".codex") && d.join("sessions").is_dir()));
+        }
+    }
 
     const META: &str = r#"{"timestamp":"2026-11-12T10:00:00.000Z","type":"session_meta","payload":{"id":"0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","timestamp":"2026-11-12T10:00:00.000Z","cwd":"C:\\work\\shop","originator":"codex_cli_rs","cli_version":"0.63.0"}}"#;
 

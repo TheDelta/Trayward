@@ -1,5 +1,6 @@
 //! What the app remembers across restarts: the last usage numbers and the
-//! tracked sessions, in `%LOCALAPPDATA%\Trayward\state.json`.
+//! tracked sessions, in `state.json` in Trayward's folder (`%LOCALAPPDATA%\Trayward`, see
+//! `os::data_dir`).
 
 use crate::sessions::Sessions;
 use crate::usage::Usage;
@@ -85,8 +86,7 @@ fn path() -> Option<PathBuf> {
     }
     #[cfg(not(any(test, feature = "testing")))]
     {
-        let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(base).join("Trayward").join("state.json"))
+        Some(crate::os::data_dir()?.join("state.json"))
     }
 }
 

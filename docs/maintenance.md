@@ -136,8 +136,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     relative to the repository before upload: llvm-cov writes absolute Windows paths,
     which the scanner on Linux couldn't match to the sources. Rust runs on Windows because the app only
     builds there (`build.rs` needs the Windows SDK's `rc.exe`). "Core on Linux" runs Clippy and the tests of the core
-    crate (`core/`) on Linux, so the logic keeps building and working on other systems (its fallbacks in
-    `os/other.rs` are tested only there); it isn't a required check.
+    crate (`core/`) on Linux, so the logic keeps building and working on other systems (its Linux module
+    `os/linux/` and the fallbacks it takes from `os/other.rs` are tested only there; the runner has
+    OpenSSL's headers), and Clippy for FreeBSD, where the core runs on `os/other.rs` alone, so no
+    fallback goes missing; it isn't a required check.
   - `pull-request.yaml`: "PR title" (commitlint and CSpell: the title becomes a
     CHANGELOG.md line, which CSpell checks; on failure the run summary explains it),
     and "Release notes" on release pull requests (see the release flow above).

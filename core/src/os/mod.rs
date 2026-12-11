@@ -4,13 +4,16 @@
 //! this crate goes through here and never calls a system API itself, so
 //! another system only needs its own module next to `windows`.
 //!
-//! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform today.
-//! - `other.rs`: any other system, for now with plain fallbacks (UTC time, no
-//!   process details, no HTTPS, TLS or certificates), so this crate builds and its tests
-//!   run there.
+//! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform the app runs on today.
+//! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL), for an app there; the parts
+//!   it has no own version of yet (certificates, secrets, the PC's addresses) are
+//!   `other.rs`'s.
+//! - `other.rs`: plain fallbacks (UTC time, no process details, no HTTPS, TLS or
+//!   certificates), so this crate builds on any other system (CI checks FreeBSD); Linux
+//!   takes the few it has no own version of from here.
 //!
 //! What is the same everywhere (the clock, running a program, finding one on
-//! PATH) is in this file.
+//! PATH, the user's folders) is in this file.
 
 use std::path::PathBuf;
 
@@ -18,7 +21,11 @@ use std::path::PathBuf;
 #[path = "windows/mod.rs"]
 mod platform;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux/mod.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[path = "other.rs"]
 mod platform;
 
@@ -32,7 +39,9 @@ pub use platform::{
 /// A process in [`process_table`].
 pub struct ProcEntry {
     pub parent: u32,
-    /// Executable file name, e.g. `claude.exe`.
+    /// Its name: on Windows the executable's file name (`claude.exe`), on Linux the
+    /// kernel's name for it, cut to 15 bytes (`claude`, `bash`), which a program can
+    /// change and need not be its file's.
     pub exe: String,
 }
 
@@ -59,6 +68,31 @@ pub enum NetworkKind {
     Public,
     /// The system doesn't say (no network list, an adapter it doesn't know).
     Unknown,
+}
+
+/// The user's home folder: `%USERPROFILE%` on Windows, `$HOME` elsewhere. The agents
+/// keep their files under it (`.claude`, `.codex`, `.copilot`).
+pub fn home() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// The folder Trayward keeps its own files in (its state, kept statistics, the user's
+/// extensions): `%LOCALAPPDATA%\Trayward` on Windows; elsewhere `$XDG_DATA_HOME/trayward`,
+/// which is `~/.local/share/trayward` unless set otherwise.
+pub fn data_dir() -> Option<PathBuf> {
+    data_dir_in(cfg!(windows), |name| std::env::var_os(name))
+}
+
+/// [`data_dir`] on Windows (`windows`) or elsewhere, with the environment `var` gives.
+fn data_dir_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if windows {
+        return Some(set("LOCALAPPDATA")?.join("Trayward"));
+    }
+    // A relative path in it is no setting (the XDG Base Directory specification).
+    let xdg = set("XDG_DATA_HOME").filter(|d| d.is_absolute());
+    Some(xdg.or_else(|| Some(set("HOME")?.join(".local").join("share")))?.join("trayward"))
 }
 
 /// The PC's name on the network, in lower case, if it has one.
@@ -152,6 +186,13 @@ pub fn run_started(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    // A process group of its own, led by it: what it starts is in it too, and is
+    // stopped with it (`ProcessTree`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
     let mut child = command.spawn().map_err(|e| format!("{name}: {e}"))?;
     // What it starts goes with it when it's stopped (a `.cmd` wrapper's program, which
@@ -340,6 +381,45 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let left: Vec<u32> = pings().difference(&before).copied().collect();
         assert!(left.is_empty(), "still running: {left:?}");
+    }
+
+    /// A program a shell started in the background is stopped with it (its process group).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stops_what_a_program_started_too() {
+        let sh = std::ffi::OsStr::new("/bin/sh");
+        let out = run(sh, &["-c", "sleep 30 & echo $!; wait"], Duration::from_millis(500)).unwrap();
+        assert!(!out.complete);
+        let pid: u32 = out.stdout_text().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!process_alive(pid, None), "still running: {pid}");
+    }
+
+    #[test]
+    fn knows_the_users_folders() {
+        assert!(home().is_some_and(|h| h.is_absolute()));
+        let data = data_dir().unwrap();
+        assert!(data.is_absolute() && data.ends_with(if cfg!(windows) { "Trayward" } else { "trayward" }), "{data:?}");
+    }
+
+    #[test]
+    fn finds_the_data_folder_on_each_system() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(k, _)| *k == name).map(|(_, v)| std::ffi::OsString::from(v))
+        };
+        let windows = data_dir_in(true, env(&[("LOCALAPPDATA", "C:/Users/u/AppData/Local")])).unwrap();
+        assert!(windows.ends_with("Trayward"));
+        assert_eq!(data_dir_in(true, env(&[("LOCALAPPDATA", "")])), None);
+        let home = env(&[("HOME", "/home/u")]);
+        assert_eq!(data_dir_in(false, home), Some(PathBuf::from("/home/u/.local/share/trayward")));
+        // Absolute as the system running the test reads it.
+        const DATA: &str = if cfg!(windows) { "C:/data" } else { "/data" };
+        let xdg = env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", DATA)]);
+        assert_eq!(data_dir_in(false, xdg), Some(PathBuf::from(DATA).join("trayward")));
+        // A relative XDG_DATA_HOME is no setting; without HOME, no folder.
+        let relative = env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "data")]);
+        assert_eq!(data_dir_in(false, relative), Some(PathBuf::from("/home/u/.local/share/trayward")));
+        assert_eq!(data_dir_in(false, env(&[])), None);
     }
 
     #[test]

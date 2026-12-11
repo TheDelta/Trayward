@@ -750,7 +750,7 @@ writer is done, the folder is read, and only the files whose time or size change
 Besides, it looks once a minute, as a change can go untold. A time row is counted on by Trayward
 every second, so a program only writes when something changed. Switched off, nothing is read and
 the folder isn't watched. The reading is in `core/src/extensions.rs`; the folder watch in
-`core/src/os/` (other systems look every few seconds instead).
+`core/src/os/` (inotify on Linux; other systems look every few seconds instead).
 
 ## Merge requests and pipelines
 
@@ -1698,9 +1698,10 @@ The core, in `core/src/`:
 | File             | Contents                                                                          |
 | ---------------- | --------------------------------------------------------------------------------- |
 | `lib.rs`         | What the core is: the logic without the UI                                        |
-| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs               |
+| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs, folders      |
 | `os/windows/`    | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports      |
-| `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run            |
+| `os/linux/`      | Linux: processes, time, language, folders, HTTPS, TLS as a client (OpenSSL)       |
+| `os/other.rs`    | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)  |
 | `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`               |
 | `stats.rs`       | Statistics from transcripts, prices, disk usage                                   |
 | `setup.rs`       | What a session loads: skills, MCP servers, instructions, memory, and their sizes  |
