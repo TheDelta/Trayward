@@ -37,7 +37,8 @@
 //! only when the line then shows the text whole and the PC still wasn't used
 //! (`trayward_core::web::screen`); else the text isn't sent, and it says why ([`Typed`]).
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use trayward_core::web::router::Answer;
 use trayward_core::web::screen::{self, Dialog, Line};
@@ -231,6 +232,9 @@ pub fn helper(args: &[String]) -> i32 {
     use std::os::windows::io::AsHandle;
     if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER, ANSWER_HERE, STOP].contains(&a.as_str())) {
         return console_helper(mode, args.get(1), args.get(2));
+    }
+    if let Some(mode) = args.first().filter(|a| [TITLES, SET_TITLE].contains(&a.as_str())) {
+        return title_helper(mode == SET_TITLE, args.get(1..).unwrap_or_default());
     }
     let _ = HELPER_START.set(Instant::now());
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return 2 };
@@ -844,10 +848,8 @@ fn class_name(hwnd: HWND) -> String {
 /// # Safety
 /// The process must be attached to the console.
 unsafe fn with_marker<T>(find: impl FnOnce(&str) -> windows::core::Result<T>) -> Option<T> {
-    let mut old = vec![0u16; 1024];
-    // SAFETY: the buffer's length is passed with it; the caller attached the console.
-    let len = unsafe { GetConsoleTitleW(&mut old) } as usize;
-    old.truncate(len.min(old.len()));
+    // SAFETY: the caller attached the console.
+    let mut old = unsafe { console_title() };
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let marker = format!("Trayward {:08x}", nanos ^ std::process::id());
     // SAFETY: setting the attached console's title, put back below.
@@ -856,15 +858,36 @@ unsafe fn with_marker<T>(find: impl FnOnce(&str) -> windows::core::Result<T>) ->
     }
     let found = find(&marker).ok();
     // Put back, unless the session has set a title of its own meanwhile (newer than the old one).
-    let mut now = vec![0u16; 1024];
     // SAFETY: as above.
-    let len = unsafe { GetConsoleTitleW(&mut now) } as usize;
-    if is_marker(now.get(..len).unwrap_or_default(), &marker) {
+    if is_marker(&unsafe { console_title() }, &marker) {
         old.push(0);
         // SAFETY: a NUL-terminated title.
         let _ = unsafe { SetConsoleTitleW(windows::core::PCWSTR(old.as_ptr())) };
     }
     found
+}
+
+/// The longest console title read (UTF-16 units): a console keeps far shorter ones.
+const TITLE_MAX: usize = 1 << 16;
+
+/// The attached console's title, however long: read again into a buffer of its length when
+/// the first one was too short for it.
+///
+/// # Safety
+/// The process must be attached to the console.
+unsafe fn console_title() -> Vec<u16> {
+    let mut size = 1024;
+    loop {
+        let mut title = vec![0u16; size];
+        // SAFETY: the buffer's length is passed with it; the caller attached the console.
+        let len = unsafe { GetConsoleTitleW(&mut title) } as usize;
+        // It says the title's whole length; a buffer too short holds what fits, and its end.
+        if len < size || size >= TITLE_MAX {
+            title.truncate(len.min(size.saturating_sub(1)));
+            return title;
+        }
+        size = len.saturating_add(1).min(TITLE_MAX);
+    }
 }
 
 /// Whether the console's `title` is still `marker`: only then is the old one put back.
@@ -1125,6 +1148,224 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
             std::thread::sleep(Duration::from_millis(40));
         }
         Ok(false)
+    }
+}
+
+// ---------- sessions in WSL: their terminal's console on Windows ----------
+//
+// A session in WSL runs in a Linux terminal (`/dev/pts/N`) that a Windows console shows: the
+// console of the `wsl.exe` (or a distribution's launcher) that started its shell, in a console
+// window, Windows Terminal or VS Code. Typed into, that console's keys reach the Linux terminal;
+// read, it shows what Claude Code draws there. Which console is found by a title: Trayward sets
+// a marker as the Linux terminal's title (a control sequence written to it, which shows
+// nothing), looks which of those consoles took it, and puts that console's title back. Found,
+// it's kept by the session's distribution and Linux process, while that console's process lives.
+
+/// The helper's first argument to read consoles' titles: `titles <pid>…`; it writes
+/// `<pid>\t<title>` for each one it could attach to.
+const TITLES: &str = "titles";
+/// The helper's first argument to set a console's title: `set-title <pid>`, the title in
+/// [`TITLE_VAR`].
+const SET_TITLE: &str = "set-title";
+/// The helper's environment variable with the title it sets.
+const TITLE_VAR: &str = "TRAYWARD_TITLE";
+/// How long a command in the distribution gets.
+const WSL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Inside the distribution: whether process `$1` is still the one (its name `$3`, and its
+/// start time `$2` in clock ticks, if known), and then its terminal (the first of its standard
+/// files that is one).
+const TTY_SCRIPT: &str = r#"p=$1; s=$2; c=$3
+[ "$(cat /proc/$p/comm 2>/dev/null)" = "$c" ] || exit 3
+t=$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)
+[ -z "$s" ] || [ "$t" = "$s" ] || exit 4
+for f in 0 1 2; do
+  case "$(readlink /proc/$p/fd/$f)" in /dev/pts/*) readlink /proc/$p/fd/$f; exit 0;; esac
+done
+exit 5"#;
+/// Inside the distribution: terminal `$1`'s title to `$2` (OSC 0, which shows nothing).
+const MARK_SCRIPT: &str = r#"printf '\033]0;%s\007' "$2" > "$1""#;
+
+/// The consoles found for sessions in WSL, by distribution and Linux process: the Windows
+/// process attached to it, and that one's start time.
+static WSL_CONSOLES: Mutex<Option<HashMap<WslProcess, (u32, u64)>>> = Mutex::new(None);
+
+/// A process in WSL: its distribution, its process id there.
+type WslProcess = (String, u32);
+
+/// Where a session's Claude Code runs, as Trayward reaches its terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// On Windows: its process, and that one's start time.
+    Windows(u32, Option<u64>),
+    /// In WSL: the distribution, its Linux process and that one's start time (clock ticks).
+    Wsl(String, u32, Option<u64>),
+}
+
+/// The console `place`'s terminal is, on Windows: a process attached to it, and that one's
+/// start time. A WSL session's is found once ([`find_wsl_console`]) and kept while that
+/// process lives. On a thread of its own: finding one runs `wsl.exe` and the helper.
+pub fn console_of(place: &Place) -> Result<(u32, Option<u64>), Typed> {
+    let (distro, pid, started) = match place {
+        Place::Windows(pid, started) => return Ok((*pid, *started)),
+        Place::Wsl(distro, pid, started) => (distro, *pid, *started),
+    };
+    let key = (distro.clone(), pid);
+    let kept = WSL_CONSOLES.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|m| m.get(&key).copied());
+    if let Some((win, win_started)) = kept.filter(|&(win, s)| crate::win::process_start_time(win) == Some(s)) {
+        return Ok((win, Some(win_started)));
+    }
+    let (win, win_started) = find_wsl_console(distro, pid, started, "claude", &titles, &set_title)?;
+    WSL_CONSOLES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(key, (win, win_started));
+    Ok((win, Some(win_started)))
+}
+
+/// Finds the console of the terminal process `pid` (named `comm`, started at `started`) runs
+/// in, in WSL distribution `distro`: see the section's comment. `titles` reads consoles' titles
+/// and `set_title` sets one's ([`titles`], [`set_title`]: through the helper).
+fn find_wsl_console(
+    distro: &str,
+    pid: u32,
+    started: Option<u64>,
+    comm: &str,
+    titles: &dyn Fn(&[u32]) -> HashMap<u32, String>,
+    set_title: &dyn Fn(u32, &str),
+) -> Result<(u32, u64), Typed> {
+    let not_found = || Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string());
+    let wsl = trayward_core::os::system_program("wsl.exe").ok_or_else(not_found)?;
+    let run = |script: &str, args: &[&str]| -> Result<String, Typed> {
+        let mut all = vec!["-d", distro, "-e", "sh", "-c", script, "sh"];
+        all.extend_from_slice(args);
+        let out = trayward_core::os::run(wsl.as_os_str(), &all, WSL_TIMEOUT).map_err(Typed::Failed)?;
+        Ok(out.stdout_text())
+    };
+    let (pid, started) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
+    // Still that process (else it's gone), and its terminal.
+    let tty = run(TTY_SCRIPT, &[&pid, &started, comm])?;
+    let tty = tty.trim();
+    if !linux_terminal(tty) {
+        return Err(Typed::Gone);
+    }
+    // The consoles it may be in: those of the programs WSL starts a terminal's shell through.
+    let table = crate::win::process_table();
+    let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.exe, distro)).map(|(p, _)| *p).collect();
+    if candidates.is_empty() {
+        return Err(not_found());
+    }
+    let before = titles(&candidates);
+    let mut bytes = [0u8; 8];
+    trayward_core::os::random(&mut bytes).map_err(Typed::Failed)?;
+    let marker = format!("Trayward {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    run(MARK_SCRIPT, &[tty, &marker])?;
+    let marked: Vec<u32> = titles(&candidates).into_iter().filter(|(_, t)| *t == marker).map(|(p, _)| p).collect();
+    // Several processes share a console (wsl.exe starts itself again in it): the first that
+    // isn't another's child among them.
+    let topmost = marked.iter().copied().find(|p| table.get(p).is_none_or(|e| !marked.contains(&e.parent)));
+    let win = topmost.or_else(|| marked.first().copied()).ok_or_else(not_found)?;
+    // Its title back: Claude Code sets its own again as it goes.
+    if let Some(old) = before.get(&win) {
+        set_title(win, old);
+    }
+    let win_started = crate::win::process_start_time(win).ok_or_else(not_found)?;
+    Ok((win, win_started))
+}
+
+/// Whether `tty` is a Linux pseudo terminal's path (`/dev/pts/<n>`): the one place the
+/// marker is written to.
+fn linux_terminal(tty: &str) -> bool {
+    tty.strip_prefix("/dev/pts/").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a process named `exe` may hold a WSL terminal's console for distribution `distro`:
+/// `wsl.exe`, `bash.exe`, or the distribution's own launcher (`ubuntu.exe`, `ubuntu2204.exe`).
+fn wsl_host(exe: &str, distro: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    let name: String = distro.chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase();
+    exe == "wsl.exe" || exe == "bash.exe" || (!name.is_empty() && exe.starts_with(&name) && exe.ends_with(".exe"))
+}
+
+/// The titles of the consoles processes `pids` are attached to, through the helper.
+fn titles(pids: &[u32]) -> HashMap<u32, String> {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let mut args = vec![ARG, TITLES];
+    args.extend(pids.iter().map(String::as_str));
+    run_titles(&args, &[])
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(p, t)| Some((p.parse().ok()?, t.to_string())))
+        .collect()
+}
+
+/// Sets the title of the console process `pid` is attached to, through the helper.
+fn set_title(pid: u32, title: &str) {
+    let pid = pid.to_string();
+    run_titles(&[ARG, SET_TITLE, &pid], &[(TITLE_VAR, title)]);
+}
+
+/// Runs the helper with `args` and `env`: what it wrote (nothing if it couldn't run).
+fn run_titles(args: &[&str], env: &[(&str, &str)]) -> String {
+    let Ok(exe) = std::env::current_exe() else { return String::new() };
+    trayward_core::os::run_env(exe.as_os_str(), args, env, TYPE_TIMEOUT).map(|o| o.stdout_text()).unwrap_or_default()
+}
+
+/// The helper that reads consoles' titles (`pids`) or sets one's ([`TITLE_VAR`]): attaches
+/// to each in turn and writes `<pid>\t<title>` for those it read.
+fn title_helper(set: bool, pids: &[String]) -> i32 {
+    use std::io::Write;
+    use std::os::windows::io::AsHandle;
+    let out = std::io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from);
+    let title = std::env::var(TITLE_VAR).unwrap_or_default();
+    let pids: Vec<u32> = pids.iter().filter_map(|p| p.parse().ok()).collect();
+    let mut lines = String::new();
+    if set {
+        for &pid in &pids {
+            write_title(pid, &title);
+        }
+    } else {
+        for (pid, text) in read_titles(&pids) {
+            lines.push_str(&format!("{pid}\t{}\n", text.replace(['\t', '\n', '\r'], " ")));
+        }
+    }
+    if let Ok(mut out) = out {
+        let _ = out.write_all(lines.as_bytes());
+    }
+    0
+}
+
+/// The titles of the consoles `pids` are attached to: this process attaches to each in turn
+/// (the helper's to do, never Trayward's own).
+fn read_titles(pids: &[u32]) -> HashMap<u32, String> {
+    let mut titles = HashMap::new();
+    for &pid in pids {
+        // SAFETY: attaching to and detaching from another process's console and reading its
+        // title; this process does nothing else meanwhile.
+        unsafe {
+            let _ = FreeConsole();
+            if AttachConsole(pid).is_err() {
+                continue;
+            }
+            let _ = SetConsoleCtrlHandler(Some(console_event), true);
+            titles.insert(pid, String::from_utf16_lossy(&console_title()));
+            let _ = FreeConsole();
+        }
+    }
+    titles
+}
+
+/// Sets the title of the console `pid` is attached to (as [`read_titles`]).
+fn write_title(pid: u32, title: &str) {
+    // SAFETY: as in read_titles, setting the title instead.
+    unsafe {
+        let _ = FreeConsole();
+        if AttachConsole(pid).is_ok() {
+            let _ = SetConsoleCtrlHandler(Some(console_event), true);
+            let _ = SetConsoleTitleW(&HSTRING::from(title));
+            let _ = FreeConsole();
+        }
     }
 }
 
@@ -1497,6 +1738,15 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         // SAFETY: as above.
         assert_eq!(unsafe { with_marker(|_| set("✳ Fix the cart")) }, Some(()));
         assert_eq!(title(), "✳ Fix the cart");
+        // A title longer than the first buffer: read whole, and put back whole.
+        let long = format!("✳ {}", "a long title ".repeat(200));
+        let _ = set(&long);
+        // SAFETY: the console attached above.
+        assert_eq!(String::from_utf16_lossy(&unsafe { console_title() }), long);
+        // SAFETY: as above.
+        let _ = unsafe { with_marker(|_| Ok(())) };
+        // SAFETY: as above.
+        assert_eq!(String::from_utf16_lossy(&unsafe { console_title() }), long);
         let _ = set(&before);
         // SAFETY: the console attached above.
         let _ = unsafe { FreeConsole() };
@@ -1585,5 +1835,58 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         assert_eq!(Looked::parse("window -4"), Looked::Nothing);
         assert_eq!(Looked::parse("terminal 1234"), Looked::Nothing);
         assert_eq!(Looked::parse("terminal 1234 x"), Looked::Nothing);
+    }
+
+    /// Finds the console of a terminal in WSL: a `sleep` started through `wsl.exe` in a
+    /// console of its own (hidden), as a terminal would; its title is put back after. Not
+    /// that process: refused, nothing marked. Needs a running Ubuntu and PowerShell; run by hand
+    /// (`cargo test -p trayward finds_a_wsl_terminals_console -- --ignored`).
+    #[test]
+    #[ignore = "starts a process in WSL; needs a running Ubuntu"]
+    fn finds_a_wsl_terminals_console() {
+        let file = format!("/tmp/trayward-test-{}.pid", std::process::id());
+        // Started as a terminal would (its own console, not this test's pipes): through
+        // PowerShell, which says its process id.
+        let start = format!(
+            "(Start-Process -FilePath wsl.exe -ArgumentList '-d','Ubuntu','-e','sh','-c','\"echo $$ > {file}; exec sleep 60\"' -WindowStyle Hidden -PassThru).Id"
+        );
+        let shell = trayward_core::os::find_program("pwsh").expect("PowerShell");
+        let started =
+            trayward_core::os::run(shell.as_os_str(), &["-NoProfile", "-Command", &start], Duration::from_secs(30));
+        let child: u32 = started.unwrap().stdout_text().trim().parse().unwrap();
+        let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
+        let read = |args: &[&str]| {
+            trayward_core::os::run(wsl.as_os_str(), args, Duration::from_secs(10)).unwrap().stdout_text()
+        };
+        let mut pid = None;
+        for _ in 0..50 {
+            pid = read(&["-d", "Ubuntu", "-e", "cat", &file]).trim().parse::<u32>().ok();
+            if pid.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let pid = pid.expect("the sleep's pid");
+        let found = find_wsl_console("Ubuntu", pid, None, "sleep", &read_titles, &write_title);
+        let other = find_wsl_console("Ubuntu", pid, None, "claude", &read_titles, &write_title);
+        // SAFETY: back to this test's own console (reading the titles attached elsewhere).
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        let table = crate::win::process_table();
+        let _ = read(&["-d", "Ubuntu", "-e", "sh", "-c", &format!("kill {pid}; rm -f {file}")]);
+        let (win, _) = found.unwrap();
+        // The console's process: the wsl.exe started here, or the one it started in its console.
+        assert!(win == child || table.get(&win).is_some_and(|e| e.parent == child), "{win} vs {child}");
+        assert_eq!(other, Err(Typed::Gone));
+    }
+
+    #[test]
+    fn tells_a_linux_terminal_and_the_programs_wsl_runs_it_in() {
+        assert!(linux_terminal("/dev/pts/18"));
+        for no in ["/dev/pts/", "/dev/pts/1a", "/dev/tty1", "/dev/pts/1/../x", "socket:[123]", ""] {
+            assert!(!linux_terminal(no), "{no}");
+        }
+        assert!(wsl_host("wsl.exe", "Ubuntu") && wsl_host("WSL.EXE", "Debian"));
+        assert!(wsl_host("ubuntu2204.exe", "Ubuntu-22.04") && wsl_host("bash.exe", "Ubuntu"));
+        assert!(!wsl_host("code.exe", "Ubuntu") && !wsl_host("ubuntu.dll", "Ubuntu") && !wsl_host("x.exe", ""));
     }
 }

@@ -1705,8 +1705,13 @@ impl App {
             ide_pid: s.ide_pid,
             distro: s.distro.clone(),
         });
-        // A terminal on Windows: its console; in WSL the process id means nothing here.
-        let terminal = (!s.in_vscode() && s.distro.is_none()).then_some(s.claude_pid).flatten();
+        // A terminal on Windows: its console. In WSL, the console its terminal is on Windows,
+        // found from inside the distribution (`terminal::console_of`).
+        let terminal = match (s.in_vscode(), &s.distro) {
+            (false, None) => s.claude_pid.map(|pid| crate::terminal::Place::Windows(pid, s.claude_started)),
+            (false, Some(_)) => self.session_terminal(id),
+            (true, _) => None,
+        };
         let cwd = s.cwd.clone();
         let in_wsl = s.distro.is_some();
         if self.sessions.mark_seen(id, now_ms()) {
@@ -1730,8 +1735,14 @@ impl App {
                     POSTED_SWITCHED,
                     Err::<(), String>(i18n::t("Demo mode: this would now switch to the session's terminal.").into()),
                 ),
-                Some(pid) => {
-                    std::thread::spawn(move || post_boxed(ctl, POSTED_SWITCHED, crate::terminal::switch_to(pid, &cwd)));
+                Some(place) => {
+                    std::thread::spawn(move || {
+                        let switched = match crate::terminal::console_of(&place) {
+                            Ok((pid, _)) => crate::terminal::switch_to(pid, &cwd),
+                            Err(_) => Err(i18n::t("This session's terminal wasn't found.").to_string()),
+                        };
+                        post_boxed(ctl, POSTED_SWITCHED, switched);
+                    });
                 }
                 None => {
                     let why = if in_wsl {

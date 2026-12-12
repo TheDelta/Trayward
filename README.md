@@ -424,8 +424,8 @@ edges, and please report them.
   everything: Trayward reads the login Claude Code saved and needs no API key. Codex
   CLI and GitHub Copilot's agent are read from their own files, also without Claude
   Code (untested so far).
-- **To jump to sessions:** Claude Code's VS Code extension, or a terminal on Windows
-  (Windows Terminal or the classic console; not in WSL).
+- **To jump to sessions:** Claude Code's VS Code extension, or a terminal (Windows Terminal,
+  the classic console or VS Code's), on Windows or in WSL.
 
 ## 🚀 Install
 
@@ -551,7 +551,8 @@ of its own.
   in `~/.claude/settings.json`. Turning them off removes exactly those entries.
 - **Starts** VS Code (to open a session), Explorer (to show a folder, only one on a
   drive or in WSL), your browser (for a link you click), `wsl.exe` (to list running
-  distributions), `glab` and `gh` (if you switch merge requests on; `gh` also for
+  distributions and, for a session in WSL you switch to, send text or answer from your phone, to
+  find its terminal), `glab` and `gh` (if you switch merge requests on; `gh` also for
   Copilot's monthly limit) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
   `gpg-connect-agent`.
 

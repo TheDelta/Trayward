@@ -140,7 +140,8 @@ src/                 the Windows app
                      its status made from the flyout's limits and rows
   pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
-                     helper process that attaches to its console; typing a phone's text into it
+                     helper process that attaches to its console; typing a phone's text into it; the
+                     Windows console of a WSL session's terminal (found by a title marker)
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where

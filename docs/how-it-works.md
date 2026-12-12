@@ -575,8 +575,8 @@ newest one read is such a repeat from before where reading started. A line still
 for its end. Every text is cut at a character, never inside one: an entry to 1,000 characters, a
 call's summary to one line of 300, each result line to 200. The feed keeps the last 300 entries.
 
-**Answering from the window:** while the session waits for you and runs in a terminal on Windows
-(an interactive Claude Code, not WSL), the app reads the dialog its terminal shows as the web
+**Answering from the window:** while the session waits for you and runs in a terminal (an
+interactive Claude Code, on Windows or in WSL), the app reads the dialog its terminal shows as the web
 companion does (`terminal::look_into`, `web/screen.rs`'s `dialog`; again every 3 seconds, since
 another dialog may have come) and the banner shows what it asks, as the terminal shows it, and the
 options a phone may pick too, as buttons. A click
@@ -1161,6 +1161,22 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   sent. It works the same in a console window, Windows Terminal and VS Code's terminal (each a
   console underneath, whose screen reads the same); a test types into a Node program that reads its
   console raw and draws an input line as Claude Code does.
+  **Sessions in WSL** (`terminal::console_of`): their terminal is a Linux one (`/dev/pts/N`)
+  that a Windows console shows, the console of the `wsl.exe` (or the distribution's launcher) that
+  started its shell; typed into, its keys reach the Linux terminal, and read, it shows what Claude
+  Code draws, so typing, reading dialogs, answering and stopping work as for a session on Windows
+  once that console is found. Inside the distribution (`wsl.exe -d <distro> -e sh -c`, the process
+  id and start time as arguments, never in the script), Trayward checks the session's process is
+  still Claude Code started then (`/proc/<pid>/comm` and the start time in `/proc/<pid>/stat`) and
+  reads its terminal (`/proc/<pid>/fd/0` to `2`, a `/dev/pts/N`); else it's `gone`. Then it reads
+  the titles of the consoles of the Windows processes such a terminal can be in (`wsl.exe`,
+  `bash.exe`, the distribution's launcher), writes a random marker as the Linux terminal's title
+  (an OSC 0 sequence, which shows nothing), looks which console took it (the first of them, as
+  `wsl.exe` starts itself again in the same console), and puts that console's title back. Found,
+  it's kept by the distribution and the Linux process while that Windows process lives (its start
+  time); finding it takes about a second, the first time. **Go to session** uses it too, so a
+  session in WSL can be switched to now, as one on Windows.
+
   The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
   password), and each device's right with the device (`Device::may_send`, in the state file).
 

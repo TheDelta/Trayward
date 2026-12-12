@@ -911,8 +911,8 @@ session does with a text, it does with its permissions on this PC (in auto mode,
 permissions skipped, without asking you), so it's fenced in:
 
 - **Only where it's safe to type:** a Claude Code session that runs in a terminal on this PC
-  (console window, Windows Terminal, VS Code's terminal; not VS Code's Claude Code extension, not
-  WSL), and only while it waits for a prompt (done or idle).
+  (console window, Windows Terminal, VS Code's terminal, on Windows or in WSL; not VS Code's Claude
+  Code extension), and only while it waits for a prompt (done or idle).
   While it works or asks you something (a permission, a question), the phone can't send.
 - **Only the phones you allow:** each one in [Paired devices](#paired-devices) with **Allow
   sending** (asks first), and **Stop sending** to take it back. A newly paired phone never may.

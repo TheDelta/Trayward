@@ -17,7 +17,7 @@
 
 use super::{App, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url};
 use crate::pair_window::{self, Input};
-use crate::terminal::Typed;
+use crate::terminal::{Place, Typed};
 use crate::web::companion::{self, Command, Report};
 use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
@@ -81,21 +81,23 @@ impl App {
         self.prefs.web_send.then(crate::settings::web_pin).flatten()
     }
 
-    /// The Claude process of session `id`, if a phone may send it text now: it runs in a
-    /// terminal on this PC (not VS Code's extension, not WSL) and sending is on.
-    fn web_terminal(&self, id: &str) -> Option<u32> {
+    /// Where session `id`'s Claude Code runs, if a phone may send it text now: in a terminal
+    /// on this PC or in WSL (not VS Code's extension), and sending is on.
+    fn web_terminal(&self, id: &str) -> Option<Place> {
         self.prefs.web_send.then(|| self.session_terminal(id)).flatten()
     }
 
-    /// The Claude process of session `id` if it runs in a terminal here, one Trayward can
-    /// type into: an interactive Claude Code (`cli`; not VS Code's extension, nor one run for
-    /// a script, `claude -p`, which may share another session's console), not in WSL.
-    fn session_terminal(&self, id: &str) -> Option<u32> {
+    /// Where session `id`'s Claude Code runs if it's in a terminal Trayward can type into: an
+    /// interactive Claude Code (`cli`; not VS Code's extension, nor one run for a script,
+    /// `claude -p`, which may share another session's console), on Windows or in WSL (whose
+    /// terminal's console on Windows is found when it's needed: `terminal::console_of`).
+    pub(super) fn session_terminal(&self, id: &str) -> Option<Place> {
         let s = self.sessions.get(id)?;
-        // An interactive Claude Code in a terminal (`cli`; not VS Code's extension, nor one
-        // run for a script, `claude -p`, which may share another session's console).
-        let interactive = s.entrypoint.as_deref() == Some("cli");
-        (interactive && s.distro.is_none()).then_some(s.claude_pid).flatten()
+        let pid = s.claude_pid.filter(|_| s.entrypoint.as_deref() == Some("cli"))?;
+        Some(match &s.distro {
+            None => Place::Windows(pid, s.claude_started),
+            Some(distro) => Place::Wsl(distro.clone(), pid, s.claude_started),
+        })
     }
 
     /// A phone asks something of a session's terminal ([`Job`]): a text typed, its dialog read
@@ -128,13 +130,18 @@ impl App {
             i18n::t("The session no longer waits for you in a terminal here.")
         };
         let Some(s) = self.sessions.get(&id) else { return self.refuse_job(&job, &reply, NotNow::Gone, no_longer) };
-        let (started, status) = (s.claude_started, s.status);
-        let Some(pid) = self.web_terminal(&id).filter(|_| text || stop || self.prefs.web_answer) else {
+        let status = s.status;
+        let Some(place) = self.web_terminal(&id).filter(|_| text || stop || self.prefs.web_answer) else {
             return self.refuse_job(&job, &reply, NotNow::Elsewhere, no_longer);
         };
         // Its process ended, and the pid may be another's by now: the same start time, or
-        // (none known) not known to be the same.
-        if started.is_none() || win::process_start_time(pid) != started {
+        // (none known) not known to be the same. (In WSL: checked inside it, as its console is
+        // found.)
+        let gone = match &place {
+            Place::Windows(pid, started) => started.is_none() || win::process_start_time(*pid) != *started,
+            Place::Wsl(..) => false,
+        };
+        if gone {
             let gone = crate::terminal::typed_why(&Typed::Gone).unwrap_or_default();
             return self.refuse_job(&job, &reply, NotNow::Gone, &gone);
         }
@@ -164,6 +171,16 @@ impl App {
         }
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
+            let (pid, started) = match crate::terminal::console_of(&place) {
+                Ok(console) => console,
+                Err(typed) => {
+                    let _ = reply.send(Err(not_now(&typed)));
+                    if !matches!(job, Job::Look(_)) {
+                        post_boxed(ctl, POSTED_WEB_TYPED, (job, typed));
+                    }
+                    return;
+                }
+            };
             let typed = match &job {
                 Job::Send(sent) => crate::terminal::type_into(pid, started, &sent.text),
                 Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer, false),
@@ -289,12 +306,12 @@ impl App {
         }
         let now = now_ms();
         let fresh = self.live_dialog.as_ref().is_some_and(|(at, _, when)| *at == id && now - *when < LIVE_LOOK_GAP_MS);
-        let Some(pid) = self.session_terminal(&id).filter(|_| !fresh && !self.live_looking) else { return };
-        let started = self.sessions.get(&id).and_then(|s| s.claude_started);
+        let Some(place) = self.session_terminal(&id).filter(|_| !fresh && !self.live_looking) else { return };
         self.live_looking = true;
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
-            let dialog = crate::terminal::look_into(pid, started).ok();
+            let console = crate::terminal::console_of(&place);
+            let dialog = console.ok().and_then(|(pid, started)| crate::terminal::look_into(pid, started).ok());
             post_boxed(ctl, POSTED_LIVE_DIALOG, (id, dialog));
         });
     }
@@ -327,16 +344,18 @@ impl App {
     pub(super) fn answer_live(&mut self, id: &str, number: u32) {
         let Some((at, Some(dialog), _)) = self.live_dialog.take() else { return };
         let choice = dialog.answers().into_iter().find(|c| c.number == number).cloned();
-        let (Some(choice), Some(key), Some(pid)) = (choice, dialog.key(), self.session_terminal(id)) else { return };
+        let (Some(choice), Some(key), Some(place)) = (choice, dialog.key(), self.session_terminal(id)) else { return };
         if at != id || self.pressing.contains(id) {
             return;
         }
         self.pressing.insert(id.to_string());
-        let started = self.sessions.get(id).and_then(|s| s.claude_started);
         let answer = crate::web::router::Answer { number, label: choice.label.clone(), key };
         let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
         std::thread::spawn(move || {
-            let typed = crate::terminal::answer_into(pid, started, &answer, true);
+            let typed = match crate::terminal::console_of(&place) {
+                Ok((pid, started)) => crate::terminal::answer_into(pid, started, &answer, true),
+                Err(typed) => typed,
+            };
             post_boxed(ctl, POSTED_LIVE_ANSWERED, (id, answer.label, typed));
         });
         if let Some(model) = self.live_model() {

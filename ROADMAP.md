@@ -36,10 +36,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   shown.
 - **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
-- **Sending and answering from the phone for sessions in WSL:** the session's terminal is the Windows
-  console of the `wsl.exe` that hosts it, which can be typed into and read the same way; what's
-  missing is finding that console from the session's Linux process. Also for Codex and Copilot,
-  once they have a live view.
+- **Sending and answering from the phone for Codex and Copilot sessions**, once they have a live
+  view.
 - **The web companion, more:** notifications on the phone while the page is closed (Web Push needs a service worker and a push
   service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
   only what changed in a live view instead of the whole feed.

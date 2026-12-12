@@ -205,7 +205,7 @@ pub fn texts() -> Value {
         (
             "send_not_here",
             t(
-                "Sending and answering from here work only for Claude Code in a terminal on Windows: not in WSL, VS Code's Claude Code extension, Codex or Copilot.",
+                "Sending and answering from here work only for Claude Code in a terminal, on Windows or in WSL: not in VS Code's Claude Code extension, Codex or Copilot.",
             ),
         ),
         ("send_gone", t("The session has ended.")),
