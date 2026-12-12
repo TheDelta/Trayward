@@ -24,6 +24,9 @@ pub fn status(state: &State) -> Status {
         Phase::NoNetwork if !state.public.is_empty() => {
             Status::new(Tone::Warn, t("Public network only: not listening. Make it private in Windows' settings."))
         }
+        Phase::NoNetwork if !state.global.is_empty() => {
+            Status::new(Tone::Warn, t("Only addresses reachable from the internet: not listening"))
+        }
         Phase::NoNetwork => Status::new(Tone::Warn, t("No private network: not listening")),
         Phase::Failed(Failure::PortTaken(port)) => Status::bad(f("Port {0} is taken: choose another", &[port])),
         Phase::Failed(Failure::Listen(e)) => Status::bad(f("Can't listen: {0}", &[e])),
@@ -166,7 +169,7 @@ pub const DEMO_ADDRESS: [u8; 4] = [192, 168, 1, 20];
 /// The demo's companion: listening on a made-up address, with made-up certificates.
 pub fn demo_state(port: u16) -> State {
     let at = SocketAddr::new(IpAddr::from(DEMO_ADDRESS), port);
-    State { phase: Phase::Listening(vec![at]), public: Vec::new(), cert: Some(demo_cert()) }
+    State { phase: Phase::Listening(vec![at]), public: Vec::new(), global: Vec::new(), cert: Some(demo_cert()) }
 }
 
 /// Made-up fingerprints, valid two years (the CA) and a year (the server's).
@@ -235,6 +238,7 @@ mod tests {
         let state = |phase: Phase, public: &[&str]| State {
             phase,
             public: public.iter().map(|ip| ip.parse().unwrap()).collect(),
+            global: Vec::new(),
             cert: Some(CertInfo::default()),
         };
         let bound = vec!["192.168.1.20:47832".parse().unwrap(), "[fd00::20]:47832".parse().unwrap()];
@@ -270,6 +274,12 @@ mod tests {
             assert!(!super::listening(&s));
             assert_eq!(address(&s), "");
         }
+        // On a private network, but with global addresses only: not listened on, and why.
+        let global = State { global: vec!["2001:db8::5".parse().unwrap()], ..state(Phase::NoNetwork, &[]) };
+        assert_eq!(
+            status(&global),
+            Status::new(Tone::Warn, "Only addresses reachable from the internet: not listening")
+        );
         // In German.
         i18n::set(Choice::German);
         assert_ne!(status(&state(Phase::NoNetwork, &[])).text, "No private network: not listening");

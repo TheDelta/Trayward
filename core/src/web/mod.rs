@@ -29,8 +29,11 @@ pub mod events;
 pub mod http;
 pub mod page;
 pub mod pairing;
+pub mod ranges;
 pub mod router;
 pub mod server;
+
+pub use ranges::local_range;
 
 // End to end, with a real certificate and TLS: Windows only, for now.
 #[cfg(test)]

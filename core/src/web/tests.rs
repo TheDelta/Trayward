@@ -28,10 +28,14 @@ fn certificate(store: &TestStore) -> Certificate {
     cert::get_or_create(&store.0, &[NAMED.parse().unwrap()], now).unwrap()
 }
 
+/// No devices yet.
+fn pairing() -> Arc<Mutex<Pairing>> {
+    Arc::new(Mutex::new(Pairing::new(Box::new(Memory::default()))))
+}
+
 fn start(certificate: &Certificate, limits: Limits) -> Server {
     let config = Config { addresses: vec![localhost()], port: 0, names: vec!["localhost".into()], limits };
-    let pairing = Pairing::new(Box::new(Memory::default()));
-    Server::start(&config, certificate, pairing, Arc::new(TestSite)).unwrap()
+    Server::start(&config, certificate, pairing(), Arc::new(TestSite)).unwrap()
 }
 
 fn port(server: &Server) -> u16 {
@@ -42,10 +46,19 @@ fn port(server: &Server) -> u16 {
 /// the certificates sent with it must make a chain to it that Windows accepts for
 /// [`NAMED`]. What the server sent goes to `sent`, if given.
 fn connect_seeing(port: u16, want: &[u8], sent: Option<Arc<Mutex<Vec<Vec<u8>>>>>) -> io::Result<Client> {
+    connect_with(port, want, sent, &[Protocol::Tls12, Protocol::Tls13])
+}
+
+/// [`connect_seeing`] with only the TLS versions `protocols`.
+fn connect_with(
+    port: u16,
+    want: &[u8],
+    sent: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
+    protocols: &[Protocol],
+) -> io::Result<Client> {
     let tcp = TcpStream::connect((localhost(), port))?;
     tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let cred =
-        SchannelCred::builder().enabled_protocols(&[Protocol::Tls12, Protocol::Tls13]).acquire(Direction::Outbound)?;
+    let cred = SchannelCred::builder().enabled_protocols(protocols).acquire(Direction::Outbound)?;
     let want = want.to_vec();
     schannel::tls_stream::Builder::new()
         .domain("localhost")
@@ -200,6 +213,10 @@ fn serves_paired_devices_over_tls() {
     let wrong = request(port, want, "GET / HTTP/1.1\r\nHost: evil.example:47832\r\nConnection: close\r\n\r\n");
     assert!(wrong.starts_with("HTTP/1.1 421"), "{wrong}");
 
+    // TLS 1.3 only: a client that speaks 1.2 at most gets no connection.
+    assert!(connect_with(port, want, None, &[Protocol::Tls13]).is_ok());
+    assert!(connect_with(port, want, None, &[Protocol::Tls12]).is_err());
+
     // Trayward's own TLS client (MQTT's) trusts only what Windows trusts: not this CA.
     let tcp = TcpStream::connect((localhost(), port)).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -215,7 +232,7 @@ fn serves_paired_devices_over_tls() {
     assert!(TcpListener::bind((localhost(), port)).is_err());
     assert!(crate::os::net::testing::listen_reusing((localhost(), port).into()).is_err());
     let config = Config { addresses: vec![localhost()], port, names: vec![], limits: Limits::default() };
-    let again = Server::start(&config, &certificate, Pairing::new(Box::new(Memory::default())), Arc::new(TestSite));
+    let again = Server::start(&config, &certificate, pairing(), Arc::new(TestSite));
     assert_eq!(again.err(), Some(StartError::PortTaken(port)));
 
     // Stopping ends everything at once: an idle connection, a stream, the listener.
@@ -243,7 +260,7 @@ fn serves_paired_devices_over_tls() {
     // Started again on the same port at once (its closed connections waiting out TIME_WAIT
     // don't keep it taken).
     let config = Config { addresses: vec![localhost()], port, names: vec![], limits: Limits::default() };
-    let restarted = Server::start(&config, &certificate, Pairing::new(Box::new(Memory::default())), Arc::new(TestSite));
+    let restarted = Server::start(&config, &certificate, pairing(), Arc::new(TestSite));
     assert!(restarted.unwrap().wait(Duration::from_secs(2)));
 }
 
@@ -275,8 +292,76 @@ fn limits_connections_and_their_time() {
     assert!(server.wait(Duration::from_secs(2)));
     // Nothing to listen on.
     let none = Config { addresses: vec![], port: 0, names: vec![], limits: Limits::default() };
-    let refused = Server::start(&none, &certificate, Pairing::new(Box::new(Memory::default())), Arc::new(TestSite));
+    let refused = Server::start(&none, &certificate, pairing(), Arc::new(TestSite));
     assert_eq!(refused.err(), Some(StartError::NoAddress));
+}
+
+/// Sends `bytes` to `tcp` one at a time, every 40 ms (less than a read waits), until the
+/// server closes the connection; how long that took.
+fn dribble(mut tcp: TcpStream, bytes: impl Iterator<Item = u8>) -> Duration {
+    let started = Instant::now();
+    for byte in bytes {
+        if tcp.write_all(&[byte]).is_err() || started.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    started.elapsed()
+}
+
+#[test]
+fn cuts_off_clients_that_dribble_and_holds_each_to_a_few_connections() {
+    let store = TestStore::new("dribble");
+    let certificate = certificate(&store);
+    let want = certificate.ca_der();
+    let limits =
+        Limits { handshake: Duration::from_millis(400), request: Duration::from_millis(400), ..Limits::default() };
+    let server = start(&certificate, limits);
+    let port = port(&server);
+    // A hello that never ends (a TLS record 16 KB long, a byte at a time): cut off after
+    // its time, though a byte comes before each read would wait.
+    let tcp = TcpStream::connect((localhost(), port)).unwrap();
+    let hello = [0x16, 0x03, 0x01, 0x40, 0x00].into_iter().chain(std::iter::repeat(0));
+    let took = dribble(tcp, hello);
+    assert!(took > Duration::from_millis(300) && took < Duration::from_secs(3), "{took:?}");
+    // After the handshake, a request that never ends: in whole records, a byte each…
+    let mut tls = connect(port, want).unwrap();
+    let started = Instant::now();
+    let mut cut = false;
+    while started.elapsed() < Duration::from_secs(10) {
+        if tls.write_all(b"G").is_err() {
+            cut = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let took = started.elapsed();
+    assert!(cut && took > Duration::from_millis(200) && took < Duration::from_secs(3), "{took:?}");
+    // …and one record, a byte at a time.
+    let tls = connect(port, want).unwrap();
+    let record = [0x17, 0x03, 0x03, 0x40, 0x00].into_iter().chain(std::iter::repeat(0));
+    let took = dribble(tls.get_ref().try_clone().unwrap(), record);
+    assert!(took > Duration::from_millis(200) && took < Duration::from_secs(3), "{took:?}");
+    drop(tls);
+    assert!(server.wait(Duration::from_secs(2)));
+
+    // As many connections from one device as it may have; one more is closed at once.
+    let server = start(&certificate, Limits::default());
+    let port = self::port(&server);
+    let mut open = Vec::new();
+    for _ in 0..Limits::default().per_peer {
+        open.push(connect(port, want).unwrap());
+    }
+    let mut one_more = TcpStream::connect((localhost(), port)).unwrap();
+    one_more.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let started = Instant::now();
+    assert_eq!(read_until(&mut one_more, None), "");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    // One closes: room for another.
+    drop(open.pop());
+    assert!(poll(|| connect(port, want).is_ok()));
+    drop(open);
+    assert!(server.wait(Duration::from_secs(2)));
 }
 
 /// Pairs a phone with `server` (on `port`): its cookie.
@@ -352,9 +437,7 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
     page.set_status(status(State::Working), texts.clone());
     let config =
         Config { addresses: vec![localhost()], port: 0, names: vec!["localhost".into()], limits: Limits::default() };
-    let server =
-        Server::start(&config, &certificate, Pairing::new(Box::new(Memory::default())), Arc::clone(&page) as _)
-            .unwrap();
+    let server = Server::start(&config, &certificate, pairing(), Arc::clone(&page) as _).unwrap();
     let port = port(&server);
 
     // Before pairing: the page and its texts, not the data.

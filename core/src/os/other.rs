@@ -145,9 +145,16 @@ pub mod tls {
     pub struct ServerStream(TcpStream);
 
     impl ServerStream {
-        pub fn accept(_tcp: TcpStream, _cred: &ServerCred, _go_on: impl Fn() -> bool) -> io::Result<ServerStream> {
+        pub fn accept(
+            _tcp: TcpStream,
+            _cred: &ServerCred,
+            _until: std::time::Instant,
+            _go_on: impl Fn() -> bool,
+        ) -> io::Result<ServerStream> {
             Err(io::Error::other("TLS isn't available on this system yet"))
         }
+
+        pub fn set_deadline(&mut self, _until: std::time::Instant) {}
 
         pub fn close(&mut self) {}
     }

@@ -13,7 +13,7 @@
 //! - **The CA**, "Trayward local CA": valid 2 years; it may sign certificates, but no
 //!   CA below it (`CA:true`, path length 0, key usage `keyCertSign` and `cRLSign`, both
 //!   critical), and only for addresses on local networks (name constraints, critical:
-//!   [`LOCAL_NETWORKS`], and no host name but `invalid`, which nobody can own). Its
+//!   [`LOCAL_RANGES`], and no host name but `invalid`, which nobody can own). Its
 //!   SHA-256 fingerprint is what the user compares, and stays the same until it's renewed.
 //! - **The server's**, "Trayward web companion": not a CA, `digitalSignature` only (both
 //!   critical), for `serverAuth`, with the PC's addresses on those networks and nothing
@@ -27,8 +27,9 @@
 //! only on these networks anyway. A CA made without them is replaced (see
 //! docs/how-it-works.md).
 
+use super::ranges::{LOCAL_RANGES, local_range};
 use crate::os::{self, cert::Stored};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 /// The name of the current user's certificate store Trayward keeps them in.
 pub const STORE: &str = "Trayward";
@@ -63,15 +64,6 @@ pub const OID_AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
 pub const OID_EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
 pub const OID_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
 
-/// The networks the CA may vouch for, as address and prefix length: the private IPv4
-/// ranges (RFC 1918) and IPv6's unique local addresses (RFC 4193). Where the server
-/// listens; nothing in them is reached on the internet.
-pub const LOCAL_NETWORKS: [(IpAddr, u8); 4] = [
-    (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
-    (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
-    (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
-    (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
-];
 /// The one host name the CA may vouch for: a name nobody can own (RFC 6761). A name
 /// constraint for host names is what keeps the CA from vouching for any; none would
 /// leave them all open.
@@ -84,26 +76,17 @@ pub enum AltName {
     Ip(IpAddr),
 }
 
-/// The names to put in: those of `addresses` on [`LOCAL_NETWORKS`] (the CA vouches for
+/// The names to put in: those of `addresses` on [`LOCAL_RANGES`] (the CA vouches for
 /// no other), each once.
 pub fn names(addresses: &[IpAddr]) -> Vec<AltName> {
     let mut out: Vec<AltName> = Vec::new();
-    for ip in addresses.iter().copied().filter(local) {
+    for ip in addresses.iter().map(IpAddr::to_canonical).filter(|ip| local_range(*ip)) {
         let name = AltName::Ip(ip);
         if !out.contains(&name) {
             out.push(name);
         }
     }
     out
-}
-
-/// Whether `ip` is on one of [`LOCAL_NETWORKS`].
-pub fn local(ip: &IpAddr) -> bool {
-    let bytes = octets(ip);
-    LOCAL_NETWORKS.iter().any(|(net, bits)| {
-        let (net, mask) = (octets(net), mask(*bits, bytes.len()));
-        net.len() == bytes.len() && bytes.iter().zip(net).zip(mask).all(|((b, n), m)| b & m == n & m)
-    })
 }
 
 fn octets(ip: &IpAddr) -> Vec<u8> {
@@ -119,9 +102,9 @@ fn mask(bits: u8, len: usize) -> Vec<u8> {
 }
 
 /// The CA's name constraints' value (RFC 5280, 4.2.1.10): permitted, addresses on
-/// [`LOCAL_NETWORKS`] (address and mask) and the host name [`NO_HOST`]; nothing else.
+/// [`LOCAL_RANGES`] (address and mask) and the host name [`NO_HOST`]; nothing else.
 fn name_constraints() -> Vec<u8> {
-    let mut subtrees: Vec<Vec<u8>> = LOCAL_NETWORKS
+    let mut subtrees: Vec<Vec<u8>> = LOCAL_RANGES
         .iter()
         .map(|(net, bits)| {
             let net = octets(net);
@@ -630,7 +613,7 @@ impl Certificate {
 ///   constraints (both: made by an earlier version): every phone has to trust the new one;
 /// - a new server certificate, signed by the same CA, when there's none, it runs out
 ///   within [`RENEW_DAYS`], it doesn't name all of `addresses` (those on
-///   [`LOCAL_NETWORKS`]), or it isn't the CA's: a phone that trusts the CA trusts it too.
+///   [`LOCAL_RANGES`]), or it isn't the CA's: a phone that trusts the CA trusts it too.
 ///
 /// No `addresses` (not listening): the addresses the last server certificate named. An
 /// error, changing nothing, when that leaves none: a certificate names at least one.
@@ -659,7 +642,7 @@ fn wanted(store: &str, addresses: &[IpAddr]) -> Result<Vec<AltName>, String> {
     let wanted = if addresses.is_empty() {
         let kept = os::cert::load(store, NAME)?;
         let had = kept.as_ref().and_then(|s| parse(s.der())).map(|p| p.names()).unwrap_or_default();
-        had.into_iter().filter(|n| matches!(n, AltName::Ip(ip) if local(ip))).collect()
+        had.into_iter().filter(|n| matches!(n, AltName::Ip(ip) if local_range(*ip))).collect()
     } else {
         names(addresses)
     };
@@ -747,22 +730,13 @@ mod tests {
             "10.1.2.3",
         ];
         let got = names(&addresses.map(ip));
-        assert_eq!(got, ["192.168.1.20", "fd00::5", "10.1.2.3"].map(|a| AltName::Ip(ip(a))));
+        // An IPv4 address in IPv6 as its IPv4 one.
+        assert_eq!(got, ["192.168.1.20", "fd00::5", "10.0.0.1", "10.1.2.3"].map(|a| AltName::Ip(ip(a))));
         assert!(names(&[]).is_empty() && names(&[ip("100.64.0.1"), ip("169.254.1.1")]).is_empty());
     }
 
     #[test]
-    fn local_networks_end_where_their_prefixes_do() {
-        let inside = ["10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255"];
-        let ula = ["fc00::", "fd12:3456:789a::1", "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"];
-        for a in inside.iter().chain(&ula) {
-            assert!(local(&ip(a)), "{a}");
-        }
-        let outside = ["9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0"];
-        let others = ["127.0.0.1", "0.0.0.0", "fbff::1", "fe00::", "fe80::1", "::1", "::", "::ffff:192.168.1.1"];
-        for a in outside.iter().chain(&others) {
-            assert!(!local(&ip(a)), "{a}");
-        }
+    fn masks_end_where_their_prefixes_do() {
         assert_eq!(mask(12, 4), [0xff, 0xf0, 0, 0]);
         assert_eq!(mask(7, 16).get(..2), Some(&[0xfe, 0][..]));
         assert_eq!((mask(0, 2), mask(16, 2), mask(200, 2)), (vec![0, 0], vec![0xff, 0xff], vec![0xff, 0xff]));
@@ -809,7 +783,7 @@ mod tests {
                 (net, mask.iter().map(|b| b.count_ones() as u8).sum())
             })
             .collect();
-        assert_eq!(nets, LOCAL_NETWORKS);
+        assert_eq!(nets, LOCAL_RANGES);
         assert_eq!(subtrees.last(), Some(&(0x82, b"invalid".to_vec())));
         assert_eq!(subtrees.len(), 5);
     }

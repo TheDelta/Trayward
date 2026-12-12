@@ -999,6 +999,7 @@ pub const DE: Table = &[
     ("Listening on {0}", "Lauscht auf {0}"),
     ("Public network only: not listening. Make it private in Windows' settings.", "Nur öffentliches Netz: lauscht nicht. Stelle es in den Windows-Einstellungen auf privat."),
     ("No private network: not listening", "Kein privates Netz: lauscht nicht"),
+    ("Only addresses reachable from the internet: not listening", "Nur aus dem Internet erreichbare Adressen: lauscht nicht"),
     ("Port {0} is taken: choose another", "Port {0} ist belegt: wähle einen anderen"),
     ("Can't listen: {0}", "Kann nicht lauschen: {0}"),
     ("The certificate can't be made: {0}", "Das Zertifikat lässt sich nicht erstellen: {0}"),

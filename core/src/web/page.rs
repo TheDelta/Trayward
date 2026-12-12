@@ -81,7 +81,9 @@ impl Page {
 
     /// Takes the status (`data::status_json`) and the page's texts (`{"lang", "text"}`);
     /// the sessions with a live view are the status's sessions with `"live": true`. The
-    /// sessions whose row changed (their live view's head), to publish again.
+    /// sessions whose row changed (their live view's head), to publish again. The live views'
+    /// streams of sessions that have none any more (ended, or the live view switched off) end:
+    /// the browser comes back to a 404 and the page says the session ended.
     pub fn set_status(&self, status: Value, texts: Value) -> Vec<String> {
         let heads: HashMap<String, Value> = status["sessions"]
             .as_array()
@@ -94,11 +96,19 @@ impl Page {
         let mut changed: Vec<String> =
             heads.iter().filter(|(id, head)| data.heads.get(*id) != Some(head)).map(|(id, _)| id.clone()).collect();
         changed.sort();
+        let removed: Vec<String> = data.heads.keys().filter(|id| !heads.contains_key(*id)).cloned().collect();
         // A session without a live view any more: its feed goes.
         data.feeds.retain(|id, _| heads.contains_key(id));
         data.heads = heads;
         data.status = Some(status);
         data.texts = texts;
+        drop(data);
+        // After the heads changed: a stream that starts now finds its session gone.
+        if let Some(hub) = self.hub() {
+            for id in removed {
+                hub.drop_topic(&Topic::Live(id));
+            }
+        }
         changed
     }
 
@@ -420,9 +430,9 @@ mod tests {
         page.attach(&hub);
         // Nobody follows: nothing is made.
         assert_eq!(page.publish(&Topic::Status), 0);
-        let status = hub.subscribe(Topic::Status, "phone", 8).unwrap();
-        let live = hub.subscribe(Topic::Live("a".into()), "phone", 8).unwrap();
-        let other = hub.subscribe(Topic::Live("z".into()), "phone", 8).unwrap();
+        let status = hub.subscribe(Topic::Status, "phone", 8, 4).unwrap();
+        let live = hub.subscribe(Topic::Live("a".into()), "phone", 8, 4).unwrap();
+        let other = hub.subscribe(Topic::Live("z".into()), "phone", 8, 4).unwrap();
         assert_eq!(page.following(&Topic::Status), 1);
         assert_eq!(page.publish(&Topic::Status), 1);
         assert_eq!(parse(&status.events.try_recv().unwrap())["now"], 1_800_000_000);
@@ -433,6 +443,10 @@ mod tests {
         assert!(other.events.try_recv().is_err());
         // Another server's hub doesn't take this one away; the server's own stop does.
         page.detach(&Arc::new(Hub::new(1)));
+        assert_eq!(page.following(&Topic::Status), 1);
+        // The session ends: its live view's streams end with it, the status's stays.
+        page.set_status(self::status(vec![]), texts());
+        assert_eq!(live.events.recv().err(), Some(std::sync::mpsc::RecvError));
         assert_eq!(page.following(&Topic::Status), 1);
         page.detach(&hub);
         assert_eq!((page.following(&Topic::Status), page.publish(&Topic::Status)), (0, 0));

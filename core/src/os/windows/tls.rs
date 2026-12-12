@@ -1,5 +1,5 @@
 //! TLS over a TCP connection: Windows' own SChannel through the `schannel` crate (the
-//! one `native-tls` uses on Windows), TLS 1.2 or 1.3.
+//! one `native-tls` uses on Windows): TLS 1.2 or 1.3 as a client, 1.3 only as a server.
 //!
 //! - As a client, for `mqtts://`: the server's certificate is checked by Windows: its
 //!   chain against the certificate store and its name against the host (the crate),
@@ -8,13 +8,17 @@
 //! - As a server, for the web companion: with the server certificate of Trayward's own
 //!   CA (`cert.rs`, `web::cert`); clients show no certificate of their own. SChannel
 //!   sends only that certificate: it adds a chain only from the system's stores, and the
-//!   CA is in Trayward's own (the phone has it installed, or warns).
+//!   CA is in Trayward's own (the phone has it installed, or warns). TLS 1.3 only: its
+//!   cipher suites are all AEAD with forward secrecy, where 1.2 would take the system's
+//!   default suites, CBC ones among them; the phones' browsers all speak it (Chrome on
+//!   Android, Safari since iOS 12.2).
 
 use schannel::RawPointer;
 use schannel::schannel_cred::{Direction, Protocol, SchannelCred};
 use schannel::tls_stream::{Builder, CertValidationResult, HandshakeError};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::time::Instant;
 use windows::Win32::Foundation::CRYPT_E_REVOKED;
 use windows::Win32::Security::Cryptography::{
     CERT_CHAIN_CONTEXT, CERT_CHAIN_PARA, CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT,
@@ -47,14 +51,24 @@ impl TlsStream {
 /// limit, then say `WouldBlock` (what was read so far is kept): the caller looks at
 /// the time and whether to stop, and reads on. (On Windows, a socket shut down from
 /// another thread doesn't wake a read waiting on it: the reading thread has to look.)
+/// Past its deadline ([`ServerStream::set_deadline`]) a read says `WouldBlock` at once.
 pub struct ServerStream(schannel::tls_stream::TlsStream<Polled>);
 
-/// A TCP stream whose reads that run out of time say `WouldBlock`.
-struct Polled(TcpStream);
+/// A TCP stream whose reads that run out of time say `WouldBlock`, and from its deadline
+/// on read nothing more. The deadline holds also in the middle of a TLS record, where
+/// SChannel reads on by itself while bytes come: a client that sends one now and then
+/// would otherwise keep it reading.
+struct Polled {
+    tcp: TcpStream,
+    until: Option<Instant>,
+}
 
 impl Read for Polled {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.0.read(out).map_err(|e| match e.kind() {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.tcp.read(out).map_err(|e| match e.kind() {
             io::ErrorKind::TimedOut => io::ErrorKind::WouldBlock.into(),
             _ => e,
         })
@@ -63,27 +77,39 @@ impl Read for Polled {
 
 impl Write for Polled {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.write(data)
+        self.tcp.write(data)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.tcp.flush()
     }
 }
 
 impl ServerStream {
-    /// Makes the server's side of the handshake over `tcp`, while `go_on()` says so (asked
-    /// each time the socket's read time limit passes).
-    pub fn accept(tcp: TcpStream, cred: &ServerCred, go_on: impl Fn() -> bool) -> io::Result<ServerStream> {
-        let mut made = Builder::new().accept(cred.0.clone(), Polled(tcp));
+    /// Makes the server's side of the handshake over `tcp`, until `until`, while `go_on()`
+    /// says so (asked each time a read waited).
+    pub fn accept(
+        tcp: TcpStream,
+        cred: &ServerCred,
+        until: Instant,
+        go_on: impl Fn() -> bool,
+    ) -> io::Result<ServerStream> {
+        let mut made = Builder::new().accept(cred.0.clone(), Polled { tcp, until: Some(until) });
         loop {
             match made {
                 Ok(stream) => return Ok(ServerStream(stream)),
                 Err(HandshakeError::Failure(e)) => return Err(e),
-                Err(HandshakeError::Interrupted(_)) if !go_on() => return Err(io::ErrorKind::TimedOut.into()),
+                Err(HandshakeError::Interrupted(_)) if Instant::now() >= until || !go_on() => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
                 Err(HandshakeError::Interrupted(mid)) => made = mid.handshake(),
             }
         }
+    }
+
+    /// From `until` on, reads get nothing more: they say `WouldBlock` at once.
+    pub fn set_deadline(&mut self, until: Instant) {
+        self.0.get_mut().until = Some(until);
     }
 
     /// Ends the connection the TLS way (a close notification), before it closes.
@@ -114,8 +140,10 @@ pub struct ServerCred(SchannelCred);
 
 impl ServerCred {
     pub fn new(cert: &super::cert::Stored) -> io::Result<ServerCred> {
+        // TLS 1.3 only. (The crate asks for it through `SCH_CREDENTIALS`, which leaves out
+        // every protocol not named here.)
         let cred = SchannelCred::builder()
-            .enabled_protocols(&[Protocol::Tls12, Protocol::Tls13])
+            .enabled_protocols(&[Protocol::Tls13])
             .cert(cert.context().clone())
             .acquire(Direction::Inbound)?;
         Ok(ServerCred(cred))

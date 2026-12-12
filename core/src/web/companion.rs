@@ -4,12 +4,15 @@
 //!
 //! - **Private networks only** ([`networks`]): the server listens on the PC's own
 //!   addresses on networks Windows calls private or a domain's, never on a public one
-//!   (a café's, a hotel's) and never on all addresses at once. IPv4 and IPv6 (but not
-//!   link-local addresses, nor the temporary IPv6 ones made up for privacy, which change
-//!   every day).
+//!   (a café's, a hotel's) and never on all addresses at once; and of those only on the
+//!   ones in a local range ([`super::local_range`]: never a global IPv6 address the
+//!   internet may reach). IPv4 and IPv6 (but not link-local addresses, nor the temporary
+//!   IPv6 ones made up for privacy, which change every day).
 //! - **Following the network**: looked at again every [`PROBE`]; when the private
 //!   addresses change, the server starts again on the new ones (with a server
-//!   certificate made anew when it doesn't name them: `cert::get_or_create`).
+//!   certificate made anew when it doesn't name them: `cert::get_or_create`), at once the
+//!   first time and then at most once a [`RESTART_GAP_MS`], so a network whose addresses
+//!   keep changing doesn't start it over and over. The pairing's lockout stays.
 //! - **Its lifecycle** ([`Companion`]): off, starting, listening, no private network, or
 //!   failed (the port is taken, the certificate can't be made); started again when the
 //!   port, the network or the certificate changes. The system side (the addresses, the
@@ -29,6 +32,8 @@ use std::time::Duration;
 
 /// How often the network is looked at again while the web companion is on.
 pub const PROBE: Duration = Duration::from_secs(10);
+/// How long after a start the network made, another one waits (milliseconds).
+pub const RESTART_GAP_MS: i64 = 60_000;
 /// How long stopping waits for the server's threads (on the companion's thread).
 const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The ports the user may choose: none of the system's own (below 1024).
@@ -67,16 +72,21 @@ pub struct Networks {
     pub private: Vec<IpAddr>,
     /// On a public network, or one the system doesn't know: never listened on.
     pub public: Vec<IpAddr>,
+    /// On a private network, but not in a local range (a global IPv6 address, a public
+    /// IPv4 one): never listened on.
+    pub global: Vec<IpAddr>,
 }
 
 /// Sorts the PC's addresses `found` into those to listen on and those not: only
 /// addresses others on the network can reach (not loopback, link-local, multicast or
-/// unspecified), in use, not temporary; each once, IPv4 before IPv6.
+/// unspecified), in use, not temporary; each once, IPv4 before IPv6. Listened on: those
+/// on a private network in a local range ([`super::local_range`]).
 pub fn networks(found: &[LocalAddress]) -> Networks {
     let mut out = Networks::default();
     for a in found.iter().filter(|a| reachable(a.ip) && a.preferred && !a.temporary) {
         let list = match a.network {
-            NetworkKind::Private | NetworkKind::Domain => &mut out.private,
+            NetworkKind::Private | NetworkKind::Domain if super::local_range(a.ip) => &mut out.private,
+            NetworkKind::Private | NetworkKind::Domain => &mut out.global,
             NetworkKind::Public | NetworkKind::Unknown => &mut out.public,
         };
         if !list.contains(&a.ip) {
@@ -86,7 +96,7 @@ pub fn networks(found: &[LocalAddress]) -> Networks {
     // An address on a private network and (through another adapter) a public one: private.
     let private = out.private.clone();
     out.public.retain(|ip| !private.contains(ip));
-    for list in [&mut out.private, &mut out.public] {
+    for list in [&mut out.private, &mut out.public, &mut out.global] {
         list.sort_by_key(|ip| (ip.is_ipv6(), *ip));
     }
     out
@@ -192,6 +202,9 @@ pub struct State {
     pub phase: Phase,
     /// The addresses on public networks, which it doesn't listen on.
     pub public: Vec<IpAddr>,
+    /// The addresses on private networks outside the local ranges, which it doesn't
+    /// listen on either.
+    pub global: Vec<IpAddr>,
     /// The certificates, once made (or read) this run.
     pub cert: Option<CertInfo>,
 }
@@ -304,6 +317,8 @@ pub struct Companion<B: Backend> {
     running: Option<Vec<IpAddr>>,
     /// The network when it last looked, so a failure is tried again only when it changes.
     seen: Option<Networks>,
+    /// When the network last started it (unix ms), so it doesn't again too soon.
+    restarted: Option<i64>,
     /// The certificates, once made (or read).
     cert: Option<CertInfo>,
     /// What the app was told last.
@@ -320,6 +335,7 @@ impl<B: Backend> Companion<B> {
             port: super::server::PORT,
             running: None,
             seen: None,
+            restarted: None,
             cert: None,
             state: State::default(),
         }
@@ -334,10 +350,10 @@ impl<B: Backend> Companion<B> {
         (self.kept.post)(report);
     }
 
-    /// Takes `phase` and `public` (with the certificates as they are) and tells the app,
-    /// if anything changed.
-    fn set(&mut self, phase: Phase, public: Vec<IpAddr>) {
-        let next = State { phase, public, cert: self.cert };
+    /// Takes `phase` and the addresses of `nets` it doesn't listen on (with the
+    /// certificates as they are) and tells the app, if anything changed.
+    fn set(&mut self, phase: Phase, nets: &Networks) {
+        let next = State { phase, public: nets.public.clone(), global: nets.global.clone(), cert: self.cert };
         if next != self.state {
             self.state = next;
             self.post(Report::State(self.state.clone()));
@@ -383,15 +399,20 @@ impl<B: Backend> Companion<B> {
                 if self.running.is_some() {
                     self.apply(true);
                 } else {
-                    // Not listening: made now, for the next start.
+                    // Not listening: made now, for the next start. If it can't be (none made
+                    // yet names an address, or no key can be made), it stays as it was: it's
+                    // off or has no network, not failed; the next start makes one, or says why
+                    // it can't.
                     let names = self.backend.names();
-                    let (phase, public) = (self.state.phase.clone(), self.state.public.clone());
-                    match self.backend.certificate(&names, &[], true) {
-                        Ok(info) => {
-                            self.cert = Some(info);
-                            self.set(phase, public);
-                        }
-                        Err(e) => self.set(Phase::Failed(Failure::Certificate(e)), public),
+                    if let Ok(info) = self.backend.certificate(&names, &[], true) {
+                        self.cert = Some(info);
+                        let phase = self.state.phase.clone();
+                        let nets = Networks {
+                            public: self.state.public.clone(),
+                            global: self.state.global.clone(),
+                            ..Networks::default()
+                        };
+                        self.set(phase, &nets);
                     }
                 }
             }
@@ -404,7 +425,7 @@ impl<B: Backend> Companion<B> {
                 let _ = self.backend.delete_certificate();
                 self.cert = None;
                 self.seen = None;
-                self.set(Phase::Off, Vec::new());
+                self.set(Phase::Off, &Networks::default());
             }
             Command::Stop => {
                 self.stop();
@@ -415,7 +436,8 @@ impl<B: Backend> Companion<B> {
     }
 
     /// Looks at the network (and the certificate) again: starts again when the private
-    /// addresses changed or the server certificate runs out soon. `now` in unix ms.
+    /// addresses changed (not within [`RESTART_GAP_MS`] of the last time they did) or the
+    /// server certificate runs out soon. `now` in unix ms.
     pub fn probe(&mut self, now: i64) {
         if !self.on {
             return;
@@ -429,11 +451,19 @@ impl<B: Backend> Companion<B> {
             // Not running (no network, or it failed): tried again when the network changed.
             None => self.seen.as_ref() != Some(&nets),
         };
-        if moved || expiring {
+        // Not again within the gap (unless the clock was set back), so addresses that keep
+        // changing (router advertisements) don't start it over and over: each start makes a
+        // server certificate when the addresses are new. Until then it stays as it is, and
+        // a later look still finds the change.
+        let due = self.restarted.is_none_or(|at| now < at || now >= at.saturating_add(RESTART_GAP_MS));
+        if expiring || (moved && due) {
+            if moved {
+                self.restarted = Some(now);
+            }
             self.start(nets, false);
-        } else if nets.public != self.state.public {
+        } else if !moved && (nets.public != self.state.public || nets.global != self.state.global) {
             let phase = self.state.phase.clone();
-            self.set(phase, nets.public.clone());
+            self.set(phase, &nets);
             self.seen = Some(nets);
         }
     }
@@ -443,7 +473,7 @@ impl<B: Backend> Companion<B> {
         if !self.on {
             self.stop();
             self.seen = None;
-            self.set(Phase::Off, Vec::new());
+            self.set(Phase::Off, &Networks::default());
             return;
         }
         let nets = networks(&self.backend.addresses());
@@ -455,25 +485,25 @@ impl<B: Backend> Companion<B> {
         self.stop();
         self.seen = Some(nets.clone());
         if nets.private.is_empty() {
-            self.set(Phase::NoNetwork, nets.public);
+            self.set(Phase::NoNetwork, &nets);
             return;
         }
-        self.set(Phase::Starting, nets.public.clone());
+        self.set(Phase::Starting, &nets);
         let names = self.backend.names();
         match self.backend.certificate(&names, &nets.private, renew) {
             Ok(info) => self.cert = Some(info),
             Err(e) => {
-                self.set(Phase::Failed(Failure::Certificate(e)), nets.public);
+                self.set(Phase::Failed(Failure::Certificate(e)), &nets);
                 return;
             }
         }
         let config = Config { addresses: nets.private.clone(), port: self.port, names, limits: Limits::default() };
         match self.backend.start(&config, Box::new(self.kept.clone())) {
             Ok(bound) => {
+                self.set(Phase::Listening(bound), &nets);
                 self.running = Some(nets.private);
-                self.set(Phase::Listening(bound), nets.public);
             }
-            Err(e) => self.set(Phase::Failed(e.into()), nets.public),
+            Err(e) => self.set(Phase::Failed(e.into()), &nets),
         }
     }
 
@@ -507,6 +537,9 @@ pub struct System {
     site: Arc<dyn Site>,
     certificate: Option<Certificate>,
     server: Option<Server>,
+    /// The last start's pairing, kept for the next one, so starting again (another
+    /// network) doesn't end the lockout of one who guessed at codes.
+    pairing: Option<Arc<Mutex<Pairing>>>,
     /// Where the PC's addresses come from: the system's adapters (a test's own list).
     addresses: fn() -> Vec<LocalAddress>,
 }
@@ -514,7 +547,14 @@ pub struct System {
 impl System {
     /// With the certificates in `store` (`cert::STORE`) and the page `site` gives.
     pub fn new(store: &str, site: Arc<dyn Site>) -> System {
-        System { store: store.into(), site, certificate: None, server: None, addresses: crate::os::net::addresses }
+        System {
+            store: store.into(),
+            site,
+            certificate: None,
+            server: None,
+            pairing: None,
+            addresses: crate::os::net::addresses,
+        }
     }
 }
 
@@ -541,9 +581,22 @@ impl Backend for System {
         Ok(info)
     }
 
-    fn start(&mut self, config: &Config, devices: Box<dyn Devices>) -> Result<Vec<SocketAddr>, StartError> {
+    fn start(&mut self, config: &Config, mut devices: Box<dyn Devices>) -> Result<Vec<SocketAddr>, StartError> {
         let c = self.certificate.as_ref().ok_or(StartError::Certificate("none made".into()))?;
-        let server = Server::start(config, c, Pairing::new(devices), Arc::clone(&self.site))?;
+        // The last pairing, while its devices are the ones kept (none was paired or removed
+        // while it was stopped); else a new one, which forgets lockouts and counts. When each
+        // was last seen doesn't count: it's saved only now and then.
+        fn same(ours: &[Device], kept: &[Device]) -> bool {
+            ours.len() == kept.len() && ours.iter().zip(kept).all(|(a, b)| a.id == b.id && a.key_hash == b.key_hash)
+        }
+        let kept = devices.load();
+        let pairing = match self.pairing.take() {
+            Some(p) if same(p.lock().unwrap_or_else(PoisonError::into_inner).devices(), &kept) => p,
+            _ => Arc::new(Mutex::new(Pairing::new(devices))),
+        };
+        let started = Server::start(config, c, Arc::clone(&pairing), Arc::clone(&self.site));
+        self.pairing = Some(pairing);
+        let server = started?;
         let bound = server.addresses().to_vec();
         self.server = Some(server);
         Ok(bound)
@@ -577,6 +630,7 @@ impl Backend for System {
 
     fn delete_certificate(&mut self) -> Result<(), String> {
         self.certificate = None;
+        self.pairing = None;
         cert::delete(&self.store)
     }
 }
@@ -647,11 +701,15 @@ mod tests {
             // Twice, and on a public network through another adapter: private.
             at("192.168.1.20", Private),
             at("10.0.0.5", Public),
+            // On a private network, but outside the local ranges: not listened on.
             at("2001:db8::5", Private),
+            at("203.0.113.7", Domain),
+            at("100.64.0.9", Private),
         ];
         let n = networks(&found);
-        assert_eq!(n.private, ips(&["10.0.0.5", "192.168.1.20", "2001:db8::5", "fd00::20"]));
+        assert_eq!(n.private, ips(&["10.0.0.5", "192.168.1.20", "fd00::20"]));
         assert_eq!(n.public, ips(&["100.64.1.2", "172.20.0.1"]));
+        assert_eq!(n.global, ips(&["100.64.0.9", "203.0.113.7", "2001:db8::5"]));
         assert_eq!(networks(&[]), Networks::default());
     }
 
@@ -863,9 +921,12 @@ mod tests {
         assert!(fake.log().is_empty());
         assert_eq!(phases(&rx), [listening(&["192.168.1.20"], 47832)]);
         assert_eq!(c.state().public, ips(&["172.20.0.1"]));
-        // Another private address: started again on both, with a certificate for them.
+        // Another private address: started again on both, with a certificate for them; not
+        // within a minute of the last time the network started it.
         fake.world().addresses.push(at("fd00::20", NetworkKind::Private));
-        c.probe(NOW);
+        c.probe(NOW + 10_000);
+        assert!(fake.log().is_empty() && phases(&rx).is_empty());
+        c.probe(NOW + RESTART_GAP_MS);
         assert_eq!(
             fake.log(),
             [
@@ -876,11 +937,51 @@ mod tests {
             ]
         );
         assert_eq!(phases(&rx), [Phase::Starting, listening(&["192.168.1.20", "fd00::20"], 47832)]);
+        // A global address on the private network: said, nothing restarted.
+        fake.world().addresses.push(at("2001:db8::5", NetworkKind::Private));
+        c.probe(NOW + RESTART_GAP_MS + 10_000);
+        assert!(fake.log().is_empty());
+        assert_eq!(c.state().global, ips(&["2001:db8::5"]));
+        phases(&rx);
         // Gone from the network: stopped, and it says so.
         fake.world().addresses.clear();
-        c.probe(NOW);
+        c.probe(NOW + 2 * RESTART_GAP_MS);
         assert_eq!(fake.log(), ["cancel", "stop"]);
         assert_eq!(phases(&rx), [Phase::NoNetwork]);
+        assert!(c.state().global.is_empty());
+        // Global addresses only: not listening, and it says why.
+        fake.world().addresses = vec![at("2001:db8::5", NetworkKind::Private)];
+        c.probe(NOW + 3 * RESTART_GAP_MS);
+        assert!(fake.log().is_empty());
+        assert_eq!((c.state().phase.clone(), c.state().global.clone()), (Phase::NoNetwork, ips(&["2001:db8::5"])));
+    }
+
+    #[test]
+    fn addresses_that_keep_changing_start_it_again_once_a_minute() {
+        let (mut c, fake, rx) = companion(vec![at("192.168.1.20", NetworkKind::Private)]);
+        c.handle(on(47832), NOW);
+        fake.log();
+        // Another unique local address at every look (rogue router advertisements).
+        let mut starts = Vec::new();
+        for n in 1..=18 {
+            fake.world().addresses =
+                vec![at("192.168.1.20", NetworkKind::Private), at(&format!("fd00::{n}"), NetworkKind::Private)];
+            c.probe(NOW + n * 10_000);
+            if fake.log().iter().any(|l| l.starts_with("start")) {
+                starts.push(n);
+            }
+        }
+        // The first at once, then once a minute.
+        assert_eq!(starts, [1, 7, 13]);
+        // Once it settles: on what's there, within the minute.
+        c.probe(NOW + 19 * 10_000);
+        assert_eq!(fake.log().last().map(String::as_str), Some("start [192.168.1.20, fd00::18] 47832"));
+        assert_eq!(c.state().phase, listening(&["192.168.1.20", "fd00::18"], 47832));
+        phases(&rx);
+        // The clock set back: not held up.
+        fake.world().addresses.pop();
+        c.probe(NOW);
+        assert_eq!(c.state().phase, listening(&["192.168.1.20"], 47832));
     }
 
     #[test]
@@ -903,10 +1004,10 @@ mod tests {
         c.probe(NOW);
         assert_eq!(phases(&rx), [Phase::Starting, Phase::Failed(Failure::Certificate("no key".into()))]);
         assert!(!fake.log().iter().any(|l| l.starts_with("start")));
-        // The network changes: tried again.
+        // The network changes: tried again (a minute after the last start it made).
         fake.world().cert_fails = false;
         fake.world().addresses.pop();
-        c.probe(NOW);
+        c.probe(NOW + RESTART_GAP_MS);
         assert_eq!(phases(&rx), [Phase::Starting, listening(&["192.168.1.20"], 47833)]);
     }
 
@@ -984,10 +1085,18 @@ mod tests {
         c.handle(Command::Renew, NOW);
         assert_eq!(fake.log(), ["certificate [] renew=true"]);
         assert_eq!(c.state().cert.map(|c| c.ca_sha256), Some([1; 32]));
-        // Failing: said.
+        // Failing while not listening (none made yet names an address): it still has no
+        // network, not a failure; the next start makes one or says why not.
+        phases(&rx);
         fake.world().cert_fails = true;
         c.handle(Command::Renew, NOW);
-        assert!(matches!(c.state().phase, Phase::Failed(Failure::Certificate(_))));
+        assert_eq!(c.state().phase, Phase::NoNetwork);
+        assert!(phases(&rx).is_empty());
+        // Off, the same.
+        c.handle(Command::Configure { on: false, port: 47832 }, NOW);
+        c.handle(Command::Renew, NOW);
+        assert_eq!(c.state().phase, Phase::Off);
+        c.handle(on(47832), NOW);
         fake.world().cert_fails = false;
         // Listening: started again with new ones.
         fake.world().addresses = vec![at("192.168.1.20", NetworkKind::Private)];
@@ -1063,10 +1172,21 @@ mod tests {
         let code = system.start_pairing().unwrap();
         assert_eq!(code.expose().len(), 22);
         system.cancel_pairing();
+        // Started again (another network): the same pairing, with its lockout.
+        let first_pairing = system.pairing.clone().unwrap();
+        system.stop();
+        system.start(&config, Box::new(kept.clone())).unwrap();
+        assert!(Arc::ptr_eq(&first_pairing, system.pairing.as_ref().unwrap()));
         assert!(system.revoke("a"));
         assert!(matches!(rx.try_recv(), Ok(Report::Devices(d)) if d.is_empty()));
         system.revoke_all();
         system.stop();
+        system.stop();
+        // The devices changed while it was stopped: a new pairing, with them as they are now.
+        *kept.list.lock().unwrap() = vec![device("b")];
+        system.start(&config, Box::new(kept.clone())).unwrap();
+        assert!(!Arc::ptr_eq(&first_pairing, system.pairing.as_ref().unwrap()));
+        assert_eq!(system.server.as_ref().unwrap().devices().len(), 1);
         system.stop();
         // Renewed: another CA.
         let renewed = system.certificate(&system.names(), &[], true).unwrap();

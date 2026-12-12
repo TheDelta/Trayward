@@ -495,8 +495,11 @@ yellow, and the [Web companion page](#web-companion-page) is in the list on the 
 
 - **Only on private networks.** Trayward listens on this PC's addresses on networks Windows calls
   private (or a company's domain network), never on a public one, like a café's or a hotel's, and
-  never on all addresses at once. Is your home network public? In Windows' settings → Network &
-  internet → your Wi-Fi or Ethernet → **Private network**.
+  never on all addresses at once. Of those, only on local addresses (`10.x`, `172.16.x` to
+  `172.31.x`, `192.168.x`, and IPv6 addresses starting with `fc` or `fd`), and it takes connections
+  only from those: never on an IPv6 address the internet can reach, even on your home network. Is
+  your home network public? In Windows' settings → Network & internet → your Wi-Fi or Ethernet →
+  **Private network**.
 - **HTTPS only**, with a certificate of Trayward's own (see [Certificate](#certificate)).
 - **Only paired phones** see anything: each pairs once with a QR code
   ([Pair a phone](#pair-a-phone)) and gets a key of its own. Nothing on the page changes anything on
@@ -821,10 +824,11 @@ wrote: links show their address as text, images their description.
 
 Where your phone opens the page: `https://`, this PC's address on your network and the port, for
 each address it listens on (in green). If it doesn't listen, the card says why: no private network
-(yellow, with what to do when the PC is on a public one only), or the port is taken by another
-program (red: choose another), or the certificate couldn't be made. When the PC's network changes
-(another Wi-Fi, a cable plugged in), Trayward notices within seconds and listens on the new
-addresses.
+(yellow, with what to do when the PC is on a public one only), only addresses reachable from the
+internet (yellow: the private network gives this PC no local address), or the port is taken by
+another program (red: choose another), or the certificate couldn't be made. When the PC's network
+changes (another Wi-Fi, a cable plugged in), Trayward notices within seconds and listens on the new
+addresses; when its addresses keep changing, at most once a minute.
 
 **Port** opens a field for the port: 1024 to 65535, 47832 by default (left empty: the default).
 Change it only when another program uses 47832; a paired phone then needs the new address (its

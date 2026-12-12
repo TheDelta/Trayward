@@ -954,7 +954,10 @@ app starts it with the addresses, the page's files and the answers (`router::Sit
 It's the one server Trayward runs, so it's built to take as little as it can:
 
 - **HTTPS only.** The port never speaks plain HTTP (a plain request gets no answer, the connection
-  closes). TLS 1.2 or 1.3 through Windows' SChannel (`os::tls::ServerStream`), as MQTT's client does.
+  closes). TLS 1.3 only, through Windows' SChannel (`os::tls::ServerStream`): its cipher suites are
+  all AEAD with forward secrecy, where 1.2 would take the system's default suites, CBC ones among
+  them. The phones' browsers all speak it (Chrome on Android, Safari since iOS 12.2); a client that
+  speaks 1.2 at most gets no connection.
 - **A certificate authority of its own** (`web/cert.rs`; keys, signatures and the store are
   `os::cert`'s): two certificates, each with an ECDSA P-256 key made by Windows' key storage
   provider (CNG) with the user's profile, never exportable, kept in a certificate store of the
@@ -968,7 +971,7 @@ It's the one server Trayward runs, so it's built to take as little as it can:
     renewed.
   - **It vouches only for addresses on local networks:** name constraints (critical, RFC 5280
     4.2.1.10) permit IP addresses in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and fc00::/7
-    (`cert::LOCAL_NETWORKS`: the private IPv4 ranges and IPv6's unique local addresses, where the
+    (`web::ranges::LOCAL_RANGES`: the private IPv4 ranges and IPv6's unique local addresses, where the
     server listens) and one host name, `invalid` (RFC 6761: nobody can own it), so no real host
     name. Why: the CA's key can't be exported, but any program running as the user can sign with it
     through CNG, as Trayward does. Without the constraints, malware on the PC could make a
@@ -1044,7 +1047,9 @@ It's the one server Trayward runs, so it's built to take as little as it can:
 - **Lockouts**: wrong codes and unknown keys count against the address they came from (an IPv6
   address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
   anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
-  a request without a key is no failure (401).
+  a request without a key is no failure (401). The counts stay when the server starts again on
+  another network (`companion::System` keeps its pairing, unless a device was removed while it was
+  stopped).
 - **Routes** (`web/router.rs`): without a key, only the page's files (with its texts,
   `/text.json`: the app's translations, nothing of the user's), `POST /pair` and the CA's
   certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
@@ -1061,12 +1066,21 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   program can bind the same address and port while it runs, not even with `SO_REUSEADDR`, and take
   its connections over. Elsewhere std's listener (a listening port there can't be bound again
   unless both sockets ask for `SO_REUSEPORT`).
+- **Only from the local ranges** (`web::local_range`, `web/ranges.rs`): a connection from outside
+  `10/8`, `172.16/12`, `192.168/16` and `fc00::/7` (an IPv4 address in IPv6 counts as its IPv4 one)
+  is closed at once, before the handshake (one from loopback is let in: the server never listens
+  there, but its tests do). The same ranges as the addresses it listens on.
 - **Limits** (`web/server.rs`): one thread accepts connections on every address; each connection has
-  a thread of its own (never the UI thread). At most 16 connections (more are closed at once) and 8
-  streams (503); 10 seconds for the handshake and for each request in all (reads wait 100 ms at a
-  time, then the thread looks at the time: one that sends a byte now and then is cut off too), 10
-  seconds for a write, 8 requests per connection. A port that's taken is said so. Stopping closes
-  the listeners and every stream and connection within a moment.
+  a thread of its own (never the UI thread). At most 16 connections, 8 of them from one device (an
+  IPv6 address counted by its /64; a browser opens up to 6, and a stream it closed counts until its
+  next heartbeat), more are closed at once; 8 streams (503), 4 of them a paired device's (the page
+  keeps two open: one more ends that device's oldest, so one phone can't hold them all). 10 seconds for the
+  handshake and for each request in all, a deadline: reads wait 100 ms at a time, and after every
+  read, whatever it got, the thread looks at the time, so one that sends a byte now and then is cut
+  off too; past the deadline the socket reads nothing more (`os::tls`'s `Polled`), also in the middle
+  of a TLS record, where SChannel would read on by itself. 10 seconds for a write, 8 requests per
+  connection. A port that's taken is said so. Stopping closes the listeners and every stream and
+  connection within a moment.
 
 How the app runs it (`web/companion.rs` in the core, `app/web.rs` and `web_companion.rs` in the
 app; its settings: [Web companion page](settings.md#web-companion-page)):
@@ -1078,19 +1092,26 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   that are up (`GetAdaptersAddresses`, the loopback adapter left out), each with what its network
   is to Windows (the Network List Manager over COM: `INetworkListManager::GetNetworkConnections`,
   each connection's adapter id and its network's category). It listens on the addresses of private
-  and domain networks only: never on a public network's (or one Windows doesn't know), never on all
-  addresses at once (`0.0.0.0`), never on loopback, link-local (`169.254/16`, `fe80::/10`),
-  multicast or broadcast addresses, nor on temporary IPv6 addresses (privacy extensions: they change
-  every day) or ones not yet usable. IPv4 first; the QR code holds the first. On a public network
-  only, the settings say so in yellow, with what to do (make it private in Windows' settings).
+  and domain networks only, and of those only on the ones in a local range (`web::local_range`:
+  `10/8`, `172.16/12`, `192.168/16`, `fc00::/7`): never on a global IPv6 address, which a router that
+  lets IPv6 in makes reachable from the internet, nor on a public IPv4 address a VPN's or a company's
+  network marked private gives the PC. Never on a public network's (or one Windows doesn't know),
+  never on all addresses at once (`0.0.0.0`), never on loopback, link-local (`169.254/16`,
+  `fe80::/10`), multicast or broadcast addresses, nor on temporary IPv6 addresses (privacy
+  extensions: they change every day) or ones not yet usable. IPv4 first; the QR code holds the
+  first. On a public network only, the settings say so in yellow, with what to do (make it private
+  in Windows' settings); with only addresses outside the local ranges, they say that.
 - **Its lifecycle** on a thread of its own (`companion::spawn`), never the UI thread: it takes the
   app's commands (on or off and the port, pair, cancel, remove one or all, renew, forget, stop) and
   reports how it stands (off, starting, listening on these addresses, no private network, failed:
   the port taken, listening failed, the certificate couldn't be made), the devices, and pairing
   codes. Every 10 seconds while it's on it looks at the network again: other private addresses
   start the server again on them (the server certificate made anew by `get_or_create` when it
-  doesn't name them), only another public one is just said; a server certificate that runs out
-  within 30 days starts it again too. A failure is tried again when the network or the settings
+  doesn't name them), only another public or global one is just said; a server certificate that
+  runs out within 30 days starts it again too. The network starts it again at once the first time,
+  then at most once a minute (`RESTART_GAP_MS`): addresses that keep changing (rogue router
+  advertisements) would otherwise start it, and make a server certificate, every 10 seconds. A
+  later look still finds the change, so it follows within the minute. A failure is tried again when the network or the settings
   change, not over and over. Switching off and exiting stop the server; the thread waits for its
   threads (2 seconds at most). The steps are tested with a fake system (`Backend`), the real one
   (`System`) on 127.0.0.1 only.

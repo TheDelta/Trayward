@@ -3,16 +3,22 @@
 //!
 //! - It listens on its port alone ([`crate::os::net::listen`]): no other program can bind
 //!   the same address and port while it runs and take its connections over.
-//! - One thread accepts connections on every address, looking every [`TICK`].
+//! - One thread accepts connections on every address, looking every [`TICK`]; only from
+//!   the local ranges ([`super::local_range`], or this PC itself): others are closed at once.
 //! - Each connection has a thread of its own: the TLS handshake (a failed one just
 //!   closes it), then up to [`Limits::requests`] requests (keep-alive), or one event
 //!   stream (its first event what the topic is now), which runs until the connection,
 //!   the device or the server ends. The
 //!   handshake and each request get [`Limits::handshake`] and [`Limits::request`] in
-//!   all, so one that dribbles in byte by byte is cut off too: its reads wait at most
-//!   [`POLL`], then the thread looks at the time and whether the server stops.
-//! - At most [`Limits::connections`] connections and [`Limits::streams`] streams: a
-//!   connection beyond them is closed at once, a stream refused with 503.
+//!   all, a deadline: its reads wait at most [`POLL`], and after every read, whatever it
+//!   got, the thread looks at the time and whether the server stops, so one that
+//!   dribbles in byte by byte is cut off too (also in the middle of a TLS record: past the
+//!   deadline, the socket reads nothing more).
+//! - At most [`Limits::connections`] connections, [`Limits::per_peer`] of them from one
+//!   device (an IPv6 one counted by its `/64`), and [`Limits::streams`] streams: a
+//!   connection beyond them is closed at once, a stream refused with 503. A paired device
+//!   that opens more than [`Limits::per_device_streams`] streams has its oldest ended, so one
+//!   can't hold them all.
 //! - Paired devices not seen for [`pairing::INACTIVE_DAYS`] days are removed, and their
 //!   streams ended: on start, and every [`pairing::EXPIRY_CHECK_MINUTES`] minutes (a device
 //!   with a stream open counts as seen).
@@ -24,6 +30,7 @@ use super::checks::Origins;
 use super::events::{Hub, Topic};
 use super::http::{self, Parsed, Request, Response, Status};
 use super::pairing::{self, Device, Pairing, Secret};
+use super::ranges;
 use super::router::{self, Context, Route, Site};
 use crate::os::tls::{ServerCred, ServerStream};
 use std::collections::HashMap;
@@ -47,8 +54,12 @@ pub const POLL: Duration = Duration::from_millis(100);
 pub struct Limits {
     /// Connections open at once.
     pub connections: usize,
+    /// Connections open at once from one device ([`ranges::peer`]).
+    pub per_peer: usize,
     /// Event streams open at once.
     pub streams: usize,
+    /// Event streams open at once for one paired device: one more ends its oldest.
+    pub per_device_streams: usize,
     /// Time for the TLS handshake.
     pub handshake: Duration,
     /// Time for a request to come in whole (also the most a kept-alive connection idles).
@@ -67,7 +78,13 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             connections: 16,
+            // A browser opens up to 6 at once, and a closed event stream counts until its next
+            // heartbeat: room for a reload. One device still holds half the connections at most.
+            per_peer: 8,
             streams: 8,
+            // The page keeps a status and a live view's stream open, and one it left behind
+            // counts until its next heartbeat.
+            per_device_streams: 4,
             handshake: Duration::from_secs(10),
             request: Duration::from_secs(10),
             write: Duration::from_secs(10),
@@ -119,11 +136,13 @@ impl std::fmt::Display for StartError {
 struct Shared {
     stopped: AtomicBool,
     /// The open connections' sockets, to shut down when stopping (so a write waiting
-    /// on a client that takes nothing ends too).
-    conns: Mutex<HashMap<u64, TcpStream>>,
+    /// on a client that takes nothing ends too), and who each is from ([`ranges::peer`]).
+    conns: Mutex<HashMap<u64, (TcpStream, IpAddr)>>,
     next: AtomicU64,
     hub: Arc<Hub>,
-    pairing: Mutex<Pairing>,
+    /// The devices and pairing: the companion's, kept from one start to the next (so its
+    /// lockout stays).
+    pairing: Arc<Mutex<Pairing>>,
     site: Arc<dyn Site>,
     origins: Origins,
     limits: Limits,
@@ -148,7 +167,7 @@ impl Server {
     pub fn start(
         config: &Config,
         certificate: &Certificate,
-        mut pairing: Pairing,
+        pairing: Arc<Mutex<Pairing>>,
         site: Arc<dyn Site>,
     ) -> Result<Server, StartError> {
         if config.addresses.is_empty() {
@@ -170,7 +189,7 @@ impl Server {
         }
         let bound = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
         // No stream is open yet: nothing to end.
-        pairing.expire(crate::os::now_ms());
+        lock(&pairing).expire(crate::os::now_ms());
         let shared = Arc::new(Shared::new(
             Origins::new(&config.names, &config.addresses, port),
             pairing,
@@ -228,11 +247,7 @@ impl Server {
 
     /// Removes every device, ending every stream.
     pub fn revoke_all(&self) {
-        let ids: Vec<String> = self.devices().into_iter().map(|d| d.id).collect();
-        lock(&self.shared.pairing).revoke_all();
-        for id in ids {
-            self.shared.hub.drop_device(&id);
-        }
+        self.shared.revoke_all();
     }
 
     /// Stops: closes the listeners (within a [`TICK`]), every stream and every
@@ -272,13 +287,19 @@ impl Drop for Server {
 }
 
 impl Shared {
-    fn new(origins: Origins, pairing: Pairing, site: Arc<dyn Site>, limits: Limits, certificate: Vec<u8>) -> Shared {
+    fn new(
+        origins: Origins,
+        pairing: Arc<Mutex<Pairing>>,
+        site: Arc<dyn Site>,
+        limits: Limits,
+        certificate: Vec<u8>,
+    ) -> Shared {
         Shared {
             stopped: AtomicBool::new(false),
             conns: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
             hub: Arc::new(Hub::new(limits.queue)),
-            pairing: Mutex::new(pairing),
+            pairing,
             site,
             origins,
             limits,
@@ -294,9 +315,18 @@ impl Shared {
         self.stopped.store(true, Ordering::SeqCst);
         self.hub.close();
         self.site.detach(&self.hub);
-        for socket in lock(&self.conns).values() {
+        for (socket, _) in lock(&self.conns).values() {
             let _ = socket.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Removes every device and ends every stream: all of them, also one of a device
+    /// that paired a moment ago (pairing waits for the lock; a stream that comes after
+    /// finds its device gone).
+    fn revoke_all(&self) {
+        let mut pairing = lock(&self.pairing);
+        pairing.revoke_all();
+        self.hub.drop_all();
     }
 
     /// Devices with a stream open were seen; those not seen for long are removed, and
@@ -337,15 +367,17 @@ impl Shared {
         self.stop();
     }
 
-    /// Takes a connection on, on a thread of its own, if there's room.
+    /// Takes a connection on, on a thread of its own, if it's from a local range and
+    /// there's room ([`admits`]).
     fn admit(self: &Arc<Self>, socket: TcpStream, from: IpAddr, cred: &ServerCred) {
         let mut conns = lock(&self.conns);
-        if conns.len() >= self.limits.connections || socket.set_nonblocking(false).is_err() {
+        if !admits(&self.limits, conns.values().map(|(_, peer)| *peer), from) || socket.set_nonblocking(false).is_err()
+        {
             return;
         }
         let Ok(watch) = socket.try_clone() else { return };
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        conns.insert(id, watch);
+        conns.insert(id, (watch, ranges::peer(from)));
         drop(conns);
         let shared = Arc::clone(self);
         let cred = cred.clone();
@@ -366,7 +398,7 @@ impl Shared {
         let _ = socket.set_write_timeout(Some(self.limits.write));
         let _ = socket.set_nodelay(true);
         let until = Instant::now() + self.limits.handshake;
-        let Ok(mut tls) = ServerStream::accept(socket, cred, || !self.stopped() && Instant::now() < until) else {
+        let Ok(mut tls) = ServerStream::accept(socket, cred, until, || !self.stopped()) else {
             return;
         };
         self.serve(&mut tls, from);
@@ -375,9 +407,10 @@ impl Shared {
 
     /// The requests of one connection, over `stream` (TLS, or memory in tests).
     fn serve(&self, stream: &mut impl ReadWrite, from: IpAddr) {
-        let mut buf = Vec::new();
+        let mut buf = ReadBuf::new();
         for n in 0..self.limits.requests.max(1) {
             let until = Instant::now() + self.limits.request;
+            stream.deadline(until);
             let request = match read_request(stream, &mut buf, || !self.stopped() && Instant::now() < until) {
                 Ok(request) => request,
                 Err(Some(status)) => {
@@ -387,6 +420,7 @@ impl Shared {
                 Err(None) => return,
             };
             if self.stopped() {
+                wipe_request(request);
                 return;
             }
             let last = n + 1 >= self.limits.requests || request.wants_close();
@@ -399,7 +433,7 @@ impl Shared {
                 now: crate::os::now_ms(),
             };
             let route = router::route(&request, &cx);
-            pairing::wipe(request.body);
+            wipe_request(request);
             // Devices its key check found inactive: their streams end too.
             let expired = lock(&self.pairing).take_expired();
             for id in expired {
@@ -411,6 +445,7 @@ impl Shared {
                     let sent = stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok();
                     if response.secret {
                         pairing::wipe(bytes);
+                        pairing::wipe(response.body);
                         response.headers.into_iter().for_each(|(_, v)| pairing::wipe(v.into_bytes()));
                     }
                     if !sent || last {
@@ -428,7 +463,8 @@ impl Shared {
     /// An event stream: what `topic` is now, then its events as they come, and a
     /// heartbeat between them.
     fn stream(&self, stream: &mut impl ReadWrite, topic: Topic, device: &str) {
-        let Some(subscription) = self.hub.subscribe(topic.clone(), device, self.limits.streams) else {
+        let (max, own) = (self.limits.streams, self.limits.per_device_streams);
+        let Some(subscription) = self.hub.subscribe(topic.clone(), device, max, own) else {
             let _ = stream.write_all(&Response::error(Status::Unavailable).to_bytes(true));
             return;
         };
@@ -438,13 +474,21 @@ impl Shared {
             let _ = stream.write_all(&Response::error(Status::Unauthorized).to_bytes(true));
             return;
         }
-        // First what it is now (subscribed before: nothing published since is missed).
+        // First what it is now (subscribed before: nothing published since is missed). A
+        // session gone since it was routed: 404, as when it was asked for, never a stream that
+        // shows nothing until a heartbeat.
         let now = match &topic {
-            Topic::Status => Some(self.site.status()),
-            Topic::Live(id) => self.site.live(id),
+            Topic::Status => self.site.status(),
+            Topic::Live(id) => match self.site.live(id) {
+                Some(live) => live,
+                None => {
+                    let _ = stream.write_all(&Response::error(Status::NotFound).to_bytes(true));
+                    return;
+                }
+            },
         };
         let mut head = http::event_stream_head();
-        head.extend(now.map(|payload| http::event(&payload)).unwrap_or_default());
+        head.extend(http::event(&now));
         if stream.write_all(&head).and_then(|()| stream.flush()).is_err() {
             return;
         }
@@ -462,32 +506,121 @@ impl Shared {
 }
 
 /// A connection's stream: TLS, or memory in tests.
-trait ReadWrite: Read + Write {}
-impl<T: Read + Write> ReadWrite for T {}
+trait ReadWrite: Read + Write {
+    /// From `until` on, reads get nothing more (they say `WouldBlock` at once).
+    fn deadline(&mut self, _until: Instant) {}
+}
+
+impl ReadWrite for ServerStream {
+    fn deadline(&mut self, until: Instant) {
+        self.set_deadline(until);
+    }
+}
+
+/// Whether a connection from `from` may come in, with the connections from `open` (each
+/// one's [`ranges::peer`]) open already: from a local range ([`super::local_range`]) or
+/// this PC itself (loopback: the server never listens there, but its tests do), and
+/// within [`Limits::connections`] and [`Limits::per_peer`].
+fn admits(limits: &Limits, open: impl Iterator<Item = IpAddr>, from: IpAddr) -> bool {
+    let ip = from.to_canonical();
+    if !super::local_range(ip) && !ip.is_loopback() {
+        return false;
+    }
+    let peer = ranges::peer(ip);
+    let (all, same) = open.fold((0, 0), |(all, same), p| (all + 1, same + usize::from(p == peer)));
+    all < limits.connections && same < limits.per_peer
+}
 
 /// The next request from `stream`; `Err(Some(status))` for one that's refused,
-/// `Err(None)` when the connection ended or broke, or when a read waited (`WouldBlock`)
-/// and `go_on()` says no more (out of time, or stopping).
+/// `Err(None)` when the connection ended or broke, or when `go_on()` says no more (out of
+/// time, or stopping): asked after every read, whatever it got, so a client that sends a
+/// byte now and then is cut off too.
 fn read_request(
     stream: &mut impl Read,
     buf: &mut Vec<u8>,
     go_on: impl Fn() -> bool,
 ) -> Result<Request, Option<Status>> {
-    let mut chunk = [0u8; 2048];
+    let mut chunk = [0u8; READ];
     loop {
         match http::parse(buf) {
             Parsed::Done(request, used) => {
-                buf.drain(..used.min(buf.len()));
+                let left = shift_out(buf, used);
+                buf.truncate(left);
                 return Ok(request);
             }
             Parsed::Bad(status) => return Err(Some(status)),
             Parsed::Incomplete => {}
         }
-        match stream.read(&mut chunk) {
-            Ok(n) if n > 0 => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && go_on() => {}
+        if !go_on() {
+            return Err(None);
+        }
+        let read = stream.read(&mut chunk);
+        if let Ok(n) = read {
+            buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
+            // What it read may hold a key or a PIN: no copy stays behind on the stack.
+            chunk.fill(0);
+            std::hint::black_box(&chunk);
+        }
+        match read {
+            Ok(n) if n > 0 => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             _ => return Err(None),
         }
+    }
+}
+
+/// How much a connection's read takes at a time.
+const READ: usize = 2048;
+
+/// Takes the first `used` bytes (a request read whole) out of `bytes`: what follows moves to
+/// the front, and every byte behind it is zeroed, so no copy of the request stays. How many
+/// are left.
+fn shift_out(bytes: &mut [u8], used: usize) -> usize {
+    let used = used.min(bytes.len());
+    bytes.copy_within(used.., 0);
+    let left = bytes.len() - used;
+    if let Some(rest) = bytes.get_mut(left..) {
+        rest.fill(0);
+    }
+    left
+}
+
+/// Wipes what a request holds that may be secret: its body (a PIN, a pairing code or ticket)
+/// and its headers' values (the cookie with the device's key).
+fn wipe_request(request: Request) {
+    pairing::wipe(request.body);
+    request.headers.into_iter().for_each(|(_, v)| pairing::wipe(v.into_bytes()));
+}
+
+/// A connection's read buffer: room for the largest request and a read more, so it's never
+/// moved elsewhere (leaving a copy behind), and wiped whole, its spare room too, when dropped:
+/// what was read holds keys, PINs, codes and tickets.
+struct ReadBuf(Vec<u8>);
+
+impl ReadBuf {
+    fn new() -> ReadBuf {
+        ReadBuf(Vec::with_capacity(http::HEAD_MAX + http::BODY_MAX + 2 * READ))
+    }
+}
+
+impl std::ops::Deref for ReadBuf {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ReadBuf {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Drop for ReadBuf {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.0);
+        buf.resize(buf.capacity(), 0);
+        pairing::wipe(buf);
     }
 }
 
@@ -519,10 +652,12 @@ mod tests {
         }
     }
 
+    impl ReadWrite for Duplex {}
+
     fn shared(limits: Limits) -> Shared {
         Shared::new(
             Origins::new(&["pc".into()], &[], 47832),
-            Pairing::new(Box::new(Memory::default())),
+            Arc::new(Mutex::new(Pairing::new(Box::new(Memory::default())))),
             Arc::new(TestSite),
             limits,
             vec![0x30, 0],
@@ -551,6 +686,25 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 400 Bad Request\r\n") && out.matches("HTTP/1.1").count() == 1);
         // Cut off in the middle: nothing.
         assert_eq!(serve(&s, "GET / HTTP/1.1\r\nHost: pc"), "");
+    }
+
+    #[test]
+    fn a_request_read_leaves_no_copy_behind() {
+        let mut bytes = *b"POST /api/unlock\r\n\r\n4711GET /";
+        let left = shift_out(&mut bytes, 24);
+        assert_eq!(bytes.get(..left), Some(&b"GET /"[..]));
+        assert!(bytes.get(left..).is_some_and(|rest| rest.iter().all(|&b| b == 0)), "{bytes:?}");
+        // All of it, or more than there is: nothing left, all zeroed.
+        let mut bytes = *b"GET / HTTP/1.1";
+        assert_eq!(shift_out(&mut bytes, 99), 0);
+        assert_eq!(bytes, [0; 14]);
+        // Read whole, the next one waits in the buffer, which is never moved elsewhere.
+        let mut buf = ReadBuf::new();
+        let mut input = Cursor::new(b"GET /a HTTP/1.1\r\nHost: pc\r\n\r\nGET /b HTTP/1.1\r\n".to_vec());
+        let room = buf.capacity();
+        let request = read_request(&mut input, &mut buf, || true).unwrap();
+        assert_eq!((request.path.as_str(), buf.as_slice()), ("/a", &b"GET /b HTTP/1.1\r\n"[..]));
+        assert_eq!(buf.capacity(), room);
     }
 
     #[test]
@@ -587,6 +741,10 @@ mod tests {
         let now = crate::os::now_ms();
         let code = lock(&s.pairing).start(now).unwrap();
         let (device, _) = lock(&s.pairing).pair("192.168.1.30".parse().unwrap(), code.expose(), "x", now).unwrap();
+        // A session whose live view went since the request was routed: 404, no stream.
+        let mut duplex = Duplex { input: Cursor::new(Vec::new()), output: Vec::new() };
+        s.stream(&mut duplex, Topic::Live("gone".into()), &device.id);
+        assert!(duplex.output.starts_with(b"HTTP/1.1 404") && s.hub.open() == 0);
         let mut duplex = Duplex { input: Cursor::new(Vec::new()), output: Vec::new() };
         let stopper = {
             let s = Arc::clone(&s);
@@ -636,8 +794,8 @@ mod tests {
         };
         let (watching, _) = pair(&s, "watching");
         let (idle, _) = pair(&s, "idle");
-        let watching_stream = s.hub.subscribe(Topic::Status, &watching.id, 8).unwrap();
-        let idle_stream = s.hub.subscribe(Topic::Status, &idle.id, 8).unwrap();
+        let watching_stream = s.hub.subscribe(Topic::Status, &watching.id, 8, 4).unwrap();
+        let idle_stream = s.hub.subscribe(Topic::Status, &idle.id, 8, 4).unwrap();
         let limit = pairing::INACTIVE_DAYS * 86_400_000;
         // A device whose stream is open is seen; one whose stream is gone isn't.
         s.sweep(now + limit / 2);
@@ -652,7 +810,7 @@ mod tests {
         // One a key check removed: its stream ends after that request.
         let s = shared(Limits::default());
         let (asking, key) = pair(&s, "asking");
-        let stream = s.hub.subscribe(Topic::Status, &asking.id, 8).unwrap();
+        let stream = s.hub.subscribe(Topic::Status, &asking.id, 8, 4).unwrap();
         let cookie = format!("{}={}", pairing::COOKIE, key.expose());
         assert_eq!(
             lock(&s.pairing).authenticate("192.168.1.30".parse().unwrap(), Some(&cookie), now + limit),
@@ -682,5 +840,78 @@ mod tests {
         for e in [StartError::NoAddress, StartError::Listen("x".into()), StartError::Certificate("y".into())] {
             assert!(!e.to_string().is_empty());
         }
+    }
+
+    /// A client that sends a byte every few milliseconds, forever: its reads never wait.
+    struct Trickle;
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(5));
+            match buf.first_mut() {
+                Some(b) => {
+                    *b = b'G';
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn cuts_off_a_client_whose_reads_never_wait() {
+        let mut buf = Vec::new();
+        let until = Instant::now() + Duration::from_millis(100);
+        let started = Instant::now();
+        assert_eq!(read_request(&mut Trickle, &mut buf, || Instant::now() < until).err(), Some(None));
+        assert!(started.elapsed() < Duration::from_secs(2) && !buf.is_empty());
+        // A whole request read already (sent with the one before) is taken, also when the
+        // time is up.
+        let mut buf = b"GET / HTTP/1.1\r\nHost: pc\r\n\r\n".to_vec();
+        assert!(read_request(&mut Trickle, &mut buf, || false).is_ok());
+    }
+
+    #[test]
+    fn admits_local_peers_a_few_connections_each() {
+        let limits = Limits::default();
+        let ip = |text: &str| -> IpAddr { text.parse().unwrap() };
+        let full = vec![ip("192.168.1.30"); limits.per_peer];
+        // One more from the same device: refused; from another one: in.
+        assert!(admits(&limits, full.iter().skip(1).copied(), ip("192.168.1.30")));
+        assert!(!admits(&limits, full.iter().copied(), ip("192.168.1.30")));
+        assert!(!admits(&limits, full.iter().copied(), ip("::ffff:192.168.1.30")));
+        assert!(admits(&limits, full.iter().copied(), ip("192.168.1.31")));
+        // IPv6: by its /64.
+        let v6 = vec![ranges::peer(ip("fd00::1:2")); limits.per_peer];
+        assert!(!admits(&limits, v6.iter().copied(), ip("fd00::3:4")));
+        assert!(admits(&limits, v6.iter().copied(), ip("fd00:0:0:1::1")));
+        // Never from outside the local ranges (this PC itself is fine).
+        for outside in ["2001:db8::5", "8.8.8.8", "100.64.1.2", "169.254.1.1", "fe80::1", "::ffff:8.8.8.8"] {
+            assert!(!admits(&limits, std::iter::empty(), ip(outside)), "{outside}");
+        }
+        for inside in ["10.1.2.3", "172.16.0.9", "fd12::1", "127.0.0.1", "::1"] {
+            assert!(admits(&limits, std::iter::empty(), ip(inside)), "{inside}");
+        }
+        // And within the connections in all.
+        let many: Vec<IpAddr> = (0..16).map(|n| IpAddr::from([10, 0, 0, n])).collect();
+        assert!(!admits(&limits, many.iter().copied(), ip("10.0.1.1")));
+        assert!(admits(&limits, many[1..].iter().copied(), ip("10.0.1.1")));
+    }
+
+    #[test]
+    fn removing_every_device_ends_every_stream() {
+        let s = shared(Limits::default());
+        let now = crate::os::now_ms();
+        let code = lock(&s.pairing).start(now).unwrap();
+        let (device, _) = lock(&s.pairing).pair("192.168.1.30".parse().unwrap(), code.expose(), "x", now).unwrap();
+        let hub = Arc::clone(&s.hub);
+        let paired = hub.subscribe(Topic::Status, &device.id, 8, 4).unwrap();
+        // One the list doesn't have (yet, or any more): ended too.
+        let other = hub.subscribe(Topic::Live("s".into()), "paired-in-between", 8, 4).unwrap();
+        s.revoke_all();
+        assert!(lock(&s.pairing).devices().is_empty() && hub.open() == 0);
+        assert!(paired.events.recv().is_err() && other.events.recv().is_err());
+        // New streams still come (and are checked against the list).
+        assert!(hub.subscribe(Topic::Status, "new", 8, 4).is_some());
     }
 }
