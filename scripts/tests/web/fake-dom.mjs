@@ -195,7 +195,9 @@ export function skeleton() {
     if (id) el.setAttribute("id", id);
     return el;
   };
-  d.body.append(box("div", "experimental"), box("p", "connection"), box("main", "main"));
+  const alerts = box("button", "alerts");
+  alerts.hidden = true;
+  d.body.append(box("div", "experimental"), alerts, box("p", "connection"), box("main", "main"));
   d.log = [];
   return d;
 }

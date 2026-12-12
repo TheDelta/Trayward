@@ -13,5 +13,8 @@ const page = new Page({
   setTimeout: (run, ms) => window.setTimeout(run, ms),
   clearTimeout: (id) => window.clearTimeout(id),
   userAgent: navigator.userAgent,
+  // A session that starts needing you: a buzz (where the phone has one) and a beep.
+  vibrate: (pattern) => navigator.vibrate?.(pattern),
+  AudioContext: window.AudioContext,
 });
 page.start();

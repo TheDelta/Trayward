@@ -250,6 +250,8 @@
       "send_long": "At most 1,000 characters.",
       "send_command": "Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.",
       "send_failed": "Couldn't send: try again.",
+      "alerts_on": "🔔 Alerts on",
+      "alerts_off": "🔕 Alerts off",
       "stop": "Stop",
       "send_stopping": "Stopping on the PC…",
       "send_stopped": "Stopped: the session waits for you now.",

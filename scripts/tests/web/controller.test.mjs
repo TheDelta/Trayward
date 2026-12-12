@@ -41,6 +41,8 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
   const replaced = [];
   const listeners = new Map();
   const location = { hash, pathname: "/", search: "" };
+  const buzzes = [];
+  const beeps = [];
   class EventSource {
     constructor(url) {
       this.url = url;
@@ -94,6 +96,27 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
       if (timers[id - 1]) timers[id - 1].done = true;
     },
     userAgent: ua,
+    vibrate: (pattern) => buzzes.push(pattern),
+    // A sound, once allowed: each beep's pitch.
+    AudioContext: class {
+      constructor() {
+        this.destination = {};
+        this.currentTime = 0;
+      }
+      createGain() {
+        return { gain: {}, connect: () => {} };
+      }
+      createOscillator() {
+        return {
+          frequency: {},
+          connect: () => {},
+          start() {
+            beeps.push(this.frequency.value);
+          },
+          stop: () => {},
+        };
+      }
+    },
   };
   const p = new Page(env);
   const fire = (type) => (listeners.get(type) ?? []).map((f) => f());
@@ -104,7 +127,21 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
     t.done = true;
     return t.run();
   };
-  return { d, p, env, fetched, streams, timers, scrolls, replaced, location, fire, run };
+  return {
+    d,
+    p,
+    env,
+    fetched,
+    streams,
+    timers,
+    scrolls,
+    replaced,
+    location,
+    fire,
+    run,
+    buzzes,
+    beeps,
+  };
 }
 
 const paired = () => ({
@@ -173,6 +210,46 @@ test("shows the status, follows its events, and its texts", async () => {
   h.run(30000);
   assert.equal(h.timers.filter((t) => t.ms === 30000).length, before + 1);
   assert.equal(h.fetched.map(([url]) => url).join(" "), "/text.json /api/status");
+});
+
+test("a session that starts needing you: a buzz and a beep, unless alerts are off", async () => {
+  const h = harness({ answers: paired() });
+  await h.p.start();
+  const bell = h.d.getElementById("alerts");
+  assert.ok(!bell.hidden);
+  assert.equal(bell.textContent, "🔔 Alerts on");
+  assert.equal(bell.getAttribute("aria-pressed"), "true");
+  // The first status: those that need you already alert nobody.
+  assert.deepEqual(h.buzzes, []);
+  const stream = h.streams.at(-1);
+  const now = (states) => ({
+    ...STATUS,
+    sessions: STATUS.sessions.map((s, i) => ({ ...s, state: states[i] ?? s.state })),
+  });
+  const quiet = STATUS.sessions.map(() => "working");
+  stream.send(now(quiet));
+  assert.deepEqual(h.buzzes, [], "fewer need you: nothing");
+  stream.send(now(["needs_you"]));
+  assert.equal(h.buzzes.length, 1);
+  assert.deepEqual(h.beeps, [], "no sound before a tap allows it");
+  // A tap on the page allows the beep; the same session again: nothing new.
+  main(h.d).click();
+  stream.send(now(["needs_you"]));
+  assert.equal(h.buzzes.length, 1);
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  assert.deepEqual([h.buzzes.length, h.beeps], [2, [880]]);
+  // Off: nothing, until on again.
+  bell.click();
+  assert.equal(bell.textContent, "🔕 Alerts off");
+  assert.equal(bell.getAttribute("aria-pressed"), "false");
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  assert.equal(h.buzzes.length, 2);
+  bell.click();
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  assert.equal(h.buzzes.length, 3);
 });
 
 test("a dropped stream comes back by itself; a refused one is tried again later", async () => {

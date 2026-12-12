@@ -175,6 +175,21 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* Alerts on or off: next to the connection, small. */
+.alerts {
+  margin-left: auto;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.85rem;
+}
+
+.alerts[aria-pressed="false"] {
+  color: var(--dim);
+}
+
+.alerts[hidden] {
+  display: none;
+}
+
 body.offline .connection {
   color: var(--crit);
   font-weight: 600;

@@ -825,6 +825,12 @@ page is opened again). Nothing on it changes anything on the PC (unless you swit
 [sending from the phone](#send-from-the-phone-experimental)), and it opens nothing an agent wrote:
 links show their address as text, images their description.
 
+While the page is open, a session that starts needing you makes the phone buzz (where it can) and
+beep (once you tapped the page: browsers play nothing before). **🔔 Alerts on** at the top switches
+that off for as long as the page is open; the page keeps nothing on the phone, so it's on again
+next time. With the page closed, nothing reaches the phone: for that, use
+[Away mode](#away-mode).
+
 ### Address
 
 Where your phone opens the page: `https://`, this PC's address on your network and the port, for

@@ -497,6 +497,13 @@ export class Page {
     this.dialog = null;
     this.looked = null;
     this.shownKey = null;
+    /** Whether a session that starts needing you makes the phone buzz and beep (while this page
+     * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
+     * needed you at the last status (none yet: the first status alerts nobody). The sound,
+     * once a tap on the page allowed it (browsers play none before). */
+    this.alerts = true;
+    this.asking = null;
+    this.audio = null;
   }
 
   el(id) {
@@ -521,8 +528,18 @@ export class Page {
     this.env.window.addEventListener("scroll", () => this.scrolled());
     this.d.addEventListener("visibilitychange", () => this.visible());
     this.d.addEventListener("click", (ev) => this.clicked(ev));
+    this.d.addEventListener("click", () => this.allowSound());
     await this.loadTexts();
     this.banner();
+    const bell = this.el("alerts");
+    if (bell) {
+      bell.hidden = false;
+      bell.addEventListener("click", () => {
+        this.alerts = !this.alerts;
+        this.showAlerts();
+      });
+      this.showAlerts();
+    }
     this.tick();
     await this.go();
   }
@@ -721,8 +738,61 @@ export class Page {
     if (!status || typeof status !== "object") return;
     this.setSkew(status.now);
     if (status.text) this.setTexts({ lang: status.lang, text: status.text });
+    this.noticeAsking(status);
     this.status = status;
     if (this.view === "status") this.showStatus(status);
+  }
+
+  // ----- alerts: a session starts needing you -----
+
+  /** The alerts button: on or off. */
+  showAlerts() {
+    this.el("alerts").setAttribute("aria-pressed", String(this.alerts));
+    this.setText("alerts", this.t(this.alerts ? "alerts_on" : "alerts_off"));
+  }
+
+  /** A tap on the page lets it play a sound (browsers allow one only then). */
+  allowSound() {
+    if (this.audio || typeof this.env.AudioContext !== "function") return;
+    try {
+      this.audio = new this.env.AudioContext();
+    } catch {
+      // No sound here: the buzz is enough.
+    }
+  }
+
+  /** A session that needs you now and didn't at the last status: an alert, if they're on. */
+  noticeAsking(status) {
+    const sessions = Array.isArray(status.sessions) ? status.sessions : [];
+    const asking = new Set(
+      sessions.filter((s) => s?.state === "needs_you").map((s) => String(s.id)),
+    );
+    const fresh = this.asking !== null && [...asking].some((id) => !this.asking.has(id));
+    this.asking = asking;
+    if (fresh && this.alerts) this.alert();
+  }
+
+  /** A buzz and a short beep. */
+  alert() {
+    try {
+      this.env.vibrate?.([200, 100, 200]);
+    } catch {
+      // A phone without vibration: the beep, if any.
+    }
+    const audio = this.audio;
+    if (!audio) return;
+    try {
+      const tone = audio.createOscillator();
+      const gain = audio.createGain();
+      tone.frequency.value = 880;
+      gain.gain.value = 0.15;
+      tone.connect(gain);
+      gain.connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.18);
+    } catch {
+      // No sound after all.
+    }
   }
 
   showStatus(status) {
