@@ -1033,7 +1033,9 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   Every answer has a fixed `Content-Security-Policy` (only its own scripts, styles, images and
   connections, no `data:` images; no plugins, no frames; no base or form elsewhere; Trusted Types,
   so an HTML or script sink given a plain string throws), `X-Content-Type-Options: nosniff`,
-  `Referrer-Policy: no-referrer`, a `Permissions-Policy` that turns off what the page never uses
+  `Referrer-Policy: no-referrer`, one Trusted Types policy only (`trusted-types trayward-sw`:
+  `app.js` hands the browser the service worker's address through it, and it lets nothing else
+  through), a `Permissions-Policy` that turns off what the page never uses
   (camera, microphone, location, payment, USB and other devices, screen capture, passkeys, wake
   lock), and `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` of `same-origin` (no
   other site's window shares its process or reads its answers); API answers `Cache-Control:

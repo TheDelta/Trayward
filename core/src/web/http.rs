@@ -19,7 +19,8 @@ pub const BODY_MAX: usize = 8 * 1024;
 /// connections; no plugins; never in a frame; no referrer; its content type as said. No
 /// `data:` images (the page has none), and Trusted Types for scripts: an HTML or script
 /// sink (`innerHTML` and the like) given a plain string throws, so even a bug can't turn
-/// an agent's text into markup. No powerful feature (camera, microphone, location, payment,
+/// an agent's text into markup. One Trusted Types policy only, `trayward-sw`, which lets
+/// the page's service worker's address through and nothing else. No powerful feature (camera, microphone, location, payment,
 /// devices and the like: `Permissions-Policy`), and isolated from other sites' windows and
 /// requests (`Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`): defence in
 /// depth, the page uses none of it.
@@ -30,7 +31,7 @@ pub const BODY_MAX: usize = 8 * 1024;
 /// HTTP to upgrade from anyway: the port only speaks TLS.
 pub const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; \
 style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; \
-base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n\
+base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types trayward-sw\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
 Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), \
 midi=(), display-capture=(), xr-spatial-tracking=(), publickey-credentials-get=(), screen-wake-lock=(), \
@@ -570,7 +571,7 @@ mod tests {
         let text = String::from_utf8(Response::json(b"{}".to_vec()).to_bytes(false)).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"));
         assert!(text.contains("Cache-Control: no-store\r\n") && text.ends_with("\r\n\r\n{}"));
-        assert!(text.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n"));
+        assert!(text.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types trayward-sw\r\n"));
         assert!(text.contains("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"));
         assert!(text.contains("Permissions-Policy: camera=(), microphone=(), geolocation=()"));
         assert!(

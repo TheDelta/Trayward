@@ -197,7 +197,15 @@ export function skeleton() {
   };
   const alerts = box("button", "alerts");
   alerts.hidden = true;
-  d.body.append(box("div", "experimental"), alerts, box("p", "connection"), box("main", "main"));
+  const notify = box("button", "notify");
+  notify.hidden = true;
+  d.body.append(
+    box("div", "experimental"),
+    alerts,
+    notify,
+    box("p", "connection"),
+    box("main", "main"),
+  );
   d.log = [];
   return d;
 }

@@ -198,7 +198,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   timefmt.rs         time formats
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
-                     page.js (everything else, testable in Node), icon.svg; no third-party code
+                     page.js (everything else, testable in Node), icon.svg; installable as an app:
+                     manifest.webmanifest, sw.js (a service worker that keeps nothing: notifications only),
+                     its icons as PNG (drawn from icon.svg); no third-party code
 .cargo/config.toml   the C runtime linked into the exe (no Visual C++ runtime to install)
 scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python, stdlib), check.mjs, tools.mjs, run.mjs
                      (npm start, stop, demo), extension-example.mjs (a sample extension file),
@@ -332,7 +334,9 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   (fonts, scripts, images), nothing inline (the CSP allows no inline script or style, nor `style`
   attributes: a bar's width is set through the CSSOM). Every node is built with `createElement` and
   `textContent`, never HTML from data (`innerHTML` and the like fail a test); links in what the
-  agents write are text with their address, images their words. Its texts are the app's (`t(…)` in
+  agents write are text with their address, images their words. One Trusted Types policy only, in
+  `app.js`, for the service worker's address (a test holds it to that); the service worker keeps
+  nothing and answers no request. Its texts are the app's (`t(…)` in
   `web_page.rs`, German in `de.rs`), sent with the status. What it shows is only what the flyout and
   the live view show; a session's transcript is read for it only while a phone follows its live view
   (`page::Watches`), and the status goes out at most once a second (`page::Throttle`). The data's

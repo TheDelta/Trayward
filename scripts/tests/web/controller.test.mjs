@@ -43,6 +43,10 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
   const location = { hash, pathname: "/", search: "" };
   const buzzes = [];
   const beeps = [];
+  const notes = [];
+  // Notifications: not decided yet, until asked (allowed then); `throws` makes asking fail,
+  // `fail` showing one.
+  const allowed = { now: "default" };
   class EventSource {
     constructor(url) {
       this.url = url;
@@ -97,6 +101,15 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
     },
     userAgent: ua,
     vibrate: (pattern) => buzzes.push(pattern),
+    notifications: () => allowed.now,
+    allowNotifications: async () => {
+      if (allowed.throws) throw new Error("not now");
+      allowed.now = "granted";
+    },
+    notify: async (title, options) => {
+      if (allowed.fail) throw new Error("not shown");
+      notes.push([title, options]);
+    },
     // A sound, once allowed: each beep's pitch.
     AudioContext: class {
       constructor() {
@@ -141,6 +154,8 @@ function harness({ hash = "", answers = {}, ua = "Mozilla/5.0 (Linux; Android 15
     run,
     buzzes,
     beeps,
+    notes,
+    allowed,
   };
 }
 
@@ -250,6 +265,47 @@ test("a session that starts needing you: a buzz and a beep, unless alerts are of
   stream.send(now(quiet));
   stream.send(now(["needs_you"]));
   assert.equal(h.buzzes.length, 3);
+  // Notifications, while the page is in the background: asked for by a tap, then shown.
+  const ask = h.d.getElementById("notify");
+  assert.ok(!ask.hidden);
+  assert.equal(ask.textContent, "Allow notifications");
+  h.allowed.throws = true;
+  await Promise.all(ask.click());
+  assert.ok(!ask.hidden, "not decided: still offered");
+  h.allowed.throws = false;
+  await Promise.all(ask.click());
+  assert.ok(ask.hidden);
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  assert.deepEqual(h.notes, [], "seen: the buzz and beep are enough");
+  h.d.visibilityState = "hidden";
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  const first = STATUS.sessions[0];
+  const name = first.title || first.project;
+  assert.deepEqual(h.notes, [
+    [
+      "Trayward",
+      {
+        body: `${name} needs you`,
+        tag: `trayward-${first.id}`,
+        renotify: true,
+        data: { session: first.id },
+      },
+    ],
+  ]);
+  // One that can't be shown, or a page without notifications: the buzz all the same.
+  h.allowed.fail = true;
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.buzzes.length, 6);
+  h.env.notify = () => {
+    throw new Error("gone");
+  };
+  stream.send(now(quiet));
+  stream.send(now(["needs_you"]));
+  assert.equal(h.buzzes.length, 7);
 });
 
 test("a dropped stream comes back by itself; a refused one is tried again later", async () => {

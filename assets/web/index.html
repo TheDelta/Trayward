@@ -8,6 +8,9 @@
     <meta name="format-detection" content="telephone=no, date=no, email=no, address=no" />
     <title>Trayward</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#1f6feb" />
     <link rel="stylesheet" href="/app.css" />
     <script type="module" src="/app.js"></script>
   </head>
@@ -16,6 +19,7 @@
     <header class="top">
       <h1>Trayward</h1>
       <button id="alerts" class="alerts" type="button" aria-pressed="true" hidden></button>
+      <button id="notify" class="alerts" type="button" hidden></button>
       <p id="connection" class="connection" role="status"></p>
     </header>
     <main id="main" tabindex="-1"></main>

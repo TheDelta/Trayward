@@ -164,10 +164,17 @@ button:disabled {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.5rem 1rem;
   padding: 0.75rem 0 0.25rem;
+}
+
+/* On a narrow phone the buttons go to a line of their own; no word is broken. */
+.top h1,
+.connection {
+  white-space: nowrap;
 }
 
 .connection {
@@ -180,6 +187,11 @@ button:disabled {
   margin-left: auto;
   padding: 0.2rem 0.55rem;
   font-size: 0.85rem;
+}
+
+/* The second of them sits right next to the first. */
+.alerts + .alerts {
+  margin-left: 0;
 }
 
 .alerts[aria-pressed="false"] {

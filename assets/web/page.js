@@ -99,6 +99,13 @@ export function backoff(attempt) {
 
 // ---------- the address ----------
 
+/** A session's name on one line and at most `max` characters (with a "…"): the agent
+ * writes the title, and a notification shows it on the lock screen under Trayward's name. */
+export function shortName(name, max = 60) {
+  const chars = Array.from(String(name).replace(/\s+/g, " ").trim());
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
+}
+
 /** A session id as the server takes it: letters, digits, `-` and `_`, at most 64. */
 export function sessionIdOk(id) {
   return typeof id === "string" && /^[\w-]{1,64}$/.test(id);
@@ -142,16 +149,37 @@ export function atEnd({ scrollTop, clientHeight, scrollHeight }, seen = 0, slack
 
 // ---------- building nodes ----------
 
-const NOT_SET = /^(on|style$|srcdoc$|src$|href$|action$|formaction$|xlink)/i;
+/** What `h` sets: its own props, and the attributes the page uses, none of which takes an
+ * address, a script or a style. Any other is refused: a list of those that are dangerous
+ * would miss one (`srcset`, `poster`, `ping`, `formaction`, …). */
+const PROPS = new Set(["text", "class", "hidden", "disabled", "value", "data"]);
+const ATTRIBUTES = new Set([
+  "id",
+  "title",
+  "role",
+  "type",
+  "for",
+  "tabindex",
+  "rows",
+  "maxlength",
+  "autocomplete",
+  "enterkeyhint",
+  "placeholder",
+  "aria-label",
+  "aria-labelledby",
+  "aria-hidden",
+  "aria-live",
+  "aria-expanded",
+]);
 
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
- * other attributes) and `children` (nodes or text). Never event handlers, styles or
- * addresses: those can't be set here. */
+ * the attributes in `ATTRIBUTES`) and `children` (nodes or text). Never event handlers,
+ * styles or addresses: those can't be set here. */
 export function h(d, tag, props = {}, children = []) {
   const el = d.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
+    if (!PROPS.has(key) && !ATTRIBUTES.has(key)) throw new Error(`not allowed: ${key}`);
     if (value === undefined || value === null || value === false) continue;
-    if (NOT_SET.test(key)) throw new Error(`not allowed: ${key}`);
     if (key === "text") el.textContent = String(value);
     else if (key === "class") el.className = value;
     else if (key === "hidden") el.hidden = true;
@@ -538,6 +566,7 @@ export class Page {
         this.alerts = !this.alerts;
         this.showAlerts();
       });
+      this.el("notify")?.addEventListener("click", () => this.allowNotifications());
       this.showAlerts();
     }
     this.tick();
@@ -749,6 +778,22 @@ export class Page {
   showAlerts() {
     this.el("alerts").setAttribute("aria-pressed", String(this.alerts));
     this.setText("alerts", this.t(this.alerts ? "alerts_on" : "alerts_off"));
+    // Notifications too, while the page is in the background: asked once, by a tap.
+    const ask = this.el("notify");
+    if (ask) {
+      this.setText("notify", this.t("notify_allow"));
+      ask.hidden = !this.alerts || this.env.notifications?.() !== "default";
+    }
+  }
+
+  /** Asks the phone to allow notifications (a tap's to ask: browsers allow it only then). */
+  async allowNotifications() {
+    try {
+      await this.env.allowNotifications?.();
+    } catch {
+      // Not now: the button stays.
+    }
+    this.showAlerts();
   }
 
   /** A tap on the page lets it play a sound (browsers allow one only then). */
@@ -761,19 +806,44 @@ export class Page {
     }
   }
 
+  /** A notification that `session` needs you, while the page is in the background (seen,
+   * the buzz and beep are enough) and notifications are allowed; tapped, its live view. */
+  notify(session) {
+    if (this.d.visibilityState !== "hidden" || this.env.notifications?.() !== "granted") return;
+    const id = String(session.id);
+    const name = shortName(session.title || session.project || "");
+    try {
+      Promise.resolve(
+        this.env.notify?.("Trayward", {
+          body: this.t("notify_needs_you", name),
+          tag: `trayward-${id}`,
+          renotify: true,
+          data: { session: id },
+        }),
+      ).catch(() => {
+        // Not shown: the buzz was.
+      });
+    } catch {
+      // As above.
+    }
+  }
+
   /** A session that needs you now and didn't at the last status: an alert, if they're on. */
   noticeAsking(status) {
     const sessions = Array.isArray(status.sessions) ? status.sessions : [];
     const asking = new Set(
       sessions.filter((s) => s?.state === "needs_you").map((s) => String(s.id)),
     );
-    const fresh = this.asking !== null && [...asking].some((id) => !this.asking.has(id));
+    const before = this.asking;
+    const fresh =
+      before && sessions.find((s) => asking.has(String(s?.id)) && !before.has(String(s.id)));
     this.asking = asking;
-    if (fresh && this.alerts) this.alert();
+    if (fresh && this.alerts) this.alert(fresh);
   }
 
   /** A buzz and a short beep. */
-  alert() {
+  alert(session) {
+    this.notify(session);
     try {
       this.env.vibrate?.([200, 100, 200]);
     } catch {

@@ -1,8 +1,24 @@
 // Starts the web companion's page (page.js) in the browser, with the browser's own
-// document, fetch, EventSource and timers.
+// document, fetch, EventSource and timers; and its service worker (sw.js), which makes it
+// installable as an app and shows its notifications.
 "use strict";
 
 import { Page } from "./page.js";
+
+// The one script address the page gives the browser: its service worker's. Trusted Types
+// make that a sink too; this policy lets exactly that address through and nothing else, and
+// the CSP allows no other policy (`trusted-types trayward-sw`).
+const worker = window.trustedTypes?.createPolicy("trayward-sw", {
+  createScriptURL: (url) => {
+    if (url !== "/sw.js") throw new TypeError("not the page's service worker");
+    return url;
+  },
+});
+navigator.serviceWorker
+  ?.register(worker ? worker.createScriptURL("/sw.js") : "/sw.js", { scope: "/" })
+  .catch(() => {
+    // Not installable here (an untrusted certificate, a browser without them): the page works.
+  });
 
 const page = new Page({
   document,
@@ -16,5 +32,11 @@ const page = new Page({
   // A session that starts needing you: a buzz (where the phone has one) and a beep.
   vibrate: (pattern) => navigator.vibrate?.(pattern),
   AudioContext: window.AudioContext,
+  // And, while the page is in the background, a notification: through the service worker
+  // (Android shows none from a page itself), once the user allowed them.
+  notifications: () => window.Notification?.permission ?? "unsupported",
+  allowNotifications: () => window.Notification?.requestPermission(),
+  notify: (title, options) =>
+    navigator.serviceWorker?.ready.then((r) => r.showNotification(title, options)),
 });
 page.start();

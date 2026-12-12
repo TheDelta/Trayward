@@ -80,6 +80,15 @@ test("reads the fragment: pairing, a live view, the status", () => {
   assert.ok(page.sessionIdOk("a_b-1") && !page.sessionIdOk("a.b") && !page.sessionIdOk(7));
 });
 
+test("shortens a session's name for a notification", () => {
+  assert.equal(page.shortName("Fix the\n  login   flow"), "Fix the login flow");
+  const long = page.shortName("🙂".repeat(100));
+  assert.equal(Array.from(long).length, 60);
+  assert.ok(long.endsWith("🙂…"));
+  assert.equal(page.shortName("a".repeat(60)), "a".repeat(60));
+  assert.equal(page.shortName(""), "");
+});
+
 test("names the phone after its browser", () => {
   const ua = {
     "Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile Safari/537.36": "Android phone",
@@ -117,9 +126,9 @@ test("builds elements, never handlers, styles or addresses", () => {
       value: 3,
       data: { session: "s" },
       "aria-label": "Go there",
-      open: true,
-      skip: false,
-      none: null,
+      "aria-hidden": true,
+      title: false,
+      role: null,
     },
     [" more", null, [d.createTextNode("!")]],
   );
@@ -129,8 +138,11 @@ test("builds elements, never handlers, styles or addresses", () => {
   assert.equal(el.value, "3");
   assert.equal(el.dataset.session, "s");
   assert.equal(el.getAttribute("aria-label"), "Go there");
-  assert.equal(el.getAttribute("open"), "");
-  assert.equal(el.getAttribute("skip"), null);
+  assert.equal(el.getAttribute("aria-hidden"), "");
+  assert.equal(el.getAttribute("title"), null);
+  assert.equal(el.getAttribute("role"), null);
+  // Only the attributes the page uses: any other is refused, set or not (a list of the
+  // dangerous ones would miss one).
   for (const key of [
     "onclick",
     "ONerror",
@@ -138,11 +150,22 @@ test("builds elements, never handlers, styles or addresses", () => {
     "href",
     "src",
     "srcdoc",
+    "srcset",
+    "poster",
+    "ping",
+    "background",
+    "data-x",
+    "manifest",
+    "content",
+    "http-equiv",
     "action",
     "formaction",
     "xlink:href",
+    "ID",
+    "open",
   ]) {
     assert.throws(() => page.h(d, "a", { [key]: "x" }), /not allowed/, key);
+    assert.throws(() => page.h(d, "a", { [key]: null }), /not allowed/, key);
   }
   const link = page.ownLink(d, page.CERTIFICATE, "trayward.crt");
   assert.equal(link.getAttribute("href"), "/certificate.crt");

@@ -19,7 +19,7 @@ function code(js) {
 }
 
 test("the page's scripts never turn text into HTML or code", () => {
-  assert.deepEqual(scripts.sort(), ["app.js", "page.js"]);
+  assert.deepEqual(scripts.sort(), ["app.js", "page.js", "sw.js"]);
   const forbidden = [
     /\binnerHTML\b/,
     /\bouterHTML\b/,
@@ -48,9 +48,10 @@ test("the page's scripts never turn text into HTML or code", () => {
     /\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bdocument\.cookie\b/,
   ];
   for (const name of scripts) {
-    // The guard that refuses these attributes names them: left out.
-    const js = code(read(name)).replace(/^const NOT_SET = .*$/m, "");
+    const js = code(read(name));
     for (const pattern of forbidden) {
+      // app.js has the one Trusted Types policy, for the service worker (checked below).
+      if (name === "app.js" && pattern.source === "\\btrustedTypes\\b") continue;
       const found = js.split("\n").find((line) => pattern.test(line));
       assert.equal(found, undefined, `${name}: ${pattern}`);
     }
@@ -59,8 +60,19 @@ test("the page's scripts never turn text into HTML or code", () => {
   }
 });
 
+test("the one Trusted Types policy lets only the service worker's address through", () => {
+  const js = code(read("app.js"));
+  assert.equal(js.match(/createPolicy\(/g).length, 1);
+  assert.match(js, /createPolicy\("trayward-sw", \{\s*createScriptURL: \(url\) => \{/);
+  assert.match(js, /if \(url !== "\/sw\.js"\) throw/);
+  assert.doesNotMatch(js, /createHTML|createScript\b/);
+  // The CSP allows that policy and no other.
+  const rust = read("../../core/src/web/http.rs");
+  assert.match(rust, /require-trusted-types-for 'script'; trusted-types trayward-sw\\r\\n/);
+});
+
 test("nothing comes from elsewhere, nothing is inline", () => {
-  for (const name of files) {
+  for (const name of files.filter((f) => !f.endsWith(".png"))) {
     const text =
       name === "icon.svg"
         ? read(name).replace('xmlns="http://www.w3.org/2000/svg"', "")
@@ -69,7 +81,7 @@ test("nothing comes from elsewhere, nothing is inline", () => {
     assert.doesNotMatch(
       body,
       // No data: URLs either: the CSP's img-src doesn't allow them.
-      /https?:|\/\/[a-z]|@import|url\(|data:[a-z]/i,
+      /https?:|\/\/[a-z]|@import|\burl\(|data:[a-z]/i,
       `${name} loads nothing from elsewhere`,
     );
   }

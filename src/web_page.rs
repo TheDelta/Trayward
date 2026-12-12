@@ -30,6 +30,29 @@ pub const FILES: &[File] = &[
     },
     File { path: "/app.css", content_type: "text/css; charset=utf-8", body: include_bytes!("../assets/web/app.css") },
     File { path: "/icon.svg", content_type: "image/svg+xml", body: include_bytes!("../assets/web/icon.svg") },
+    // Installable as an app: its manifest, service worker and icons.
+    File {
+        path: "/manifest.webmanifest",
+        content_type: "application/manifest+json",
+        body: include_bytes!("../assets/web/manifest.webmanifest"),
+    },
+    File {
+        path: "/sw.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../assets/web/sw.js"),
+    },
+    File { path: "/icon-192.png", content_type: "image/png", body: include_bytes!("../assets/web/icon-192.png") },
+    File { path: "/icon-512.png", content_type: "image/png", body: include_bytes!("../assets/web/icon-512.png") },
+    File {
+        path: "/icon-maskable-512.png",
+        content_type: "image/png",
+        body: include_bytes!("../assets/web/icon-maskable-512.png"),
+    },
+    File {
+        path: "/apple-touch-icon.png",
+        content_type: "image/png",
+        body: include_bytes!("../assets/web/apple-touch-icon.png"),
+    },
 ];
 
 /// The page's texts in the app's language, by the key the page uses:
@@ -39,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 106] = [
+    let pairs: [(&str, &str); 108] = [
         // The banner, the status.
         (
             "experimental",
@@ -194,6 +217,8 @@ pub fn texts() -> Value {
             t("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands."),
         ),
         ("send_failed", t("Couldn't send: try again.")),
+        ("notify_allow", t("Allow notifications")),
+        ("notify_needs_you", t("{0} needs you")),
         ("alerts_on", t("🔔 Alerts on")),
         ("alerts_off", t("🔕 Alerts off")),
         ("stop", t("Stop")),
@@ -363,7 +388,8 @@ mod tests {
             !name.is_empty() && rest.get(name.len()..).is_some_and(|r| r.starts_with('='))
         });
         assert!(handler.is_none(), "an event handler in index.html: on{handler:?}");
-        for file in FILES.iter().filter(|f| f.path != "/") {
+        // The text files (the icons are pictures, drawn from icon.svg).
+        for file in FILES.iter().filter(|f| f.path != "/" && f.content_type != "image/png") {
             let text = std::str::from_utf8(file.body).unwrap();
             for remote in ["http:", "https:", "@import", "url("] {
                 let found = text.lines().find(|l| l.contains(remote) && !l.trim_start().starts_with("//"));
