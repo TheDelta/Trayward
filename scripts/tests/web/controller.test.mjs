@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { root } from "../../tools.mjs";
-import { ASK_AGAIN_MS, Page } from "../../../assets/web/page.js";
+import { ASK_AGAIN_MS, Page, STATUS_AGAIN_MS } from "../../../assets/web/page.js";
 import { find, findAll, skeleton, tags } from "./fake-dom.mjs";
 
 const fixture = JSON.parse(
@@ -227,6 +227,49 @@ test("shows the status, follows its events, and its texts", async () => {
   assert.equal(h.fetched.map(([url]) => url).join(" "), "/text.json /api/status");
 });
 
+test("texts that come later with a status say the banner, the alerts and the connection again", async () => {
+  let status = answer(500);
+  const h = harness({
+    answers: { "/text.json": new Error("offline"), "/api/status": () => status },
+  });
+  await h.p.start();
+  const banner = h.d.getElementById("experimental");
+  const bell = h.d.getElementById("alerts");
+  const connection = h.d.getElementById("connection");
+  // No texts yet: their keys.
+  assert.deepEqual(
+    banner.children.map((n) => n.textContent),
+    ["experimental", "dismiss"],
+  );
+  assert.equal(bell.textContent, "alerts_on");
+  assert.equal(connection.textContent, "offline");
+  // The status brings them: all three in words.
+  status = answer(200, STATUS);
+  await h.run(1000);
+  assert.match(banner.textContent, /^Experimental: /);
+  assert.equal(bell.textContent, "🔔 Alerts on");
+  assert.equal(h.d.getElementById("notify").textContent, "Allow notifications");
+  assert.equal(connection.textContent, "Offline: trying again in 1s");
+  // The same texts again (with every status): nothing made anew.
+  const shown = banner.children[0];
+  h.streams.at(-1).send(STATUS);
+  assert.equal(banner.children[0], shown);
+  // Another language: anew.
+  h.streams.at(-1).emit("open");
+  h.streams
+    .at(-1)
+    .send({ ...STATUS, lang: "de", text: { ...STATUS.text, connected: "Verbunden" } });
+  assert.notEqual(banner.children[0], shown);
+  assert.equal(connection.textContent, "Verbunden");
+  // Dismissed, it stays so; a page without the alerts button: the rest all the same.
+  tags(banner, "button")[0].click();
+  h.streams.at(-1).send(STATUS);
+  assert.ok(banner.hidden);
+  bell.hidden = true;
+  h.streams.at(-1).send({ ...STATUS, lang: "de" });
+  assert.equal(bell.textContent, "🔔 Alerts on");
+});
+
 test("a session that starts needing you: a buzz and a beep, unless alerts are off", async () => {
   const h = harness({ answers: paired() });
   await h.p.start();
@@ -306,6 +349,84 @@ test("a session that starts needing you: a buzz and a beep, unless alerts are of
   stream.send(now(quiet));
   stream.send(now(["needs_you"]));
   assert.equal(h.buzzes.length, 7);
+});
+
+test("alerts on a live view too: the status follows beside it, the list isn't drawn", async () => {
+  const h = harness({ hash: "#live/demo-1", answers: paired() });
+  await h.p.start();
+  const urls = () => h.streams.filter((s) => !s.closed).map((s) => s.url);
+  assert.deepEqual(urls(), ["/api/events", "/api/live/demo-1/events"]);
+  const [side, live] = h.streams;
+  const now = (state) => ({
+    ...STATUS,
+    sessions: STATUS.sessions.map((s, i) => (i === 1 ? { ...s, state } : s)),
+  });
+  side.send(now("working"));
+  side.send("not json");
+  side.send(now("needs_you"));
+  assert.equal(h.buzzes.length, 1);
+  assert.equal(h.p.view, "live");
+  assert.ok(h.d.getElementById("feed"), "the live view stays");
+  assert.ok(!find(main(h.d), (n) => n.id === "limits-title"));
+  // Its trouble isn't the page's: a dropped one comes back by itself, one refused is tried again.
+  side.emit("error");
+  assert.equal(h.d.body.className, "");
+  side.readyState = 2;
+  side.emit("error");
+  assert.equal(h.d.body.className, "");
+  assert.ok(!live.closed);
+  assert.equal(h.p.side, null);
+  h.run(STATUS_AGAIN_MS);
+  assert.deepEqual(urls(), ["/api/live/demo-1/events", "/api/events"]);
+  // Not when the live view is gone by then; nor from a stream replaced meanwhile.
+  side.emit("error");
+  h.streams.at(-1).readyState = 2;
+  h.streams.at(-1).emit("error");
+  h.location.hash = "";
+  await Promise.all(h.fire("hashchange"));
+  assert.ok(live.closed);
+  const before = h.streams.length;
+  h.run(STATUS_AGAIN_MS);
+  assert.equal(h.streams.length, before);
+  assert.deepEqual(urls(), ["/api/events"]);
+});
+
+test("the beep's sound is woken after the phone was locked, and before each beep", async () => {
+  const h = harness({ answers: paired() });
+  let resumed = 0;
+  let refuse = null;
+  h.env.AudioContext = class extends h.env.AudioContext {
+    resume() {
+      resumed += 1;
+      if (refuse === "throw") throw new Error("not now");
+      return refuse ? Promise.reject(new Error("not now")) : Promise.resolve();
+    }
+  };
+  await h.p.start();
+  h.d.dispatch("visibilitychange");
+  assert.equal(resumed, 0, "no sound allowed yet: nothing to wake");
+  main(h.d).click();
+  // Back on the screen: woken; hidden: not.
+  h.d.dispatch("visibilitychange");
+  assert.equal(resumed, 1);
+  h.d.hidden = true;
+  h.d.dispatch("visibilitychange");
+  assert.equal(resumed, 1);
+  h.d.hidden = false;
+  // Before a beep, too; a refused or failing resume: the beep is tried all the same.
+  const stream = h.streams.at(-1);
+  const now = (state) => ({
+    ...STATUS,
+    sessions: STATUS.sessions.map((s, i) => (i === 1 ? { ...s, state } : s)),
+  });
+  for (const [i, how] of [null, "reject", "throw"].entries()) {
+    refuse = how;
+    stream.send(now("working"));
+    stream.send(now("needs_you"));
+    assert.equal(resumed, 2 + i);
+    assert.equal(h.beeps.length, 1 + i);
+  }
+  await new Promise((r) => setImmediate(r));
 });
 
 test("a dropped stream comes back by itself; a refused one is tried again later", async () => {
@@ -400,7 +521,7 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.equal(h.location.hash, "#live/demo-1", "elsewhere: nothing");
   await h.fire("hashchange")[0];
   assert.ok(h.streams[0].closed);
-  assert.equal(h.streams[1].url, "/api/live/demo-1/events");
+  assert.equal(h.streams.at(-1).url, "/api/live/demo-1/events");
   const view = main(h.d);
   assert.equal(h.d.getElementById("live-title").textContent, "Checkout flow redesign");
   assert.equal(h.d.title, "Checkout flow redesign · Trayward");
@@ -436,8 +557,15 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.deepEqual(h.scrolls.splice(1), [0, 800]);
   // Scrolled up: a new entry doesn't move it, New below shows; entries that didn't change keep their nodes.
   const first = h.d.getElementById("feed").children[0];
+  // Nor are they taken out and put back (a selection or the focus in one would go): only
+  // the changed call and the new reply are.
+  const feed = h.d.getElementById("feed");
+  const placed = [];
+  feed.replaceChildren = () => assert.fail("the feed is never made anew");
+  const insert = feed.insertBefore.bind(feed);
+  feed.insertBefore = (node, ref) => (placed.push(node), insert(node, ref));
   h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
-  const es = h.streams[1];
+  const es = h.streams.at(-1);
   const more = structuredClone(LIVE);
   more.state = "working";
   more.entries[5].result = "ok";
@@ -450,6 +578,10 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   es.send(more);
   assert.equal(h.d.getElementById("feed").children[0], first);
   assert.equal(h.d.getElementById("feed").children.length, 7);
+  assert.deepEqual(
+    placed.map((n) => n.className),
+    ["entry call call-ok", "entry reply"],
+  );
   assert.ok(h.d.getElementById("waiting").hidden);
   assert.equal(bar.className, "live-bar state-working", "working: the bar runs");
   const below = h.d.getElementById("new-below");
@@ -775,6 +907,59 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   const before = sent.length;
   await submit(h, "send-form");
   assert.equal(sent.length, before);
+});
+
+test("a live view back online stays as it was: what's typed, unfolded, scrolled to, focused", async () => {
+  const live = { ...structuredClone(LIVE), state: "idle", terminal: true };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": answer(200, { send: "open", until: 1 }),
+    },
+  });
+  await h.p.start();
+  const el = (id) => h.d.getElementById(id);
+  const text = el("send-text");
+  const first = el("feed").children[0];
+  // A draft, an unfolded call, a note, scrolled up with New below showing, the focus in the box.
+  text.value = "half a thought";
+  text.focus();
+  h.p.opened.add(5);
+  h.p.sendNote = ["send_sent"];
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  const more = structuredClone(live);
+  more.entries.push({ kind: "reply", doc: { blocks: [] }, seq: 7, at: LIVE.now });
+  h.streams.at(-1).send(more);
+  assert.ok(!el("new-below").hidden);
+  const scrolled = h.scrolls.length;
+  // The connection refused, then back.
+  const stream = h.streams.at(-1);
+  stream.readyState = 2;
+  stream.emit("error");
+  assert.equal(h.d.body.className, "offline");
+  h.env.fetch = async (url) => (url === "/api/live/demo-1" ? answer(200, more) : paired()[url]);
+  await h.run(1000);
+  assert.equal(h.streams.at(-1).url, "/api/live/demo-1/events");
+  assert.notEqual(h.streams.at(-1), stream);
+  assert.equal(el("send-text"), text);
+  assert.equal(text.value, "half a thought");
+  assert.equal(h.d.activeElement, text, "the keyboard stays");
+  assert.equal(el("feed").children[0], first);
+  assert.ok(h.p.opened.has(5));
+  assert.equal(el("send-note").textContent, "Sent: it shows here once the session takes it.");
+  assert.equal(h.scrolls.length, scrolled, "not moved");
+  assert.ok(!el("new-below").hidden);
+  assert.ok(h.p.newBelow, "scrolling to it still hides it");
+  // Another session's view, or this one after the status: made anew.
+  h.location.hash = "";
+  await Promise.all(h.fire("hashchange"));
+  h.location.hash = "#live/demo-1";
+  await Promise.all(h.fire("hashchange"));
+  assert.notEqual(el("send-text"), text);
+  assert.equal(h.p.opened.size, 0);
+  assert.equal(h.d.activeElement, el("live-title"));
 });
 
 test("a live view of a session that's gone, and addresses that aren't one", async () => {

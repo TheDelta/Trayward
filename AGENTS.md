@@ -326,8 +326,9 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 - **HTTP** (`os::http`) doesn't follow redirects, so a request and its login header only
   reach the host they were meant for.
 - **The live view** reads its one transcript on a thread of its own (`live::watch`) only while its
-  window is open, from the last 8 MB, and posts the whole feed (300 entries at most, each cut to
-  1,000 characters) when it changed: the window replaces what it shows, and dropping the `Watch`
+  window is open, from the last 8 MB, and posts the whole feed (300 entries and 1 MB of text at
+  most; replies and prompts kept whole up to 20,000 characters, a call's command up to 4,000, its
+  result up to 20 lines) when it changed: the window replaces what it shows, and dropping the `Watch`
   ends the thread. Its window is the one that can be resized: its layout follows the client area.
 - **The animation tick** (30 a second) only draws the widget and the open flyout again
   (`App::animate`); everything else follows events and the once-a-second tick.

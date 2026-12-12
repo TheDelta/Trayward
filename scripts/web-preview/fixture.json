@@ -214,6 +214,8 @@
       "tool_call": "Tool call",
       "failed": "Failed",
       "call_done": "Done",
+      "show_it_all": "Show it all",
+      "show_less": "Show less",
       "running": "Running…",
       "earlier": "Earlier entries are left out.",
       "looking": "Reading the transcript…",
@@ -323,9 +325,9 @@
         {
           "kind": "call",
           "tool": "Bash",
-          "summary": "npm test",
+          "summary": "npm test -- --runInBand \\\n  --testPathPattern checkout",
           "result": "error",
-          "text": "1 failing\n  checkout › keeps the button",
+          "text": "1 failing\n  checkout › keeps the button\n    expected: stays\n    received: jumps\n  at Checkout.test.tsx:14",
           "seq": 3,
           "at": 1799999580
         },

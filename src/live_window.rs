@@ -216,13 +216,13 @@ fn entry_name(e: &Entry, waits: bool, doc: Option<&Doc>) -> String {
             let mut name = if summary.is_empty() {
                 f("Tool call {0}", &[tool])
             } else {
-                f("Tool call {0}: {1}", &[tool, summary])
+                f("Tool call {0}: {1}", &[tool, &live::summary_line(summary)])
             };
             name.push_str(". ");
             name.push_str(&call_state(result.as_ref(), waits));
             if let Some(d) = result.as_ref().filter(|d| !d.text.is_empty()) {
                 name.push_str(": ");
-                name.push_str(&d.text);
+                name.push_str(&live::result_preview(&d.text));
             }
             name
         }
@@ -237,7 +237,7 @@ fn banner_lines(v: &View) -> Option<(String, Option<String>)> {
     let wants = v.m.notice.clone().unwrap_or_else(|| t("Waiting for you").to_string());
     let call = live::waiting_call(&v.feed.entries).and_then(|e| match &e.what {
         What::Call { tool, summary, .. } if summary.is_empty() => Some(tool.clone()),
-        What::Call { tool, summary, .. } => Some(format!("{tool}: {summary}")),
+        What::Call { tool, summary, .. } => Some(format!("{tool}: {}", live::summary_line(summary))),
         _ => None,
     });
     Some((wants, call))
@@ -410,11 +410,14 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             What::Call { tool, summary, result } => {
                 let name = g.text(tool, 12.5, SEMIBOLD, Some(text_w - 18.0))?;
                 let about_w = (text_w - 18.0 - name.width - 8.0).max(40.0);
-                let about = (!summary.is_empty()).then(|| g.wrapped(summary, 12.0, NORMAL, about_w)).transpose()?;
+                // In short: one line of what it's about, the first lines of its result (Copy
+                // takes them whole).
+                let summary = live::summary_line(summary);
+                let about = (!summary.is_empty()).then(|| g.wrapped(&summary, 12.0, NORMAL, about_w)).transpose()?;
                 let line1 = about.as_ref().map_or(name.height, |a| a.height.max(name.height));
                 let state = call_state(result.as_ref(), waits);
                 let out = match result.as_ref().filter(|d| !d.text.is_empty()) {
-                    Some(d) => format!("{state} · {}", d.text),
+                    Some(d) => format!("{state} · {}", live::result_preview(&d.text)),
                     None => state,
                 };
                 let out = g.wrapped(&out, 11.5, NORMAL, text_w - 18.0)?;

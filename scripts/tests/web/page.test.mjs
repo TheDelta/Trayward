@@ -359,23 +359,52 @@ test("a live view's entries: prompts, replies, calls and what they're waiting on
     nodes.map((n) => n.className),
     [
       "entry prompt",
-      "entry call ok",
-      "entry call error",
+      "entry call call-ok",
+      "entry call call-error long",
       "entry reply",
       "entry prompt",
-      "entry call waiting",
+      "entry call call-waiting",
     ],
   );
   assert.match(nodes[0].textContent, /^You · /);
   assert.match(nodes[3].textContent, /^Claude · /);
   assert.equal(nodes[1].children[0].textContent, "✓Done: Read src/Checkout.tsx");
   assert.equal(tags(nodes[1], "pre")[0].textContent, "1\timport { Button } from './Button';");
-  assert.equal(nodes[2].children[0].textContent, "✗Failed: Bash npm test");
+  assert.equal(
+    nodes[2].children[0].textContent,
+    "✗Failed: Bash npm test -- --runInBand \\\n  --testPathPattern checkout",
+  );
+  // A long call: folded, a button opens it all and folds it again; it stays open when made anew.
+  const more = tags(nodes[2], "button")[0];
+  assert.equal(more.textContent, "Show it all");
+  assert.equal(more.getAttribute("aria-expanded"), "false");
+  assert.equal(tags(nodes[1], "button").length, 0, "a short call has none");
+  const opened = new Set();
+  const call = page.renderEntry(d, LIVE.entries[2], LIVE, TEXTS, opened);
+  tags(call, "button")[0].click();
+  assert.equal(call.className, "entry call call-error long open");
+  assert.equal(tags(call, "button")[0].textContent, "Show less");
+  assert.equal(tags(call, "button")[0].getAttribute("aria-expanded"), "true");
+  assert.ok(opened.has(LIVE.entries[2].seq));
+  const again = page.renderEntry(d, LIVE.entries[2], LIVE, TEXTS, opened);
+  assert.equal(again.className, "entry call call-error long open");
+  tags(call, "button")[0].click();
+  assert.equal(call.className, "entry call call-error long");
+  assert.equal(opened.size, 0);
+  // What counts as long: lines in the command, a long one, a result of more than three lines.
+  assert.ok(page.longCall({ summary: "a\nb" }));
+  assert.ok(page.longCall({ summary: "x".repeat(121) }));
+  assert.ok(page.longCall({ text: "1\n2\n3\n4" }));
+  assert.ok(!page.longCall({ summary: "git push", text: "1\n2\n3" }));
+  assert.ok(!page.longCall({ summary: 7, text: null }));
   assert.equal(nodes[5].children[0].textContent, "⏳Waiting for you: Bash git push");
   assert.equal(tags(nodes[5], "pre").length, 0);
   // Not waiting (it works): running.
   const working = { ...LIVE, state: "working" };
-  assert.equal(page.renderEntry(d, LIVE.entries[5], working, TEXTS).className, "entry call open");
+  assert.equal(
+    page.renderEntry(d, LIVE.entries[5], working, TEXTS).className,
+    "entry call call-running",
+  );
   assert.equal(
     page.renderEntry(d, { kind: "call", seq: 9 }, working, TEXTS).textContent,
     "…Running…: ",
@@ -388,7 +417,28 @@ test("a live view's entries: prompts, replies, calls and what they're waiting on
   assert.equal(page.waitingText({ state: "needs_you" }, TEXTS), "Waiting for you");
   assert.equal(page.waitingText(working, TEXTS), "");
   assert.equal(page.waitingText(null, TEXTS), "");
-  assert.deepEqual(page.callState({}, false, TEXTS), ["…", "Running…", "open"]);
+  assert.deepEqual(page.callState({}, false, TEXTS), ["…", "Running…", "call-running"]);
+});
+
+test("a call's state has classes of its own: a running long call folds, none is restyled", () => {
+  const d = new Document();
+  const working = { ...LIVE, state: "working" };
+  const running = { kind: "call", seq: 9, tool: "Bash", summary: "a\nb\nc\nd" };
+  const call = page.renderEntry(d, running, working, TEXTS, new Set());
+  const classes = () => call.className.split(" ");
+  // Folded until "Show it all": `open` is only ever the unfolded look.
+  assert.ok(!classes().includes("open"));
+  tags(call, "button")[0].click();
+  assert.ok(classes().includes("open"));
+  // No state's class has a look of its own in the stylesheet (as `.error` and `.waiting` do).
+  const css = readFileSync(join(root, "assets", "web", "app.css"), "utf8");
+  for (const [result, waits] of [["ok"], ["error"], [null, true], [null, false]]) {
+    const kind = page.callState({ result }, waits, TEXTS)[2];
+    assert.ok(kind.startsWith("call-"), kind);
+    const alone = new RegExp(String.raw`(^|[\s,}])\.${kind}\s*[,{:]`, "m");
+    assert.ok(!alone.test(css), `.${kind} has a rule of its own`);
+    if (result) assert.ok(css.includes(`.call.${kind} .mark`), kind);
+  }
 });
 
 test("finds nodes in a tree", () => {
@@ -403,6 +453,74 @@ test("finds nodes in a tree", () => {
     page.findBy({}, () => false),
     null,
   );
+});
+
+test("values read from JSON compare as their JSON would, keys in any order", () => {
+  const entry = { kind: "call", tool: "Bash", summary: "npm test", result: "ok", seq: 3 };
+  const doc = { blocks: [{ type: "text", spans: [{ text: "a", strong: true }] }] };
+  for (const [a, b] of [
+    [entry, structuredClone(entry)],
+    [{ ...entry }, { seq: 3, result: "ok", summary: "npm test", tool: "Bash", kind: "call" }],
+    [{ doc }, structuredClone({ doc })],
+    [[], []],
+    [null, null],
+    ["a", "a"],
+  ]) {
+    assert.ok(page.sameJson(a, b), JSON.stringify(a));
+  }
+  for (const [a, b] of [
+    [entry, { ...entry, result: "error" }],
+    [entry, { ...entry, text: "" }],
+    [{ ...entry, text: "" }, entry],
+    [{ a: undefined }, { b: undefined }],
+    [{ doc }, { doc: { blocks: [{ type: "text", spans: [{ text: "a" }] }] } }],
+    [
+      [1, 2],
+      [1, 2, 3],
+    ],
+    [[1], { 0: 1 }],
+    [{ a: null }, { a: {} }],
+    [1, "1"],
+    [null, {}],
+  ]) {
+    assert.ok(!page.sameJson(a, b), JSON.stringify([a, b]));
+  }
+});
+
+test("children are placed without moving those that stay", () => {
+  const d = new Document();
+  const [a, b, c, x, y] = ["a", "b", "c", "x", "y"].map((id) => page.h(d, "li", { id }));
+  const list = page.h(d, "ol", {}, [a, b, c]);
+  // Every node taken out or put in; one that stays is never among them.
+  const moved = [];
+  const insert = list.insertBefore.bind(list);
+  const remove = list.removeChild.bind(list);
+  list.insertBefore = (node, ref) => (moved.push(node.id), insert(node, ref));
+  list.removeChild = (node) => (moved.push(`-${node.id}`), remove(node));
+  for (const [next, changes] of [
+    // One more at the end; the first gone (the feed's oldest); one replaced in the middle.
+    [[a, b, c, x], ["x"]],
+    [[b, c, x], ["-a"]],
+    [
+      [b, y, x],
+      ["-c", "y"],
+    ],
+    // Nothing new: nothing moved.
+    [[b, y, x], []],
+    // One new at the start; another order (only what has to move moves); none at all.
+    [[a, b, y, x], ["a"]],
+    [[x, a, b, y], ["x"]],
+    [[], ["-x", "-a", "-b", "-y"]],
+  ]) {
+    moved.length = 0;
+    page.placeChildren(list, next);
+    const expected = next.map((n) => n.id);
+    assert.deepEqual(
+      list.children.map((n) => n.id),
+      expected,
+    );
+    assert.deepEqual(moved, changes, expected.join(" "));
+  }
 });
 
 test("the bar's state is cut with an ellipsis: a block there, not the live view's flex row", () => {

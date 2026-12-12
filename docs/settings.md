@@ -476,8 +476,9 @@ that shows what the session's agent writes, as it writes it, a second or so late
 - **Copy:** pointing at an entry (or Tab onto its button) shows a copy button: it copies the entry's
   text as shown.
 
-It's for watching, not a copy of the transcript: every text is cut to 1,000 characters (a call's
-result to its first two lines), and the window keeps the last 300 entries, read from the last 8 MB
+It's for watching, not a copy of the transcript: what the agent writes shows whole (up to 20,000
+characters), a tool call in short (one line of its command, the first two lines of its result; copy it
+for all of it, up to 20 lines), and the window keeps the last 300 entries, read from the last 8 MB
 of the transcript; a subagent's work shows as its call, not its steps. Keyboard: Tab goes through the
 buttons, Page Up, Page Down, Home and End scroll, Escape closes. Screen readers read each entry: its
 kind, then its text. Needs [Session details](#session-details) on (the card says so in yellow

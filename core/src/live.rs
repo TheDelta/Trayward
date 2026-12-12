@@ -18,15 +18,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Most characters of an entry's text (a prompt, a reply, a call's summary or result).
-pub const TEXT_MAX: usize = 1_000;
+/// Most characters of a prompt or a reply: enough for the whole of nearly every one, so
+/// what the agent wrote can be read in full.
+pub const TEXT_MAX: usize = 20_000;
 /// Most entries kept: older ones are dropped.
 pub const ENTRIES_MAX: usize = 300;
-/// Most characters of a call's one-line summary.
-const SUMMARY_MAX: usize = 300;
-/// A call's result shows its first lines, each this long at most.
-const RESULT_LINES: usize = 2;
-const RESULT_LINE_MAX: usize = 200;
+/// Most bytes of all entries' texts together: older entries are dropped beyond it, so a
+/// long session's feed stays small enough to send whole when it changes.
+pub const FEED_MAX: usize = 1_000_000;
+/// Most characters of what a call is about (its whole command, with its lines).
+const SUMMARY_MAX: usize = 4_000;
+/// A call's result keeps its first lines, each this long at most, this long in all.
+const RESULT_LINES: usize = 20;
+const RESULT_LINE_MAX: usize = 500;
+const RESULT_MAX: usize = 4_000;
+/// Where the view shows a call in short (the PC's window): one line of its summary, and
+/// the first lines of its result, each this long at most.
+const PREVIEW_MAX: usize = 300;
+const PREVIEW_LINES: usize = 2;
+const PREVIEW_LINE_MAX: usize = 200;
 /// A line more than this much older than the newest one read is an earlier line written
 /// again (Claude Code does that) from before where reading started: left out.
 const OLDER_MAX_SECS: i64 = 10 * 60;
@@ -61,6 +71,16 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// How many bytes its texts take.
+    fn bytes(&self) -> usize {
+        match &self.what {
+            What::Prompt(t) | What::Reply(t) => t.len(),
+            What::Call { tool, summary, result } => {
+                tool.len() + summary.len() + result.as_ref().map_or(0, |d| d.text.len())
+            }
+        }
+    }
+
     /// Its whole text as kept, to copy: a call with its summary and result.
     pub fn full_text(&self) -> String {
         match &self.what {
@@ -98,8 +118,8 @@ fn one_line(text: &str, max: usize) -> String {
     if lines.next().is_some() { clip(&format!("{first} …"), max) } else { clip(first, max) }
 }
 
-/// What a tool call is about, in one line: the command, the file, the pattern, the
-/// address, the subagent's task, the question; "" for any other tool.
+/// What a tool call is about, whole (a command with all its lines): the command, the file,
+/// the pattern, the address, the subagent's task, the question; "" for any other tool.
 pub fn summary(tool: &str, input: &Value) -> String {
     let s = |k: &str| input[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let text = match tool {
@@ -114,7 +134,25 @@ pub fn summary(tool: &str, input: &Value) -> String {
         "AskUserQuestion" => input["questions"][0]["question"].as_str().or(s("question")),
         _ => None,
     };
-    one_line(text.unwrap_or_default(), SUMMARY_MAX)
+    // Its bidi controls and zero-width characters shown: a command reads as it runs.
+    clip(&crate::web::screen::marked(text.unwrap_or_default()), SUMMARY_MAX)
+}
+
+/// A call's `summary` in one line, for a view that shows it in short.
+pub fn summary_line(summary: &str) -> String {
+    one_line(summary, PREVIEW_MAX)
+}
+
+/// A call's result in short: its first lines, " …" when there's more.
+pub fn result_preview(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut short: Vec<String> = lines.iter().take(PREVIEW_LINES).map(|l| clip(l, PREVIEW_LINE_MAX)).collect();
+    if lines.len() > PREVIEW_LINES {
+        if let Some(last) = short.last_mut() {
+            last.push_str(" …");
+        }
+    }
+    short.join("\n")
 }
 
 /// A result's first lines, trimmed; Claude Code's error tags left out.
@@ -127,7 +165,7 @@ fn result_lines(text: &str) -> String {
         .take(RESULT_LINES)
         .map(|l| clip(l, RESULT_LINE_MAX))
         .collect();
-    clip(&lines.join("\n"), TEXT_MAX)
+    clip(&lines.join("\n"), RESULT_MAX)
 }
 
 /// Of `entries`, the tool call the session waits on: the newest call without a result,
@@ -235,6 +273,7 @@ impl Feed {
                 if let Some(What::Reply(kept)) = self.entries.back_mut().map(|e| &mut e.what) {
                     *kept = clip(&format!("{kept}\n\n{text}"), TEXT_MAX);
                     self.changes += 1;
+                    self.fit();
                     return;
                 }
             }
@@ -284,20 +323,29 @@ impl Feed {
                 self.changes += 1;
             }
         }
+        self.fit();
     }
 
     fn push(&mut self, at: Option<i64>, what: What) -> u64 {
         let seq = self.next;
         self.next += 1;
         self.entries.push_back(Entry { seq, at, what });
-        while self.entries.len() > ENTRIES_MAX {
+        self.changes += 1;
+        self.fit();
+        seq
+    }
+
+    /// Drops the oldest entries beyond [`ENTRIES_MAX`] or [`FEED_MAX`] bytes (the newest
+    /// one always stays).
+    fn fit(&mut self) {
+        let mut bytes: usize = self.entries.iter().map(Entry::bytes).sum();
+        while self.entries.len() > 1 && (self.entries.len() > ENTRIES_MAX || bytes > FEED_MAX) {
             if let Some(old) = self.entries.pop_front() {
+                bytes = bytes.saturating_sub(old.bytes());
                 self.calls.retain(|_, s| *s != old.seq);
                 self.earlier = true;
             }
         }
-        self.changes += 1;
-        seq
     }
 
     /// Notes that reading started after the transcript's start: there's more before.
@@ -568,7 +616,7 @@ mod tests {
             [
                 What::Prompt("Fix the flaky test".into()),
                 What::Reply("Let me run the tests.\n\nThey take a minute.".into()),
-                calling("Bash", "npm test …", Some((true, "1 failing\nlogin › keeps the session"))),
+                calling("Bash", "npm test\nnpm run lint", Some((true, "1 failing\nlogin › keeps the session\nmore"))),
                 calling("Read", r"C:\p\src\a.rs", Some((false, "1\tfn main() {}"))),
                 calling("Grep", "TODO", None),
                 calling("WebFetch", "https://example.com/a", None),
@@ -591,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn summarises_each_tool_in_one_line() {
+    fn summarises_each_tool() {
         let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
         assert_eq!(summary("PowerShell", &v(r#"{"command":"  Get-ChildItem  "}"#)), "Get-ChildItem");
         assert_eq!(summary("Write", &v(r#"{"file_path":"a.md","content":"x"}"#)), "a.md");
@@ -601,17 +649,24 @@ mod tests {
         assert_eq!(summary("Task", &v(r#"{"subagent_type":"Plan"}"#)), "Plan");
         assert_eq!(summary("Skill", &v(r#"{"skill":"pdf"}"#)), "pdf");
         assert_eq!(summary("Monitor", &v(r#"{"command":"tail -f log"}"#)), "tail -f log");
+        // A bidi control shows, so the command reads as it runs.
+        assert_eq!(summary("Bash", &v(r#"{"command":"ls \u202e x"}"#)), "ls ⟨U+202E⟩ x");
         let ask = v(r#"{"questions":[{"question":"Which one?","options":[]}]}"#);
         assert_eq!(summary("AskUserQuestion", &ask), "Which one?");
         // Unknown tools, and inputs of the wrong shape: nothing to say.
         assert_eq!(summary("mcp__docs__query", &v(r#"{"q":"x"}"#)), "");
         assert_eq!(summary("Bash", &v(r#"{"command":7}"#)), "");
         assert_eq!(summary("Bash", &Value::Null), "");
-        // A long command: cut to one line of at most SUMMARY_MAX characters.
-        let long = format!(r#"{{"command":"{}"}}"#, "ä".repeat(500));
+        // A long command: kept whole, with its lines, up to SUMMARY_MAX characters; in short,
+        // one line.
+        let lines = v(r#"{"command":"cd x &&\n  npm test"}"#);
+        assert_eq!(summary("Bash", &lines), "cd x &&\n  npm test");
+        assert_eq!(summary_line(&summary("Bash", &lines)), "cd x && …");
+        let long = format!(r#"{{"command":"{}"}}"#, "ä".repeat(SUMMARY_MAX + 10));
         let s = summary("Bash", &v(&long));
         assert_eq!(s.chars().count(), SUMMARY_MAX);
         assert!(s.ends_with('…'));
+        assert_eq!(summary_line(&s).chars().count(), PREVIEW_MAX);
     }
 
     /// Texts are cut at characters, never inside one; an entry at most TEXT_MAX long.
@@ -632,11 +687,41 @@ mod tests {
             assert_eq!(t.chars().count(), TEXT_MAX);
             assert!(t.ends_with('…'));
         }
-        // A result: its first two lines, each cut.
-        let lines = format!("{}\nsecond\nthird", "x".repeat(400));
-        let kept = result_lines(&lines);
-        assert_eq!(kept.lines().count(), 2);
+        // A result: its first RESULT_LINES lines, each cut; in short, two, with " …" for more.
+        let many: Vec<String> = (0..30).map(|i| if i == 0 { "x".repeat(900) } else { format!("line {i}") }).collect();
+        let kept = result_lines(&many.join("\n"));
+        assert_eq!(kept.lines().count(), RESULT_LINES);
         assert_eq!(kept.lines().next().map(|l| l.chars().count()), Some(RESULT_LINE_MAX));
+        let short = result_preview(&kept);
+        assert_eq!(short.lines().count(), 2);
+        assert_eq!(short.lines().next().map(|l| l.chars().count()), Some(PREVIEW_LINE_MAX));
+        assert_eq!(short.lines().nth(1), Some("line 1 …"));
+        assert_eq!(result_preview("one\ntwo"), "one\ntwo");
+        assert_eq!(result_preview(""), "");
+    }
+
+    /// Long replies are kept whole, and the feed's size is bounded: the oldest go first.
+    #[test]
+    fn keeps_long_replies_within_the_feeds_size() {
+        let mut f = Feed::default();
+        let reply = "word ".repeat(1_500);
+        f.line(&said("m0", "00:00", &text(&reply)));
+        assert_eq!(f.entries().next().map(Entry::full_text), Some(reply.trim().to_string()));
+        assert!(!f.earlier);
+        let big = "€".repeat(TEXT_MAX);
+        let fits = FEED_MAX / big.len();
+        for i in 1..=fits + 3 {
+            f.line(&said(&format!("m{i}"), "00:01", &text(&big)));
+        }
+        let s = f.snapshot(Found::Read);
+        assert!(s.entries.iter().map(Entry::bytes).sum::<usize>() <= FEED_MAX);
+        assert!(s.earlier);
+        assert_eq!(s.entries.last().map(|e| e.seq), Some((fits + 3) as u64));
+        // One entry alone stays, whatever its size.
+        let mut one = Feed::default();
+        one.entries.push_back(Entry { seq: 0, at: None, what: What::Reply("x".repeat(FEED_MAX + 1)) });
+        one.fit();
+        assert_eq!(one.entries.len(), 1);
     }
 
     #[test]

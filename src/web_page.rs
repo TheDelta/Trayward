@@ -62,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 110] = [
+    let pairs: [(&str, &str); 112] = [
         // The banner, the status.
         (
             "experimental",
@@ -159,6 +159,8 @@ pub fn texts() -> Value {
         ("tool_call", t("Tool call")),
         ("failed", t("Failed")),
         ("call_done", t("Done")),
+        ("show_it_all", t("Show it all")),
+        ("show_less", t("Show less")),
         ("running", t("Running…")),
         ("earlier", t("Earlier entries are left out.")),
         ("looking", t("Reading the transcript…")),
@@ -608,7 +610,18 @@ mod tests {
             entries: vec![
                 entry(1, 9, What::Prompt("Make the **checkout** button stay put on mobile.".into())),
                 entry(2, 8, call("Read", "src/Checkout.tsx", Some((false, "1\timport { Button } from './Button';")))),
-                entry(3, 7, call("Bash", "npm test", Some((true, "1 failing\n  checkout › keeps the button")))),
+                entry(
+                    3,
+                    7,
+                    call(
+                        "Bash",
+                        "npm test -- --runInBand \\\n  --testPathPattern checkout",
+                        Some((
+                            true,
+                            "1 failing\n  checkout › keeps the button\n    expected: stays\n    received: jumps\n  at Checkout.test.tsx:14",
+                        )),
+                    ),
+                ),
                 entry(4, 5, What::Reply(reply.into())),
                 entry(5, 3, What::Prompt("<img src=x onerror=alert(1)> and [click](javascript:alert(1))".into())),
                 entry(6, 2, call("Bash", "git push", None)),

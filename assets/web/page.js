@@ -15,6 +15,8 @@
 export const CERTIFICATE = "/certificate.crt";
 /** How often a phone that asked to pair looks whether the PC's user answered (ms). */
 export const ASK_AGAIN_MS = 1500;
+/** When a live view tries the status's events again after the server refused them (ms). */
+export const STATUS_AGAIN_MS = 20000;
 /** What a phone may do with sending text, as `GET /api/me` says it. */
 export const SEND_STATES = new Set(["off", "no", "pin", "open"]);
 /** The states in which a session takes a text: it waits for a prompt. */
@@ -450,12 +452,13 @@ export function renderStatus(d, status, now, texts) {
 
 // ---------- the live view ----------
 
-/** How a call stands: its mark, its name, its class. */
+/** How a call stands: its mark, its name, its class. The classes are its own: `open` is an
+ * unfolded long call, and `error` and `waiting` have looks of their own elsewhere. */
 export function callState(entry, waits, texts) {
-  if (entry.result === "ok") return ["✓", tr(texts, "call_done"), "ok"];
-  if (entry.result === "error") return ["✗", tr(texts, "failed"), "error"];
-  if (waits) return ["⏳", tr(texts, "waiting"), "waiting"];
-  return ["…", tr(texts, "running"), "open"];
+  if (entry.result === "ok") return ["✓", tr(texts, "call_done"), "call-ok"];
+  if (entry.result === "error") return ["✗", tr(texts, "failed"), "call-error"];
+  if (waits) return ["⏳", tr(texts, "waiting"), "call-waiting"];
+  return ["…", tr(texts, "running"), "call-running"];
 }
 
 /** Whether the session waits on the call `entry`. */
@@ -463,11 +466,39 @@ function waitsOn(live, entry) {
   return entry.kind === "call" && live.state === "needs_you" && live.waiting_call === entry.seq;
 }
 
-/** One entry of a live view as a node: a prompt, a reply, a tool call. */
-export function renderEntry(d, entry, live, texts) {
+/** Whether a call is long enough to show folded first: a command of several lines or more
+ * than about two lines' worth, a result of more than three lines. */
+export function longCall(entry) {
+  const summary = typeof entry.summary === "string" ? entry.summary : "";
+  const text = typeof entry.text === "string" ? entry.text : "";
+  return summary.includes("\n") || summary.length > 120 || text.split("\n").length > 3;
+}
+
+/** One entry of a live view as a node: a prompt, a reply, a tool call. A long call shows
+ * folded, with a button that shows it all (and folds it again); `opened` keeps which calls
+ * are open (by their number), so one stays open when it changes. */
+export function renderEntry(d, entry, live, texts, opened = new Set()) {
   if (entry.kind === "call") {
     const [mark, name, kind] = callState(entry, waitsOn(live, entry), texts);
-    return h(d, "li", { class: `entry call ${kind}` }, [
+    const long = longCall(entry);
+    const open = () => opened.has(entry.seq);
+    const look = () => `entry call ${kind}${long ? (open() ? " long open" : " long") : ""}`;
+    let more = null;
+    if (long) {
+      more = h(d, "button", { type: "button", class: "more-button" });
+      const show = () => {
+        more.textContent = tr(texts, open() ? "show_less" : "show_it_all");
+        more.setAttribute("aria-expanded", String(open()));
+      };
+      show();
+      more.addEventListener("click", () => {
+        if (open()) opened.delete(entry.seq);
+        else opened.add(entry.seq);
+        node.className = look();
+        show();
+      });
+    }
+    const node = h(d, "li", { class: look() }, [
       h(d, "p", { class: "call-line" }, [
         h(d, "span", { class: "mark", "aria-hidden": "true", text: mark }),
         h(d, "span", { class: "sr", text: `${name}: ` }),
@@ -475,7 +506,9 @@ export function renderEntry(d, entry, live, texts) {
         entry.summary ? h(d, "span", { class: "summary", text: ` ${entry.summary}` }) : null,
       ]),
       entry.text ? h(d, "pre", { class: "result", tabindex: "0", text: entry.text }) : null,
+      more,
     ]);
+    return node;
   }
   const lang = texts?.lang ?? "en";
   const when = typeof entry.at === "number" ? ` · ${clock(entry.at, lang)}` : "";
@@ -498,6 +531,31 @@ export function waitingText(live, texts) {
   return parts.join(" · ");
 }
 
+/** Whether two values read from JSON hold the same, in any order of keys. It stops at the
+ * first difference and builds nothing (a feed's entries, up to a megabyte, are compared at
+ * each update: their JSON made again each time would be as long). */
+export function sameJson(a, b) {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((k) => Object.hasOwn(b, k) && sameJson(a[k], b[k]));
+}
+
+/** Makes `nodes` `parent`'s children, taking out and putting in only those that come or go: a
+ * node that stays isn't moved (as `replaceChildren` would), so what's selected or focused in
+ * it stays so. */
+export function placeChildren(parent, nodes) {
+  const wanted = new Set(nodes);
+  for (const old of [...parent.children]) if (!wanted.has(old)) parent.removeChild(old);
+  let at = parent.firstChild;
+  for (const node of nodes) {
+    if (node === at) at = node.nextSibling;
+    else parent.insertBefore(node, at);
+  }
+}
+
 /** The first node in `root`'s tree that `test` likes. */
 export function findBy(root, test) {
   if (test(root)) return root;
@@ -518,8 +576,14 @@ export class Page {
     this.env = env;
     this.d = env.document;
     this.texts = { lang: "en", text: {} };
+    /** Whether the banner and the alerts button are set up (`start`), and how the connection
+     * stands (`setConnection`'s arguments): said again in texts that come later. */
+    this.ready = false;
+    this.connection = null;
     this.view = null;
     this.stream = null;
+    /** The status's stream beside a live view's (for the alerts). */
+    this.side = null;
     this.timer = null;
     this.attempt = 0;
     /** Counts the views asked for: a load that ends after another was asked for is dropped. */
@@ -528,6 +592,7 @@ export class Page {
     this.status = null;
     this.live = null;
     this.entries = new Map();
+    this.opened = new Set();
     this.newBelow = false;
     this.dismissed = false;
     /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
@@ -589,6 +654,8 @@ export class Page {
       this.el("notify")?.addEventListener("click", () => this.allowNotifications());
       this.showAlerts();
     }
+    // From here on, texts that come later (with a status) say these again.
+    this.ready = true;
     this.tick();
     await this.go();
   }
@@ -604,8 +671,21 @@ export class Page {
 
   setTexts(texts) {
     if (typeof texts?.text !== "object" || texts.text === null) return;
-    this.texts = { lang: typeof texts.lang === "string" ? texts.lang : "en", text: texts.text };
+    const next = { lang: typeof texts.lang === "string" ? texts.lang : "en", text: texts.text };
+    // Every status brings them: only new ones (the first after /text.json failed, another
+    // language) are worth saying again what shows outside the view.
+    const changed = JSON.stringify(next) !== JSON.stringify(this.texts);
+    this.texts = next;
     this.d.documentElement.lang = this.texts.lang;
+    if (changed && this.ready) this.retranslate();
+  }
+
+  /** What shows outside the view (the banner, the alerts button, the connection) in the
+   * texts as they are now. */
+  retranslate() {
+    this.banner();
+    if (this.el("alerts")?.hidden === false) this.showAlerts();
+    if (this.connection) this.setConnection(...this.connection);
   }
 
   /** The experimental banner, until it's dismissed (for this visit). */
@@ -634,8 +714,9 @@ export class Page {
     }, 30000);
   }
 
-  /** Back on the screen while offline: tried again at once. */
+  /** Back on the screen: the sound woken; while offline, tried again at once. */
   visible() {
+    if (!this.d.hidden) this.wakeAudio();
     if (!this.d.hidden && !this.stream && this.timer !== null) this.reload();
   }
 
@@ -660,6 +741,7 @@ export class Page {
   }
 
   setConnection(state, wait = 0) {
+    this.connection = [state, wait];
     const text =
       state === "offline"
         ? this.t("offline", `${Math.round(wait / 1000)}s`)
@@ -677,18 +759,49 @@ export class Page {
     this.timer = this.env.setTimeout(() => this.reload(), wait);
   }
 
+  /** Closes the view's stream, and the status's beside it. */
   closeStream() {
     if (this.stream) {
       this.stream.close();
       this.stream = null;
     }
+    this.side?.close();
+    this.side = null;
+  }
+
+  /** On a live view, the status's events too (a stream of their own): a session that starts
+   * needing you buzzes and beeps there as well; the list isn't drawn meanwhile. Quiet: the
+   * page says how the live view's stream stands. One the server refused is tried again a
+   * while later, while the same view shows. */
+  followStatus() {
+    this.side?.close();
+    const nav = this.nav;
+    const es = new this.env.EventSource("/api/events");
+    this.side = es;
+    es.addEventListener("message", (ev) => {
+      let data;
+      try {
+        data = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      this.onStatus(data);
+    });
+    es.addEventListener("error", () => {
+      if (this.side !== es || es.readyState !== 2) return;
+      es.close();
+      this.side = null;
+      this.env.setTimeout(() => {
+        if (this.nav === nav && this.view === "live" && !this.side) this.followStatus();
+      }, STATUS_AGAIN_MS);
+    });
   }
 
   /** Follows `url`'s events: each one's JSON goes to `take`. The browser comes back by
    * itself after a dropped connection; one the server refused (closed) is tried again a
    * while later, and the answer then says why. */
   follow(url, take) {
-    this.closeStream();
+    if (this.stream) this.stream.close();
     const es = new this.env.EventSource(url);
     this.stream = es;
     es.addEventListener("open", () => {
@@ -882,6 +995,7 @@ export class Page {
     }
     const audio = this.audio;
     if (!audio) return;
+    this.wakeAudio();
     try {
       const tone = audio.createOscillator();
       const gain = audio.createGain();
@@ -893,6 +1007,18 @@ export class Page {
       tone.stop(audio.currentTime + 0.18);
     } catch {
       // No sound after all.
+    }
+  }
+
+  /** The sound again after the phone was locked or the page in the background: browsers
+   * suspend it then. A resume they refuse leaves it silent, the buzz is enough. */
+  wakeAudio() {
+    try {
+      Promise.resolve(this.audio?.resume?.()).catch(() => {
+        // Refused: silent.
+      });
+    } catch {
+      // As above.
     }
   }
 
@@ -924,10 +1050,18 @@ export class Page {
     if (got.missing) return this.ended();
     this.view = "live";
     this.attempt = 0;
-    this.live = null;
-    this.entries = new Map();
-    this.sendNote = null;
+    if (this.live?.id === id && this.el("feed")) {
+      // The same view again (back online): it stays as it is, with what's typed, unfolded,
+      // scrolled to and focused in it; only its data is new.
+      this.newBelow = this.el("new-below")?.hidden === false;
+    } else {
+      this.live = null;
+      this.entries = new Map();
+      this.opened = new Set();
+      this.sendNote = null;
+    }
     this.onLive(got.json);
+    this.followStatus();
     this.follow(`/api/live/${id}/events`, (l) => this.onLive(l));
     await this.loadMe();
   }
@@ -1433,14 +1567,15 @@ export class Page {
     const entries = Array.isArray(live.entries) ? live.entries : [];
     const kept = new Map();
     const nodes = entries.map((e) => {
-      const key = JSON.stringify(e) + (waitsOn(live, e) ? "+" : "");
+      const waits = waitsOn(live, e);
       const was = this.entries.get(e.seq);
-      const node = was?.key === key ? was.node : renderEntry(this.d, e, live, this.texts);
-      kept.set(e.seq, { key, node });
+      const same = was?.waits === waits && sameJson(was.entry, e);
+      const node = same ? was.node : renderEntry(this.d, e, live, this.texts, this.opened);
+      kept.set(e.seq, { entry: e, waits, node });
       return node;
     });
     this.entries = kept;
-    this.el("feed").replaceChildren(...nodes);
+    placeChildren(this.el("feed"), nodes);
     this.el("earlier").hidden = !live.earlier;
     const empty = entries.length ? null : "nothing";
     const note = { looking: "looking", missing: "missing" }[live.found] ?? empty;

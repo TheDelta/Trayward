@@ -79,6 +79,26 @@ export class Element {
     node.parentNode = null;
   }
 
+  /** As the browser's: `node` (taken from where it was) before `ref`, at the end without one. */
+  insertBefore(node, ref) {
+    // The prototype's, not a test's spy on the parent: moving a node isn't removing one.
+    if (node.parentNode) Element.prototype.removeChild.call(node.parentNode, node);
+    const at = ref ? this.childNodes.indexOf(ref) : -1;
+    this.childNodes.splice(at < 0 ? this.childNodes.length : at, 0, node);
+    this.children = this.childNodes.filter((n) => n.nodeType === 1);
+    node.parentNode = this;
+    return node;
+  }
+
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+
+  get nextSibling() {
+    const siblings = this.parentNode?.childNodes ?? [];
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+
   replaceChildren(...nodes) {
     for (const n of this.childNodes) n.parentNode = null;
     this.childNodes = [];

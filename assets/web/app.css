@@ -436,20 +436,42 @@ button.session::after {
   width: 1.4rem;
 }
 
-.call.ok .mark {
+.call.call-ok .mark {
   color: var(--done);
 }
 
-.call.error .mark {
+.call.call-error .mark {
   color: var(--crit);
 }
 
-.call.waiting .mark {
+.call.call-waiting .mark {
   color: var(--needs-you);
 }
 
 .summary {
   font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
+/* A long call, folded: three lines of its command, three of its result; "Show it all" opens it. */
+.call.long:not(.open) .call-line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.call.long:not(.open) .result {
+  max-height: calc(3 * 1.4em + 1rem);
+  overflow: hidden;
+}
+
+.more-button {
+  margin-top: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.8rem;
   font-size: 0.85rem;
 }
 

@@ -566,14 +566,19 @@ read, by `core/src/live.rs`:
 | Prompt    | A `user` line that is a prompt of the user's own (as for the last prompt: no task notifications, other sessions' messages or summaries)                                                                                                                                                                                |
 | Reply     | The `text` blocks of an `assistant` line; blocks of the same message, written as lines of their own, join one entry                                                                                                                                                                                                    |
 | Tool call | A `tool_use` block: the tool and a one-line summary from its input (the command for Bash and PowerShell, `file_path` for Read, Edit and Write, the pattern for Grep and Glob, the address for WebFetch, the query for WebSearch, the description for Agent, the question for AskUserQuestion; nothing for other tools) |
-| Result    | The `tool_result` with the call's id: an error or not (`is_error`), and its first two non-empty lines                                                                                                                                                                                                                  |
+| Result    | The `tool_result` with the call's id: an error or not (`is_error`), and its first 20 non-empty lines                                                                                                                                                                                                                   |
 
 Thinking, Claude Code's own notes (model `<synthetic>`), subagents' lines (`isSidechain`) and every
 other kind of line are left out. A line written again (Claude Code does that) counts once, by the id
 of its call, its message and text, or its prompt line; a line more than 10 minutes older than the
 newest one read is such a repeat from before where reading started. A line still being written waits
-for its end. Every text is cut at a character, never inside one: an entry to 1,000 characters, a
-call's summary to one line of 300, each result line to 200. The feed keeps the last 300 entries.
+for its end. Every text is cut at a character, never inside one, and only where it's long: a prompt
+or a reply to 20,000 characters (nearly every one stays whole, so what the agent wrote can be read in
+full), a call's summary (its whole command, with its lines) to 4,000, its result to its first 20
+lines of 500 characters each. The feed keeps the last 300 entries, and fewer when their texts
+together pass 1 MB (the oldest go first): it's sent whole to a phone each time it changes. The PC's
+window shows a call in short (one line of its summary, two of its result; Copy takes it whole), the
+phone folds a long one to three lines with **Show it all**.
 
 **Answering from the window:** while the session waits for you and runs in a terminal (an
 interactive Claude Code, on Windows or in WSL), the app reads the dialog its terminal shows as the web
