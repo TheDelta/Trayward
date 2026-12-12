@@ -55,7 +55,7 @@ fn across(rows: &[String], at: usize) -> bool {
 
 /// How many rows with something on them Claude Code shows below its input line at most
 /// (its footer: the mode, hints, a status line).
-pub const FOOTER_MAX: usize = 4;
+pub const FOOTER_MAX: usize = 6;
 
 /// A row inside the box, without its sides (`│`).
 fn inside(row: &str) -> &str {
@@ -81,6 +81,22 @@ pub fn input_line(rows: &[String]) -> Line {
     let text: Vec<&str> =
         std::iter::once(rest).chain(more.iter().map(|r| inside(r))).map(str::trim).filter(|t| !t.is_empty()).collect();
     if text.is_empty() { Line::Empty } else { Line::Holds(text.join(" ")) }
+}
+
+/// What Claude Code's footer (below its input line) says while a turn runs, and Esc stops it.
+const INTERRUPT: &str = "esc to interrupt";
+
+/// Whether the session shows a turn running that Esc stops: its footer, below an input line
+/// read as [`input_line`] reads it (and no dialog in its place), says so.
+pub fn working(rows: &[String]) -> bool {
+    if input_line(rows) == Line::Unseen || dialog(rows).is_some() {
+        return false;
+    }
+    let bottom = (0..rows.len()).rev().find(|&at| across(rows, at));
+    let footer = bottom.and_then(|at| rows.get(at + 1..)).unwrap_or_default();
+    // As one of Claude Code's own `·`-separated parts, not inside other text (a status line
+    // of the user's can show what a session says).
+    footer.iter().any(|r| r.split('·').any(|part| part.trim().eq_ignore_ascii_case(INTERRUPT)))
 }
 
 /// Whether the input line holds `text`, as typed: the same characters, whatever the rows
@@ -363,7 +379,7 @@ mod tests {
         assert_eq!(input_line(&narrow), Line::Unseen);
         // Something else below the line than a footer: not Claude Code's line.
         let mut below = screen(&["❯ "]);
-        below.extend((0..5).map(|n| format!("  line {n}")));
+        below.extend((0..=FOOTER_MAX).map(|n| format!("  line {n}")));
         assert_eq!(input_line(&below), Line::Unseen);
     }
 
@@ -554,5 +570,27 @@ mod tests {
         let mut narrow = permission();
         narrow[2] = "─".repeat(20);
         assert_eq!(dialog(&narrow), None);
+    }
+
+    /// A turn runs while the footer below the input line says Esc stops it (as Claude Code
+    /// 2.1 shows it), not when a reply or a dialog says so.
+    #[test]
+    fn sees_a_turn_running() {
+        let mut busy = screen(&["❯ "]);
+        busy.push("  ⏸ manual mode on · gh auth login for PR status · esc to interrupt".into());
+        assert!(working(&busy));
+        assert!(!working(&screen(&["❯ "])), "done: no hint");
+        // Said in a reply above the line: not the footer.
+        let mut said = vec!["● Press esc to interrupt it.".to_string()];
+        said.extend(screen(&["❯ "]));
+        assert!(!working(&said));
+        // Inside other text in the footer (a status line's): not Claude Code's hint.
+        let mut quoted = screen(&["❯ "]);
+        quoted.push("  last: \"press esc to interrupt\" · ⏵⏵ auto mode on".into());
+        assert!(!working(&quoted));
+        // A dialog shows: Esc would refuse it, not stop a turn.
+        let mut asks = permission();
+        asks.push("  esc to interrupt".into());
+        assert!(!working(&asks));
     }
 }

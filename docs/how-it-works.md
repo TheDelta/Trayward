@@ -1089,9 +1089,10 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   name, never to an address (and Chrome refuses `.local` names), so it's a PIN; the phone's password
   manager may fill it behind its own fingerprint. `GET /api/me` says where the device stands:
   `{"send": "off" | "no" | "pin" | "open"}` (with `until` while open). A text (`POST
-/api/live/<session>/send`, `{"text": …}`) is made one plain line (`send::clean`: line breaks and
-  runs of spaces as one space, no control or invisible characters, no backslash at its end, which
-  Claude Code would take as a line break) of at most 1,000 characters, and refused unless it starts
+/api/live/<session>/send`, `{"text": …}`) is made plain lines (`send::clean`: 20 at most, runs of
+  spaces as one space, no control or invisible characters, no backslash at a line's end, which
+  Claude Code would take as a line break, no empty line at the start or end and one at most between
+  others) of at most 1,000 characters, and refused unless it starts
   with a letter or a digit (of any script), a quote, an opening bracket or `@` (`send::first_ok`):
   anything else could be one of Claude Code's commands or shortcuts (`!` runs a shell command
   without the model, `/`, `#`, `&`, `?`), now or later, and an allowed list can't grow by itself; one
@@ -1167,7 +1168,20 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   has the same key and the option is one a phone may pick with that label (else `changed`, 409);
   the dialog still there after 1.5 seconds (looked at every 250 ms) is `unsent`. Without the
   switch, both are `answer_off` (403), and `GET /api/me` says `"answer": true` while it's on.
-  Every answer shows a bubble; reading one doesn't. Text is never typed while a dialog shows (it
+  Every answer shows a bubble; reading one doesn't. A text's line breaks are typed as Claude Code
+  takes one typed: a backslash, then Enter (it removes the backslash); each such Enter only after
+  the same checks as the last one (no dialog, the line shows what was typed so far, the PC not
+  used), and the line must still hold it afterwards (broken, not sent), else the rest isn't typed
+  (`unsent`).
+
+  **Stopping a turn** (`POST /api/live/<session>/stop`, `{}`; with the right to send and the PIN,
+  once a second per device): only for a session in a terminal here that works on a turn
+  (`working`, else `idle`, 409); the helper's `stop` presses Esc only when the terminal shows a
+  turn running (`screen::working`: the footer below the input line has "esc to interrupt" as one of
+  its `·`-separated parts, and no dialog is in its place, which Esc would refuse) and the input
+  line is empty (with a draft there, Esc would act on it instead: `draft`), then looks for 1.5 seconds whether the hint went
+  (`unsent` if not). It isn't held back while the PC is in use: Esc stops a turn and takes nothing
+  typed there away. Every stop shows a bubble. Text is never typed while a dialog shows (it
   would take the keys: a digit picks an option), neither before typing nor before Enter; after
   Enter, the text still in the input line (a list of suggestions took Enter) is `unsent`. One
   phone's job waits 5 seconds at most while another's is done (then `busy`), and the helper

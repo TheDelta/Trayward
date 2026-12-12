@@ -39,7 +39,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 100] = [
+    let pairs: [(&str, &str); 104] = [
         // The banner, the status.
         (
             "experimental",
@@ -194,6 +194,10 @@ pub fn texts() -> Value {
             t("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands."),
         ),
         ("send_failed", t("Couldn't send: try again.")),
+        ("stop", t("Stop")),
+        ("send_stopping", t("Stopping on the PC…")),
+        ("send_stopped", t("Stopped: the session waits for you now.")),
+        ("send_idle", t("It doesn't work on anything to stop.")),
         ("answer_looking", t("Reading the dialog on the PC…")),
         (
             "answer_none",

@@ -34,6 +34,8 @@ pub const PIN_MIN: usize = 6;
 pub const PIN_MAX: usize = 64;
 /// Most characters of a text.
 pub const TEXT_MAX: usize = 1000;
+/// At most this many lines.
+pub const LINES_MAX: usize = 20;
 /// The least time between two sends of a device.
 pub const GAP_MS: i64 = 5_000;
 /// Between two reads of a dialog by one device (ms).
@@ -119,7 +121,7 @@ fn stretch(salt: &[u8; 16], pin: &str) -> Option<[u8; 32]> {
 pub enum BadText {
     /// Nothing (left) to send.
     Empty,
-    /// More than [`TEXT_MAX`] characters.
+    /// More than [`TEXT_MAX`] characters, or [`LINES_MAX`] lines.
     Long,
     /// It doesn't start with a letter, a digit, a quote, a bracket or `@` ([`first_ok`]): it
     /// could be one of Claude Code's commands or shortcuts (`!` runs a shell command, `/`, `#`,
@@ -135,25 +137,38 @@ pub fn first_ok(c: char) -> bool {
     c.is_alphanumeric() || "\"'([{<@«»“„‘‚¿¡".contains(c)
 }
 
-/// The text as it's typed: one line (line breaks and runs of spaces as one space), without
-/// control characters or invisible ones that change how it looks, and without a backslash at
-/// its end (Claude Code takes one before Enter as a line break: the text would stay unsent).
+/// The text as it's typed: up to [`LINES_MAX`] lines (each without control characters or
+/// invisible ones that change how it looks, runs of spaces as one, and without a backslash at
+/// its end, which Claude Code takes as a line break of its own), no empty line at the start
+/// or the end, one at most between others; at most [`TEXT_MAX`] characters in all, and it
+/// starts as a prompt does ([`first_ok`]).
 pub fn clean(text: &str) -> Result<String, BadText> {
-    let flat: String =
-        text.chars().filter(|&c| !invisible_format(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let words: Vec<&str> = flat.split_whitespace().collect();
-    let line = words.join(" ");
-    let line = line.trim_end_matches(|c: char| c == '\\' || c.is_whitespace());
-    if line.is_empty() {
+    let text = text.replace(['\u{2028}', '\u{2029}'], "\n");
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        let flat: String =
+            line.chars().filter(|&c| !invisible_format(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let words = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = words.trim_end_matches(|c: char| c == '\\' || c.is_whitespace()).to_string();
+        if line.is_empty() && lines.last().is_none_or(String::is_empty) {
+            continue;
+        }
+        lines.push(line);
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    if lines.is_empty() {
         return Err(BadText::Empty);
     }
-    if line.chars().count() > TEXT_MAX {
+    let text = lines.join("\n");
+    if lines.len() > LINES_MAX || text.chars().count() > TEXT_MAX {
         return Err(BadText::Long);
     }
-    if !line.chars().next().is_some_and(first_ok) {
+    if !text.chars().next().is_some_and(first_ok) {
         return Err(BadText::Command);
     }
-    Ok(line.to_string())
+    Ok(text)
 }
 
 /// What a device may do now: the page asks (`GET /api/me`).
@@ -374,7 +389,12 @@ mod tests {
 
     #[test]
     fn text_goes_as_one_plain_line() {
-        assert_eq!(clean("  Fix the\r\n\ttest,  please \n"), Ok("Fix the test, please".into()));
+        assert_eq!(clean("  Fix the\r\n\ttest,  please \n"), Ok("Fix the\ntest, please".into()));
+        // Lines: no empty ones around them, one at most between them, no backslash at an end.
+        assert_eq!(clean("\n\nOne \\\n\n\n\nTwo\u{2028}three\n\n"), Ok("One\n\nTwo\nthree".into()));
+        assert_eq!(clean(&"a\n".repeat(LINES_MAX)), Ok(["a"; LINES_MAX].join("\n")));
+        assert_eq!(clean(&"a\n".repeat(LINES_MAX + 1)), Err(BadText::Long));
+        assert_eq!(clean("Run it\n/clear later"), Ok("Run it\n/clear later".into()), "only the start counts");
         assert_eq!(clean("a\u{1b}[2Jb"), Ok("a [2Jb".into()), "no escape sequences");
         assert_eq!(clean("a\u{202E}b\u{200B}c"), Ok("abc".into()), "nothing invisible");
         assert_eq!(clean("go on \\\\ \n"), Ok("go on".into()), "no line break at the end");

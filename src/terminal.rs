@@ -95,6 +95,9 @@ const DIALOG: &str = "dialog";
 const ANSWER: &str = "answer";
 /// The helper's environment variable with the answer.
 const ANSWER_VAR: &str = "TRAYWARD_ANSWER";
+/// The helper's first argument to stop the turn a session works on (Esc): `stop <pid> <its
+/// start time or 0>`.
+const STOP: &str = "stop";
 /// After an answer's key, how often and how far apart the helper looks whether its dialog
 /// went (1.5 seconds in all): only then was it taken.
 const ANSWER_LOOKS: u32 = 6;
@@ -114,6 +117,8 @@ const AT_PC: Duration = Duration::from_secs(10);
 const PART: usize = 16;
 /// The moment between the parts.
 const PART_GAP: Duration = Duration::from_millis(10);
+/// Before a line break's Enter, and after it: time for Claude Code to show the line.
+const LINE_LOOK: Duration = Duration::from_millis(150);
 
 /// When the helper started (see [`HELPER_DEADLINE`]).
 static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -222,7 +227,7 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
-    if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER].contains(&a.as_str())) {
+    if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER, STOP].contains(&a.as_str())) {
         return console_helper(mode, args.get(1), args.get(2));
     }
     let _ = HELPER_START.set(Instant::now());
@@ -287,6 +292,8 @@ pub enum Typed {
     NoDialog,
     /// Not the dialog the answer was for, or not an option a phone may pick: `changed`.
     Changed,
+    /// No turn running to stop: `idle`.
+    Idle,
     /// It couldn't be typed, and why: `failed <why>`.
     Failed(String),
 }
@@ -302,6 +309,7 @@ impl Typed {
             Typed::Unsent => "unsent".into(),
             Typed::NoDialog => "none".into(),
             Typed::Changed => "changed".into(),
+            Typed::Idle => "idle".into(),
             Typed::Failed(why) => format!("failed {why}"),
         }
     }
@@ -318,6 +326,7 @@ impl Typed {
             "unsent" => Typed::Unsent,
             "none" => Typed::NoDialog,
             "changed" => Typed::Changed,
+            "idle" => Typed::Idle,
             other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
         }
     }
@@ -339,6 +348,8 @@ fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) ->
         TYPE => unsafe { type_checked(&std::env::var(TEXT_VAR).unwrap_or_default(), Some(AT_PC)) }.line(),
         // SAFETY: as above.
         LOOK => unsafe { look_checked() },
+        // SAFETY: as above.
+        STOP => unsafe { stop_checked() }.line(),
         _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
             // SAFETY: as above.
             Ok(answer) => unsafe { answer_checked(&answer, Some(AT_PC)) }.line(),
@@ -377,6 +388,39 @@ fn in_console(pid: u32, started: Option<u64>, work: impl FnOnce() -> String) -> 
             }
         }
     }
+}
+
+/// Stops the turn the attached console's session works on: Esc, if it shows a turn running
+/// (its footer says Esc stops it, and no dialog is in its input line's place, which Esc would
+/// refuse); then it looks whether the turn stopped. Not held back while the PC is in use:
+/// stopping takes nothing away that's typed there.
+///
+/// # Safety
+/// The process must be attached to the console.
+unsafe fn stop_checked() -> Typed {
+    let console = match Console::open() {
+        Ok(console) => console,
+        Err(e) => return Typed::Failed(e.to_string()),
+    };
+    let Ok(rows) = console.screen() else { return Typed::Unseen };
+    if !screen::working(&rows) {
+        return Typed::Idle;
+    }
+    // A draft in the line: Esc would close its suggestions, or switch vim's mode, instead.
+    if matches!(screen::input_line(&rows), Line::Holds(_)) {
+        return Typed::Draft;
+    }
+    const VK_ESCAPE: u16 = 0x1B;
+    if let Err(e) = console.write(&[key(0x1B, VK_ESCAPE, true), key(0x1B, VK_ESCAPE, false)]) {
+        return Typed::Failed(e.to_string());
+    }
+    for _ in 0..ANSWER_LOOKS {
+        std::thread::sleep(ANSWER_LOOK_GAP);
+        if !console.screen().is_ok_and(|rows| screen::working(&rows)) {
+            return Typed::Sent;
+        }
+    }
+    Typed::Unsent
 }
 
 /// Reads the dialog the attached console shows: `dialog <JSON>`, or `none` when there's
@@ -457,13 +501,39 @@ unsafe fn type_checked(text: &str, at_pc: Option<Duration>) -> Typed {
         Some(Line::Unseen) | None => return Typed::Unseen,
     }
     let before = crate::win::last_input();
-    if let Err(e) = console.type_text(text) {
-        return Typed::Failed(e.to_string());
+    let used = || at_pc.is_some() && crate::win::last_input() != before;
+    // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
+    // that Enter checked as the last one is (no dialog came up, the line shows what was typed,
+    // the PC wasn't used), and afterwards the line must still hold it: broken, not sent.
+    let mut typed = String::new();
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            if let Err(e) = console.type_line("\\") {
+                return Typed::Failed(e.to_string());
+            }
+            std::thread::sleep(LINE_LOOK);
+            let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
+            if !console.screen().is_ok_and(|rows| shows(&rows, &format!("{typed}\\"))) || used() {
+                return Typed::Unsent;
+            }
+            if let Err(e) = console.write(&enter()) {
+                return Typed::Failed(e.to_string());
+            }
+            std::thread::sleep(LINE_LOOK);
+            if !console.screen().is_ok_and(|rows| shows(&rows, &typed)) {
+                return Typed::Unsent;
+            }
+            typed.push('\n');
+        }
+        if let Err(e) = console.type_line(line) {
+            return Typed::Failed(e.to_string());
+        }
+        typed.push_str(line);
     }
     std::thread::sleep(ENTER_AFTER);
     // Still no dialog: one that came up meanwhile would take Enter as its first option.
     let shown = console.screen().is_ok_and(|rows| screen::dialog(&rows).is_none() && screen::shows(&rows, text));
-    if !shown || (at_pc.is_some() && crate::win::last_input() != before) {
+    if !shown || used() {
         return Typed::Unsent;
     }
     if let Err(e) = console.write(&enter()) {
@@ -513,9 +583,9 @@ impl Console {
         Ok(())
     }
 
-    /// Types `text`, in parts ([`PART`]).
-    fn type_text(&self, text: &str) -> std::io::Result<()> {
-        let chars: Vec<char> = text.chars().collect();
+    /// Types `line` (no line break in it), in parts ([`PART`]).
+    fn type_line(&self, line: &str) -> std::io::Result<()> {
+        let chars: Vec<char> = line.chars().collect();
         for (n, part) in chars.chunks(PART).enumerate() {
             if n > 0 {
                 std::thread::sleep(PART_GAP);
@@ -626,6 +696,15 @@ fn run_helper(mode: &str, pid: u32, started: Option<u64>, env: &[(&str, &str)]) 
     Ok(out.stdout_text())
 }
 
+/// Stops the turn the Claude process `pid` (that started at `started`) works on, through the
+/// helper (see `stop_checked`): what became of it ([`Typed::Sent`]: stopped).
+pub fn stop_into(pid: u32, started: Option<u64>) -> Typed {
+    match run_helper(STOP, pid, started, &[]) {
+        Ok(said) => Typed::parse(&said),
+        Err(typed) => typed,
+    }
+}
+
 /// Why a text wasn't sent, for the user (none: it was).
 pub fn typed_why(typed: &Typed) -> Option<String> {
     let t = |text| Some(crate::i18n::t(text).to_string());
@@ -642,6 +721,7 @@ pub fn typed_why(typed: &Typed) -> Option<String> {
         }
         Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
         Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
+        Typed::Idle => t("The session showed no turn running, so nothing was pressed."),
         Typed::Failed(why) => Some(type_failed(why)),
     }
 }
@@ -1092,11 +1172,12 @@ mod tests {
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn types_into_a_console() {
-        let text = "grüße 🎉 world 中文";
+        let text = "grüße 🎉 world 中文\nand a second line";
         let (got, typed) = type_into_node("", text);
         assert_eq!(typed, Typed::Sent, "{got:?}");
         assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
-        assert_eq!(got[..got.len() - 1].concat(), text);
+        // A line break as a backslash and Enter.
+        assert_eq!(got[..got.len() - 1].concat(), text.replace('\n', "\\\r"));
         let (got, typed) = type_into_node("half a thought", "hi");
         assert_eq!((typed, got), (Typed::Draft, Vec::new()));
     }
@@ -1106,7 +1187,7 @@ mod tests {
     /// became of the text.
     fn type_into_node(draft: &str, text: &str) -> (Vec<String>, Typed) {
         // SAFETY: run while attached, as it needs.
-        in_node(Some(draft), || unsafe { type_checked(text, None) }, |typed| *typed == Typed::Sent)
+        in_node("line", draft, || unsafe { type_checked(text, None) }, |typed| *typed == Typed::Sent)
     }
 
     /// Reads and answers a permission dialog in a real console: a Node program shows one as
@@ -1117,7 +1198,7 @@ mod tests {
     #[ignore = "attaches the test process to another console; needs Node"]
     fn answers_a_dialog_in_a_console() {
         // SAFETY: run while attached, as it needs.
-        let (got, said) = in_node(None, || unsafe { look_checked() }, |_| false);
+        let (got, said) = in_node("dialog", "", || unsafe { look_checked() }, |_| false);
         assert!(got.is_empty(), "reading presses nothing: {got:?}");
         let json = said.strip_prefix("dialog ").unwrap_or_else(|| panic!("{said}"));
         let shown: Dialog = serde_json::from_str(json).unwrap();
@@ -1127,19 +1208,38 @@ mod tests {
         // Not that dialog any more: nothing pressed.
         let other = answer("0".repeat(64));
         // SAFETY: as above.
-        let (got, typed) = in_node(None, || unsafe { answer_checked(&other, None) }, |_| false);
+        let (got, typed) = in_node("dialog", "", || unsafe { answer_checked(&other, None) }, |_| false);
         assert_eq!((typed, got), (Typed::Changed, Vec::<String>::new()));
         let right = answer(shown.key().unwrap());
         // SAFETY: as above.
-        let (got, typed) = in_node(None, || unsafe { answer_checked(&right, None) }, |t| *t == Typed::Sent);
+        let (got, typed) = in_node("dialog", "", || unsafe { answer_checked(&right, None) }, |t| *t == Typed::Sent);
         assert_eq!(typed, Typed::Sent, "{got:?}");
         assert_eq!(got, [no.to_string()], "the number alone");
+    }
+
+    /// Stops a turn in a real console: a Node program shows one running as Claude Code does
+    /// (its footer says Esc stops it); it gets Esc alone, and shows the turn stopped. With no
+    /// turn running, nothing is pressed. Needs Node; run by hand as the others.
+    #[test]
+    #[ignore = "attaches the test process to another console; needs Node"]
+    fn stops_a_turn_in_a_console() {
+        // SAFETY: run while attached, as it needs.
+        let (got, typed) = in_node("line", "", || unsafe { stop_checked() }, |_| false);
+        assert_eq!((typed, got), (Typed::Idle, Vec::<String>::new()));
+        // A draft in the line: Esc would act on it, not stop the turn.
+        // SAFETY: as above.
+        let (got, typed) = in_node("working", "half a thought", || unsafe { stop_checked() }, |_| false);
+        assert_eq!((typed, got), (Typed::Draft, Vec::<String>::new()));
+        // SAFETY: as above.
+        let (got, typed) = in_node("working", "", || unsafe { stop_checked() }, |t| *t == Typed::Sent);
+        assert_eq!(typed, Typed::Sent, "{got:?}");
+        assert_eq!(got, ["\u{1b}"], "Esc alone");
     }
 
     /// Starts Node in a console of its own (no window), showing an input line holding `draft`
     /// (or, with none, a permission dialog), runs `work` attached to that console, and returns
     /// what Node read and what `work` said; it waits for Node to end while `wait` says so.
-    fn in_node<R>(draft: Option<&str>, work: impl FnOnce() -> R, wait: impl Fn(&R) -> bool) -> (Vec<String>, R) {
+    fn in_node<R>(mode: &str, draft: &str, work: impl FnOnce() -> R, wait: impl Fn(&R) -> bool) -> (Vec<String>, R) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let node = trayward_core::os::find_program("node").expect("Node");
@@ -1152,31 +1252,49 @@ mod tests {
         let script = r#"const fs = require("fs"), tty = require("tty");
 const input = new tty.ReadStream(fs.openSync("\\\\.\\CONIN$", "r+"));
 const out = new tty.WriteStream(fs.openSync("\\\\.\\CONOUT$", "r+"));
-const rule = "─".repeat(60), dialog = process.argv[2] === "dialog", draft = process.argv[3] ?? "";
-const line = (text) => {
-  out.write(`\x1b[2J\x1b[H● Done.\n${rule}\n❯ ${text}\n${rule}\n  ? for shortcuts`);
-  out.write(`\x1b[2A\x1b[${3 + text.length}G`);
+const rule = "─".repeat(60), dialog = process.argv[2] === "dialog";
+let working = process.argv[2] === "working";
+let typed = process.argv[3] ?? "";
+// The input line between two rules, its other lines below it, as Claude Code draws them.
+const draw = () => {
+  const [first, ...more] = typed.split("\n");
+  const rows = more.map((m) => `  ${m}\n`).join("");
+  const footer = working ? "  ⏸ manual mode on · esc to interrupt" : "  ? for shortcuts";
+  out.write(`\x1b[2J\x1b[H● Done.\n${rule}\n❯ ${first}\n${rows}${rule}\n${footer}`);
 };
 if (dialog) {
   out.write(`● Done.\n${rule}\n Bash command\n rm -f probe.txt\n Do you want to proceed?\n`);
   out.write(` ❯ 1. Yes\n   2. Yes, and don't ask again for rm commands\n   3. No\n Esc to cancel · Tab to amend`);
-} else line(draft);
+} else draw();
 input.setRawMode(true);
 input.on("data", (d) => {
   fs.appendFileSync(process.argv[1], JSON.stringify(d.toString()) + "\n");
   if (dialog) {
-    line("");
+    typed = "";
+    draw();
     setTimeout(() => process.exit(0), 1500);
-  } else if (d.includes(13)) {
-    line("");
-    setTimeout(() => process.exit(0), 1500);
+    return;
   }
-  else out.write(d.toString());
+  for (const c of d.toString()) {
+    // Esc stops a turn, as in Claude Code.
+    if (working && c.charCodeAt(0) === 27) {
+      working = false;
+      setTimeout(() => process.exit(0), 1500);
+      continue;
+    }
+    if (c !== "\r") typed += c;
+    // A backslash before Enter: a new line, as in Claude Code; else Enter sends it.
+    else if (typed.endsWith("\\")) typed = typed.slice(0, -1) + "\n";
+    else {
+      typed = "";
+      setTimeout(() => process.exit(0), 1500);
+    }
+  }
+  draw();
 });
 setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
-        let mode = if draft.is_some() { "line" } else { "dialog" };
         let mut child = std::process::Command::new(node)
-            .args(["-e", script, out.to_str().unwrap(), mode, draft.unwrap_or_default()])
+            .args(["-e", script, out.to_str().unwrap(), mode, draft])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1232,6 +1350,7 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             Typed::Unsent,
             Typed::NoDialog,
             Typed::Changed,
+            Typed::Idle,
             Typed::Failed("Access is denied.".into()),
         ] {
             assert_eq!(Typed::parse(&format!("{}\r\n", typed.line())), typed);

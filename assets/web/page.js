@@ -31,6 +31,7 @@ const SEND_REFUSED = {
   draft: "send_draft",
   unseen: "send_unseen",
   unsent: "send_unsent",
+  idle: "send_idle",
 };
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
@@ -798,6 +799,10 @@ export class Page {
     }
     const takes = TAKES_TEXT.has(this.live?.state);
     this.el("send-button").disabled = !takes || this.sending;
+    const working = this.live?.state === "working";
+    this.el("send-button").hidden = working;
+    this.el("stop-button").hidden = !working;
+    this.el("stop-button").disabled = this.sending;
     let note = this.sendNote;
     if (!note && send === "no") note = ["send_no"];
     if (!note && send === "open") {
@@ -960,6 +965,24 @@ export class Page {
     this.compose();
   }
 
+  /** Stops the turn the session works on (Esc in its terminal); says how it went. */
+  async stopTurn() {
+    const id = this.live?.id;
+    if (!sessionIdOk(id) || this.sending) return;
+    this.sending = true;
+    this.sendNote = ["send_stopping"];
+    this.compose();
+    const r = await this.post(`/api/live/${id}/stop`, {});
+    const said = r ? await r.json().catch(() => null) : null;
+    this.sending = false;
+    if (this.live?.id !== id) {
+      this.sendNote = null;
+      return this.compose();
+    }
+    this.sendNote = r?.ok ? ["send_stopped"] : this.sendRefused(r, said);
+    this.compose();
+  }
+
   /** What a refused send says; a refusal about this phone's right or PIN changes the box. */
   sendRefused(r, said) {
     if (!r) return ["unreachable"];
@@ -1097,12 +1120,13 @@ export class Page {
   /** The box to send a text (and the PIN), hidden until `compose` shows it. */
   composeBox() {
     const d = this.d;
-    const text = h(d, "input", {
+    // Several lines: Enter starts a new one, Send sends.
+    const text = h(d, "textarea", {
       id: "send-text",
-      type: "text",
+      rows: "2",
       maxlength: "1000",
       autocomplete: "off",
-      enterkeyhint: "send",
+      enterkeyhint: "enter",
       placeholder: this.t("send_label"),
       "aria-label": this.t("send_label"),
     });
@@ -1116,7 +1140,15 @@ export class Page {
       class: "primary",
       text: this.t("send"),
     });
-    const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send]);
+    // While the session works on a turn: Stop (Esc in its terminal).
+    const stop = h(d, "button", {
+      id: "stop-button",
+      type: "button",
+      text: this.t("stop"),
+      hidden: true,
+    });
+    stop.addEventListener("click", () => this.stopTurn());
+    const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send, stop]);
     sendForm.addEventListener("submit", (ev) => this.sendText(ev));
     // A password field, so the phone's password manager may keep the PIN (behind its fingerprint).
     const pin = h(d, "input", {

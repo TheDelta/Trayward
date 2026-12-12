@@ -106,7 +106,14 @@ test("sends a session text after the PIN, as Trayward would", () => {
   assert.deepEqual(said(send("Run the\n tests")), [200, { sent: true }]);
   const added = state.live[id].entries.at(-1);
   assert.equal(state.live[id].entries.length, before + 1);
-  assert.deepEqual([added.kind, added.doc.blocks[0].spans[0].text], ["prompt", "Run the tests"]);
+  assert.deepEqual([added.kind, added.doc.blocks[0].spans[0].text], ["prompt", "Run the\ntests"]);
+  // Stopping a turn: only one that runs.
+  const [working] = Object.entries(state.live).find(([, live]) => live.state === "working") ?? [];
+  if (working) {
+    assert.deepEqual(said(a("POST", `/api/live/${working}/stop`, "{}")), [200, { stopped: true }]);
+    assert.equal(state.live[working].state, "idle");
+  }
+  assert.deepEqual(said(a("POST", `/api/live/${id}/stop`, "{}")), [409, { error: "idle" }]);
   assert.equal(a("POST", "/api/live/nope/send", '{"text":"hi"}').status, 404);
   assert.equal(a("POST", "/api/other", "{}").status, 405);
   assert.equal(a("POST", "/api/unlock", "{").status, 400);

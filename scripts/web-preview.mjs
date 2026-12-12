@@ -195,15 +195,24 @@ function send(state, path, body, json) {
     state.live[answered] = { ...live, state: "working" };
     return json(200, { answered: true });
   }
+  const [, stopped] = path.match(/^\/api\/live\/([\w-]{1,64})\/stop$/) ?? [];
+  if (stopped) {
+    if (state.send !== "open") return json(403, { error: "pin" });
+    const live = state.live[stopped];
+    if (live?.state !== "working") return json(409, { error: "idle" });
+    state.live[stopped] = { ...live, state: "idle" };
+    return json(200, { stopped: true });
+  }
   const [, id] = path.match(/^\/api\/live\/([\w-]{1,64})\/send$/) ?? [];
   if (!id) return json(405, null);
   const live = state.live[id];
   if (!live) return json(404, { error: "gone" });
   if (state.send !== "open") return json(403, { error: "pin" });
   const text = String(asked?.text ?? "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .join(" ");
+    .split("\n")
+    .map((line) => line.split(/\s+/).filter(Boolean).join(" "))
+    .join("\n")
+    .trim();
   if (!text) return json(400, { error: "empty" });
   if (/^[!/#]/.test(text)) return json(400, { error: "command" });
   const seq = (live.entries.at(-1)?.seq ?? 0) + 1;

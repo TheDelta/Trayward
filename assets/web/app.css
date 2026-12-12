@@ -463,7 +463,8 @@ button.session::after {
   gap: 0.5rem;
 }
 
-.send-row input {
+.send-row input,
+.send-row textarea {
   flex: 1;
   min-width: 0;
   padding: 0.55rem 0.7rem;
@@ -479,6 +480,16 @@ button.session::after {
 }
 
 .send-row[hidden] {
+  display: none;
+}
+
+.send-row textarea {
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+}
+
+.send-row button[hidden] {
   display: none;
 }
 

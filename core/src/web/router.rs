@@ -65,6 +65,11 @@ pub trait Site: Send + Sync + 'static {
     fn answer(&self, _id: &str, _answer: &Answer, _device: &str) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
+    /// The paired device named `device` stops the turn session `id` works on: the app presses
+    /// Esc in its terminal, if it shows a turn running, and says how it went.
+    fn stop(&self, _id: &str, _device: &str) -> Result<(), NotNow> {
+        Err(NotNow::Elsewhere)
+    }
 }
 
 /// Why a session can't take a text now, or why it wasn't sent.
@@ -85,6 +90,8 @@ pub enum NotNow {
     /// Typed, but the input line didn't show it whole (or the PC was used meanwhile):
     /// not sent, it waits in the input line.
     Unsent,
+    /// It doesn't work on a turn (any more): nothing to stop.
+    Idle,
     /// It shows no dialog a phone can answer (none, or one with several questions or
     /// options to tick, which need the PC).
     NoDialog,
@@ -156,12 +163,13 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
         return Route::Respond(if path == "/api/unlock" {
             unlock(request, cx, &device)
         } else {
-            let live = path.strip_prefix("/api/live/");
-            match (live.and_then(|r| r.strip_suffix("/send")), live.and_then(|r| r.strip_suffix("/answer"))) {
-                (Some(id), _) if session_id_ok(id) => send_text(request, cx, &device, id),
-                (_, Some(id)) if session_id_ok(id) => answer(request, cx, &device, id),
-                (Some(_), _) | (_, Some(_)) => Response::error(Status::NotFound),
-                (None, None) => Response::error(Status::MethodNotAllowed),
+            let live = path.strip_prefix("/api/live/").and_then(|r| r.rsplit_once('/'));
+            match live {
+                Some((id, _)) if !session_id_ok(id) => Response::error(Status::NotFound),
+                Some((id, "send")) => send_text(request, cx, &device, id),
+                Some((id, "answer")) => answer(request, cx, &device, id),
+                Some((id, "stop")) => stop(request, cx, &device, id),
+                _ => Response::error(Status::MethodNotAllowed),
             }
         });
     }
@@ -356,8 +364,36 @@ fn not_now(why: NotNow) -> Response {
         NotNow::Unseen => refused(Status::Conflict, "unseen"),
         NotNow::Unsent => refused(Status::Conflict, "unsent"),
         NotNow::NoDialog => refused(Status::Conflict, "none"),
+        NotNow::Idle => refused(Status::Conflict, "idle"),
         NotNow::Changed => refused(Status::Conflict, "changed"),
         NotNow::Failed => refused(Status::Unavailable, "failed"),
+    }
+}
+
+/// `POST /api/live/<id>/stop` (`{}`): `{"stopped": true}` once Esc stopped the turn session
+/// `id` worked on; else why not, as `send_text`'s, and `idle` (409) when it works on none.
+/// Like reading a dialog, once a second at most per device (`soon`, 429); stopping needs the
+/// right to send and the PIN, not answering.
+fn stop(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
+    if json_body::<serde_json::Map<String, serde_json::Value>>(request).is_none() {
+        return Response::error(Status::BadRequest);
+    }
+    let name = {
+        let mut pairing = lock(cx.pairing);
+        match pairing.may_send(device, cx.now) {
+            Ok(()) | Err(Closed::Soon(_)) => {}
+            Err(Closed::Access(access)) => return refused(Status::Forbidden, access.key()),
+        }
+        if let Err(secs) = pairing.look(device, cx.now) {
+            let mut response = refused(Status::TooManyRequests, "soon");
+            response.headers.push(("Retry-After", secs.to_string()));
+            return response;
+        }
+        pairing.device(device).map(|d| d.name.clone()).unwrap_or_default()
+    };
+    match cx.site.stop(id, &name) {
+        Ok(()) => Response::json(serde_json::json!({ "stopped": true }).to_string().into_bytes()),
+        Err(why) => not_now(why),
     }
 }
 
@@ -547,6 +583,18 @@ pub(crate) mod testing {
                 "s-unseen" => Err(NotNow::Unseen),
                 "s-unsent" => Err(NotNow::Unsent),
                 "s-failed" => Err(NotNow::Failed),
+                _ => Err(NotNow::Gone),
+            }
+        }
+
+        /// `s-1` stops (kept in [`SENT`]), `s-idle` works on nothing.
+        fn stop(&self, id: &str, device: &str) -> Result<(), NotNow> {
+            match id {
+                "s-1" => {
+                    SENT.with(|s| s.borrow_mut().push(format!("{device}: stop")));
+                    Ok(())
+                }
+                "s-idle" => Err(NotNow::Idle),
                 _ => Err(NotNow::Gone),
             }
         }
@@ -769,9 +817,18 @@ mod tests {
         assert_eq!(post(&f, "/api/live/a b/send", &cookie, r#"{"text":"hi"}"#).status, Status::NotFound);
         assert_eq!(post(&f, "/api/live/s-1", &cookie, r#"{"text":"hi"}"#).status, Status::MethodNotAllowed);
         assert_eq!(post(&f, "/somewhere", &cookie, "{}").status, Status::MethodNotAllowed);
-        // Sent: one line, with the device's name; then not again for a moment.
+        // Sent: its lines, with the device's name; then not again for a moment.
         assert_eq!(said(&send("Run the\ntests ")), (Status::Ok, json!({ "sent": true })));
-        assert_eq!(super::testing::SENT.with(|s| s.borrow().clone()), ["Pixel: Run the tests"]);
+        assert_eq!(super::testing::SENT.with(|s| s.borrow().clone()), ["Pixel: Run the\ntests"]);
+        // Stopping a turn: no gap after a text (a turn may need stopping at once), only between stops.
+        let stop = |session: &str| post(&f, &format!("/api/live/{session}/stop"), &cookie, "{}");
+        assert_eq!(said(&stop("s-1")), (Status::Ok, json!({ "stopped": true })));
+        assert_eq!(said(&stop("s-1")).0, Status::TooManyRequests);
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(said(&stop("s-idle")), (Status::Conflict, json!({ "error": "idle" })));
+        assert_eq!(post(&f, "/api/live/s-1/stop", &cookie, "").status, Status::BadRequest);
+        assert_eq!(post(&f, "/api/live/a b/stop", &cookie, "{}").status, Status::NotFound);
+        f.now.set(f.now.get() - 1_000);
         assert_eq!(f.pairing.lock().unwrap().devices()[0].last_sent, f.now.get());
         let soon = send("again");
         assert_eq!(said(&soon), (Status::TooManyRequests, json!({ "error": "soon" })));

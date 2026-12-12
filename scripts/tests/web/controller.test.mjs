@@ -403,6 +403,10 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
         sent.push(JSON.parse(o.body).text);
         return replies.shift() ?? answer(200, { sent: true });
       },
+      "/api/live/demo-1/stop": () => {
+        sent.push("stop");
+        return replies.shift() ?? answer(200, { stopped: true });
+      },
     },
   });
   await h.p.start();
@@ -526,16 +530,41 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
     assert.equal(note(), said);
     assert.equal(text.value, "again");
   }
-  // While the session works or waits for the PC, Send waits.
+  // While the session works, Stop in Send's place: Esc on the PC.
   h.streams.at(-1).send({ ...live, state: "working" });
   text.dispatch("input");
-  assert.ok(el("send-button").disabled);
+  assert.ok(el("send-button").hidden && !el("stop-button").hidden);
+  assert.equal(note(), "It's working: send when it's done.");
+  await Promise.all(el("stop-button").click());
+  assert.equal(sent.at(-1), "stop");
+  assert.equal(note(), "Stopped: the session waits for you now.");
+  replies.push(answer(409, { error: "idle" }));
+  await Promise.all(el("stop-button").click());
+  assert.equal(note(), "It doesn't work on anything to stop.");
+  // Another session's view by the time the answer comes: not that one's to show.
+  let stopped;
+  replies.push(new Promise((done) => (stopped = done)));
+  const stopping = Promise.all(el("stop-button").click());
+  await new Promise((r) => setImmediate(r));
+  assert.equal(note(), "Stopping on the PC…");
+  const viewed = h.p.live;
+  h.p.live = { ...viewed, id: "demo-2" };
+  stopped(answer(200, { stopped: true }));
+  await stopping;
+  h.p.live = viewed;
+  text.dispatch("input");
   assert.equal(note(), "It's working: send when it's done.");
   h.streams.at(-1).send({ ...live, state: "needs_you" });
   assert.equal(note(), "It waits for you on the PC.");
   h.streams.at(-1).send({ ...live, state: "done" });
-  assert.ok(!el("send-button").disabled);
+  assert.ok(!el("send-button").disabled && el("stop-button").hidden);
+  // Several lines: a box Enter starts a new line in.
+  assert.equal(text.tagName.toLowerCase(), "textarea");
+  text.value = "First\nsecond";
+  await submit(h, "send-form");
+  assert.equal(sent.at(-1), "First\nsecond");
   // The PIN's time ran out: asked again, the text kept.
+  text.value = "again";
   replies.push(answer(403, { error: "pin" }));
   await submit(h, "send-form");
   assert.ok(el("send-form").hidden && !el("pin-form").hidden);

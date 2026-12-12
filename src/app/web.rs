@@ -44,6 +44,7 @@ fn not_now(typed: &Typed) -> NotNow {
         Typed::Unseen => NotNow::Unseen,
         Typed::Unsent => NotNow::Unsent,
         Typed::NoDialog => NotNow::NoDialog,
+        Typed::Idle => NotNow::Idle,
         Typed::Changed => NotNow::Changed,
         Typed::Sent | Typed::Failed(_) => NotNow::Failed,
     }
@@ -103,18 +104,21 @@ impl App {
             let _ = reply.send(Err(NotNow::Elsewhere));
             return;
         }
-        let (id, text) = match &job {
-            Job::Send(sent) => (sent.id.clone(), true),
-            Job::Look(id) | Job::Answer(id, ..) => (id.clone(), false),
+        let (id, text, stop) = match &job {
+            Job::Send(sent) => (sent.id.clone(), true, false),
+            Job::Look(id) | Job::Answer(id, ..) => (id.clone(), false, false),
+            Job::Stop(id, _) => (id.clone(), false, true),
         };
         let no_longer = if text {
             i18n::t("The session no longer waits for a prompt in a terminal here.")
+        } else if stop {
+            i18n::t("The session no longer works on a turn in a terminal here.")
         } else {
             i18n::t("The session no longer waits for you in a terminal here.")
         };
         let Some(s) = self.sessions.get(&id) else { return self.refuse_job(&job, &reply, NotNow::Gone, no_longer) };
         let (started, status) = (s.claude_started, s.status);
-        let Some(pid) = self.web_terminal(&id).filter(|_| text || self.prefs.web_answer) else {
+        let Some(pid) = self.web_terminal(&id).filter(|_| text || stop || self.prefs.web_answer) else {
             return self.refuse_job(&job, &reply, NotNow::Elsewhere, no_longer);
         };
         // Its process ended, and the pid may be another's by now: the same start time, or
@@ -132,6 +136,10 @@ impl App {
                 return self.refuse_job(&job, &reply, NotNow::Busy, no_longer);
             }
             self.web_sent_at.insert(id, now);
+        } else if stop {
+            if status != crate::sessions::Status::Working {
+                return self.refuse_job(&job, &reply, NotNow::Idle, no_longer);
+            }
         } else if status != crate::sessions::Status::NeedsInput {
             return self.refuse_job(&job, &reply, NotNow::NoDialog, no_longer);
         }
@@ -140,13 +148,18 @@ impl App {
             let typed = match &job {
                 Job::Send(sent) => crate::terminal::type_into(pid, started, &sent.text),
                 Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer),
+                Job::Stop(..) => crate::terminal::stop_into(pid, started),
                 Job::Look(_) => {
                     let read = crate::terminal::look_into(pid, started);
                     let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
                     return;
                 }
             };
-            let done = if text { Done::Sent } else { Done::Answered };
+            let done = match (text, stop) {
+                (true, _) => Done::Sent,
+                (_, true) => Done::Stopped,
+                _ => Done::Answered,
+            };
             let _ = reply.send(if typed == Typed::Sent { Ok(done) } else { Err(not_now(&typed)) });
             post_boxed(ctl, POSTED_WEB_TYPED, (job, typed));
         });
@@ -173,6 +186,7 @@ impl App {
     fn job_bubble(&self, job: &Job, failed: Option<String>) -> Option<bubble::Model> {
         let (id, device, quote, answered) = match job {
             Job::Look(_) => return None,
+            Job::Stop(id, device) => return Some(self.stop_bubble(id, device, failed)),
             Job::Send(sent) => {
                 let start: String = sent.text.chars().take(80).collect();
                 let quote = if start.len() < sent.text.len() { format!("{start}…") } else { start };
@@ -209,6 +223,32 @@ impl App {
             detail,
             badge: None,
         })
+    }
+
+    /// The bubble for a phone that stopped a session's turn: who and which, or why it didn't.
+    fn stop_bubble(&self, id: &str, device: &str, failed: Option<String>) -> bubble::Model {
+        let session = self.sessions.get(id).map_or_else(String::new, |s| match s.description() {
+            Some(about) => format!("{} · {about}", s.display_name()),
+            None => s.display_name(),
+        });
+        let device = if device.is_empty() { i18n::t("A phone").to_string() } else { device.to_string() };
+        let (headline, detail, status) = match failed {
+            None => (i18n::f("{0} stopped the turn", &[&device]), session, crate::sessions::Status::NeedsInput),
+            Some(why) => (
+                i18n::f("{0} couldn't stop the turn", &[&device]),
+                format!("{session}\n{why}").trim().to_string(),
+                crate::sessions::Status::Working,
+            ),
+        };
+        bubble::Model {
+            dark: self.dark,
+            session_id: id.to_string(),
+            status,
+            urgent: false,
+            headline,
+            detail,
+            badge: None,
+        }
     }
 
     /// Hands `command` to the companion's thread (there's none in the demo).

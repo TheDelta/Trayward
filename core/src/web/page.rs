@@ -72,6 +72,8 @@ pub enum Job {
     Look(String),
     /// Pick an option of the dialog it shows: session `id`, the answer, the device's name.
     Answer(String, Answer, String),
+    /// Stop the turn it works on (Esc): session `id`, the device's name.
+    Stop(String, String),
 }
 
 /// What the app did: the text sent, the dialog read, the answer given.
@@ -80,6 +82,7 @@ pub enum Done {
     Sent,
     Dialog(Dialog),
     Answered,
+    Stopped,
 }
 
 /// Where the app takes a [`Job`] and does it: what it did, or why not. Called on the
@@ -325,6 +328,18 @@ impl Site for Page {
         }
         match self.hand_over(Job::Look(id.into()))? {
             Done::Dialog(dialog) => Ok(dialog),
+            _ => Err(NotNow::Failed),
+        }
+    }
+
+    /// Only of a session with a live view that runs in a terminal here and works on a turn;
+    /// the app looks at its terminal before it presses Esc.
+    fn stop(&self, id: &str, device: &str) -> Result<(), NotNow> {
+        if self.in_terminal(id)? != "working" {
+            return Err(NotNow::Idle);
+        }
+        match self.hand_over(Job::Stop(id.into(), device.into()))? {
+            Done::Stopped => Ok(()),
             _ => Err(NotNow::Failed),
         }
     }
@@ -611,6 +626,7 @@ mod tests {
                 Job::Send(_) => Ok(Done::Sent),
                 Job::Look(_) => Ok(Done::Dialog(shown.clone())),
                 Job::Answer(..) => Ok(Done::Answered),
+                Job::Stop(..) => Ok(Done::Stopped),
             }
         }));
         assert_eq!(page.send("a", "hi", "Pixel"), Ok(()));
@@ -630,6 +646,10 @@ mod tests {
         assert_eq!(page.answer("w", &answer, "Pixel"), Err(NotNow::NoDialog));
         assert_eq!(page.choices("c"), Err(NotNow::Elsewhere));
         assert_eq!(page.answer("z", &answer, "Pixel"), Err(NotNow::Gone));
+        // Stopping: only a session that works on a turn.
+        assert_eq!(page.stop("w", "Pixel"), Ok(()));
+        assert_eq!(page.stop("a", "Pixel"), Err(NotNow::Idle));
+        assert_eq!(page.stop("c", "Pixel"), Err(NotNow::Elsewhere));
         assert!(!page.answering());
         page.set_answering(true);
         assert!(page.answering());
@@ -643,6 +663,7 @@ mod tests {
                 sent("a", "draft"),
                 Job::Look("n".into()),
                 Job::Answer("n".into(), answer, "Pixel".into()),
+                Job::Stop("w".into(), "Pixel".into()),
             ]
         );
     }

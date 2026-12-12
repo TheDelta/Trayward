@@ -902,10 +902,14 @@ permissions skipped, without asking you), so it's fenced in:
   and fill it after your fingerprint (Chrome: "Use screen lock before filling passwords"). A
   fingerprint can't stand in for the PIN directly: browsers offer it only to sites with a domain
   name, and the page has an address.
-- **Plain text only:** one line (line breaks become spaces), at most 1,000 characters, no keys but
-  Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
+- **Plain text only:** up to 20 lines (typed as Claude Code takes a line break: a backslash, then
+  Enter), at most 1,000 characters, no keys but Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
   Claude Code's commands (`!` runs a shell command without the model, `/`, `#`, `&`, `?`). One text
   every 5 seconds.
+- **Stop:** while a session works on a turn, **Stop** in **Send**'s place presses Esc in its
+  terminal, which stops the turn as Esc at the PC does, only when the terminal shows a turn running
+  ("esc to interrupt" below the input line). It's not held back while the PC is in use: stopping
+  takes nothing away that's typed there.
 - **Not while you're at the PC:** if the keyboard or mouse was used in the last 10 seconds, nothing
   is typed, and the phone says someone is using the PC.
 - **Only into an empty input line:** Trayward reads what the terminal shows. It types only when
