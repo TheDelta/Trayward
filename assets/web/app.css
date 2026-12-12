@@ -438,10 +438,97 @@ button.session::after {
   overflow-wrap: normal;
 }
 
+/* The bar at the bottom of a live view: the state, Top and End. */
+.live {
+  padding-bottom: 4.5rem;
+}
+
+.live-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.5rem max(1rem, env(safe-area-inset-right)) calc(0.5rem + env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-left));
+  overflow: hidden;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -2px 8px rgb(0 0 0 / 12%);
+}
+
+/* A block, not the flex row `.live .state` makes it: an ellipsis cuts only a block's own line. */
+.live-bar .state {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.live-bar .state .dot {
+  margin-right: 0.5rem;
+  vertical-align: middle;
+}
+
+.live-bar .jump {
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  font-size: 1.1rem;
+}
+
+/* While the session works: a line that runs along the bar's top edge. */
+.live-bar.state-working::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30%;
+  height: 3px;
+  background: var(--working);
+  animation: running 1.4s ease-in-out infinite;
+}
+
+@keyframes running {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+/* A working session's dot breathes. */
+.dot.state-working {
+  animation: breathing 1.6s ease-in-out infinite;
+}
+
+@keyframes breathing {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.state-working,
+  .live-bar.state-working::before {
+    animation: none;
+  }
+
+  .live-bar.state-working::before {
+    width: 100%;
+  }
+}
+
 .new-below {
   position: fixed;
   left: 50%;
-  bottom: calc(1rem + env(safe-area-inset-bottom));
+  bottom: calc(4.5rem + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   background: var(--accent);
   border-color: var(--accent);
@@ -635,6 +722,14 @@ hr {
   .dot.state-needs_you,
   .dot.state-done {
     background: Highlight;
+  }
+
+  .live-bar.state-working::before {
+    background: Highlight;
+  }
+
+  .live-bar {
+    border-top: 1px solid CanvasText;
   }
 
   .waiting-banner,

@@ -215,6 +215,8 @@
       "missing": "No transcript yet: it starts with the session's first prompt.",
       "nothing": "Nothing written yet.",
       "new_below": "New below",
+      "to_top": "To the top",
+      "to_end": "To the end",
       "ended": "This session isn't listed any more.",
       "code": "Code",
       "link": "Link: {0}"

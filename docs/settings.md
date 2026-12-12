@@ -810,7 +810,9 @@ paired devices and the certificate. It's in the list while the web companion is 
 - **A Claude Code session's live view**, when you tap it: your prompts and the agent's replies,
   formatted (headings, lists, code that scrolls sideways, tables), its tool calls with ✓, ✗ or
   waiting, and a banner while it waits for you. It stays at the end as entries come, unless you
-  scrolled up (then **New below** takes you there). Needs [Session details](#session-details) and
+  scrolled up (then **New below** takes you there). A bar at the bottom shows the session's state
+  again, with a line running along it while the session works, and **↑** and **↓** to jump to the
+  top or the end. Needs [Session details](#session-details) and
   the [Live view](#live-view) extension on: a phone shows no more than the PC.
   A session's transcript is read for it only while a phone has its live view open.
 

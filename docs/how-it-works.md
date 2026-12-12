@@ -1295,7 +1295,9 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   shown again), and the page says "Offline" meanwhile; 401 says the phone isn't paired, 429 for
   how long it's locked out. A live view keeps each entry's nodes while it doesn't change, follows
   the end unless scrolled up (then **New below**), and announces the waiting banner politely
-  (`aria-live`). Light or dark follows the phone, high contrast its colours (`forced-colors`).
+  (`aria-live`). A bar fixed at the bottom repeats the state (hidden from screen readers, which have
+  it above) with Top and End; while the session works a line runs along its top and the state's dot
+  breathes (both still with `prefers-reduced-motion`). Light or dark follows the phone, high contrast its colours (`forced-colors`).
 - **Tested** in Node (`scripts/tests/web/`, `node --test`, no packages) with a fake document that
   records what's built, and fake fetch, EventSource and timers; at least 90 % of the scripts
   covered. `npm run web-preview` serves the page with made-up data on 127.0.0.1 (plain HTTP, the

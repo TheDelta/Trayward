@@ -287,6 +287,20 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.ok(h.d.getElementById("feed-note").hidden);
   assert.equal(h.d.getElementById("feed").children.length, 6);
   assert.equal(h.scrolls.length, 1, "it starts at the end");
+  // The bar at the bottom: the state again (hidden from screen readers), Top and End.
+  const bar = h.d.getElementById("live-bar");
+  assert.equal(bar.className, "live-bar state-needs_you");
+  const barState = h.d.getElementById("live-bar-state");
+  assert.equal(barState.getAttribute("aria-hidden"), "true");
+  assert.equal(barState.textContent, h.d.getElementById("live-state").textContent);
+  const [toTop, toEnd] = tags(bar, "button");
+  assert.deepEqual(
+    [toTop.getAttribute("aria-label"), toEnd.getAttribute("aria-label")],
+    ["To the top", "To the end"],
+  );
+  toTop.click();
+  toEnd.click();
+  assert.deepEqual(h.scrolls.splice(1), [0, 800]);
   // Scrolled up: a new entry doesn't move it, New below shows; entries that didn't change keep their nodes.
   const first = h.d.getElementById("feed").children[0];
   h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
@@ -304,6 +318,7 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.equal(h.d.getElementById("feed").children[0], first);
   assert.equal(h.d.getElementById("feed").children.length, 7);
   assert.ok(h.d.getElementById("waiting").hidden);
+  assert.equal(bar.className, "live-bar state-working", "working: the bar runs");
   const below = h.d.getElementById("new-below");
   assert.ok(!below.hidden);
   assert.equal(h.scrolls.length, 1);
@@ -332,6 +347,12 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
   es.send({ ...more, entries: [], found: "missing", earlier: false });
   assert.equal(h.scrolls.length, 3);
+  // At the very end with the address bar hidden (the window taller than clientHeight): too.
+  h.d.scrollingElement = { scrollTop: 2144, clientHeight: 800, scrollHeight: 3000 };
+  h.env.window.innerHeight = 856;
+  es.send({ ...more, entries: [], found: "missing", earlier: false });
+  assert.equal(h.scrolls.length, 4);
+  delete h.env.window.innerHeight;
   assert.equal(
     h.d.getElementById("feed-note").textContent,
     "No transcript yet: it starts with the session's first prompt.",

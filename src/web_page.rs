@@ -39,7 +39,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 68] = [
+    let pairs: [(&str, &str); 70] = [
         // The banner, the status.
         (
             "experimental",
@@ -140,6 +140,8 @@ pub fn texts() -> Value {
         ("missing", t("No transcript yet: it starts with the session's first prompt.")),
         ("nothing", t("Nothing written yet.")),
         ("new_below", t("New below")),
+        ("to_top", t("To the top")),
+        ("to_end", t("To the end")),
         ("ended", t("This session isn't listed any more.")),
         ("code", t("Code")),
         ("link", t("Link: {0}")),

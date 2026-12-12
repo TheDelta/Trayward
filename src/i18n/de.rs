@@ -367,6 +367,8 @@ pub const DE: Table = &[
     ("Copy the reply", "Antwort kopieren"),
     ("Copy the tool call", "Werkzeugaufruf kopieren"),
     ("New below", "Neues unten"),
+    ("To the top", "Nach oben"),
+    ("To the end", "Zum Ende"),
     ("Links: {0}", "Links: {0}"),
     // From menu.rs:
     ("Refresh now", "Jetzt aktualisieren"),

@@ -97,6 +97,11 @@ test("follows the end only when scrolled to it", () => {
   assert.ok(page.atEnd({ scrollTop: 960, clientHeight: 800, scrollHeight: 1800 }));
   assert.ok(!page.atEnd({ scrollTop: 900, clientHeight: 800, scrollHeight: 1800 }));
   assert.ok(page.atEnd({ scrollTop: 0, clientHeight: 800, scrollHeight: 500 }));
+  // The address bar hidden: the window shows more than the page's clientHeight says.
+  const hidden = { scrollTop: 944, clientHeight: 800, scrollHeight: 1800 };
+  assert.ok(!page.atEnd(hidden));
+  assert.ok(page.atEnd(hidden, 856));
+  assert.ok(!page.atEnd(hidden, undefined));
 });
 
 test("builds elements, never handlers, styles or addresses", () => {
@@ -375,4 +380,15 @@ test("finds nodes in a tree", () => {
     page.findBy({}, () => false),
     null,
   );
+});
+
+test("the bar's state is cut with an ellipsis: a block there, not the live view's flex row", () => {
+  const css = readFileSync(join(root, "assets", "web", "app.css"), "utf8");
+  // `.live .state` makes a flex row, which `.live-bar .state` (as specific, later) must undo:
+  // text-overflow cuts only a block's own line, never a flex item's.
+  assert.match(css, /\n\.live \.state \{[^}]*display: flex;/);
+  const bar = /\n\.live-bar \.state \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(bar, /display: block;/);
+  assert.match(bar, /text-overflow: ellipsis;/);
+  assert.ok(css.indexOf("\n.live-bar .state {") > css.indexOf("\n.live .state {"));
 });

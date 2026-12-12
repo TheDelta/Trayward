@@ -112,9 +112,14 @@ export function deviceName(userAgent, texts) {
   return tr(texts, "phone");
 }
 
-/** Whether a view is scrolled to (near) its end: then it follows what comes. */
-export function atEnd({ scrollTop, clientHeight, scrollHeight }, slack = 48) {
-  return scrollTop + clientHeight >= scrollHeight - slack;
+/**
+ * Whether a view is scrolled to (near) its end: then it follows what comes. `seen` is how
+ * much of it shows: on a phone the window's height, which grows when the browser hides its
+ * address bar while the page's `clientHeight` stays the smaller one (else at the very end
+ * it'd be a bar's height short of it).
+ */
+export function atEnd({ scrollTop, clientHeight, scrollHeight }, seen = 0, slack = 48) {
+  return scrollTop + Math.max(clientHeight, Number(seen) || 0) >= scrollHeight - slack;
 }
 
 // ---------- building nodes ----------
@@ -750,7 +755,7 @@ export class Page {
     if (typeof live !== "object" || live === null || !sessionIdOk(live.id)) return;
     this.setSkew(live.now);
     const fresh = this.live?.id !== live.id || !this.el("feed");
-    const follow = fresh || atEnd(this.d.scrollingElement);
+    const follow = fresh || this.atEnd();
     const before = this.lastSeq();
     this.live = live;
     if (fresh) this.liveSkeleton();
@@ -780,6 +785,27 @@ export class Page {
       text: `↓ ${this.t("new_below")}`,
     });
     more.addEventListener("click", () => this.toEnd());
+    // At the bottom: the state again (where the view follows what comes) and the ways up and
+    // down; screen readers have the state above, so its copy here is hidden from them.
+    const top = h(d, "button", {
+      type: "button",
+      class: "jump",
+      "aria-label": this.t("to_top"),
+      text: "↑",
+    });
+    top.addEventListener("click", () => this.env.window.scrollTo(0, 0));
+    const end = h(d, "button", {
+      type: "button",
+      class: "jump",
+      "aria-label": this.t("to_end"),
+      text: "↓",
+    });
+    end.addEventListener("click", () => this.toEnd());
+    const bar = h(d, "div", { id: "live-bar", class: "live-bar" }, [
+      h(d, "p", { id: "live-bar-state", class: "state", "aria-hidden": "true" }),
+      top,
+      end,
+    ]);
     this.main().replaceChildren(
       h(d, "section", { class: "live", "aria-labelledby": "live-title" }, [
         this.backButton(),
@@ -796,6 +822,7 @@ export class Page {
         h(d, "ol", { id: "feed", class: "feed" }),
         h(d, "p", { id: "feed-note", class: "note", hidden: true }),
         more,
+        bar,
       ]),
     );
     heading.focus();
@@ -811,6 +838,13 @@ export class Page {
       stateLine(live, this.now(), this.texts),
     ];
     this.el("live-state").replaceChildren(...line);
+    // The bar's copy, and its look while the session works (a line that runs).
+    const state = STATES.has(live.state) ? live.state : "idle";
+    this.el("live-bar").className = `live-bar state-${state}`;
+    this.el("live-bar-state").replaceChildren(
+      ...stateDot(this.d, live.state, this.texts),
+      stateLine(live, this.now(), this.texts),
+    );
     this.setText("waiting", waitingText(live, this.texts)).hidden = live.state !== "needs_you";
   }
 
@@ -840,8 +874,12 @@ export class Page {
     this.el("new-below").hidden = true;
   }
 
+  atEnd() {
+    return atEnd(this.d.scrollingElement, this.env.window.innerHeight);
+  }
+
   scrolled() {
-    if (this.newBelow && atEnd(this.d.scrollingElement)) {
+    if (this.newBelow && this.atEnd()) {
       this.newBelow = false;
       this.el("new-below").hidden = true;
     }
