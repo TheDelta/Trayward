@@ -62,19 +62,13 @@ test("waits longer after each failure, at most 30 seconds", () => {
 });
 
 test("reads the fragment: pairing, a live view, the status", () => {
-  const ca = "AB".repeat(32);
-  assert.deepEqual(page.route(`#pair=c0De-_xyz&ca=${ca}`), {
+  assert.deepEqual(page.route("#pair=c0De-_xyz"), { view: "pair", code: "c0De-_xyz" });
+  // A fingerprint after it (from an older QR code) is left alone.
+  assert.deepEqual(page.route(`#pair=c0De-_xyz&ca=${"ab".repeat(32)}`), {
     view: "pair",
     code: "c0De-_xyz",
-    ca: ca.toLowerCase(),
   });
-  for (const bad of [
-    `#pair=short&ca=${ca}`,
-    `#pair=has%20space__&ca=${ca}`,
-    "#pair=c0De-_xyz&ca=abc",
-    `#x=1&ca=${ca}`,
-    "#pair=",
-  ]) {
+  for (const bad of ["#pair=short", "#pair=has%20space__", "#pair="]) {
     assert.deepEqual(page.route(bad), { view: "pair-bad" }, bad);
   }
   assert.deepEqual(page.route("#live/demo-1"), { view: "live", id: "demo-1" });
@@ -84,8 +78,6 @@ test("reads the fragment: pairing, a live view, the status", () => {
     assert.deepEqual(page.route(status), { view: "status" });
   }
   assert.ok(page.sessionIdOk("a_b-1") && !page.sessionIdOk("a.b") && !page.sessionIdOk(7));
-  assert.equal(page.fingerprint("ab01ff"), "AB:01:FF");
-  assert.equal(page.fingerprint(""), "");
 });
 
 test("names the phone after its browser", () => {

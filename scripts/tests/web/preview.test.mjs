@@ -65,8 +65,15 @@ test("answers as Trayward would", () => {
   assert.equal(a("POST", "/pair", "{").status, 400);
   assert.equal(a("POST", "/pair", '{"code":"wrong-code"}').status, 403);
   assert.deepEqual(a("POST", "/pair", '{"code":"locked-code"}').headers, { "Retry-After": "600" });
-  assert.equal(a("POST", "/pair", '{"code":"preview-code"}').status, 200);
+  const asked = a("POST", "/pair", '{"code":"preview-code"}');
+  assert.equal(asked.status, 200);
+  assert.ok(!state.paired, "waits for the PC");
+  const ticket = JSON.stringify({ ticket: JSON.parse(asked.body).ticket });
+  assert.equal(JSON.parse(a("POST", "/pair", ticket).body).waiting, true);
+  assert.equal(JSON.parse(a("POST", "/pair", ticket).body).device, "preview");
   assert.ok(state.paired);
+  const denied = JSON.parse(a("POST", "/pair", '{"code":"denied-code"}').body).ticket;
+  assert.equal(a("POST", "/pair", JSON.stringify({ ticket: denied })).status, 403);
   assert.equal(JSON.parse(a("GET", "/api/status").body).sessions.length, 5);
   assert.deepEqual(a("GET", "/api/events"), { status: 200, stream: "status" });
   assert.equal(JSON.parse(a("GET", "/api/live/demo-1").body).id, "demo-1");

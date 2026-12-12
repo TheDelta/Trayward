@@ -13,6 +13,8 @@
 
 /** The page's own address of the CA certificate, to install on the phone. */
 export const CERTIFICATE = "/certificate.crt";
+/** How often a phone that asked to pair looks whether the PC's user answered (ms). */
+export const ASK_AGAIN_MS = 1500;
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
 
@@ -84,33 +86,19 @@ export function sessionIdOk(id) {
   return typeof id === "string" && /^[\w-]{1,64}$/.test(id);
 }
 
-/** What the address's fragment asks for: pairing (`#pair=<code>&ca=<sha256 hex>`, from
- * the QR code), a session's live view (`#live/<id>`), or the status. */
+/** What the address's fragment asks for: pairing (`#pair=<code>`, from the QR code), a
+ * session's live view (`#live/<id>`), or the status. */
 export function route(hash) {
   const fragment = String(hash ?? "").replace(/^#/, "");
-  if (fragment.startsWith("pair=") || fragment.includes("&ca=")) {
-    const params = new URLSearchParams(fragment);
-    const code = params.get("pair") ?? "";
-    const ca = (params.get("ca") ?? "").toLowerCase();
-    if (/^[\w-]{8,128}$/.test(code) && /^[0-9a-f]{64}$/.test(ca)) {
-      return { view: "pair", code, ca };
-    }
-    return { view: "pair-bad" };
+  if (fragment.startsWith("pair=")) {
+    const code = new URLSearchParams(fragment).get("pair") ?? "";
+    return /^[\w-]{8,128}$/.test(code) ? { view: "pair", code } : { view: "pair-bad" };
   }
   if (fragment.startsWith("live/")) {
     const id = fragment.slice(5);
     return sessionIdOk(id) ? { view: "live", id } : { view: "status" };
   }
   return { view: "status" };
-}
-
-/** A SHA-256 fingerprint as Trayward shows it: "AB:CD:…". */
-export function fingerprint(hex) {
-  return (
-    String(hex)
-      .toUpperCase()
-      .match(/[0-9A-F]{2}/g) ?? []
-  ).join(":");
 }
 
 /** A name for this phone from its browser: "Android phone", "iPhone", … */
@@ -861,7 +849,7 @@ export class Page {
 
   // ----- pairing -----
 
-  showPair({ code, ca }) {
+  showPair({ code }) {
     this.view = "pair";
     const d = this.d;
     const name = h(d, "input", {
@@ -873,11 +861,14 @@ export class Page {
     });
     const button = h(d, "button", { type: "submit", class: "primary", text: this.t("pair") });
     const said = h(d, "p", { id: "pair-message", class: "pair-message", role: "alert" });
+    const check = h(d, "p", { id: "pair-check", class: "pair-check" });
+    check.hidden = true;
     const form = h(d, "form", { class: "pair-form" }, [
       h(d, "label", { for: "device-name", text: this.t("pair_name") }),
       name,
       button,
       said,
+      check,
     ]);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
@@ -887,8 +878,7 @@ export class Page {
     this.main().replaceChildren(
       h(d, "section", { class: "pair" }, [
         heading,
-        h(d, "p", { text: this.t("pair_compare") }),
-        h(d, "p", { class: "fingerprint", text: fingerprint(ca) }),
+        h(d, "p", { text: this.t("pair_check") }),
         form,
         h(d, "details", { class: "certificate" }, [
           h(d, "summary", { text: this.t("cert_link") }),
@@ -906,35 +896,78 @@ export class Page {
     heading.focus();
   }
 
-  /** Pairs with `code` under `name`; says how it went. */
-  async pair(code, name, button, said) {
-    button.disabled = true;
-    said.textContent = this.t("pairing");
-    let r;
+  /** Sends `body` to `/pair`: the answer, or null when the PC can't be reached. */
+  async postPair(body) {
     try {
-      r = await this.env.fetch("/pair", {
+      return await this.env.fetch("/pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, name: String(name).trim().slice(0, 40) }),
+        body: JSON.stringify(body),
         credentials: "same-origin",
       });
     } catch {
+      return null;
+    }
+  }
+
+  /** Asks to pair with `code` under `name`, then waits for the PC's answer; says how it went. */
+  async pair(code, name, button, said) {
+    button.disabled = true;
+    said.textContent = this.t("pairing");
+    const r = await this.postPair({ code, name: String(name).trim().slice(0, 40) });
+    const asked = r?.ok ? await r.json().catch(() => null) : null;
+    if (typeof asked?.ticket === "string") {
+      // The code is used up: the ticket asks from here on.
+      this.forgetCode();
+      said.textContent = this.t("pair_allow");
+      // The number the PC shows too, to compare.
+      const check = this.el("pair-check");
+      check.textContent = typeof asked.check === "string" ? asked.check : "";
+      check.hidden = !check.textContent;
+      return this.askAgain(asked.ticket, said, 0);
+    }
+    if (!r) {
       said.textContent = this.t("unreachable");
       button.disabled = false;
       return;
     }
-    if (r.ok) {
-      this.forgetCode();
-      return this.go();
-    }
-    if (r.status === 429) {
-      said.textContent = this.t("locked", countdown(retryAfter(r.headers?.get?.("Retry-After"))));
-    } else {
-      said.textContent = this.t({ 403: "pair_wrong", 400: "pair_bad" }[r.status] ?? "pair_failed");
-    }
+    said.textContent = this.refused(r, "pair_wrong");
     // Wrong, used or expired: the code is no good any more.
     if (r.status === 403) this.forgetCode();
     else button.disabled = false;
+  }
+
+  /** Asks with `ticket` whether the PC's user answered (after `misses` tries that didn't
+   * reach the PC): paired, refused, or again in a moment. */
+  async askAgain(ticket, said, misses) {
+    if (this.view !== "pair") return;
+    const r = await this.postPair({ ticket });
+    if (!r) {
+      if (misses >= 5) {
+        said.textContent = this.t("unreachable");
+        return;
+      }
+      this.env.setTimeout(() => this.askAgain(ticket, said, misses + 1), backoff(misses));
+      return;
+    }
+    if (!r.ok) {
+      said.textContent = this.refused(r, "pair_denied");
+      return;
+    }
+    const answer = await r.json().catch(() => null);
+    if (answer?.waiting) {
+      this.env.setTimeout(() => this.askAgain(ticket, said, 0), ASK_AGAIN_MS);
+      return;
+    }
+    return this.go();
+  }
+
+  /** What a refused answer `r` to pairing says (`no` for a 403). */
+  refused(r, no) {
+    if (r.status === 429) {
+      return this.t("locked", countdown(retryAfter(r.headers?.get?.("Retry-After"))));
+    }
+    return this.t({ 403: no, 400: "pair_bad" }[r.status] ?? "pair_failed");
   }
 
   /** Takes the code out of the address (and the history). */

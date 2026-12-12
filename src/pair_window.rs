@@ -5,6 +5,9 @@
 //! installs, and the server certificate's, which a browser's warning shows), each with a
 //! Copy button. Closing the window ends the code (the app tells the server).
 //!
+//! A phone that sent the code asks to pair: the code's side shows its name and address with
+//! Allow and Deny, and only an allowed phone gets its key (`web::pairing`).
+//!
 //! Like the other windows it lays out and draws in one function ([`render`]), works with
 //! the keyboard (Tab through its buttons, Enter, Escape closes) and tells screen readers
 //! each part. The QR code's address holds the pairing code: it's never said aloud.
@@ -20,9 +23,9 @@ use crate::web::companion::Wiped;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU,
+    CreateWindowExW, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -55,6 +58,13 @@ pub enum Shown {
     Expired,
     /// There's no code: why.
     Failed(String),
+    /// A phone sent the code and asks to pair: the name it gave itself, where it asks
+    /// from, the number it shows too (to compare), and the seconds it still waits.
+    Asking { name: String, from: String, check: String, left: i64 },
+    /// Allowed: waiting for the phone to take its key.
+    Allowed(String),
+    /// Denied.
+    Denied,
     /// A phone paired with the code: the name it gave itself.
     Paired(String),
 }
@@ -77,6 +87,8 @@ pub enum Command {
     Copy(String),
     /// A new code in place of the one shown.
     NewCode,
+    /// The phone asking to pair: allowed, or not.
+    Answer(bool),
     /// Open the help (a web page).
     Open(String),
     /// The window closed: the code is no good any more.
@@ -117,6 +129,10 @@ enum Action {
     Steps,
     Copy(Value),
     NewCode,
+    Allow,
+    Deny,
+    /// Closes the window (a phone paired).
+    Done,
     Help,
 }
 
@@ -175,10 +191,20 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
         Shown::Making => (t("Making a code…").to_string(), String::new()),
         Shown::Expired => (t("The code ran out").to_string(), t("Make a new one to pair a phone.").to_string()),
         Shown::Failed(why) => (t("No code").to_string(), why.clone()),
+        Shown::Asking { name, from, .. } => (
+            f("{0} wants to pair", &[name]),
+            f("Allow it only if your phone shows this number too. From {0}.", &[from]),
+        ),
+        Shown::Allowed(phone) => (f("Pairing {0}…", &[phone]), t("Waiting for the phone.").to_string()),
+        Shown::Denied => (t("Not paired").to_string(), t("Make a new code to pair a phone.").to_string()),
         Shown::Paired(phone) => (f("{0} is paired", &[phone]), t("It shows in the settings' list.").to_string()),
     };
     let mut code = Hit::new(qx, qy, QR_ROOM, QR_ROOM, Action::Code, ()).named(name.clone());
     (code.desc.kind, code.desc.help) = (Kind::Info, help.clone());
+    if let Shown::Asking { check, .. } = &v.m.shown {
+        // Screen readers hear the number first.
+        code.desc.help = format!("{check}. {help}");
+    }
     hits.push(code);
     if let Some(c) = c {
         match (&v.m.shown, v.qr) {
@@ -187,6 +213,20 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
                 let edge = (QR_ROOM - side) / 2.0;
                 c.stroke_round_rect(qx + edge - 0.5, qy + edge - 0.5, side + 1.0, side + 1.0, 2.0, 1.0, pal.divider);
             }
+            (Shown::Asking { check, .. }, _) => {
+                // The name, the number to compare, large, and what to do.
+                c.fill_round_rect(qx, qy, QR_ROOM, QR_ROOM, 8.0, pal.card);
+                let head = g.wrapped(&name, 14.0, SEMIBOLD, QR_ROOM - 32.0)?;
+                let number = g.text(check, 32.0, SEMIBOLD, None)?;
+                let more = g.wrapped(&help, 12.0, NORMAL, QR_ROOM - 32.0)?;
+                let tall = head.height + 14.0 + number.height + 14.0 + more.height;
+                let mut y = qy + (QR_ROOM - tall).max(0.0) / 2.0;
+                c.text(&head, qx + (QR_ROOM - head.width) / 2.0, y, pal.text);
+                y += head.height + 14.0;
+                c.text(&number, qx + (QR_ROOM - number.width) / 2.0, y, pal.accent);
+                y += number.height + 14.0;
+                c.text(&more, qx + (QR_ROOM - more.width) / 2.0, y, pal.text_dim);
+            }
             _ => {
                 c.fill_round_rect(qx, qy, QR_ROOM, QR_ROOM, 8.0, pal.card);
                 let mut y = qy + 70.0;
@@ -194,7 +234,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
                     let mark = g.glyph(CHECK, 34.0)?;
                     c.text(&mark, qx + (QR_ROOM - mark.width) / 2.0, qy + 40.0, pal.done);
                     y = qy + 100.0;
-                } else if !matches!(v.m.shown, Shown::Making) {
+                } else if !matches!(v.m.shown, Shown::Making | Shown::Allowed(_)) {
                     let mark = g.glyph(PHONE, 30.0)?;
                     c.text(&mark, qx + (QR_ROOM - mark.width) / 2.0, qy + 40.0, pal.text_dim);
                     y = qy + 96.0;
@@ -218,24 +258,44 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
         }
         y += valid.height;
     }
-    let label = if matches!(v.m.shown, Shown::Paired(_)) { t("Pair another phone") } else { t("New code") };
-    let primary = !matches!(v.m.shown, Shown::Code { .. } | Shown::Making);
-    let text = g.text(label, 13.0, NORMAL, None)?;
-    let (bw, bh) = (text.width + 28.0, 30.0);
-    let (bx, by) = (qx + (QR_ROOM - bw) / 2.0, y + 10.0);
-    let over = hovered(&hits);
-    hits.push(Hit::new(bx, by, bw, bh, Action::NewCode, ()).named(label));
-    if let Some(c) = c {
-        let (face, ink) = if primary {
-            (pal.accent.with_alpha(if over { 0.85 } else { 1.0 }), pal.on_accent)
-        } else {
-            (if over { pal.button_hover } else { pal.button }, pal.button_text)
-        };
-        c.fill_round_rect(bx, by, bw, bh, 5.0, face);
-        if !primary {
-            c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 5.0, 1.0, pal.divider.with_alpha(2.0));
+    // Allow and Deny while a phone asks; Done once one paired; else New code.
+    let buttons: Vec<(Action, &str, bool)> = match &v.m.shown {
+        Shown::Asking { .. } => vec![(Action::Allow, t("Allow"), true), (Action::Deny, t("Deny"), false)],
+        Shown::Paired(_) => vec![(Action::Done, t("Done"), true), (Action::NewCode, t("Pair another phone"), false)],
+        Shown::Code { .. } | Shown::Making | Shown::Allowed(_) => vec![(Action::NewCode, t("New code"), false)],
+        Shown::Expired | Shown::Failed(_) | Shown::Denied => vec![(Action::NewCode, t("New code"), true)],
+    };
+    let texts = buttons.iter().map(|(_, label, _)| g.text(label, 13.0, NORMAL, None)).collect::<Result<Vec<_>>>()?;
+    let bh = 30.0;
+    let widths: Vec<f32> = texts.iter().map(|text| text.width + 28.0).collect();
+    let all = widths.iter().sum::<f32>() + 10.0 * (widths.len().saturating_sub(1)) as f32;
+    // Side by side when they fit under the code, else one under the other.
+    let row = all <= QR_ROOM;
+    let mut bx = qx + (QR_ROOM - all) / 2.0;
+    let mut by = y + 10.0;
+    for ((action, label, primary), (text, bw)) in buttons.into_iter().zip(texts.iter().zip(widths)) {
+        if !row {
+            bx = qx + (QR_ROOM - bw) / 2.0;
         }
-        c.text(&text, bx + (bw - text.width) / 2.0, by + (bh - text.height) / 2.0, ink);
+        let over = hovered(&hits);
+        hits.push(Hit::new(bx, by, bw, bh, action, ()).named(label));
+        if let Some(c) = c {
+            let (face, ink) = if primary {
+                (pal.accent.with_alpha(if over { 0.85 } else { 1.0 }), pal.on_accent)
+            } else {
+                (if over { pal.button_hover } else { pal.button }, pal.button_text)
+            };
+            c.fill_round_rect(bx, by, bw, bh, 5.0, face);
+            if !primary {
+                c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 5.0, 1.0, pal.divider.with_alpha(2.0));
+            }
+            c.text(text, bx + (bw - text.width) / 2.0, by + (bh - text.height) / 2.0, ink);
+        }
+        if row {
+            bx += bw + 10.0;
+        } else {
+            by += bh + 8.0;
+        }
     }
 
     // The steps.
@@ -243,9 +303,9 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
     let steps = [
         t("Scan the code with your phone's camera and open the address."),
         t(
-            "The browser warns once: the certificate is Trayward's own. Best, install the CA certificate the page offers, and compare its fingerprint while installing. Or compare the server's with the warning's.",
+            "The browser warns: the certificate is Trayward's own. Install the CA certificate the page offers, compare its fingerprint with the one below, and open the address again: now without a warning. Still a warning? Don't pair.",
         ),
-        t("Give the phone a name. It stays paired until you remove it."),
+        t("Give the phone a name, tap Pair, and allow it here. It stays paired until you remove it."),
     ];
     let mut y = top;
     let start = y;
@@ -400,6 +460,24 @@ impl PairWindow {
         self.set_model(model);
     }
 
+    /// Brings the window to the user's attention (a phone asks to pair): to the front if
+    /// Windows lets it, its taskbar button flashing until it's active.
+    pub fn attention(&self) {
+        let Some(hwnd) = self.hwnd.filter(|_| self.visible()) else { return };
+        let flash = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd,
+            dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        // SAFETY: Win32 calls on our own window, with a filled-in FLASHWINFO.
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = FlashWindowEx(&flash);
+        }
+    }
+
     /// Hides the window and forgets the code.
     pub fn close(&mut self) {
         if let Some(hwnd) = self.hwnd {
@@ -512,6 +590,9 @@ impl PairWindow {
 
     fn click_at(&mut self, i: usize) -> Option<Command> {
         let action = self.hits.get(i)?.action.clone();
+        if action == Action::Done {
+            return self.input(Input::Close);
+        }
         let m = self.model.as_ref()?;
         match action {
             Action::Copy(value) => {
@@ -525,8 +606,10 @@ impl PairWindow {
                 Some(Command::Copy(text))
             }
             Action::NewCode => Some(Command::NewCode),
+            Action::Allow => Some(Command::Answer(true)),
+            Action::Deny => Some(Command::Answer(false)),
             Action::Help => Some(Command::Open(crate::help::url("Pair a phone"))),
-            Action::Code | Action::Steps => None,
+            Action::Code | Action::Steps | Action::Done => None,
         }
     }
 
@@ -558,7 +641,7 @@ mod tests {
         "A1:B2:C3:D4:E5:F6:07:18:29:3A:4B:5C:6D:7E:8F:90:01:12:23:34:45:56:67:78:89:9A:AB:BC:CD:DE:EF:F0";
 
     fn url() -> Wiped {
-        Wiped::new(format!("https://192.168.1.20:47832/#pair=AAAAAAAAAAAAAAAAAAAAAA&ca={}", "3f".repeat(32)))
+        Wiped::new("https://192.168.1.20:47832/#pair=AAAAAAAAAAAAAAAAAAAAAA".into())
     }
 
     fn model(shown: Shown) -> Model {
@@ -572,6 +655,15 @@ mod tests {
             Shown::Code { url: url(), left: 42 },
             Shown::Expired,
             Shown::Failed("No random numbers from the system".into()),
+            Shown::Asking {
+                name: "Pixel 9 Pro Fold of somebody".into(),
+                from: "192.168.178.123".into(),
+                check: "482 913".into(),
+                left: 90,
+            },
+            Shown::Asking { name: "x".into(), from: "fd12:3456:789a:1::1234".into(), check: "000 001".into(), left: 5 },
+            Shown::Allowed("Pixel 9".into()),
+            Shown::Denied,
             Shown::Paired("Pixel 9".into()),
         ]
     }
@@ -683,9 +775,26 @@ mod tests {
         assert_eq!(copy(Value::Server).help, SERVER);
         let link = heard.iter().find(|n| n.desc.kind == Kind::Link).unwrap();
         assert_eq!(link.desc.name, "How to install the certificate");
-        let w = window(model(Shown::Paired("Pixel 9".into())));
+        let mut w = window(model(Shown::Paired("Pixel 9".into())));
         assert_eq!(w.hits[0].desc.name, "Pixel 9 is paired");
         assert!(w.hits.iter().any(|h| h.action == Action::NewCode && h.desc.name == "Pair another phone"));
+        // Done closes it.
+        let done = w.hits.iter().position(|h| h.action == Action::Done && h.desc.name == "Done").unwrap();
+        assert_eq!(w.click_at(done), Some(Command::Closed));
+        assert!(w.model.is_none());
+        // A phone asks: its name and address, Allow and Deny (and no New code).
+        let asking =
+            Shown::Asking { name: "Pixel 9".into(), from: "192.168.1.30".into(), check: "482 913".into(), left: 90 };
+        let mut w = window(model(asking));
+        assert_eq!(w.hits[0].desc.name, "Pixel 9 wants to pair");
+        assert!(w.hits[0].desc.help.starts_with("482 913. ") && w.hits[0].desc.help.contains("192.168.1.30"));
+        assert!(!w.hits.iter().any(|h| h.action == Action::NewCode));
+        let allow = w.hits.iter().position(|h| h.action == Action::Allow && h.desc.name == "Allow").unwrap();
+        let deny = w.hits.iter().position(|h| h.action == Action::Deny && h.desc.name == "Deny").unwrap();
+        assert_eq!(w.click_at(allow), Some(Command::Answer(true)));
+        assert_eq!(w.click_at(deny), Some(Command::Answer(false)));
+        w.input(Input::Focus(Step::Next));
+        assert_eq!(w.focus.map(|i| w.hits[i].action.clone()), Some(Action::Allow), "Allow comes first");
     }
 
     /// Tab goes through the buttons (New code, the help, the Copy buttons); Enter and a

@@ -9,7 +9,7 @@ use crate::pair_window::{self, Shown};
 use crate::settings_window::{DeviceRow, Status, Tone};
 use crate::web::cert::fingerprint_text;
 use crate::web::companion::{CertInfo, Code, Failure, Phase, Report, State, base_url, pair_url};
-use crate::web::pairing::Device;
+use crate::web::pairing::{Asking, Device};
 use std::net::{IpAddr, SocketAddr};
 
 /// How the web companion stands, for its page's Address card: where it listens, or why
@@ -81,9 +81,36 @@ pub enum Pairing {
     /// Asked the server for a code.
     Making,
     Ready(Code),
+    /// A phone sent the code and asks to pair.
+    Asking(Code, Asking),
+    /// Allowed: the phone takes its key (its name) at its next look, by `until` (unix ms).
+    Allowed {
+        name: String,
+        until: i64,
+    },
+    Denied,
+    /// The phone stopped asking before the user answered (it ran out).
+    RanOut,
     Failed(String),
     /// A phone paired: its name.
     Paired(String),
+}
+
+/// How long an allowed phone has at least to take its key: it looks every second or two.
+/// The core keeps the request until then, or until it would have run out if that's later
+/// (`Pairing::answer`).
+const ALLOWED_MS: i64 = 60_000;
+
+/// Where pairing stands after the PC's user answered the phone asking (at `now_ms`); the
+/// same when none asks.
+pub fn answered(pairing: Pairing, allow: bool, now_ms: i64) -> Pairing {
+    match pairing {
+        Pairing::Asking(_, asking) if allow => {
+            Pairing::Allowed { name: asking.name, until: asking.expires.max(now_ms + ALLOWED_MS) }
+        }
+        Pairing::Asking(..) => Pairing::Denied,
+        other => other,
+    }
 }
 
 /// What the pairing window shows of `pairing` at `now_ms`.
@@ -100,16 +127,25 @@ pub fn pair_model(
             Shown::Code { url: code.url.clone(), left: (code.expires_at - now_ms + 999) / 1000 }
         }
         Pairing::Ready(_) => Shown::Expired,
+        Pairing::Asking(_, asking) if asking.expires > now_ms => Shown::Asking {
+            name: asking.name.clone(),
+            from: asking.from.to_string(),
+            check: asking.check.clone(),
+            left: (asking.expires - now_ms + 999) / 1000,
+        },
+        Pairing::Allowed { name, until } if *until > now_ms => Shown::Allowed(name.clone()),
+        Pairing::Asking(..) | Pairing::Allowed { .. } | Pairing::RanOut => Shown::Expired,
+        Pairing::Denied => Shown::Denied,
         Pairing::Failed(why) => Shown::Failed(why.clone()),
         Pairing::Paired(name) => Shown::Paired(name.clone()),
     };
     // The code's own certificate, else what's known.
     let cert = match pairing {
-        Pairing::Ready(code) => Some(code.cert),
+        Pairing::Ready(code) | Pairing::Asking(code, _) => Some(code.cert),
         _ => cert.copied(),
     };
     let address = match pairing {
-        Pairing::Ready(code) => code.address.clone(),
+        Pairing::Ready(code) | Pairing::Asking(code, _) => code.address.clone(),
         _ => address.to_string(),
     };
     let print = |sha: Option<[u8; 32]>| sha.map(|s| fingerprint_text(&s)).unwrap_or_default();
@@ -131,18 +167,31 @@ pub fn newly_paired(known: &[String], devices: &[Device]) -> Option<String> {
 /// window is closed), with `known` the devices paired before; and whether the code is to
 /// be cancelled (a phone paired with it).
 ///
-/// - It stopped listening while a code was asked for or shown: the code is no good.
-/// - A device that wasn't there before, while a code is shown: it paired with it.
+/// - It stopped listening while a code was asked for or shown, or a phone asked: the code
+///   is no good.
+/// - A phone that sent the code asks to pair: the user is asked; no longer asking (run out)
+///   before the user answered: over.
+/// - A device that wasn't there before, while a code is shown or a phone was allowed: it
+///   paired with it.
 /// - A code (or why there's none) while one was asked for; one that comes after the
 ///   window closed is dropped.
 pub fn after(pairing: Option<Pairing>, report: &Report, known: &[String]) -> (Option<Pairing>, bool) {
     let stopped = || Pairing::Failed(t("The web companion isn't listening").to_string());
     match (pairing, report) {
-        (Some(Pairing::Making | Pairing::Ready(_)), Report::State(s)) if !listening(s) => (Some(stopped()), false),
-        (Some(Pairing::Ready(code)), Report::Devices(devices)) => match newly_paired(known, devices) {
-            Some(name) => (Some(Pairing::Paired(name)), true),
-            None => (Some(Pairing::Ready(code)), false),
-        },
+        (
+            Some(Pairing::Making | Pairing::Ready(_) | Pairing::Asking(..) | Pairing::Allowed { .. }),
+            Report::State(s),
+        ) if !listening(s) => (Some(stopped()), false),
+        (Some(Pairing::Ready(code)), Report::Asking(Some(asking))) => {
+            (Some(Pairing::Asking(code, asking.clone())), false)
+        }
+        (Some(Pairing::Asking(..)), Report::Asking(None)) => (Some(Pairing::RanOut), false),
+        (Some(pairing @ (Pairing::Ready(_) | Pairing::Allowed { .. })), Report::Devices(devices)) => {
+            match newly_paired(known, devices) {
+                Some(name) => (Some(Pairing::Paired(name)), true),
+                None => (Some(pairing), false),
+            }
+        }
         (Some(Pairing::Making), Report::Code(Ok(code))) => (Some(Pairing::Ready(code.clone())), false),
         // The core's "not listening", in words of the app's; the system's reasons as they are.
         (Some(Pairing::Making), Report::Code(Err(why))) if why == "not listening" => (Some(stopped()), false),
@@ -207,7 +256,7 @@ pub fn demo_code(port: u16, now_ms: i64) -> Code {
     let cert = demo_cert();
     let ip = IpAddr::from(DEMO_ADDRESS);
     Code {
-        url: pair_url(ip, port, "demo-code-pairs-nothing", &cert.ca_sha256),
+        url: pair_url(ip, port, "demo-code-pairs-nothing"),
         address: base_url(ip, port),
         expires_at: now_ms + crate::web::pairing::CODE_MINUTES * 60_000,
         cert,
@@ -359,6 +408,47 @@ mod tests {
         assert_eq!(after(ready.clone(), &Report::State(demo_state(47832)), &known), (ready, false));
         let paired = Some(Pairing::Paired("Pixel".into()));
         assert_eq!(after(paired.clone(), &off, &known), (paired, false));
+        // A phone asks: the user is asked, and answers (or it runs out first).
+        let asking = Asking {
+            name: "Pixel 9".into(),
+            from: "192.168.1.30".parse().unwrap(),
+            expires: NOW + 120_000,
+            check: "482 913".into(),
+        };
+        let (got, _) = after(Some(Pairing::Ready(code.clone())), &Report::Asking(Some(asking.clone())), &known);
+        assert_eq!(got, Some(Pairing::Asking(code.clone(), asking.clone())));
+        let m = pair_model(true, got.as_ref().unwrap(), None, "", NOW + 30_000);
+        let shown =
+            Shown::Asking { name: "Pixel 9".into(), from: "192.168.1.30".into(), check: "482 913".into(), left: 90 };
+        assert_eq!(m.shown, shown);
+        assert_eq!(m.address, "https://192.168.1.20:47832");
+        assert_eq!(pair_model(true, got.as_ref().unwrap(), None, "", NOW + 120_000).shown, Shown::Expired);
+        assert_eq!(after(got.clone(), &Report::Asking(None), &known).0, Some(Pairing::RanOut));
+        assert_eq!(
+            after(got.clone(), &off, &known).0,
+            Some(Pairing::Failed("The web companion isn't listening".into()))
+        );
+        let allowed = answered(got.clone().unwrap(), true, NOW);
+        // The request had two minutes left: the phone has them to take its key, as in the core.
+        assert_eq!(allowed, Pairing::Allowed { name: "Pixel 9".into(), until: NOW + 120_000 });
+        assert_eq!(pair_model(true, &allowed, None, "", NOW).shown, Shown::Allowed("Pixel 9".into()));
+        let later = NOW + ALLOWED_MS + 30_000;
+        assert_eq!(pair_model(true, &allowed, None, "", later).shown, Shown::Allowed("Pixel 9".into()));
+        assert_eq!(pair_model(true, &allowed, None, "", NOW + 120_000).shown, Shown::Expired);
+        // Seconds before it would have run out: a minute from the answer.
+        let late = answered(got.clone().unwrap(), true, NOW + 110_000);
+        assert_eq!(late, Pairing::Allowed { name: "Pixel 9".into(), until: NOW + 110_000 + ALLOWED_MS });
+        assert_eq!(answered(got.clone().unwrap(), false, NOW), Pairing::Denied);
+        assert_eq!(pair_model(true, &Pairing::Denied, None, "", NOW).shown, Shown::Denied);
+        assert_eq!(answered(Pairing::Making, true, NOW), Pairing::Making, "none asks");
+        // Allowed, its answer and the new device come: paired.
+        let (got, cancel) = after(Some(allowed.clone()), &Report::Asking(None), &known);
+        assert_eq!((got, cancel), (Some(allowed.clone()), false));
+        let devices = demo_devices(NOW);
+        assert_eq!(
+            after(Some(allowed), &Report::Devices(devices), &known),
+            (Some(Pairing::Paired("Pixel 9".into())), true)
+        );
     }
 
     /// The demo's companion: made up, a private address, a QR code that pairs nothing.
@@ -368,7 +458,7 @@ mod tests {
         assert!(listening(&s));
         assert_eq!(address(&s), "https://192.168.1.20:47832");
         let code = demo_code(47832, NOW);
-        assert!(code.url.expose().starts_with("https://192.168.1.20:47832/#pair=demo-code-pairs-nothing&ca="));
+        assert_eq!(code.url.expose(), "https://192.168.1.20:47832/#pair=demo-code-pairs-nothing");
         assert_eq!(code.expires_at, NOW + 300_000);
         assert_eq!(Some(code.cert.ca_sha256), s.cert.map(|c| c.ca_sha256));
         assert_eq!(demo_devices(NOW).len(), 2);

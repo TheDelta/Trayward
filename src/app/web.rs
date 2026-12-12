@@ -1,6 +1,7 @@
 //! The web companion from the app: its thread (the core's `web::companion`) gets the
 //! settings and the user's commands, and reports how it stands, the paired devices
-//! (saved in the state file) and pairing codes; the pairing window shows a code. The demo
+//! (saved in the state file) and pairing codes; the pairing window shows a code, and asks
+//! the user whether to pair a phone that sent it. The demo
 //! has no thread: what it shows is made up (`web_companion.rs`), and nothing listens.
 //!
 //! Its page (`web_page.rs`) gets the status as the flyout shows it, whenever that
@@ -33,7 +34,12 @@ impl App {
 
     /// What the companion reports.
     pub(super) fn on_web(&mut self, report: Report) {
+        let was_asking = matches!(self.pairing, Some(Pairing::Asking(..)));
         let (pairing, cancel) = wc::after(self.pairing.take(), &report, &self.pair_known);
+        // A phone asks to pair: the window wants the user's answer.
+        if matches!(pairing, Some(Pairing::Asking(..))) && !was_asking {
+            self.pair.attention();
+        }
         self.pairing = pairing;
         if cancel {
             self.send_web(Command::CancelPair);
@@ -44,7 +50,7 @@ impl App {
                 self.web_devices = devices;
                 self.save();
             }
-            Report::Code(_) => {}
+            Report::Code(_) | Report::Asking(_) => {}
         }
         self.refresh_views();
     }
@@ -77,6 +83,16 @@ impl App {
             Some(pair_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(pair_window::Command::NewCode) => {
                 self.new_code();
+                self.refresh_pair();
+            }
+            Some(pair_window::Command::Answer(allow)) => {
+                if let Some(pairing) = self.pairing.take() {
+                    let asked = matches!(pairing, Pairing::Asking(..));
+                    self.pairing = Some(wc::answered(pairing, allow, win::now_ms()));
+                    if asked {
+                        self.send_web(Command::Answer(allow));
+                    }
+                }
                 self.refresh_pair();
             }
             Some(pair_window::Command::Open(url)) => open_url(&url),

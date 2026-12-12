@@ -1,12 +1,21 @@
 //! Pairing a phone and recognising it again, without passwords:
 //!
 //! 1. Trayward shows a QR code with a one-time code ([`Pairing::start`]): 128 random
-//!    bits, valid for [`CODE_MINUTES`] minutes, for one phone, at most one at a time,
-//!    and gone after [`CODE_TRIES`] wrong tries.
-//! 2. The phone sends it (`POST /pair`, with a name for itself) and gets a key of its
-//!    own (256 random bits) once, in a cookie only the browser holds (`HttpOnly`,
+//!    bits, valid for [`CODE_MINUTES`] minutes, for one phone, at most one at a time.
+//!    Wrong tries don't end it: too many to guess it, and anyone on the network could
+//!    otherwise end every code the user shows (they count towards the lockouts).
+//! 2. The phone sends it (`POST /pair`, with a name for itself) and asks to pair
+//!    ([`Pairing::ask`]): the code is used up, and the phone gets a ticket (128 random
+//!    bits) to ask with again.
+//! 3. The PC asks its user ([`Pairing::answer`]): "Pixel 8 (192.168.1.30) wants to pair",
+//!    with a number of 6 random digits that the phone shows too ([`Asking::check`]): the
+//!    same on both means it's the phone in the user's hand asking. A code someone else
+//!    saw, photographed or caught on the way pairs nothing unless the user allows it. The
+//!    request waits [`ASK_MINUTES`] minutes at most.
+//! 4. Allowed, the phone's next look with its ticket ([`Pairing::claim`]) gets a key of
+//!    its own (256 random bits) once, in a cookie only the browser holds (`HttpOnly`,
 //!    `Secure`, `SameSite=Strict`, `__Host-`).
-//! 3. Every request after that is recognised by that key: Trayward keeps only its
+//! 5. Every request after that is recognised by that key: Trayward keeps only its
 //!    SHA-256 hash (never the key), and compares hashes in constant time.
 //!
 //! Each phone can be removed on its own, or all at once; one not seen for
@@ -24,8 +33,8 @@ use std::net::IpAddr;
 
 /// How long a pairing code is valid.
 pub const CODE_MINUTES: i64 = 5;
-/// Wrong tries a pairing code takes before it's gone.
-pub const CODE_TRIES: u32 = 5;
+/// How long a phone that sent the right code waits for the PC's answer.
+pub const ASK_MINUTES: i64 = 2;
 /// Failures from one address within [`WINDOW_MINUTES`] before it's locked out.
 pub const FAILURES_MAX: u32 = 5;
 /// Failures from all addresses within [`WINDOW_MINUTES`] before pairing is closed.
@@ -58,6 +67,11 @@ pub struct Secret(String);
 impl Secret {
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// The text itself, moved out (no copy): whoever takes it wipes it.
+    pub fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
     }
 }
 
@@ -148,6 +162,8 @@ pub struct Device {
 pub trait Devices: Send {
     fn load(&mut self) -> Vec<Device>;
     fn save(&mut self, devices: &[Device]);
+    /// A phone asks to pair (or no longer does: answered, cancelled, run out).
+    fn asking(&mut self, _asking: Option<&Asking>) {}
 }
 
 /// Devices kept in memory only.
@@ -187,11 +203,32 @@ pub enum Auth {
     Refused(Refused),
 }
 
+/// A phone that sent the right code and waits for the PC's answer, as the PC shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    /// The name it gave itself.
+    pub name: String,
+    /// Where it asks from.
+    pub from: IpAddr,
+    /// Until when it waits (unix milliseconds).
+    pub expires: i64,
+    /// A number the phone and the PC both show, to compare: 6 random digits, as `482 913`.
+    pub check: String,
+}
+
+/// The one request to pair that may be open.
+struct Pending {
+    /// The SHA-256 hash of the phone's ticket.
+    ticket: [u8; 32],
+    asking: Asking,
+    /// The PC's answer, once given.
+    answer: Option<bool>,
+}
+
 /// The one pairing code that may be open.
 struct Code {
     hash: [u8; 32],
     expires: i64,
-    wrong: u32,
 }
 
 /// Failures within a window, and a lockout.
@@ -231,6 +268,7 @@ pub struct Pairing {
     store: Box<dyn Devices>,
     devices: Vec<Device>,
     code: Option<Code>,
+    pending: Option<Pending>,
     per_address: HashMap<IpAddr, Count>,
     global: Count,
     /// When inactive devices were last looked for.
@@ -247,6 +285,7 @@ impl Pairing {
             store,
             devices,
             code: None,
+            pending: None,
             per_address: HashMap::new(),
             global: Count::default(),
             checked: i64::MIN,
@@ -300,22 +339,26 @@ impl Pairing {
     /// A new pairing code, in place of any open one; Trayward shows it (in the QR
     /// code) and forgets it: only its hash is kept.
     pub fn start(&mut self, now: i64) -> Result<Secret, String> {
-        self.code = None;
+        self.cancel();
         let mut bytes = [0u8; 16];
         os::random(&mut bytes)?;
         let code = Secret(base64url(&bytes));
         bytes.fill(0);
-        self.code = Some(Code {
-            hash: os::sha256(code.expose().as_bytes())?,
-            expires: now + CODE_MINUTES * MINUTE_MS,
-            wrong: 0,
-        });
+        self.code = Some(Code { hash: os::sha256(code.expose().as_bytes())?, expires: now + CODE_MINUTES * MINUTE_MS });
         Ok(code)
     }
 
-    /// Closes the open pairing code (the window showing it closed).
+    /// Closes the open pairing code and request (the window showing them closed).
     pub fn cancel(&mut self) {
         self.code = None;
+        self.drop_pending();
+    }
+
+    /// Forgets the open request; the PC stops showing it if it waited for an answer.
+    fn drop_pending(&mut self) {
+        if self.pending.take().is_some_and(|p| p.answer.is_none()) {
+            self.store.asking(None);
+        }
     }
 
     /// Whether a pairing code is open.
@@ -328,11 +371,12 @@ impl Pairing {
         &self.devices
     }
 
-    /// Pairs the device at `from` that sent `code` and named itself `name`: the device
-    /// as kept, and its key (to hand over once, in the cookie).
-    pub fn pair(&mut self, from: IpAddr, code: &str, name: &str, now: i64) -> Result<(Device, Secret), Refused> {
-        let from = bucket(from);
-        if let Some(secs) = self.locked(from, now) {
+    /// The device at `from` sent `code` and named itself `name`: it asks to pair, and
+    /// the PC is told ([`Devices::asking`]). The ticket it asks with again ([`Pairing::claim`]),
+    /// and the number to show ([`Asking::check`]).
+    pub fn ask(&mut self, from: IpAddr, code: &str, name: &str, now: i64) -> Result<(Secret, String), Refused> {
+        let at = bucket(from);
+        if let Some(secs) = self.locked(at, now) {
             return Err(Refused::Locked(secs));
         }
         if let Some(secs) = self.global.locked(now) {
@@ -341,16 +385,80 @@ impl Pairing {
         let hash = os::sha256(code.as_bytes()).map_err(|_| Refused::Failed)?;
         let right = self.code.as_ref().is_some_and(|c| c.expires > now && same(&c.hash, &hash));
         if !right {
-            if let Some(c) = self.code.as_mut() {
-                c.wrong += 1;
-                if c.wrong >= CODE_TRIES || c.expires <= now {
-                    self.code = None;
-                }
+            if self.code.as_ref().is_some_and(|c| c.expires <= now) {
+                self.code = None;
             }
-            self.fail(from, now);
+            self.fail(at, now);
             return Err(Refused::Wrong);
         }
         self.code = None;
+        let mut bytes = [0u8; 16];
+        os::random(&mut bytes).map_err(|_| Refused::Failed)?;
+        let ticket = Secret(base64url(&bytes));
+        bytes.fill(0);
+        let hash = os::sha256(ticket.expose().as_bytes()).map_err(|_| Refused::Failed)?;
+        let check = check_number().map_err(|_| Refused::Failed)?;
+        self.per_address.remove(&at);
+        let asking = Asking {
+            name: clean_name(name),
+            from: from.to_canonical(),
+            expires: now + ASK_MINUTES * MINUTE_MS,
+            check: check.clone(),
+        };
+        self.store.asking(Some(&asking));
+        self.pending = Some(Pending { ticket: hash, asking, answer: None });
+        Ok((ticket, check))
+    }
+
+    /// The PC's user answered the open request: allowed, or not. Whether one waited.
+    pub fn answer(&mut self, allow: bool, now: i64) -> bool {
+        let Some(p) = self.pending.as_mut().filter(|p| p.answer.is_none() && p.asking.expires > now) else {
+            return false;
+        };
+        p.answer = Some(allow);
+        // Time for the phone's next look, however late the answer came.
+        p.asking.expires = p.asking.expires.max(now + MINUTE_MS);
+        self.store.asking(None);
+        true
+    }
+
+    /// The device at `from` asks again with its `ticket`: nothing yet (no answer), or,
+    /// allowed, the device as kept and its key (to hand over once, in the cookie).
+    /// Refused when it wasn't allowed, ran out, or isn't the device that asked.
+    pub fn claim(&mut self, from: IpAddr, ticket: &str, now: i64) -> Result<Option<(Device, Secret)>, Refused> {
+        let at = bucket(from);
+        if let Some(secs) = self.locked(at, now) {
+            return Err(Refused::Locked(secs));
+        }
+        let hash = os::sha256(ticket.as_bytes()).map_err(|_| Refused::Failed)?;
+        let Some((answer, expires, name)) = self
+            .pending
+            .as_ref()
+            .filter(|p| same(&p.ticket, &hash) && bucket(p.asking.from) == at)
+            .map(|p| (p.answer, p.asking.expires, p.asking.name.clone()))
+        else {
+            self.fail(at, now);
+            return Err(Refused::Wrong);
+        };
+        if expires <= now {
+            self.drop_pending();
+            return Err(Refused::Wrong);
+        }
+        match answer {
+            None => Ok(None),
+            Some(false) => {
+                self.pending = None;
+                Err(Refused::Wrong)
+            }
+            Some(true) => {
+                self.pending = None;
+                self.add(&name, now).map(Some)
+            }
+        }
+    }
+
+    /// Pairs a new device named `name`: the device as kept, and its key.
+    fn add(&mut self, name: &str, now: i64) -> Result<(Device, Secret), Refused> {
         let mut key = [0u8; 32];
         let mut id = [0u8; 8];
         os::random(&mut key).and_then(|()| os::random(&mut id)).map_err(|_| Refused::Failed)?;
@@ -359,15 +467,22 @@ impl Pairing {
         key.fill(0);
         let device = Device {
             id: id.iter().map(|b| format!("{b:02x}")).collect(),
-            name: clean_name(name),
+            name: name.to_string(),
             key_hash: hex(&key_hash?),
             paired_at: now,
             last_seen: now,
         };
-        self.per_address.remove(&from);
         self.devices.push(device.clone());
         self.store.save(&self.devices);
         Ok((device, secret))
+    }
+
+    /// Asks, is allowed and claims at once (tests).
+    #[cfg(test)]
+    pub(crate) fn pair(&mut self, from: IpAddr, code: &str, name: &str, now: i64) -> Result<(Device, Secret), Refused> {
+        let (ticket, _) = self.ask(from, code, name, now)?;
+        self.answer(true, now);
+        self.claim(from, ticket.expose(), now)?.ok_or(Refused::Failed)
     }
 
     /// Who sent a request from `from` with the `Cookie` header `cookie`.
@@ -458,6 +573,23 @@ impl Pairing {
     }
 }
 
+/// 6 random digits to compare, as `482 913`: every number as likely (no modulo bias).
+fn check_number() -> Result<String, String> {
+    const ROOM: u32 = 1_000_000;
+    // The largest multiple of ROOM a u32 holds: draws from there up are drawn again.
+    let fair = u32::MAX - u32::MAX % ROOM;
+    loop {
+        let mut bytes = [0u8; 4];
+        os::random(&mut bytes)?;
+        let n = u32::from_le_bytes(bytes);
+        if n < fair {
+            let digits = format!("{:06}", n % ROOM);
+            let (a, b) = digits.split_at(3);
+            return Ok(format!("{a} {b}"));
+        }
+    }
+}
+
 /// Whether `device` wasn't seen for [`INACTIVE_DAYS`] days at `now`.
 fn inactive(device: &Device, now: i64) -> bool {
     now.saturating_sub(device.last_seen.max(device.paired_at)) >= INACTIVE_DAYS * DAY_MS
@@ -484,13 +616,16 @@ fn cookie_value(header: &str) -> Option<&str> {
     header.split(';').find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-/// The `Set-Cookie` header's value that hands `key` over.
+/// The `Set-Cookie` header's value that hands `key` over, made in a buffer of its size (never
+/// grown, so no copy of the key is left behind).
 pub fn set_cookie(key: &Secret) -> Secret {
-    Secret(format!(
-        "{COOKIE}={}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-        key.expose(),
-        COOKIE_DAYS * 86_400
-    ))
+    let rest = format!("; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", COOKIE_DAYS * 86_400);
+    let mut out = String::with_capacity(COOKIE.len() + 1 + key.expose().len() + rest.len());
+    out.push_str(COOKIE);
+    out.push('=');
+    out.push_str(key.expose());
+    out.push_str(&rest);
+    Secret(out)
 }
 
 /// A device's name as kept: one line of at most [`NAME_MAX`] printable characters, with
@@ -590,6 +725,83 @@ mod tests {
             cookie_header.expose(),
             format!("__Host-trayward={}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000", key.expose())
         );
+        // Made in a buffer of its size, and moved out whole.
+        assert_eq!(cookie_header.0.capacity(), cookie_header.0.len());
+        let expected = cookie_header.expose().to_string();
+        assert_eq!(cookie_header.into_inner(), expected);
+    }
+
+    #[test]
+    fn pairs_only_what_the_pc_allows() {
+        /// What the PC was told about requests to pair.
+        #[derive(Clone, Default)]
+        struct Told(Arc<Mutex<Vec<Option<Asking>>>>);
+        impl Devices for Told {
+            fn load(&mut self) -> Vec<Device> {
+                Vec::new()
+            }
+            fn save(&mut self, _: &[Device]) {}
+            fn asking(&mut self, asking: Option<&Asking>) {
+                self.0.lock().unwrap().push(asking.cloned());
+            }
+        }
+        let told = Told::default();
+        let last = || told.0.lock().unwrap().last().cloned();
+        let mut p = Pairing::new(Box::new(told.clone()));
+        let phone = ip("::ffff:192.168.1.30");
+        let code = p.start(T0).unwrap();
+        let (ticket, check) = p.ask(phone, code.expose(), " Pixel ", T0).unwrap();
+        let asking = Asking {
+            name: "Pixel".into(),
+            from: ip("192.168.1.30"),
+            expires: T0 + ASK_MINUTES * MINUTE_MS,
+            check: check.clone(),
+        };
+        assert_eq!(last(), Some(Some(asking)));
+        // The number to compare: 6 digits, in two groups.
+        assert!(
+            check.len() == 7
+                && check.chars().enumerate().all(|(i, c)| if i == 3 { c == ' ' } else { c.is_ascii_digit() })
+        );
+        // The code is used up; the ticket waits for an answer.
+        assert!(!p.code_open(T0));
+        assert_eq!(p.claim(phone, ticket.expose(), T0 + 1000).unwrap().map(|(d, _)| d), None);
+        // Not from elsewhere, and not with another ticket.
+        assert_eq!(p.claim(ip("192.168.1.31"), ticket.expose(), T0).err(), Some(Refused::Wrong));
+        assert_eq!(p.claim(phone, "wrong", T0).err(), Some(Refused::Wrong));
+        assert!(p.devices().is_empty());
+        // Allowed: the next look pairs it, once.
+        assert!(p.answer(true, T0 + 2000) && !p.answer(true, T0 + 2000));
+        assert_eq!(last(), Some(None));
+        let (device, _) = p.claim(phone, ticket.expose(), T0 + 3000).unwrap().unwrap();
+        assert_eq!(device.name, "Pixel");
+        assert_eq!(p.claim(phone, ticket.expose(), T0 + 4000).err(), Some(Refused::Wrong));
+        // Denied: refused, and nothing paired.
+        let code = p.start(T0).unwrap();
+        let (ticket, _) = p.ask(phone, code.expose(), "Other", T0).unwrap();
+        assert!(p.answer(false, T0));
+        assert_eq!(p.claim(phone, ticket.expose(), T0).err(), Some(Refused::Wrong));
+        assert_eq!(p.devices().len(), 1);
+        // Unanswered: it runs out, and the PC stops asking.
+        let code = p.start(T0).unwrap();
+        let (ticket, _) = p.ask(phone, code.expose(), "Late", T0).unwrap();
+        let out = T0 + ASK_MINUTES * MINUTE_MS;
+        assert!(!p.answer(true, out));
+        assert_eq!(p.claim(phone, ticket.expose(), out).err(), Some(Refused::Wrong));
+        assert_eq!(last(), Some(None));
+        // Allowed at the last moment: still time for the phone's next look.
+        let code = p.start(T0).unwrap();
+        let (ticket, _) = p.ask(phone, code.expose(), "Just", T0).unwrap();
+        assert!(p.answer(true, out - 1));
+        assert!(p.claim(phone, ticket.expose(), out + 1000).unwrap().is_some());
+        // A new code or a closed window ends an open request.
+        let code = p.start(T0).unwrap();
+        let (ticket, _) = p.ask(phone, code.expose(), "Gone", T0).unwrap();
+        p.cancel();
+        assert_eq!(last(), Some(None));
+        assert!(!p.answer(true, T0));
+        assert_eq!(p.claim(phone, ticket.expose(), T0).err(), Some(Refused::Wrong));
+        assert_eq!(p.devices().len(), 2);
     }
 
     #[test]
@@ -609,16 +821,16 @@ mod tests {
     }
 
     #[test]
-    fn a_code_dies_after_wrong_tries() {
+    fn wrong_tries_leave_a_code_open() {
         let (mut p, _) = pairing();
         let code = p.start(T0).unwrap();
-        // Wrong tries from different addresses (none of them locked out).
-        for i in 0..CODE_TRIES {
-            assert!(p.code_open(T0));
+        // Wrong tries from different addresses (none of them locked out): someone else on the
+        // network can't end the code the user's phone is about to send.
+        for i in 0..10 {
             assert_eq!(p.pair(ip(&format!("192.168.1.{i}")), "wrong", "x", T0).err(), Some(Refused::Wrong));
         }
-        assert!(!p.code_open(T0));
-        assert_eq!(p.pair(ip("192.168.1.99"), code.expose(), "x", T0).err(), Some(Refused::Wrong));
+        assert!(p.code_open(T0));
+        assert!(p.pair(ip("192.168.1.99"), code.expose(), "x", T0).is_ok());
     }
 
     #[test]

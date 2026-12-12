@@ -39,7 +39,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 66] = [
+    let pairs: [(&str, &str); 68] = [
         // The banner, the status.
         (
             "experimental",
@@ -85,7 +85,19 @@ pub fn texts() -> Value {
         ("locked", t("Too many tries from this network. Try again in {0}.")),
         // Pairing.
         ("pair_title", t("Pair this phone")),
-        ("pair_compare", t("First compare this with the CA fingerprint in the pairing window on your PC:")),
+        (
+            "pair_check",
+            t(
+                "Did the browser warn before this page? Then first install Trayward's certificate (below) and open this address again: without a warning.",
+            ),
+        ),
+        ("pair_allow", t("Now allow this phone on your PC, if the pairing window there shows this number too:")),
+        (
+            "pair_denied",
+            t(
+                "Not paired: it wasn't allowed on your PC, or it took too long. On your PC, make a new code (New code) and scan it again.",
+            ),
+        ),
         ("pair_name", t("This phone's name")),
         ("pair", t("Pair")),
         ("pairing", t("Pairing…")),

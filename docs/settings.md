@@ -841,8 +841,8 @@ one-time code, valid 5 minutes and for one phone (**New code** makes another; cl
 ends it). Next to it, the steps, the address, and two fingerprints with **Copy** buttons:
 
 1. **Scan** the code and open the address.
-2. **The browser warns once**, because the certificate is Trayward's own, not one from a company
-   your phone knows. Best: install Trayward's CA certificate, which the page offers under **Install
+2. **The browser warns**, because the certificate is Trayward's own, not one from a company your
+   phone knows. Install Trayward's CA certificate first, which the page offers under **Install
    Trayward's certificate** (`/certificate.crt`):
    - **Android:** download it, then Settings → Security → Encryption & credentials → Install a
      certificate → **CA certificate**, and pick the file (on some phones it's under More security
@@ -853,17 +853,22 @@ ends it). Next to it, the steps, the address, and two fingerprints with **Copy**
      switch it on (without this step Safari still warns).
 
    While installing, **compare its fingerprint** (SHA-256) with the **CA fingerprint** the window
-   shows: the same means it's this PC's. After that the browser never warns again. Or, for a quick
-   look, compare the **server certificate**'s fingerprint with the one the browser's warning shows,
-   and go on.
+   shows: the same means it's this PC's. Then **open the address again** (scan the code again): now
+   the browser doesn't warn, and never will again. **Still a warning? Don't pair**: something may
+   stand between your phone and your PC. (Without installing it: compare the **server
+   certificate**'s fingerprint with the one the browser's warning shows, and pair only if they're
+   the same.)
 
-3. **The page shows the CA fingerprint** too, to compare with the window's: the same means the QR
-   code is this PC's. **Give the phone a name** (it suggests one, like "Android phone") and tap
-   **Pair**; it shows in [Paired devices](#paired-devices), and the page shows your limits and
-   sessions. A code that's wrong, used or expired says so: make a new one (**New code**) and scan
-   it again.
+3. **Give the phone a name** (it suggests one, like "Android phone") and tap **Pair**.
+4. **Allow it on your PC**: the window shows "Pixel 8 wants to pair" (the name the phone gave
+   itself), a number of 6 digits, the address it asks from, and **Allow** or **Deny** (it flashes
+   in the taskbar if it's behind other windows). The phone shows a number too: allow it only if
+   both are the same, then it's the phone in your hand asking. Someone who saw or caught the code
+   pairs nothing without your OK. Allowed, it shows in [Paired devices](#paired-devices), and the
+   page shows your limits and sessions. A code that's wrong, used or expired, or a phone you didn't
+   allow within 2 minutes, says so: make a new one (**New code**) and scan it again.
 
-The window shows when the phone paired, and **Pair another phone**. The button is there while the
+The window shows when the phone paired, with **Done** (closes it) and **Pair another phone**. The button is there while the
 web companion listens; otherwise the card says it needs to. The QR code is black on white whatever
 the theme. Screen readers hear each part, but never the code.
 

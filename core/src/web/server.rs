@@ -233,6 +233,12 @@ impl Server {
         lock(&self.shared.pairing).cancel();
     }
 
+    /// The PC's user answered the phone asking to pair; whether one asked (see
+    /// [`Pairing::answer`]).
+    pub fn answer_pairing(&self, allow: bool) -> bool {
+        lock(&self.shared.pairing).answer(allow, crate::os::now_ms())
+    }
+
     /// The paired devices.
     pub fn devices(&self) -> Vec<Device> {
         lock(&self.shared.pairing).devices().to_vec()
@@ -718,14 +724,10 @@ mod tests {
     #[test]
     fn a_stream_beyond_the_limit_is_refused() {
         let s = shared(Limits { streams: 0, ..Limits::default() });
-        let code = lock(&s.pairing).start(crate::os::now_ms()).unwrap();
-        let body = format!(r#"{{"code":"{}"}}"#, code.expose());
-        let pair = format!(
-            "POST /pair HTTP/1.1\r\nHost: pc:47832\r\nOrigin: https://pc:47832\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let out = serve(&s, &pair);
-        let cookie = out.split("Set-Cookie: ").nth(1).and_then(|c| c.split(';').next()).unwrap();
+        let now = crate::os::now_ms();
+        let code = lock(&s.pairing).start(now).unwrap();
+        let (_, key) = lock(&s.pairing).pair("192.168.1.30".parse().unwrap(), code.expose(), "x", now).unwrap();
+        let cookie = format!("{COOKIE}={}", key.expose());
         assert!(cookie.starts_with(COOKIE));
         let out = serve(&s, &format!("GET /api/events HTTP/1.1\r\nHost: pc:47832\r\nCookie: {cookie}\r\n\r\n"));
         assert!(out.starts_with("HTTP/1.1 503"), "{out}");

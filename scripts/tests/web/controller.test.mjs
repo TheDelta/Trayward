@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { root } from "../../tools.mjs";
-import { Page } from "../../../assets/web/page.js";
+import { ASK_AGAIN_MS, Page } from "../../../assets/web/page.js";
 import { find, findAll, skeleton, tags } from "./fake-dom.mjs";
 
 const fixture = JSON.parse(
@@ -366,7 +366,7 @@ test("a live view of a session that's gone, and addresses that aren't one", asyn
   const unpaired = harness({ hash: "#live/demo-1", answers: { "/api/live/demo-1": answer(401) } });
   await unpaired.p.start();
   assert.equal(tags(main(unpaired.d), "h2")[0].textContent, "not_paired");
-  const bad = harness({ hash: "#pair=x&ca=1", answers: paired() });
+  const bad = harness({ hash: "#pair=x", answers: paired() });
   await bad.p.start();
   assert.equal(tags(main(bad.d), "h2")[0].textContent, "Pair this phone");
   assert.match(main(bad.d).textContent, /That isn't a pairing code/);
@@ -376,7 +376,7 @@ test("a live view of a session that's gone, and addresses that aren't one", asyn
 /** A pairing screen, opened from the QR code's address. */
 async function pairing(answers, ua) {
   const h = harness({
-    hash: `#pair=c0de-c0de-c0de&ca=${CA}`,
+    hash: "#pair=c0de-c0de-c0de",
     answers: { ...paired(), ...answers },
     ua,
   });
@@ -389,19 +389,21 @@ async function pairing(answers, ua) {
   return { ...h, form, input, button, said, submit };
 }
 
-test("pairing: the fingerprint to compare, a name, then the status", async () => {
-  let sent = null;
+test("pairing: a name, the PC's answer, then the status", async () => {
+  const sent = [];
+  let allowed = false;
   const h = await pairing({
     "/pair": (options) => {
-      sent = options;
-      return answer(200, { device: "d", name: "Pixel" });
+      sent.push(JSON.parse(options.body));
+      if (sent.length === 1)
+        return answer(200, { waiting: true, ticket: "t1ck3t", check: "482 913" });
+      return answer(200, allowed ? { device: "d", name: "Pixel" } : { waiting: true });
     },
   });
   assert.equal(h.p.view, "pair");
-  assert.equal(
-    find(main(h.d), (n) => n.className === "fingerprint").textContent,
-    "AB:".repeat(31) + "AB",
-  );
+  // No fingerprint to compare on the page: what to do when the browser warned.
+  assert.ok(!find(main(h.d), (n) => n.className === "fingerprint"));
+  assert.match(main(h.d).textContent, /Did the browser warn before this page\?/);
   assert.equal(h.input.value, "Android phone");
   assert.equal(h.input.getAttribute("maxlength"), "40");
   assert.equal(tags(h.form, "label")[0].getAttribute("for"), "device-name");
@@ -418,11 +420,24 @@ test("pairing: the fingerprint to compare, a name, then the status", async () =>
   );
   h.input.value = "  My Pixel  ";
   await h.submit();
-  assert.equal(sent.method, "POST");
-  assert.equal(sent.headers["Content-Type"], "application/json");
-  assert.deepEqual(JSON.parse(sent.body), { code: "c0de-c0de-c0de", name: "My Pixel" });
-  // The code leaves the address; the status shows.
+  const [, options] = h.fetched.findLast(([url]) => url === "/pair");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers["Content-Type"], "application/json");
+  // The code asks; used up, it leaves the address, and the ticket asks again.
+  assert.deepEqual(sent, [{ code: "c0de-c0de-c0de", name: "My Pixel" }, { ticket: "t1ck3t" }]);
   assert.deepEqual(h.replaced, ["/"]);
+  assert.match(h.said.textContent, /^Now allow this phone on your PC/);
+  // The number the PC shows too.
+  const check = h.d.getElementById("pair-check");
+  assert.ok(!check.hidden);
+  assert.equal(check.textContent, "482 913");
+  assert.ok(h.button.disabled);
+  await h.run(ASK_AGAIN_MS);
+  assert.equal(sent.length, 3);
+  // Allowed on the PC: the status shows.
+  allowed = true;
+  await h.run(ASK_AGAIN_MS);
+  assert.deepEqual(sent.at(-1), { ticket: "t1ck3t" });
   assert.deepEqual(
     tags(main(h.d), "h2").map((n) => n.textContent),
     ["Limits", "Sessions"],
@@ -453,4 +468,53 @@ test("pairing that fails says why", async () => {
   await offline.submit();
   assert.match(offline.said.textContent, /^Can't reach your PC/);
   assert.ok(!offline.button.disabled);
+  const odd = await pairing({ "/pair": answer(200, { device: "d" }) });
+  await odd.submit();
+  assert.match(odd.said.textContent, /^That isn't a pairing code|^Trayward couldn't pair/);
+});
+
+test("waiting for the PC: denied, run out, or the PC gone", async () => {
+  const waiting = (after) => {
+    let asked = 0;
+    return (options) => {
+      asked += 1;
+      if (asked === 1) return answer(200, { waiting: true, ticket: "t" });
+      return after(asked, options);
+    };
+  };
+  // Denied on the PC (or it ran out): says so, and asks no more.
+  const denied = await pairing({ "/pair": waiting(() => answer(403)) });
+  await denied.submit();
+  assert.match(denied.said.textContent, /^Not paired: it wasn't allowed on your PC/);
+  assert.ok(!denied.timers.some((t) => !t.done && t.ms === ASK_AGAIN_MS));
+  const locked = await pairing({
+    "/pair": waiting(() => answer(429, null, { "Retry-After": "60" })),
+  });
+  await locked.submit();
+  assert.equal(locked.said.textContent, "Too many tries from this network. Try again in 1m.");
+  // The PC can't be reached for a moment: tried again, then given up.
+  const gone = await pairing({
+    "/pair": waiting((asked) => {
+      if (asked < 9) throw new Error("offline");
+      return answer(200, { waiting: true });
+    }),
+  });
+  await gone.submit();
+  for (const ms of [1000, 2000, 4000, 8000, 16000]) await gone.run(ms);
+  assert.match(gone.said.textContent, /^Can't reach your PC/);
+  // Back within the tries: it goes on asking.
+  const back = await pairing({
+    "/pair": waiting((asked) => {
+      if (asked === 2) throw new Error("offline");
+      return answer(200, { waiting: true });
+    }),
+  });
+  await back.submit();
+  await back.run(1000);
+  assert.ok(back.timers.some((t) => !t.done && t.ms === ASK_AGAIN_MS));
+  // Another view meanwhile: it stops asking.
+  back.p.view = "status";
+  const before = back.fetched.length;
+  await back.run(ASK_AGAIN_MS);
+  assert.equal(back.fetched.length, before);
 });

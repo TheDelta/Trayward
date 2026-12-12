@@ -314,22 +314,35 @@ impl Response {
         Response { status: Status::Ok, content_type, body, headers: Vec::new(), no_store: false, secret: false }
     }
 
-    /// The response as sent; `close` says the connection closes after it.
+    /// The response as sent; `close` says the connection closes after it. Made in one buffer of
+    /// its size, never grown: a secret in a header or the body (a device's key) leaves no copy
+    /// in a buffer given up on the way, and the one returned can be wiped.
     pub fn to_bytes(&self, close: bool) -> Vec<u8> {
-        let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n{SECURITY_HEADERS}",
-            self.status.code(),
-            self.status.reason(),
-            self.content_type,
-            self.body.len(),
-            if self.no_store { "no-store" } else { "no-cache" },
-        );
+        let code = self.status.code().to_string();
+        let length = self.body.len().to_string();
+        let mut parts: Vec<&[u8]> = vec![
+            b"HTTP/1.1 ",
+            code.as_bytes(),
+            b" ",
+            self.status.reason().as_bytes(),
+            b"\r\nContent-Type: ",
+            self.content_type.as_bytes(),
+            b"\r\nContent-Length: ",
+            length.as_bytes(),
+            b"\r\nCache-Control: ",
+            if self.no_store { b"no-store" } else { b"no-cache" },
+            b"\r\n",
+            SECURITY_HEADERS.as_bytes(),
+        ];
         for (name, value) in &self.headers {
-            head += &format!("{name}: {value}\r\n");
+            parts.extend([name.as_bytes(), b": ", value.as_bytes(), b"\r\n"]);
         }
-        head += if close { "Connection: close\r\n\r\n" } else { "\r\n" };
-        let mut out = head.into_bytes();
-        out.extend_from_slice(&self.body);
+        parts.push(if close { b"Connection: close\r\n\r\n" } else { b"\r\n" });
+        parts.push(&self.body);
+        let mut out = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+        for part in parts {
+            out.extend_from_slice(part);
+        }
         out
     }
 }
@@ -557,6 +570,13 @@ mod tests {
             not_allowed.starts_with("HTTP/1.1 405 Method Not Allowed\r\n")
                 && not_allowed.contains("Allow: GET, POST\r\n")
         );
+        // A secret's response: made in one buffer of its size, the header and body where they go.
+        let mut secret = Response::json(b"{\"a\":1}".to_vec());
+        secret.headers.push(("Set-Cookie", "k=secret".into()));
+        let bytes = secret.to_bytes(true);
+        assert_eq!(bytes.capacity(), bytes.len());
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\r\nSet-Cookie: k=secret\r\nConnection: close\r\n\r\n{\"a\":1}"), "{text}");
         for status in [
             Status::Ok,
             Status::BadRequest,

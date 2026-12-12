@@ -6,7 +6,8 @@
 // are, the data from scripts/web-preview/fixture.json (made by the app's own JSON builders:
 // a Rust test checks it). The status changes every few seconds and the live view grows, so
 // the events and the "New below" button can be seen. Pairing takes any code but these:
-// "wrong-code" (403) and "locked-code" (429).
+// "wrong-code" (403) and "locked-code" (429); the "PC" allows it at the phone's second look,
+// or denies it for "denied-code".
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -108,16 +109,26 @@ export function answer(state, method, path, body = "") {
   });
   if (method === "POST") {
     if (path !== "/pair") return json(405, null);
-    let code = "";
+    let asked;
     try {
-      code = String(JSON.parse(body).code ?? "");
+      asked = JSON.parse(body);
     } catch {
       return json(400, null);
     }
+    // The ticket: the "PC" answers at its second look (denied for "denied-code").
+    if (typeof asked?.ticket === "string") {
+      if (asked.ticket === "denied-ticket") return json(403, null);
+      state.looks = (state.looks ?? 0) + 1;
+      if (state.looks < 2) return json(200, { waiting: true });
+      state.paired = true;
+      return json(200, { device: "preview", name: "Preview" });
+    }
+    const code = String(asked?.code ?? "");
     if (code === "wrong-code") return json(403, null);
     if (code === "locked-code") return json(429, null, { "Retry-After": "600" });
-    state.paired = true;
-    return json(200, { device: "preview", name: "Preview" });
+    state.looks = 0;
+    const ticket = code === "denied-code" ? "denied-ticket" : "preview-ticket";
+    return json(200, { waiting: true, ticket, check: "482 913" });
   }
   if (method !== "GET") return json(405, null);
   if (path === "/text.json") return json(200, { lang: state.status.lang, text: state.status.text });

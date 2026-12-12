@@ -117,16 +117,22 @@ pub fn session_id_ok(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// What `POST /pair` sends.
+/// What `POST /pair` sends: the one-time code and a name, or the ticket it got for them.
 #[derive(Deserialize)]
 struct PairRequest {
-    code: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    ticket: Option<String>,
     #[serde(default)]
     name: String,
 }
 
-/// `POST /pair`: the one-time code (JSON, `{"code": …, "name": …}`) for a key of the
-/// device's own, in a cookie.
+/// `POST /pair` (JSON): the one-time code (`{"code": …, "name": …}`) asks to pair, and the
+/// answer holds a ticket and the number the PC shows too (`{"waiting": true, "ticket": …,
+/// "check": "482 913"}`); the ticket (`{"ticket": …}`)
+/// asks again until the PC's user answered: still waiting, a key of the device's own (in
+/// a cookie, `{"device": …, "name": …}`), or 403 (denied or run out).
 fn pair(request: &Request, cx: &Context<'_>) -> Response {
     let json = request
         .header("content-type")
@@ -135,20 +141,54 @@ fn pair(request: &Request, cx: &Context<'_>) -> Response {
     let Some(body) = json.then(|| serde_json::from_slice::<PairRequest>(&request.body).ok()).flatten() else {
         return Response::error(Status::BadRequest);
     };
-    let paired = lock(cx.pairing).pair(cx.from, &body.code, &body.name, cx.now);
-    pairing::wipe(body.code.into_bytes());
-    match paired {
-        Ok((device, key)) => {
-            let answer = serde_json::json!({ "device": device.id, "name": device.name });
-            let mut response = Response::json(answer.to_string().into_bytes());
-            let cookie = pairing::set_cookie(&key);
-            response.headers.push(("Set-Cookie", cookie.expose().to_string()));
+    let PairRequest { code, ticket, name } = body;
+    let answer = match (code, ticket) {
+        (Some(code), None) => {
+            let asked = lock(cx.pairing).ask(cx.from, &code, &name, cx.now);
+            pairing::wipe(code.into_bytes());
+            asked.map(|(ticket, check)| ticket_json(&ticket, &check))
+        }
+        (None, Some(ticket)) => {
+            let claimed = lock(cx.pairing).claim(cx.from, &ticket, cx.now);
+            pairing::wipe(ticket.into_bytes());
+            match claimed {
+                Ok(Some((device, key))) => {
+                    let answer = serde_json::json!({ "device": device.id, "name": device.name });
+                    let mut response = Response::json(answer.to_string().into_bytes());
+                    // Moved, not copied: the server wipes the headers of a secret response.
+                    response.headers.push(("Set-Cookie", pairing::set_cookie(&key).into_inner()));
+                    response.secret = true;
+                    return response;
+                }
+                Ok(None) => Ok(serde_json::json!({ "waiting": true }).to_string()),
+                Err(refused) => Err(refused),
+            }
+        }
+        (code, ticket) => {
+            code.into_iter().chain(ticket).for_each(|s| pairing::wipe(s.into_bytes()));
+            return Response::error(Status::BadRequest);
+        }
+    };
+    match answer {
+        Ok(text) => {
+            let mut response = Response::json(text.into_bytes());
             response.secret = true;
             response
         }
         Err(Refused::Wrong) => Response::error(Status::Forbidden),
         Err(refused) => refusal(refused),
     }
+}
+
+/// `{"waiting": true, "ticket": …, "check": …}`, made in a buffer of its size: no copy of the
+/// ticket is left behind (a JSON value, a buffer grown on the way); the answer is wiped once
+/// sent. The ticket is base64url and the check digits and a space: nothing to escape.
+fn ticket_json(ticket: &pairing::Secret, check: &str) -> String {
+    let check = serde_json::Value::from(check).to_string();
+    let parts = [r#"{"waiting":true,"ticket":""#, ticket.expose(), r#"","check":"#, &check, "}"];
+    let mut out = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+    parts.iter().for_each(|p| out.push_str(p));
+    out
 }
 
 /// A lockout (429, with when to come back) or a failure of the system (503).
@@ -250,9 +290,26 @@ mod tests {
             }
         }
 
+        /// Sends `code`, the PC allows, and the ticket gets the key: the answer.
+        fn allowed(&self, code: &str) -> Response {
+            let asked = self.pair(&format!(r#"{{"code":"{code}","name":"Pixel"}}"#));
+            assert_eq!(asked.status, Status::Ok);
+            assert!(asked.secret && !asked.headers.iter().any(|(n, _)| *n == "Set-Cookie"));
+            let answer: serde_json::Value = serde_json::from_slice(&asked.body).unwrap();
+            assert_eq!(answer["waiting"], true);
+            assert_eq!(answer["check"].as_str().map(str::len), Some(7));
+            assert_eq!(asked.body.capacity(), asked.body.len(), "made in a buffer of its size");
+            let ticket = format!(r#"{{"ticket":"{}"}}"#, answer["ticket"].as_str().unwrap());
+            // Waiting for the PC.
+            let waiting = self.pair(&ticket);
+            assert_eq!((waiting.status, waiting.body.as_slice()), (Status::Ok, &br#"{"waiting":true}"#[..]));
+            assert!(self.pairing.lock().unwrap().answer(true, NOW));
+            self.pair(&ticket)
+        }
+
         fn paired(&self) -> String {
             let code: Secret = self.pairing.lock().unwrap().start(NOW).unwrap();
-            let response = self.pair(&format!(r#"{{"code":"{}","name":"Pixel"}}"#, code.expose()));
+            let response = self.allowed(code.expose());
             assert_eq!(response.status, Status::Ok);
             assert!(response.secret);
             let set = &response.headers.iter().find(|(n, _)| *n == "Set-Cookie").unwrap().1;
@@ -352,12 +409,13 @@ mod tests {
         );
         assert_eq!(f.pair("{").status, Status::BadRequest);
         assert_eq!(f.pair(r#"{"name":"x"}"#).status, Status::BadRequest);
+        assert_eq!(f.pair(r#"{"code":"x","ticket":"y"}"#).status, Status::BadRequest);
         // From another site: refused.
         let elsewhere = [("origin", "https://evil.example"), ("content-type", "application/json")];
         assert!(
             matches!(f.route(Method::Post, "/pair", &elsewhere, body.as_bytes()), Route::Respond(r) if r.status == Status::Forbidden)
         );
-        let ok = f.pair(&body);
+        let ok = f.allowed(code.expose());
         assert_eq!(ok.status, Status::Ok);
         let answer: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
         assert_eq!(answer["name"], "Pixel");
@@ -367,6 +425,13 @@ mod tests {
         );
         // Used up.
         assert_eq!(f.pair(&body).status, Status::Forbidden);
+        // Denied on the PC: the ticket gets nothing.
+        let code = f.pairing.lock().unwrap().start(NOW).unwrap();
+        let asked = f.pair(&format!(r#"{{"code":"{}","name":"Other"}}"#, code.expose()));
+        let answer: serde_json::Value = serde_json::from_slice(&asked.body).unwrap();
+        assert!(f.pairing.lock().unwrap().answer(false, NOW));
+        let ticket = format!(r#"{{"ticket":"{}"}}"#, answer["ticket"].as_str().unwrap());
+        assert_eq!(f.pair(&ticket).status, Status::Forbidden);
         // Only /pair takes a POST.
         let headers = [("origin", "https://desk-pc:47832"), ("content-type", "application/json")];
         assert!(

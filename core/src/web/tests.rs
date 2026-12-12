@@ -165,19 +165,8 @@ fn serves_paired_devices_over_tls() {
     // The API: not without a key.
     assert!(get(port, want, "/api/status", None).starts_with("HTTP/1.1 401"));
 
-    // Pairing gives a key, in a cookie.
-    let code = server.start_pairing().unwrap();
-    let body = format!(r#"{{"code":"{}","name":"Test phone"}}"#, code.expose());
-    let paired = request(
-        port,
-        want,
-        &format!(
-            "POST /pair HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ),
-    );
-    assert!(paired.starts_with("HTTP/1.1 200 OK\r\n"), "{paired}");
-    let cookie = paired.split("Set-Cookie: ").nth(1).and_then(|c| c.split(';').next()).unwrap().to_string();
+    // Pairing (allowed on the PC) gives a key, in a cookie.
+    let cookie = pair_as(&server, port, want, "Test phone");
     assert_eq!(server.devices().len(), 1);
     assert_eq!(server.devices()[0].name, "Test phone");
 
@@ -366,16 +355,27 @@ fn cuts_off_clients_that_dribble_and_holds_each_to_a_few_connections() {
 
 /// Pairs a phone with `server` (on `port`): its cookie.
 fn pair(server: &Server, port: u16, want: &[u8]) -> String {
+    pair_as(server, port, want, "Phone")
+}
+
+/// Pairs a phone named `name` with `server` (on `port`), the PC allowing it: its cookie.
+fn pair_as(server: &Server, port: u16, want: &[u8], name: &str) -> String {
+    let post = |body: &str| {
+        request(
+            port,
+            want,
+            &format!(
+                "POST /pair HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
     let code = server.start_pairing().unwrap();
-    let body = format!(r#"{{"code":"{}","name":"Phone"}}"#, code.expose());
-    let paired = request(
-        port,
-        want,
-        &format!(
-            "POST /pair HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ),
-    );
+    let asked = post(&format!(r#"{{"code":"{}","name":"{name}"}}"#, code.expose()));
+    assert!(asked.starts_with("HTTP/1.1 200 OK\r\n") && !asked.contains("Set-Cookie"), "{asked}");
+    let ticket = format!(r#"{{"ticket":"{}"}}"#, json_of(&asked)["ticket"].as_str().unwrap());
+    assert!(server.answer_pairing(true));
+    let paired = post(&ticket);
     assert!(paired.starts_with("HTTP/1.1 200 OK\r\n"), "{paired}");
     paired.split("Set-Cookie: ").nth(1).and_then(|c| c.split(';').next()).unwrap().to_string()
 }

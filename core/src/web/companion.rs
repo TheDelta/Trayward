@@ -21,7 +21,7 @@
 //!   start and gets every change back ([`Report::Devices`]), to save.
 
 use super::cert::{self, Certificate};
-use super::pairing::{self, Device, Devices, Pairing};
+use super::pairing::{self, Asking, Device, Devices, Pairing};
 use super::router::Site;
 use super::server::{Config, Limits, Server, StartError};
 use crate::os::{LocalAddress, NetworkKind};
@@ -122,12 +122,12 @@ pub fn base_url(ip: IpAddr, port: u16) -> String {
     }
 }
 
-/// What the QR code holds: the page, with the pairing code and the CA's fingerprint
-/// (hex) in its fragment, which the browser never sends to the server. The page takes
-/// both from there.
-pub fn pair_url(ip: IpAddr, port: u16, code: &str, ca_sha256: &[u8; 32]) -> Wiped {
-    let ca: String = ca_sha256.iter().map(|b| format!("{b:02x}")).collect();
-    Wiped(format!("{}/#pair={code}&ca={ca}", base_url(ip, port)))
+/// What the QR code holds: the page, with the pairing code in its fragment, which the
+/// browser never sends to the server. The page takes it from there. (No fingerprint to
+/// compare on the page: before the phone trusts the certificate, a page in between could
+/// show any.)
+pub fn pair_url(ip: IpAddr, port: u16, code: &str) -> Wiped {
+    Wiped(format!("{}/#pair={code}", base_url(ip, port)))
 }
 
 /// The address to show and put into the QR code: the first IPv4 one the server listens
@@ -229,6 +229,9 @@ pub enum Report {
     Devices(Vec<Device>),
     /// A new pairing code, or why there's none.
     Code(Result<Code, String>),
+    /// A phone that sent the code asks to pair, for the PC's user to allow ([`Command::Answer`]);
+    /// `None` when it no longer does.
+    Asking(Option<Asking>),
 }
 
 /// What the app tells the companion.
@@ -243,6 +246,8 @@ pub enum Command {
     Pair,
     /// The pairing window closed: the code is no good any more.
     CancelPair,
+    /// The PC's user allows the phone asking to pair, or not.
+    Answer(bool),
     /// Removes a paired device (by its id), or all of them.
     Revoke(String),
     RevokeAll,
@@ -272,6 +277,8 @@ pub trait Backend {
     /// A new pairing code from the running server.
     fn start_pairing(&mut self) -> Result<pairing::Secret, String>;
     fn cancel_pairing(&mut self);
+    /// The PC's user answered the phone asking to pair.
+    fn answer_pairing(&mut self, allow: bool);
     /// Removes a device from the running server (its streams end); whether it was there.
     fn revoke(&mut self, id: &str) -> bool;
     fn revoke_all(&mut self);
@@ -304,6 +311,10 @@ impl Devices for Kept {
     fn save(&mut self, devices: &[Device]) {
         *self.list.lock().unwrap_or_else(PoisonError::into_inner) = devices.to_vec();
         (self.post)(Report::Devices(devices.to_vec()));
+    }
+
+    fn asking(&mut self, asking: Option<&Asking>) {
+        (self.post)(Report::Asking(asking.cloned()));
     }
 }
 
@@ -375,6 +386,11 @@ impl<B: Backend> Companion<B> {
                 self.post(Report::Code(code));
             }
             Command::CancelPair => self.backend.cancel_pairing(),
+            Command::Answer(allow) => {
+                if self.running.is_some() {
+                    self.backend.answer_pairing(allow);
+                }
+            }
             Command::Revoke(id) => {
                 if self.running.is_none() || !self.backend.revoke(&id) {
                     let mut devices = self.kept.devices();
@@ -522,7 +538,7 @@ impl<B: Backend> Companion<B> {
         let main = main_address(bound).ok_or("not listening")?;
         let code = self.backend.start_pairing()?;
         Ok(Code {
-            url: pair_url(main.ip(), main.port(), code.expose(), &cert.ca_sha256),
+            url: pair_url(main.ip(), main.port(), code.expose()),
             address: base_url(main.ip(), main.port()),
             expires_at: now + pairing::CODE_MINUTES * 60_000,
             cert,
@@ -615,6 +631,12 @@ impl Backend for System {
     fn cancel_pairing(&mut self) {
         if let Some(server) = &self.server {
             server.cancel_pairing();
+        }
+    }
+
+    fn answer_pairing(&mut self, allow: bool) {
+        if let Some(server) = &self.server {
+            server.answer_pairing(allow);
         }
     }
 
@@ -715,13 +737,12 @@ mod tests {
 
     #[test]
     fn the_qr_code_holds_the_page_with_the_code_in_its_fragment() {
-        let ca = [0xab; 32];
-        let url = pair_url("192.168.1.20".parse().unwrap(), 47832, "c0De-_x", &ca);
-        assert_eq!(url.expose(), format!("https://192.168.1.20:47832/#pair=c0De-_x&ca={}", "ab".repeat(32)));
+        let url = pair_url("192.168.1.20".parse().unwrap(), 47832, "c0De-_x");
+        assert_eq!(url.expose(), "https://192.168.1.20:47832/#pair=c0De-_x");
         // What's sent to the server ends before the '#'.
         assert_eq!(url.expose().split('#').next(), Some("https://192.168.1.20:47832/"));
-        let v6 = pair_url("fd00::20".parse().unwrap(), 50000, "x", &[0; 32]);
-        assert!(v6.expose().starts_with("https://[fd00::20]:50000/#pair=x&ca=0000"));
+        let v6 = pair_url("fd00::20".parse().unwrap(), 50000, "x");
+        assert_eq!(v6.expose(), "https://[fd00::20]:50000/#pair=x");
         // Never in debug output.
         assert_eq!(format!("{url:?}"), "Wiped(…)");
         assert_eq!(url.clone(), url);
@@ -819,6 +840,10 @@ mod tests {
 
         fn cancel_pairing(&mut self) {
             self.world().log.push("cancel".into());
+        }
+
+        fn answer_pairing(&mut self, allow: bool) {
+            self.world().log.push(format!("answer {allow}"));
         }
 
         fn revoke(&mut self, id: &str) -> bool {
@@ -1027,6 +1052,23 @@ mod tests {
     }
 
     #[test]
+    fn tells_the_app_who_asks_to_pair() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut kept = Kept::new(Vec::new(), Arc::new(move |r| tx.send(r).unwrap()));
+        let asking = Asking {
+            name: "Pixel".into(),
+            from: "192.168.1.30".parse().unwrap(),
+            expires: NOW,
+            check: "482 913".into(),
+        };
+        kept.asking(Some(&asking));
+        kept.asking(None);
+        let told: Vec<_> =
+            rx.try_iter().filter_map(|r| if let Report::Asking(a) = r { Some(a) } else { None }).collect();
+        assert_eq!(told, [Some(asking), None]);
+    }
+
+    #[test]
     fn pairs_only_while_listening() {
         let (mut c, fake, rx) = companion(vec![]);
         c.handle(Command::Pair, NOW);
@@ -1037,10 +1079,11 @@ mod tests {
         c.handle(Command::Pair, NOW);
         let code = rx.try_iter().find_map(|r| if let Report::Code(c) = r { Some(c) } else { None }).unwrap().unwrap();
         assert!(code.url.expose().starts_with("https://192.168.1.20:47832/#pair="), "IPv4 first");
-        assert!(code.url.expose().ends_with(&format!("&ca={}", "01".repeat(32))));
         assert_eq!(code.address, "https://192.168.1.20:47832");
         assert_eq!(code.expires_at, NOW + 5 * 60_000);
         assert_eq!(code.cert.server_sha256, [101; 32]);
+        c.handle(Command::Answer(true), NOW);
+        assert_eq!(fake.log().last().map(String::as_str), Some("answer true"));
         c.handle(Command::CancelPair, NOW);
         assert_eq!(fake.log().last().map(String::as_str), Some("cancel"));
     }

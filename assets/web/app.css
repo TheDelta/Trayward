@@ -605,6 +605,15 @@ hr {
 
 /* High contrast: the system's colours, with borders where colour alone said it. */
 
+/* The number to compare with the PC's, large and spaced. */
+.pair-check {
+  margin: 0.25rem 0 0;
+  font: 600 2.25rem/1.2 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  text-align: center;
+}
+
 @media (forced-colors: active) {
   .track {
     border: 1px solid CanvasText;

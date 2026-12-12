@@ -1032,10 +1032,22 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   `Sec-Fetch-Dest: document`: a camera app hands the QR code's address to the browser as if from
   another site; the page holds nothing, and it can't be framed). 403 otherwise.
 - **Pairing** (`web/pairing.rs`): Trayward shows a QR code with a one-time code (128 random bits
-  from the system, `os::random`; valid 5 minutes, one at a time, for one device, gone after 5 wrong
-  tries). The phone sends it (`POST /pair`, JSON `{"code", "name"}`) and gets a key of its own (256
-  random bits), once, in a cookie `__Host-trayward` (`Secure; HttpOnly; SameSite=Strict; Path=/`,
-  400 days). Trayward keeps only each key's SHA-256 hash with the device's id, name (one line, at
+  from the system, `os::random`; valid 5 minutes, one at a time, for one device; wrong tries count
+  towards the lockouts below, but don't end it, so nobody else on the network can). The phone sends it (`POST /pair`, JSON `{"code", "name"}`): the code is used up, and the
+  phone gets a ticket (128 random bits) to ask with and a number of 6 random digits
+  (`Asking::check`, drawn without bias) that the pairing window shows too. The window asks the user
+  ("Pixel 8 wants to pair", the number, the address; Allow, Deny): the same number on both says it's
+  the phone in the user's hand asking; the phone asks again with its ticket
+  (`{"ticket"}`, every 1.5 seconds) until the answer: still waiting, refused (denied, or not
+  answered within 2 minutes, `ASK_MINUTES`), or, allowed, a key of its own (256 random bits), once,
+  in a cookie `__Host-trayward` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 400 days). A ticket
+  works only from the address (IPv6: its /64) that asked. So a code someone else saw, photographed
+  or caught pairs nothing unless the user allows it. What the PC's OK can't tell apart is a page in
+  between that passes the phone's own request on (someone on the network posing as the PC, before
+  the phone trusts the CA): the phone itself checks for that, by trusting the CA (compared by its
+  fingerprint when installed) before it pairs, after which the browser refuses anyone else; so the
+  pairing window says to pair only without a warning, and the page shows no fingerprint of its own
+  (one there would prove nothing: a page in between could show any). Trayward keeps only each key's SHA-256 hash with the device's id, name (one line, at
   most 40 characters), when it was paired and last seen; the app keeps that list (the `Devices`
   trait). Every request's key is hashed and compared with every device's in constant time. A
   device can be removed on its own (its streams end at once) or all of them. Its name drops
@@ -1272,10 +1284,10 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   Safari's data detectors are off (`format-detection`), so it makes no links of phone numbers,
   dates, addresses or email addresses in an agent's text either. A test greps the scripts for the APIs they mustn't use, and another renders a malicious reply
   (`<img onerror=…>`, `</script>`, `javascript:` links) and finds only text.
-- **On the phone** (`page.js`): the fragment says what to show (`#pair=…&ca=…` the pairing screen,
-  `#live/<session>` a live view, else the status). Pairing shows the CA's fingerprint to compare
-  and a name (from the browser: "Android phone", "iPhone"), `POST /pair`, and takes the code out
-  of the address (`history.replaceState`) once it's used. The views follow their event stream
+- **On the phone** (`page.js`): the fragment says what to show (`#pair=…` the pairing screen,
+  `#live/<session>` a live view, else the status). Pairing asks for a name (from the browser:
+  "Android phone", "iPhone"), `POST /pair`, takes the code out of the address
+  (`history.replaceState`) once it's used, and asks again with its ticket until the PC answered. The views follow their event stream
   (`EventSource`): the browser comes back by itself after a dropped connection; one the server
   refused is tried again after 1, 2, 4, 8, 16, then every 30 seconds (and at once when the page is
   shown again), and the page says "Offline" meanwhile; 401 says the phone isn't paired, 429 for

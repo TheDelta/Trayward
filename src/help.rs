@@ -245,7 +245,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Pair a phone",
-        "Shows a QR code with a one-time code, valid 5 minutes. The phone's browser warns once: install the CA certificate and compare its fingerprint.",
+        "Shows a QR code with a one-time code, valid 5 minutes. Install the CA certificate on the phone and compare its fingerprint; then allow the phone here.",
     ),
     (
         "Paired devices",
