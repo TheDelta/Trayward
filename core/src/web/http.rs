@@ -11,8 +11,9 @@
 pub const HEAD_MAX: usize = 8 * 1024;
 /// Most headers.
 pub const HEADERS_MAX: usize = 50;
-/// Most bytes of a request's body.
-pub const BODY_MAX: usize = 1024;
+/// Most bytes of a request's body: a text sent to a session (`send::TEXT_MAX` characters,
+/// up to 4 bytes each) and its JSON.
+pub const BODY_MAX: usize = 8 * 1024;
 
 /// What every response says about itself: only its own scripts, styles, images and
 /// connections; no plugins; never in a frame; no referrer; its content type as said. No
@@ -45,6 +46,7 @@ pub enum Status {
     Forbidden,
     NotFound,
     MethodNotAllowed,
+    Conflict,
     PayloadTooLarge,
     UriTooLong,
     Misdirected,
@@ -62,6 +64,7 @@ impl Status {
             Status::Forbidden => 403,
             Status::NotFound => 404,
             Status::MethodNotAllowed => 405,
+            Status::Conflict => 409,
             Status::PayloadTooLarge => 413,
             Status::UriTooLong => 414,
             Status::Misdirected => 421,
@@ -79,6 +82,7 @@ impl Status {
             Status::Forbidden => "Forbidden",
             Status::NotFound => "Not Found",
             Status::MethodNotAllowed => "Method Not Allowed",
+            Status::Conflict => "Conflict",
             Status::PayloadTooLarge => "Content Too Large",
             Status::UriTooLong => "URI Too Long",
             Status::Misdirected => "Misdirected Request",
@@ -584,6 +588,7 @@ mod tests {
             Status::Forbidden,
             Status::NotFound,
             Status::MethodNotAllowed,
+            Status::Conflict,
             Status::PayloadTooLarge,
             Status::UriTooLong,
             Status::Misdirected,

@@ -1064,15 +1064,42 @@ It's the one server Trayward runs, so it's built to take as little as it can:
 - **Lockouts**: wrong codes and unknown keys count against the address they came from (an IPv6
   address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
   anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
-  a request without a key is no failure (401). The counts stay when the server starts again on
+  a request without a key is no failure (401). An unknown key's refusal (401 or 429) also tells
+  the browser to forget its cookie (`Max-Age=0`), and the key of a device removed since Trayward
+  started (the newest 64, kept in memory) is refused without counting: a removed phone that still
+  holds its cookie doesn't lock its own address out of pairing again. The counts stay when the server starts again on
   another network (`companion::System` keeps its pairing, unless a device was removed while it was
   stopped).
 - **Routes** (`web/router.rs`): without a key, only the page's files (with its texts,
   `/text.json`: the app's translations, nothing of the user's), `POST /pair` and the CA's
   certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
   session's id is letters, digits, `-` and `_`, at most 64), and their event streams
-  `/api/events` and `/api/live/<session>/events` (`text/event-stream`). Everything else under
-  `/api/` is 401 without a key, 404 with one.
+  `/api/events` and `/api/live/<session>/events` (`text/event-stream`), and what the phone may do
+  with sending (`GET /api/me`, `POST /api/unlock`, `POST /api/live/<session>/send`; below).
+  Everything else under `/api/` is 401 without a key, 404 with one.
+- **Sending text to a session** (`web/send.rs`; experimental, off by default): the one thing the
+  page can change on the PC, so it's fenced in. It's on only while the user switched it on and set a
+  PIN on the PC; switched off, every device loses its right. A device sends only with its own right
+  (`Device::may_send`, given on the PC, never by pairing) and after the PIN (`POST /api/unlock`,
+  `{"pin": …}`), which opens it for 10 minutes; 5 wrong PINs in a row take its right away (the
+  answer is `taken`, and the PC says so), so a guesser gets five tries: the count is kept with the
+  device (`Device::pin_wrong`, in the state file), so restarting Trayward gives no new ones; a right
+  PIN, or a new PIN, starts it anew. The PIN has 6 characters at least and is kept as a salted hash (SHA-256, 10,000 rounds),
+  never as itself. Browsers offer fingerprints and passkeys (WebAuthn) only to a site with a domain
+  name, never to an address (and Chrome refuses `.local` names), so it's a PIN; the phone's password
+  manager may fill it behind its own fingerprint. `GET /api/me` says where the device stands:
+  `{"send": "off" | "no" | "pin" | "open"}` (with `until` while open). A text (`POST
+/api/live/<session>/send`, `{"text": …}`) is made one plain line (`send::clean`: line breaks and
+  runs of spaces as one space, no control or invisible characters, no backslash at its end, which
+  Claude Code would take as a line break) of at most 1,000 characters, and refused unless it starts
+  with a letter or a digit (of any script), a quote, an opening bracket or `@` (`send::first_ok`):
+  anything else could be one of Claude Code's commands or shortcuts (`!` runs a shell command
+  without the model, `/`, `#`, `&`, `?`), now or later, and an allowed list can't grow by itself; one
+  a device every 5 seconds (429 with `Retry-After`). The page hands it to the app (`Site::send`)
+  only for a session with a live view that runs in a terminal on this PC (`"terminal": true` in its
+  row) and waits for a prompt (idle or done): else 409 (`busy`, `elsewhere`) or 404 (`gone`).
+  Refusals are `{"error": …}`, so the page can say why. Requests are the page's own, as every
+  `POST` (its origin, `Sec-Fetch-Site`), and their body is JSON (at most 8 KB).
 - **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
   of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
   and publishing never waits. A stream's first event is what its topic is now (it's subscribed

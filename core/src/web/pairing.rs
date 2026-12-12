@@ -24,8 +24,12 @@
 //! [`WINDOW_MINUTES`] minutes it's refused for [`LOCKOUT_MINUTES`] minutes, and after
 //! [`GLOBAL_FAILURES_MAX`] from anywhere, pairing is closed for that long. A known key
 //! always works: guessing one is hopeless, so a lockout would only let others lock a
-//! phone out.
+//! phone out. The key of a device removed since Trayward started isn't a guess either: it's
+//! refused without counting (its phone, still holding the cookie, would otherwise lock its
+//! own address out of pairing again), and the refusal tells the browser to forget it
+//! ([`CLEAR_COOKIE`]).
 
+use super::send::{Access, Closed, Pin, Sending, Unlocked};
 use crate::os;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -47,6 +51,10 @@ const ADDRESSES_MAX: usize = 1024;
 pub const NAME_MAX: usize = 40;
 /// The cookie that holds a device's key.
 pub const COOKIE: &str = "__Host-trayward";
+/// The `Set-Cookie` header's value that has the browser forget a key that's refused.
+pub const CLEAR_COOKIE: &str = "__Host-trayward=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0";
+/// How many removed devices' key hashes are kept (in memory only), not to count as failures.
+const RETIRED_MAX: usize = 64;
 /// How long the browser keeps it: 400 days, the most browsers take.
 pub const COOKIE_DAYS: i64 = 400;
 /// A device's "last seen" is saved when it moved this far (not on every request).
@@ -156,6 +164,12 @@ pub struct Device {
     /// When it was paired and last seen (unix milliseconds).
     pub paired_at: i64,
     pub last_seen: i64,
+    /// It may send text to sessions (given on the PC; see [`super::send`]).
+    pub may_send: bool,
+    /// When it last did (unix milliseconds; 0: never).
+    pub last_sent: i64,
+    /// Wrong PINs in a row it sent (kept, so a restart of Trayward gives no new tries).
+    pub pin_wrong: u32,
 }
 
 /// Where the paired devices are kept: the app's state, or memory in tests.
@@ -164,6 +178,8 @@ pub trait Devices: Send {
     fn save(&mut self, devices: &[Device]);
     /// A phone asks to pair (or no longer does: answered, cancelled, run out).
     fn asking(&mut self, _asking: Option<&Asking>) {}
+    /// `device` lost its right to send: too many wrong PINs.
+    fn send_taken(&mut self, _device: &Device) {}
 }
 
 /// Devices kept in memory only.
@@ -275,6 +291,11 @@ pub struct Pairing {
     checked: i64,
     /// Devices removed as inactive whose streams aren't ended yet ([`Pairing::take_expired`]).
     expired: Vec<String>,
+    /// The key hashes of devices removed since the start, newest last: their phones' cookies
+    /// are refused without counting as failures.
+    retired: Vec<String>,
+    /// Sending text from phones: on or off, the PIN, each device's unlock.
+    sending: Sending,
 }
 
 impl Pairing {
@@ -290,6 +311,8 @@ impl Pairing {
             global: Count::default(),
             checked: i64::MIN,
             expired: Vec::new(),
+            retired: Vec::new(),
+            sending: Sending::default(),
         }
     }
 
@@ -323,13 +346,16 @@ impl Pairing {
     fn remove_inactive(&mut self, now: i64) -> Vec<String> {
         self.checked = now;
         let mut gone = Vec::new();
+        let mut hashes = Vec::new();
         self.devices.retain(|d| {
             let keep = !inactive(d, now);
             if !keep {
                 gone.push(d.id.clone());
+                hashes.push(d.key_hash.clone());
             }
             keep
         });
+        self.retire(hashes);
         if !gone.is_empty() {
             self.store.save(&self.devices);
         }
@@ -471,6 +497,9 @@ impl Pairing {
             key_hash: hex(&key_hash?),
             paired_at: now,
             last_seen: now,
+            may_send: false,
+            last_sent: 0,
+            pin_wrong: 0,
         };
         self.devices.push(device.clone());
         self.store.save(&self.devices);
@@ -514,6 +543,16 @@ impl Pairing {
             }
         }
         let Some(device) = found.and_then(|i| self.devices.get_mut(i)) else {
+            // A removed device's: not a guess.
+            if let Some(hash) = hash.map(|h| hex(&h)) {
+                let mut retired = false;
+                for old in &self.retired {
+                    retired |= same(old.as_bytes(), hash.as_bytes());
+                }
+                if retired {
+                    return Auth::Refused(Refused::Wrong);
+                }
+            }
             if let Some(secs) = self.locked(from, now) {
                 return Auth::Refused(Refused::Locked(secs));
             }
@@ -538,6 +577,9 @@ impl Pairing {
 
     /// Removes the device `id`; whether it was there.
     pub fn revoke(&mut self, id: &str) -> bool {
+        self.sending.forget(id);
+        let hashes = self.devices.iter().filter(|d| d.id == id).map(|d| d.key_hash.clone()).collect();
+        self.retire(hashes);
         let before = self.devices.len();
         self.devices.retain(|d| d.id != id);
         let removed = self.devices.len() != before;
@@ -549,8 +591,105 @@ impl Pairing {
 
     /// Removes every device.
     pub fn revoke_all(&mut self) {
+        for device in &self.devices {
+            self.sending.forget(&device.id);
+        }
+        let hashes = self.devices.iter().map(|d| d.key_hash.clone()).collect();
+        self.retire(hashes);
         self.devices.clear();
         self.store.save(&self.devices);
+    }
+
+    /// The paired device `id`.
+    pub fn device(&self, id: &str) -> Option<&Device> {
+        self.devices.iter().find(|d| d.id == id)
+    }
+
+    /// Sending text from phones on with `pin`, or off (`None`): switched off from on, every
+    /// device loses its right to. A pairing that never had it on (a server just started,
+    /// before the app's PIN came) takes nothing away.
+    ///
+    /// The wrong PINs devices sent count on from where they were (a server just started, the
+    /// same PIN given again), but not past a new PIN, or switching off: those start every
+    /// count anew.
+    pub fn configure_sending(&mut self, pin: Option<Pin>) {
+        if pin.is_none() && self.sending.on() && self.devices.iter().any(|d| d.may_send) {
+            self.devices.iter_mut().for_each(|d| d.may_send = false);
+            self.store.save(&self.devices);
+        }
+        let fresh = !self.sending.on();
+        let changed = !self.sending.has(pin.as_ref());
+        self.sending.configure(pin);
+        if fresh && self.sending.on() {
+            for d in &self.devices {
+                self.sending.seed_wrong(&d.id, d.pin_wrong);
+            }
+        } else if changed && self.devices.iter().any(|d| d.pin_wrong > 0) {
+            self.devices.iter_mut().for_each(|d| d.pin_wrong = 0);
+            self.store.save(&self.devices);
+        }
+    }
+
+    /// Gives device `id` the right to send (only while sending is on), or takes it back;
+    /// whether it changed. Either way its PIN is due again.
+    pub fn allow_send(&mut self, id: &str, allow: bool) -> bool {
+        if allow && !self.sending.on() {
+            return false;
+        }
+        let Some(device) = self.devices.iter_mut().find(|d| d.id == id && d.may_send != allow) else { return false };
+        device.may_send = allow;
+        self.sending.forget(id);
+        self.store.save(&self.devices);
+        true
+    }
+
+    fn allowed(&self, id: &str) -> bool {
+        self.device(id).is_some_and(|d| d.may_send)
+    }
+
+    /// What device `id` may do now ([`Access`]).
+    pub fn access(&self, id: &str, now: i64) -> Access {
+        self.sending.access(id, self.allowed(id), now)
+    }
+
+    /// Device `id` sends `pin`: wrong for the last time, its right is gone, and the app told.
+    pub fn unlock(&mut self, id: &str, pin: &str, now: i64) -> Unlocked {
+        let unlocked = self.sending.unlock(id, self.allowed(id), pin, now);
+        let wrong = self.sending.wrong(id);
+        if let Some(device) = self.devices.iter_mut().find(|d| d.id == id) {
+            let taken = unlocked == Unlocked::Taken;
+            if taken || device.pin_wrong != wrong {
+                device.may_send &= !taken;
+                device.pin_wrong = wrong;
+                let device = device.clone();
+                self.store.save(&self.devices);
+                if taken {
+                    self.store.send_taken(&device);
+                }
+            }
+        }
+        unlocked
+    }
+
+    /// Whether device `id` may send now.
+    pub fn may_send(&self, id: &str, now: i64) -> Result<(), Closed> {
+        self.sending.may_send(id, self.allowed(id), now)
+    }
+
+    /// Device `id` sent at `now` (for the gap to the next, and the device list).
+    pub fn sent(&mut self, id: &str, now: i64) {
+        self.sending.sent(id, now);
+        if let Some(device) = self.devices.iter_mut().find(|d| d.id == id) {
+            device.last_sent = now;
+            self.store.save(&self.devices);
+        }
+    }
+
+    /// Keeps the key hashes of removed devices (the newest [`RETIRED_MAX`]).
+    fn retire(&mut self, hashes: Vec<String>) {
+        self.retired.extend(hashes);
+        let over = self.retired.len().saturating_sub(RETIRED_MAX);
+        self.retired.drain(..over);
     }
 
     /// Seconds `from` is still locked out for, if it is.
@@ -583,11 +722,14 @@ fn check_number() -> Result<String, String> {
         os::random(&mut bytes)?;
         let n = u32::from_le_bytes(bytes);
         if n < fair {
-            let digits = format!("{:06}", n % ROOM);
-            let (a, b) = digits.split_at(3);
-            return Ok(format!("{a} {b}"));
+            return Ok(check_text(n % ROOM));
         }
     }
+}
+
+/// `n` (below a million) as the number to compare: two groups of 3 digits, `482 913`.
+fn check_text(n: u32) -> String {
+    format!("{:03} {:03}", n / 1000 % 1000, n % 1000)
 }
 
 /// Whether `device` wasn't seen for [`INACTIVE_DAYS`] days at `now`.
@@ -644,7 +786,7 @@ fn clean_name(name: &str) -> String {
 /// (U+200B-200D, the word joiner and invisible operators U+2060-2064, the BOM U+FEFF),
 /// the soft hyphen, the Mongolian vowel separator, the deprecated U+206A-206F,
 /// interlinear annotations and tags. A ZWJ inside an emoji goes too: it shows as its parts.
-fn invisible_format(c: char) -> bool {
+pub(crate) fn invisible_format(c: char) -> bool {
     matches!(c,
         '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
@@ -833,6 +975,47 @@ mod tests {
         assert!(p.pair(ip("192.168.1.99"), code.expose(), "x", T0).is_ok());
     }
 
+    /// A removed phone that still holds its cookie doesn't lock its own address out of
+    /// pairing again; a key never handed out still counts.
+    #[test]
+    fn a_removed_devices_key_is_no_failure() {
+        let (mut p, _) = pairing();
+        let phone = ip("192.168.1.40");
+        let mut keys = Vec::new();
+        for name in ["one", "two", "three"] {
+            let code = p.start(T0).unwrap();
+            keys.push(p.pair(phone, code.expose(), name, T0).unwrap());
+        }
+        let [(one, one_key), (_, two_key), (_, three_key)] = keys.try_into().ok().unwrap();
+        assert!(p.revoke(&one.id));
+        p.revoke_all();
+        for _ in 0..FAILURES_MAX * 2 {
+            for key in [&one_key, &two_key, &three_key] {
+                assert_eq!(p.authenticate(phone, Some(&cookie(key)), T0), Auth::Refused(Refused::Wrong));
+            }
+        }
+        let code = p.start(T0).unwrap();
+        let (_, again) = p.pair(phone, code.expose(), "one", T0).unwrap();
+        assert!(matches!(p.authenticate(phone, Some(&cookie(&again)), T0), Auth::Device(_)));
+        // Removed as inactive: the same.
+        let later = T0 + INACTIVE_DAYS * DAY_MS;
+        assert_eq!(p.expire(later).len(), 1);
+        for _ in 0..FAILURES_MAX {
+            assert_eq!(p.authenticate(phone, Some(&cookie(&again)), later), Auth::Refused(Refused::Wrong));
+        }
+        let code = p.start(later).unwrap();
+        assert!(p.pair(phone, code.expose(), "one", later).is_ok());
+        // Only the newest are kept.
+        for _ in 0..RETIRED_MAX {
+            p.retire(vec![String::new()]);
+        }
+        assert_eq!(p.retired.len(), RETIRED_MAX);
+        for _ in 0..FAILURES_MAX {
+            p.authenticate(phone, Some(&cookie(&one_key)), later);
+        }
+        assert!(matches!(p.authenticate(phone, Some(&cookie(&one_key)), later), Auth::Refused(Refused::Locked(_))));
+    }
+
     #[test]
     fn locks_out_an_address_that_keeps_failing() {
         let (mut p, _) = pairing();
@@ -1012,5 +1195,68 @@ mod tests {
         assert_eq!(clean_name("Müller's café 📱"), "Müller's café 📱");
         assert_eq!(bucket(ip("::ffff:10.1.2.3")), ip("10.1.2.3"));
         assert_eq!(bucket(ip("fd00:1:2:3:4:5:6:7")), ip("fd00:1:2:3::"));
+    }
+
+    #[test]
+    fn the_number_to_compare_is_two_groups_of_three() {
+        assert_eq!(check_text(482_913), "482 913");
+        assert_eq!(check_text(7), "000 007");
+        assert_eq!(check_text(1_000), "001 000");
+        assert_eq!(check_text(999_999), "999 999");
+    }
+
+    /// A server just started hears "off" before the app's PIN comes: the rights stay.
+    /// Switched off from on, they go.
+    #[test]
+    fn only_switching_off_takes_the_rights() {
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(vec![Device {
+            id: "a".into(),
+            may_send: true,
+            ..Device::default()
+        }]));
+        let mut p = Pairing::new(Box::new(Memory(std::sync::Arc::clone(&kept))));
+        p.configure_sending(None);
+        assert!(p.devices()[0].may_send && kept.lock().unwrap()[0].may_send);
+        p.configure_sending(Some(crate::web::send::Pin::new("471100").unwrap()));
+        assert!(p.devices()[0].may_send);
+        p.configure_sending(None);
+        assert!(!p.devices()[0].may_send && !kept.lock().unwrap()[0].may_send);
+    }
+
+    /// Wrong PINs count on across a restart (a new pairing from the kept devices); a right
+    /// PIN, or a new one, starts the count anew.
+    #[test]
+    fn wrong_pins_count_on_after_a_restart() {
+        use crate::web::send::{Pin, Unlocked};
+        let pin = || Some(Pin::new("471100").unwrap());
+        let a = Device { id: "a".into(), may_send: true, ..Device::default() };
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(vec![a]));
+        let started = |kept: &std::sync::Arc<std::sync::Mutex<Vec<Device>>>| {
+            let mut p = Pairing::new(Box::new(Memory(std::sync::Arc::clone(kept))));
+            p.configure_sending(pin());
+            p
+        };
+        let mut p = started(&kept);
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(4));
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(3));
+        assert_eq!(kept.lock().unwrap()[0].pin_wrong, 2);
+        // Restarted: two tries left, not five.
+        let mut p = started(&kept);
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(2));
+        assert!(matches!(p.unlock("a", "471100", T0), Unlocked::Open(_)));
+        assert_eq!(kept.lock().unwrap()[0].pin_wrong, 0);
+        // A new PIN: a new count.
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(4));
+        let new = Pin::new("123456").unwrap();
+        p.configure_sending(Some(new.clone()));
+        assert_eq!(kept.lock().unwrap()[0].pin_wrong, 0);
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(4));
+        // The same PIN given again (the settings saved, another network): the count goes on,
+        // after a restart too.
+        p.configure_sending(Some(new.clone()));
+        assert_eq!(kept.lock().unwrap()[0].pin_wrong, 1);
+        let mut p = Pairing::new(Box::new(Memory(std::sync::Arc::clone(&kept))));
+        p.configure_sending(Some(new));
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(3));
     }
 }

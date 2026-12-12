@@ -235,6 +235,7 @@ pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool) ->
         agents: row.agents,
         watching: row.watching.clone(),
         live: live && provider == Provider::Claude,
+        terminal: false,
     }
 }
 

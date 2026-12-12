@@ -8,8 +8,9 @@
 //! - **Paired devices only** ([`pairing`]): a one-time code in a QR code gives a phone
 //!   a key of its own, which can be taken back on its own, and goes after 90 days unseen.
 //!   No passwords.
-//! - **Read-only**: nothing on the page changes anything on the PC. Pairing is the one
-//!   `POST`.
+//! - **Read-only**, but for one thing the user switches on: nothing on the page changes
+//!   anything on the PC, except a text a phone sends a session to type, with a right per
+//!   device, a PIN and strict limits ([`send`], experimental and off by default).
 //! - **Strict** ([`http`], [`checks`]): small requests, only `GET` and `POST`, its own
 //!   host names, its own origin, fixed security headers, no CORS.
 //! - **Bounded** ([`server`]): few connections and streams, time limits on all of them,
@@ -31,6 +32,7 @@ pub mod page;
 pub mod pairing;
 pub mod ranges;
 pub mod router;
+pub mod send;
 pub mod server;
 
 pub use ranges::local_range;

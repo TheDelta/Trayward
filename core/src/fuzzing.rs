@@ -145,6 +145,8 @@ impl crate::web::router::Site for NoSite {
 pub fn web(data: &[u8]) {
     use crate::web::{checks::Origins, http, pairing, router};
     let _ = pairing::from_base64url(&text(data));
+    let _ = crate::web::send::clean(&text(data));
+    let _ = crate::web::send::Pin::from_text(&text(data));
     let _ = crate::web::cert::read_alt_names(data);
     let _ = crate::web::cert::parse(data);
     let Some((&size, requests)) = data.split_first() else { return };

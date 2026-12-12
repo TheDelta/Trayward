@@ -117,6 +117,18 @@ fn get(port: u16, want: &[u8], path: &str, cookie: Option<&str>) -> String {
     request(port, want, &format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{cookie}Connection: close\r\n\r\n"))
 }
 
+/// A `POST` of the page's own (its origin, JSON) with a device's cookie.
+fn post(port: u16, want: &[u8], path: &str, cookie: &str, body: &str) -> String {
+    request(
+        port,
+        want,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
 /// Waits (up to a few seconds) until `done`.
 fn poll(mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + Duration::from_secs(5);
@@ -426,6 +438,7 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
         agents: 0,
         watching: None,
         live: provider == Provider::Claude,
+        terminal: provider == Provider::Claude,
     };
     let status = |state: State| {
         data::status_json(&Status {
@@ -482,6 +495,26 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
         serde_json::json!({ "text": "Done", "strong": true })
     );
     assert_eq!(json_of(&get(port, want, "/api/live/s-1", Some(&cookie)))["entries"][0]["seq"], 1);
+
+    // Sending text: off, then on with a PIN and this phone's right; the app gets it once the
+    // session waits for a prompt.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&sent);
+    page.set_sender(Box::new(move |s| into.lock().unwrap().push(s)));
+    let say = |text: &str| post(port, want, "/api/live/s-1/send", &cookie, &format!(r#"{{"text":"{text}"}}"#));
+    assert!(say("hi").starts_with("HTTP/1.1 403"));
+    server.configure_sending(Some(super::send::Pin::new("471100").unwrap()));
+    let id = server.devices()[0].id.clone();
+    assert!(server.allow_send(&id, true));
+    assert_eq!(json_of(&get(port, want, "/api/me", Some(&cookie)))["send"], "pin");
+    let unlocked = post(port, want, "/api/unlock", &cookie, r#"{"pin":"471100"}"#);
+    assert_eq!(json_of(&unlocked)["send"], "open");
+    assert!(say("hi").starts_with("HTTP/1.1 409"), "it needs you: busy");
+    page.set_status(status(State::Idle), texts.clone());
+    let ok = say("Run the tests");
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    let got = sent.lock().unwrap().clone();
+    assert_eq!(got, [super::page::Sent { id: "s-1".into(), text: "Run the tests".into(), device: "Phone".into() }]);
 
     // Stopped: the page publishes nothing more.
     assert!(server.wait(Duration::from_secs(2)));

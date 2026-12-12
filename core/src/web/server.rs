@@ -239,6 +239,16 @@ impl Server {
         lock(&self.shared.pairing).answer(allow, crate::os::now_ms())
     }
 
+    /// Sending text from phones on with `pin`, or off (see [`Pairing::configure_sending`]).
+    pub fn configure_sending(&self, pin: Option<crate::web::send::Pin>) {
+        lock(&self.shared.pairing).configure_sending(pin);
+    }
+
+    /// Gives device `id` the right to send, or takes it back; whether it changed.
+    pub fn allow_send(&self, id: &str, allow: bool) -> bool {
+        lock(&self.shared.pairing).allow_send(id, allow)
+    }
+
     /// The paired devices.
     pub fn devices(&self) -> Vec<Device> {
         lock(&self.shared.pairing).devices().to_vec()

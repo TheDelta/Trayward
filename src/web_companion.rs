@@ -247,6 +247,7 @@ pub fn demo_devices(now_ms: i64) -> Vec<Device> {
         key_hash: String::new(),
         paired_at: now_ms - paired,
         last_seen: now_ms - seen,
+        ..Device::default()
     };
     vec![phone("d1", "Pixel 9", 12 * day, 4 * 60_000), phone("d2", "iPad", 40 * day, 3 * day)]
 }

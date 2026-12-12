@@ -3,13 +3,15 @@
 //!
 //! Without a paired device's key, only the page's files, `POST /pair` and the CA's
 //! certificate (`/certificate.crt`: it's public, like the one the handshake sends) are
-//! served; everything under `/api/` answers 401. Nothing changes anything on the PC:
-//! pairing is the one `POST`.
+//! served; everything under `/api/` answers 401. Nothing changes anything on the PC but
+//! sending text to a session, when the user switched it on ([`super::send`]): `POST
+//! /api/unlock` (the PIN) and `POST /api/live/<id>/send`.
 
 use super::checks::{self, Kind, Origins};
 use super::events::{Hub, Topic};
 use super::http::{Method, Request, Response, Status};
 use super::pairing::{self, Auth, Pairing, Refused};
+use super::send::{self, Access, BadText, Closed, Unlocked};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::net::IpAddr;
@@ -40,6 +42,23 @@ pub trait Site: Send + Sync + 'static {
     /// The server with `hub` stopped: its hub is closed (another server's may be attached
     /// since, and stays).
     fn detach(&self, _hub: &Arc<Hub>) {}
+    /// The paired device named `device` sends `text` to session `id` (its shape checked,
+    /// the device allowed, the text [`send::clean`]): the app types it, if the session can
+    /// take it now. Never waits for the typing.
+    fn send(&self, _id: &str, _text: &str, _device: &str) -> Result<(), NotNow> {
+        Err(NotNow::Elsewhere)
+    }
+}
+
+/// Why a session can't take a text now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNow {
+    /// There's no such session (any more).
+    Gone,
+    /// It doesn't run in a terminal on this PC (VS Code's extension, WSL, another agent).
+    Elsewhere,
+    /// It's working, or waits for something else than a prompt (a permission, a question).
+    Busy,
 }
 
 /// What to do with a request.
@@ -68,11 +87,11 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
     if let Err(status) = checks::check(request, cx.origins, if api { Kind::Api } else { Kind::Page }) {
         return Route::Respond(Response::error(status));
     }
-    if request.method == Method::Post {
-        return Route::Respond(match request.path.as_str() {
-            "/pair" => pair(request, cx),
-            _ => Response::error(Status::MethodNotAllowed),
-        });
+    if request.method == Method::Post && request.path == "/pair" {
+        return Route::Respond(pair(request, cx));
+    }
+    if request.method == Method::Post && !request.path.starts_with("/api/") {
+        return Route::Respond(Response::error(Status::MethodNotAllowed));
     }
     if !api {
         return Route::Respond(if request.path == CERTIFICATE_PATH {
@@ -89,10 +108,32 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
     let auth = lock(cx.pairing).authenticate(cx.from, request.header("cookie"), cx.now);
     let device = match auth {
         Auth::Device(id) => id,
-        Auth::None | Auth::Refused(Refused::Wrong) => return Route::Respond(Response::error(Status::Unauthorized)),
+        Auth::None => return Route::Respond(Response::error(Status::Unauthorized)),
+        // A key no device has (any more): the browser forgets it, so it stops coming back with
+        // it (and counting against its address). Not on a failure of the system: it may be right.
+        Auth::Refused(refused @ (Refused::Wrong | Refused::Locked(_))) => {
+            let mut response = refusal(refused);
+            response.headers.push(("Set-Cookie", pairing::CLEAR_COOKIE.into()));
+            return Route::Respond(response);
+        }
         Auth::Refused(refused) => return Route::Respond(refusal(refused)),
     };
     let path = request.path.as_str();
+    if request.method == Method::Post {
+        return Route::Respond(if path == "/api/unlock" {
+            unlock(request, cx, &device)
+        } else {
+            match path.strip_prefix("/api/live/").and_then(|rest| rest.strip_suffix("/send")) {
+                Some(id) if session_id_ok(id) => send_text(request, cx, &device, id),
+                Some(_) => Response::error(Status::NotFound),
+                None => Response::error(Status::MethodNotAllowed),
+            }
+        });
+    }
+    if path == "/api/me" {
+        let access = lock(cx.pairing).access(&device, cx.now);
+        return Route::Respond(Response::json(access_json(access).to_string().into_bytes()));
+    }
     if path == "/api/status" {
         return Route::Respond(Response::json(cx.site.status()));
     }
@@ -117,6 +158,101 @@ pub fn session_id_ok(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What device may do with sending (`GET /api/me`): `{"send": "off" | "no" | "pin" | "open"}`,
+/// and while open, until when (`"until"`, unix ms).
+fn access_json(access: Access) -> serde_json::Value {
+    match access {
+        Access::Open(until) => serde_json::json!({ "send": access.key(), "until": until }),
+        _ => serde_json::json!({ "send": access.key() }),
+    }
+}
+
+/// A refusal the page tells apart: `{"error": why}` with its status.
+fn refused(status: Status, why: &str) -> Response {
+    let mut response = Response::json(serde_json::json!({ "error": why }).to_string().into_bytes());
+    response.status = status;
+    response
+}
+
+/// A JSON body of `request`, if it is one (by its content type) and reads as `T`.
+fn json_body<T: serde::de::DeserializeOwned>(request: &Request) -> Option<T> {
+    let json = request
+        .header("content-type")
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
+    json.then(|| serde_json::from_slice::<T>(&request.body).ok()).flatten()
+}
+
+#[derive(Deserialize)]
+struct UnlockRequest {
+    pin: String,
+}
+
+/// `POST /api/unlock` (`{"pin": …}`): right, the device may send for a while (as `GET
+/// /api/me` says it); wrong, 403 with the tries left (`{"error": "pin", "left": 4}`), and
+/// after the last one its right is gone (`{"error": "taken"}`).
+fn unlock(request: &Request, cx: &Context<'_>, device: &str) -> Response {
+    let Some(body) = json_body::<UnlockRequest>(request) else { return Response::error(Status::BadRequest) };
+    let unlocked = lock(cx.pairing).unlock(device, &body.pin, cx.now);
+    pairing::wipe(body.pin.into_bytes());
+    match unlocked {
+        Unlocked::Open(until) => Response::json(access_json(Access::Open(until)).to_string().into_bytes()),
+        Unlocked::Wrong(left) => {
+            let mut response =
+                Response::json(serde_json::json!({ "error": "pin", "left": left }).to_string().into_bytes());
+            response.status = Status::Forbidden;
+            response
+        }
+        // Its right just went: not the same as never having had it, for the page to say.
+        Unlocked::Taken => refused(Status::Forbidden, "taken"),
+        Unlocked::Closed(access) => refused(Status::Forbidden, access.key()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SendRequest {
+    text: String,
+}
+
+/// `POST /api/live/<id>/send` (`{"text": …}`): `{"sent": true}` once the app has it to
+/// type; else why not, as `{"error": …}`: `off`, `no`, `pin` (403), `soon` (429, with
+/// `Retry-After`), `empty`, `long`, `command` (400), `busy`, `elsewhere` (409), `gone` (404).
+fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
+    let Some(body) = json_body::<SendRequest>(request) else { return Response::error(Status::BadRequest) };
+    let name = {
+        let pairing = lock(cx.pairing);
+        match pairing.may_send(device, cx.now) {
+            Ok(()) => pairing.device(device).map(|d| d.name.clone()).unwrap_or_default(),
+            Err(Closed::Access(access)) => return refused(Status::Forbidden, access.key()),
+            Err(Closed::Soon(secs)) => {
+                let mut response = refused(Status::TooManyRequests, "soon");
+                response.headers.push(("Retry-After", secs.to_string()));
+                return response;
+            }
+        }
+    };
+    let text = match send::clean(&body.text) {
+        Ok(text) => text,
+        Err(bad) => {
+            let why = match bad {
+                BadText::Empty => "empty",
+                BadText::Long => "long",
+                BadText::Command => "command",
+            };
+            return refused(Status::BadRequest, why);
+        }
+    };
+    match cx.site.send(id, &text, &name) {
+        Ok(()) => {
+            lock(cx.pairing).sent(device, cx.now);
+            Response::json(serde_json::json!({ "sent": true }).to_string().into_bytes())
+        }
+        Err(NotNow::Gone) => refused(Status::NotFound, "gone"),
+        Err(NotNow::Elsewhere) => refused(Status::Conflict, "elsewhere"),
+        Err(NotNow::Busy) => refused(Status::Conflict, "busy"),
+    }
+}
+
 /// What `POST /pair` sends: the one-time code and a name, or the ticket it got for them.
 #[derive(Deserialize)]
 struct PairRequest {
@@ -134,11 +270,7 @@ struct PairRequest {
 /// asks again until the PC's user answered: still waiting, a key of the device's own (in
 /// a cookie, `{"device": …, "name": …}`), or 403 (denied or run out).
 fn pair(request: &Request, cx: &Context<'_>) -> Response {
-    let json = request
-        .header("content-type")
-        .and_then(|t| t.split(';').next())
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
-    let Some(body) = json.then(|| serde_json::from_slice::<PairRequest>(&request.body).ok()).flatten() else {
+    let Some(body) = json_body::<PairRequest>(request) else {
         return Response::error(Status::BadRequest);
     };
     let PairRequest { code, ticket, name } = body;
@@ -234,6 +366,24 @@ pub(crate) mod testing {
         fn live(&self, id: &str) -> Option<Vec<u8>> {
             (id == "s-1").then(|| br#"{"entries":[]}"#.to_vec())
         }
+
+        /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code.
+        fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
+            match id {
+                "s-1" => {
+                    SENT.with(|s| s.borrow_mut().push(format!("{device}: {text}")));
+                    Ok(())
+                }
+                "s-busy" => Err(NotNow::Busy),
+                "s-code" => Err(NotNow::Elsewhere),
+                _ => Err(NotNow::Gone),
+            }
+        }
+    }
+
+    thread_local! {
+        /// What [`TestSite`] was sent on this thread, as `device: text`.
+        pub static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 }
 
@@ -317,6 +467,106 @@ mod tests {
         }
     }
 
+    fn post(f: &Fixture, path: &str, cookie: &str, body: &str) -> Response {
+        let headers = [
+            ("cookie", cookie),
+            ("origin", "https://desk-pc:47832"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ];
+        match f.route(Method::Post, path, &headers, body.as_bytes()) {
+            Route::Respond(r) => r,
+            Route::Stream(..) => panic!("a stream for {path}"),
+        }
+    }
+
+    fn said(r: &Response) -> (Status, serde_json::Value) {
+        (r.status, serde_json::from_slice(&r.body).unwrap_or_default())
+    }
+
+    /// Sending text: off by default; on, a device needs its right and the PIN; wrong PINs
+    /// take the right; the text is checked, and the site says whether the session takes it.
+    #[test]
+    fn sends_text_only_as_allowed() {
+        use crate::web::send::Pin;
+        use serde_json::json;
+        super::testing::SENT.with(|s| s.borrow_mut().clear());
+        let f = Fixture::new();
+        let cookie = f.paired();
+        let id = f.pairing.lock().unwrap().devices()[0].id.clone();
+        let me = |f: &Fixture| {
+            let r = f.get("/api/me", &[("cookie", cookie.as_str()), ("sec-fetch-site", "same-origin")]);
+            said(&r).1
+        };
+        let send = |text: &str| post(&f, "/api/live/s-1/send", &cookie, &json!({ "text": text }).to_string());
+        // Without a key: nothing.
+        assert_eq!(post(&f, "/api/unlock", "", r#"{"pin":"471100"}"#).status, Status::Unauthorized);
+        assert_eq!(f.get("/api/me", &[]).status, Status::Unauthorized);
+        // Off.
+        assert_eq!(me(&f), json!({ "send": "off" }));
+        assert_eq!(said(&send("hi")), (Status::Forbidden, json!({ "error": "off" })));
+        assert_eq!(
+            said(&post(&f, "/api/unlock", &cookie, r#"{"pin":"471100"}"#)),
+            (Status::Forbidden, json!({ "error": "off" }))
+        );
+        // On, but this phone has no right.
+        f.pairing.lock().unwrap().configure_sending(Some(Pin::new("471100").unwrap()));
+        assert_eq!(me(&f), json!({ "send": "no" }));
+        assert_eq!(said(&send("hi")), (Status::Forbidden, json!({ "error": "no" })));
+        // With it: the PIN first.
+        assert!(f.pairing.lock().unwrap().allow_send(&id, true));
+        assert_eq!(me(&f), json!({ "send": "pin" }));
+        assert_eq!(said(&send("hi")), (Status::Forbidden, json!({ "error": "pin" })));
+        let wrong = post(&f, "/api/unlock", &cookie, r#"{"pin":"0000"}"#);
+        assert_eq!(said(&wrong), (Status::Forbidden, json!({ "error": "pin", "left": 4 })));
+        let until = NOW + 10 * 60_000;
+        let right = post(&f, "/api/unlock", &cookie, r#"{"pin":"471100"}"#);
+        assert_eq!(said(&right), (Status::Ok, json!({ "send": "open", "until": until })));
+        assert_eq!(me(&f), json!({ "send": "open", "until": until }));
+        // Text that isn't one plain line of a prompt.
+        for (text, why) in [(" \n ", "empty"), ("!dir", "command"), ("/clear", "command")] {
+            assert_eq!(said(&send(text)), (Status::BadRequest, json!({ "error": why })), "{text}");
+        }
+        assert_eq!(said(&send(&"a".repeat(1001))), (Status::BadRequest, json!({ "error": "long" })));
+        for bad in ["", "{}", r#"{"text":5}"#, "text"] {
+            assert_eq!(post(&f, "/api/live/s-1/send", &cookie, bad).status, Status::BadRequest, "{bad}");
+        }
+        // Sessions that can't take it.
+        for (session, status, why) in [
+            ("s-busy", Status::Conflict, "busy"),
+            ("s-code", Status::Conflict, "elsewhere"),
+            ("s-9", Status::NotFound, "gone"),
+        ] {
+            let r = post(&f, &format!("/api/live/{session}/send"), &cookie, r#"{"text":"hi"}"#);
+            assert_eq!(said(&r), (status, json!({ "error": why })), "{session}");
+        }
+        assert_eq!(post(&f, "/api/live/a b/send", &cookie, r#"{"text":"hi"}"#).status, Status::NotFound);
+        assert_eq!(post(&f, "/api/live/s-1", &cookie, r#"{"text":"hi"}"#).status, Status::MethodNotAllowed);
+        assert_eq!(post(&f, "/somewhere", &cookie, "{}").status, Status::MethodNotAllowed);
+        // Sent: one line, with the device's name; then not again for a moment.
+        assert_eq!(said(&send("Run the\ntests ")), (Status::Ok, json!({ "sent": true })));
+        assert_eq!(super::testing::SENT.with(|s| s.borrow().clone()), ["Pixel: Run the tests"]);
+        assert_eq!(f.pairing.lock().unwrap().devices()[0].last_sent, NOW);
+        let soon = send("again");
+        assert_eq!(said(&soon), (Status::TooManyRequests, json!({ "error": "soon" })));
+        assert!(soon.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "5"));
+        // Wrong PINs in a row: the right is gone.
+        for left in (1..5).rev() {
+            let r = post(&f, "/api/unlock", &cookie, r#"{"pin":"9999"}"#);
+            assert_eq!(said(&r), (Status::Forbidden, json!({ "error": "pin", "left": left })));
+        }
+        let last = post(&f, "/api/unlock", &cookie, r#"{"pin":"9999"}"#);
+        assert_eq!(said(&last), (Status::Forbidden, json!({ "error": "taken" })));
+        assert_eq!(me(&f), json!({ "send": "no" }));
+        assert!(!f.pairing.lock().unwrap().devices()[0].may_send);
+        // Switched off: every right goes.
+        assert!(f.pairing.lock().unwrap().allow_send(&id, true));
+        f.pairing.lock().unwrap().configure_sending(None);
+        assert!(!f.pairing.lock().unwrap().devices()[0].may_send);
+        assert!(!f.pairing.lock().unwrap().allow_send(&id, true), "not while off");
+        assert_eq!(me(&f), json!({ "send": "off" }));
+    }
+
     #[test]
     fn serves_the_page_to_anyone() {
         let f = Fixture::new();
@@ -343,7 +593,14 @@ mod tests {
         for path in ["/api/status", "/api/events", "/api/live/s-1", "/api/live/s-1/events", "/api", "/api/nothing"] {
             assert_eq!(f.get(path, &[]).status, Status::Unauthorized, "{path}");
         }
-        assert_eq!(f.get("/api/status", &[("cookie", &format!("{COOKIE}=bad"))]).status, Status::Unauthorized);
+        // A key no device has: refused, and the browser told to forget it; none sent: nothing to forget.
+        let bad = f.get("/api/status", &[("cookie", &format!("{COOKIE}=bad"))]);
+        let forget = ("Set-Cookie", pairing::CLEAR_COOKIE.to_string());
+        assert_eq!((bad.status, bad.headers.contains(&forget)), (Status::Unauthorized, true));
+        assert!(
+            pairing::CLEAR_COOKIE.starts_with(&format!("{COOKIE}=;")) && pairing::CLEAR_COOKIE.contains("Max-Age=0")
+        );
+        assert!(f.get("/api/status", &[]).headers.is_empty());
         let cookie = f.paired();
         let with = [("cookie", cookie.as_str()), ("sec-fetch-site", "same-origin")];
         let status = f.get("/api/status", &with);
@@ -432,10 +689,13 @@ mod tests {
         assert!(f.pairing.lock().unwrap().answer(false, NOW));
         let ticket = format!(r#"{{"ticket":"{}"}}"#, answer["ticket"].as_str().unwrap());
         assert_eq!(f.pair(&ticket).status, Status::Forbidden);
-        // Only /pair takes a POST.
+        // Only /pair takes a POST without a key.
         let headers = [("origin", "https://desk-pc:47832"), ("content-type", "application/json")];
         assert!(
-            matches!(f.route(Method::Post, "/api/status", &headers, b"{}"), Route::Respond(r) if r.status == Status::MethodNotAllowed)
+            matches!(f.route(Method::Post, "/api/status", &headers, b"{}"), Route::Respond(r) if r.status == Status::Unauthorized)
+        );
+        assert!(
+            matches!(f.route(Method::Post, "/", &headers, b"{}"), Route::Respond(r) if r.status == Status::MethodNotAllowed)
         );
         // Too many wrong codes: locked out, with when to come back.
         for _ in 0..5 {
@@ -444,7 +704,9 @@ mod tests {
         let locked = f.pair(&body);
         assert_eq!(locked.status, Status::TooManyRequests);
         assert!(locked.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "600"));
-        assert_eq!(f.get("/api/status", &[("cookie", &format!("{COOKIE}=x"))]).status, Status::TooManyRequests);
+        let locked = f.get("/api/status", &[("cookie", &format!("{COOKIE}=x"))]);
+        assert_eq!(locked.status, Status::TooManyRequests);
+        assert!(locked.headers.iter().any(|(n, v)| *n == "Set-Cookie" && v == pairing::CLEAR_COOKIE));
         assert_eq!(refusal(Refused::Failed).status, Status::Unavailable);
         assert_eq!(refusal(Refused::Wrong).status, Status::Unauthorized);
     }

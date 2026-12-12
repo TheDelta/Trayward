@@ -4,7 +4,8 @@
 //!
 //! - **A shared snapshot**: the app sets the status ([`Page::set_status`]) and each
 //!   watched session's feed ([`Page::set_feed`]); a request takes a copy under a read
-//!   lock. Nothing in here reaches back into the app.
+//!   lock. The one thing that reaches back into the app is a text a phone sends a session
+//!   ([`Page::set_sender`]): handed over, never waited for.
 //! - **Events**: the server hands the page its event hub when it starts
 //!   ([`Site::attach`]), so the app publishes through the same object the server reads
 //!   ([`Page::publish`]); while it's stopped, nothing is published.
@@ -15,7 +16,7 @@
 
 use super::data::{self, VERSION};
 use super::events::{Hub, Topic};
-use super::router::{Asset, Site};
+use super::router::{Asset, NotNow, Site};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -45,11 +46,27 @@ struct Data {
     feeds: HashMap<String, Value>,
 }
 
+/// A text a phone sends a session, for the app to type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The session's id.
+    pub id: String,
+    /// The text, clean ([`super::send::clean`]).
+    pub text: String,
+    /// The device's name.
+    pub device: String,
+}
+
+/// Where the app takes a [`Sent`] (to its UI thread).
+pub type Sender = Box<dyn Fn(Sent) + Send + Sync>;
+
 /// The page the app serves (see the module's documentation).
 pub struct Page {
     files: &'static [File],
     data: RwLock<Data>,
     hub: Mutex<Option<Arc<Hub>>>,
+    /// Where texts phones send go; none: nowhere.
+    sender: Mutex<Option<Sender>>,
     /// Now, in unix seconds (a test's own clock).
     clock: fn() -> i64,
 }
@@ -64,7 +81,12 @@ impl Page {
     }
 
     pub fn with_clock(files: &'static [File], clock: fn() -> i64) -> Page {
-        Page { files, data: RwLock::new(Data::default()), hub: Mutex::new(None), clock }
+        Page { files, data: RwLock::new(Data::default()), hub: Mutex::new(None), sender: Mutex::new(None), clock }
+    }
+
+    /// Where the texts phones send go: to the app, which types them.
+    pub fn set_sender(&self, sender: Sender) {
+        *self.sender.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Data> {
@@ -208,6 +230,26 @@ impl Site for Page {
             *held = None;
         }
     }
+
+    /// Only to a session with a live view that runs in a terminal here (`"terminal"`) and
+    /// waits for a prompt (idle or done, as the status said last); the app looks again
+    /// before it types.
+    fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
+        {
+            let data = self.read();
+            let head = data.heads.get(id).ok_or(NotNow::Gone)?;
+            if head["terminal"] != true {
+                return Err(NotNow::Elsewhere);
+            }
+            if !matches!(head["state"].as_str(), Some("idle" | "done")) {
+                return Err(NotNow::Busy);
+            }
+        }
+        let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        let send = sender.as_ref().ok_or(NotNow::Elsewhere)?;
+        send(Sent { id: id.into(), text: text.into(), device: device.into() });
+        Ok(())
+    }
 }
 
 /// Lets a value through when it changed, at most once per [`Throttle::GAP_MS`]: a
@@ -341,6 +383,7 @@ mod tests {
             agents: 0,
             watching: None,
             live,
+            terminal: false,
         }
     }
 
@@ -450,6 +493,40 @@ mod tests {
         assert_eq!(page.following(&Topic::Status), 1);
         page.detach(&hub);
         assert_eq!((page.following(&Topic::Status), page.publish(&Topic::Status)), (0, 0));
+    }
+
+    /// A text goes to the app only for a session in a terminal that waits for a prompt.
+    #[test]
+    fn hands_a_text_to_the_app_only_when_its_session_takes_it() {
+        let page = Page::with_clock(FILES, clock);
+        let mut idle = session("a", true);
+        idle.state = crate::sessions::Status::Idle;
+        idle.terminal = true;
+        let done = Session { id: "d".into(), state: crate::sessions::Status::Done, ..idle.clone() };
+        let busy = Session { id: "w".into(), state: crate::sessions::Status::Working, ..idle.clone() };
+        let asks = Session { id: "n".into(), state: crate::sessions::Status::NeedsInput, ..idle.clone() };
+        let code = Session { id: "c".into(), terminal: false, ..idle.clone() };
+        page.set_status(status(vec![idle, done, busy, asks, code, session("x", false)]), texts());
+        // Nobody to hand it to yet.
+        assert_eq!(page.send("a", "hi", "Pixel"), Err(NotNow::Elsewhere));
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&got);
+        page.set_sender(Box::new(move |sent| into.lock().unwrap().push(sent)));
+        assert_eq!(page.send("a", "hi", "Pixel"), Ok(()));
+        assert_eq!(page.send("d", "go on", "Pixel"), Ok(()));
+        assert_eq!(page.send("w", "hi", "Pixel"), Err(NotNow::Busy));
+        assert_eq!(page.send("n", "hi", "Pixel"), Err(NotNow::Busy));
+        assert_eq!(page.send("c", "hi", "Pixel"), Err(NotNow::Elsewhere));
+        assert_eq!(page.send("x", "hi", "Pixel"), Err(NotNow::Gone), "no live view");
+        assert_eq!(page.send("z", "hi", "Pixel"), Err(NotNow::Gone));
+        let sent = got.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            [
+                Sent { id: "a".into(), text: "hi".into(), device: "Pixel".into() },
+                Sent { id: "d".into(), text: "go on".into(), device: "Pixel".into() },
+            ]
+        );
     }
 
     #[test]

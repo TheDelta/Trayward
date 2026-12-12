@@ -23,6 +23,7 @@
 use super::cert::{self, Certificate};
 use super::pairing::{self, Asking, Device, Devices, Pairing};
 use super::router::Site;
+use super::send::Pin;
 use super::server::{Config, Limits, Server, StartError};
 use crate::os::{LocalAddress, NetworkKind};
 use std::net::{IpAddr, SocketAddr};
@@ -232,6 +233,8 @@ pub enum Report {
     /// A phone that sent the code asks to pair, for the PC's user to allow ([`Command::Answer`]);
     /// `None` when it no longer does.
     Asking(Option<Asking>),
+    /// The device (its name) lost its right to send text: too many wrong PINs.
+    SendTaken(String),
 }
 
 /// What the app tells the companion.
@@ -251,6 +254,11 @@ pub enum Command {
     /// Removes a paired device (by its id), or all of them.
     Revoke(String),
     RevokeAll,
+    /// Sending text from phones on, with the PIN, or off (`None`: every device loses its
+    /// right to).
+    Sending(Option<Pin>),
+    /// Gives a device (by its id) the right to send text, or takes it back.
+    MaySend(String, bool),
     /// A new CA and server certificate: every phone has to trust the new one.
     Renew,
     /// Removes every device, the certificates and their keys, and switches off.
@@ -282,6 +290,11 @@ pub trait Backend {
     /// Removes a device from the running server (its streams end); whether it was there.
     fn revoke(&mut self, id: &str) -> bool;
     fn revoke_all(&mut self);
+    /// Sending text on with the PIN, or off, on the running server.
+    fn configure_sending(&mut self, pin: Option<Pin>);
+    /// Gives a device the right to send, or takes it back, on the running server; whether it
+    /// changed.
+    fn allow_send(&mut self, id: &str, allow: bool) -> bool;
     /// Removes the certificates and their keys.
     fn delete_certificate(&mut self) -> Result<(), String>;
 }
@@ -316,6 +329,10 @@ impl Devices for Kept {
     fn asking(&mut self, asking: Option<&Asking>) {
         (self.post)(Report::Asking(asking.cloned()));
     }
+
+    fn send_taken(&mut self, device: &Device) {
+        (self.post)(Report::SendTaken(device.name.clone()));
+    }
 }
 
 /// The web companion's lifecycle (see the module's documentation), on `B`.
@@ -332,6 +349,8 @@ pub struct Companion<B: Backend> {
     restarted: Option<i64>,
     /// The certificates, once made (or read).
     cert: Option<CertInfo>,
+    /// Sending text from phones: on with this PIN, or off.
+    pin: Option<Pin>,
     /// What the app was told last.
     state: State,
 }
@@ -348,6 +367,7 @@ impl<B: Backend> Companion<B> {
             seen: None,
             restarted: None,
             cert: None,
+            pin: None,
             state: State::default(),
         }
     }
@@ -408,6 +428,35 @@ impl<B: Backend> Companion<B> {
                     }
                     if !self.kept.devices().is_empty() {
                         self.kept.save(&[]);
+                    }
+                }
+            }
+            Command::Sending(pin) => {
+                if pin.is_none() && self.kept.devices().iter().any(|d| d.may_send) {
+                    if self.running.is_some() {
+                        self.backend.configure_sending(None);
+                    }
+                    // Not running (or a server that kept no rights): the kept list too.
+                    let mut devices = self.kept.devices();
+                    if devices.iter().any(|d| d.may_send) {
+                        devices.iter_mut().for_each(|d| d.may_send = false);
+                        self.kept.save(&devices);
+                    }
+                }
+                if self.running.is_some() {
+                    self.backend.configure_sending(pin.clone());
+                }
+                self.pin = pin;
+            }
+            Command::MaySend(id, allow) => {
+                // Given only while on, and on the running server (which checks it).
+                if self.running.is_some() {
+                    self.backend.allow_send(&id, allow);
+                } else if !allow {
+                    let mut devices = self.kept.devices();
+                    if let Some(d) = devices.iter_mut().find(|d| d.id == id && d.may_send) {
+                        d.may_send = false;
+                        self.kept.save(&devices);
                     }
                 }
             }
@@ -516,6 +565,7 @@ impl<B: Backend> Companion<B> {
         let config = Config { addresses: nets.private.clone(), port: self.port, names, limits: Limits::default() };
         match self.backend.start(&config, Box::new(self.kept.clone())) {
             Ok(bound) => {
+                self.backend.configure_sending(self.pin.clone());
                 self.set(Phase::Listening(bound), &nets);
                 self.running = Some(nets.private);
             }
@@ -599,11 +649,15 @@ impl Backend for System {
 
     fn start(&mut self, config: &Config, mut devices: Box<dyn Devices>) -> Result<Vec<SocketAddr>, StartError> {
         let c = self.certificate.as_ref().ok_or(StartError::Certificate("none made".into()))?;
-        // The last pairing, while its devices are the ones kept (none was paired or removed
-        // while it was stopped); else a new one, which forgets lockouts and counts. When each
+        // The last pairing, while its devices are the ones kept (none was paired or removed,
+        // nor a right to send taken, while it was stopped); else a new one, which forgets lockouts and counts. When each
         // was last seen doesn't count: it's saved only now and then.
         fn same(ours: &[Device], kept: &[Device]) -> bool {
-            ours.len() == kept.len() && ours.iter().zip(kept).all(|(a, b)| a.id == b.id && a.key_hash == b.key_hash)
+            ours.len() == kept.len()
+                && ours
+                    .iter()
+                    .zip(kept)
+                    .all(|(a, b)| a.id == b.id && a.key_hash == b.key_hash && a.may_send == b.may_send)
         }
         let kept = devices.load();
         let pairing = match self.pairing.take() {
@@ -648,6 +702,16 @@ impl Backend for System {
         if let Some(server) = &self.server {
             server.revoke_all();
         }
+    }
+
+    fn configure_sending(&mut self, pin: Option<Pin>) {
+        if let Some(server) = &self.server {
+            server.configure_sending(pin);
+        }
+    }
+
+    fn allow_send(&mut self, id: &str, allow: bool) -> bool {
+        self.server.as_ref().is_some_and(|s| s.allow_send(id, allow))
     }
 
     fn delete_certificate(&mut self) -> Result<(), String> {
@@ -865,6 +929,31 @@ mod tests {
             }
         }
 
+        fn configure_sending(&mut self, pin: Option<Pin>) {
+            let mut w = self.world();
+            // Each start passes it on: said only when on, or when it takes rights.
+            let Some(store) = w.devices.as_mut() else { return };
+            let mut list = store.load();
+            if pin.is_some() {
+                w.log.push("sending on".into());
+            } else if list.iter().any(|d| d.may_send) {
+                list.iter_mut().for_each(|d| d.may_send = false);
+                store.save(&list);
+                w.log.push("sending off".into());
+            }
+        }
+
+        fn allow_send(&mut self, id: &str, allow: bool) -> bool {
+            let mut w = self.world();
+            w.log.push(format!("may send {id} {allow}"));
+            let Some(store) = w.devices.as_mut() else { return false };
+            let mut list = store.load();
+            let Some(d) = list.iter_mut().find(|d| d.id == id && d.may_send != allow) else { return false };
+            d.may_send = allow;
+            store.save(&list);
+            true
+        }
+
         fn delete_certificate(&mut self) -> Result<(), String> {
             self.world().log.push("delete certificate".into());
             Ok(())
@@ -872,7 +961,14 @@ mod tests {
     }
 
     fn device(id: &str) -> Device {
-        Device { id: id.into(), name: format!("Phone {id}"), key_hash: "00".repeat(32), paired_at: NOW, last_seen: NOW }
+        Device {
+            id: id.into(),
+            name: format!("Phone {id}"),
+            key_hash: "00".repeat(32),
+            paired_at: NOW,
+            last_seen: NOW,
+            ..Device::default()
+        }
     }
 
     fn companion(addresses: Vec<LocalAddress>) -> (Companion<Fake>, Fake, Receiver<Report>) {
@@ -1066,6 +1162,45 @@ mod tests {
         let told: Vec<_> =
             rx.try_iter().filter_map(|r| if let Report::Asking(a) = r { Some(a) } else { None }).collect();
         assert_eq!(told, [Some(asking), None]);
+    }
+
+    /// Sending text: the PIN goes to every server started, rights are given on the running
+    /// one, and switching off takes them all, running or not.
+    #[test]
+    fn passes_sending_on_to_the_server() {
+        let (mut c, fake, rx) = companion(vec![at("192.168.1.20", NetworkKind::Private)]);
+        let pin = Pin::new("471100").unwrap();
+        // Not running: kept for the start; a right can't be given.
+        c.handle(Command::Sending(Some(pin.clone())), NOW);
+        c.handle(Command::MaySend("a".into(), true), NOW);
+        assert!(fake.log().is_empty());
+        assert!(c.kept.devices().iter().all(|d| !d.may_send));
+        c.handle(on(47832), NOW);
+        assert!(fake.log().ends_with(&["start [192.168.1.20] 47832".into(), "sending on".into()]));
+        c.handle(Command::MaySend("a".into(), true), NOW);
+        assert_eq!(fake.log(), ["may send a true"]);
+        assert!(c.kept.devices().iter().any(|d| d.id == "a" && d.may_send));
+        // Off while running: on the server.
+        c.handle(Command::Sending(None), NOW);
+        assert_eq!(fake.log(), ["sending off"]);
+        assert!(c.kept.devices().iter().all(|d| !d.may_send));
+        // Stopped with a right kept: taken back, and switched off, from the kept list.
+        c.handle(Command::Sending(Some(pin)), NOW);
+        c.handle(Command::MaySend("b".into(), true), NOW);
+        c.handle(Command::Configure { on: false, port: 47832 }, NOW);
+        c.handle(Command::MaySend("b".into(), false), NOW);
+        assert!(c.kept.devices().iter().all(|d| !d.may_send));
+        c.handle(on(47832), NOW);
+        c.handle(Command::MaySend("b".into(), true), NOW);
+        c.handle(Command::Configure { on: false, port: 47832 }, NOW);
+        c.handle(Command::Sending(None), NOW);
+        assert!(c.kept.devices().iter().all(|d| !d.may_send));
+        let _ = rx.try_iter().count();
+        // A device out of PIN tries: the app hears its name.
+        let (tx, rx) = channel();
+        let mut kept = Kept::new(Vec::new(), Arc::new(move |r| tx.send(r).unwrap()));
+        kept.send_taken(&device("a"));
+        assert!(matches!(rx.try_recv(), Ok(Report::SendTaken(name)) if name == "Phone a"));
     }
 
     #[test]

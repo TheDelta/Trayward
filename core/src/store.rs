@@ -276,6 +276,9 @@ mod tests {
             key_hash: "ab".repeat(32),
             paired_at: 1_800_000_000_000,
             last_seen: 1_800_000_100_000,
+            may_send: true,
+            last_sent: 1_800_000_050_000,
+            pin_wrong: 2,
         };
         let saved = Saved { web_devices: vec![phone.clone()], ..Default::default() };
         let (back, whole) = parse(&serde_json::to_vec(&saved).unwrap()).unwrap();

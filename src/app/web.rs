@@ -50,7 +50,7 @@ impl App {
                 self.web_devices = devices;
                 self.save();
             }
-            Report::Code(_) | Report::Asking(_) => {}
+            Report::Code(_) | Report::Asking(_) | Report::SendTaken(_) => {}
         }
         self.refresh_views();
     }

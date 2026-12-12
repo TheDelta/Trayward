@@ -87,7 +87,8 @@
         "urgent": true,
         "agents": 2,
         "watching": "Wait for the pipeline",
-        "live": true
+        "live": true,
+        "terminal": false
       },
       {
         "id": "demo-2",
@@ -101,7 +102,8 @@
         "urgent": false,
         "agents": 2,
         "watching": null,
-        "live": true
+        "live": true,
+        "terminal": false
       },
       {
         "id": "demo-3",
@@ -115,7 +117,8 @@
         "urgent": false,
         "agents": 0,
         "watching": "Wait for the pipeline",
-        "live": true
+        "live": true,
+        "terminal": false
       },
       {
         "id": "demo-4",
@@ -129,7 +132,8 @@
         "urgent": false,
         "agents": 0,
         "watching": null,
-        "live": false
+        "live": false,
+        "terminal": false
       },
       {
         "id": "demo-5",
@@ -143,7 +147,8 @@
         "urgent": false,
         "agents": 0,
         "watching": null,
-        "live": false
+        "live": false,
+        "terminal": false
       }
     ],
     "hidden": 1,
@@ -238,6 +243,7 @@
       "agents": 2,
       "watching": "Wait for the pipeline",
       "live": true,
+      "terminal": false,
       "found": "read",
       "earlier": true,
       "entries": [
@@ -469,6 +475,7 @@
       "agents": 2,
       "watching": null,
       "live": true,
+      "terminal": false,
       "found": "looking",
       "earlier": false,
       "entries": [],
