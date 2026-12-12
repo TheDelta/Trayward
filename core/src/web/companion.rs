@@ -527,13 +527,14 @@ impl Backend for System {
         crate::os::host_name().into_iter().collect()
     }
 
-    fn certificate(&mut self, names: &[String], addresses: &[IpAddr], renew: bool) -> Result<CertInfo, String> {
+    // The certificate names no host name: the CA may vouch for none (`cert`).
+    fn certificate(&mut self, _: &[String], addresses: &[IpAddr], renew: bool) -> Result<CertInfo, String> {
         let now = crate::os::now_ms() / 1000;
         self.certificate = None;
         let c = if renew {
-            cert::renew(&self.store, names, addresses, now)?
+            cert::renew(&self.store, addresses, now)?
         } else {
-            cert::get_or_create(&self.store, names, addresses, now)?
+            cert::get_or_create(&self.store, addresses, now)?
         };
         let info = CertInfo::of(&c);
         self.certificate = Some(c);
@@ -1049,8 +1050,11 @@ mod tests {
         let local = ips(&["127.0.0.1"]);
         let config = Config { addresses: local.clone(), port: 0, names: system.names(), limits: Limits::default() };
         assert!(matches!(system.start(&config, Box::new(pairing::Memory::default())), Err(StartError::Certificate(_))));
-        let first = system.certificate(&system.names(), &local, false).unwrap();
-        assert_eq!(system.certificate(&system.names(), &local, false).unwrap().ca_sha256, first.ca_sha256);
+        // A certificate for an address on a local network (127.0.0.1 can't be in one).
+        assert!(system.certificate(&system.names(), &local, false).is_err());
+        let lan = ips(&["192.168.1.20"]);
+        let first = system.certificate(&system.names(), &lan, false).unwrap();
+        assert_eq!(system.certificate(&system.names(), &lan, false).unwrap().ca_sha256, first.ca_sha256);
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
         let kept = Kept::new(vec![device("a")], Arc::new(move |r| drop(tx.lock().unwrap().send(r))));
@@ -1065,7 +1069,7 @@ mod tests {
         system.stop();
         system.stop();
         // Renewed: another CA.
-        let renewed = system.certificate(&system.names(), &local, true).unwrap();
+        let renewed = system.certificate(&system.names(), &[], true).unwrap();
         assert_ne!(renewed.ca_sha256, first.ca_sha256);
         system.delete_certificate().unwrap();
         assert!(system.addresses().iter().all(|a| !a.ip.is_loopback()), "the loopback adapter is left out");

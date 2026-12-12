@@ -19,9 +19,13 @@ fn localhost() -> IpAddr {
     IpAddr::from([127, 0, 0, 1])
 }
 
+/// The address the certificate names: one on a local network (the CA vouches for no
+/// other); the connections go to 127.0.0.1 all the same.
+const NAMED: &str = "192.168.1.20";
+
 fn certificate(store: &TestStore) -> Certificate {
     let now = crate::os::now_ms() / 1000;
-    cert::get_or_create(&store.0, &["localhost".into()], &[localhost()], now).unwrap()
+    cert::get_or_create(&store.0, &[NAMED.parse().unwrap()], now).unwrap()
 }
 
 fn start(certificate: &Certificate, limits: Limits) -> Server {
@@ -36,7 +40,7 @@ fn port(server: &Server) -> u16 {
 
 /// A TLS connection that trusts only the CA `want` (DER): the server's certificate and
 /// the certificates sent with it must make a chain to it that Windows accepts for
-/// `localhost`. What the server sent goes to `sent`, if given.
+/// [`NAMED`]. What the server sent goes to `sent`, if given.
 fn connect_seeing(port: u16, want: &[u8], sent: Option<Arc<Mutex<Vec<Vec<u8>>>>>) -> io::Result<Client> {
     let tcp = TcpStream::connect((localhost(), port))?;
     tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -55,7 +59,7 @@ fn connect_seeing(port: u16, want: &[u8], sent: Option<Arc<Mutex<Vec<Vec<u8>>>>>
             if let Some(sent) = &sent {
                 *sent.lock().unwrap() = [vec![leaf.to_der().to_vec()], others.clone()].concat();
             }
-            match verify(leaf.to_der(), &others, &want, "localhost") {
+            match verify(leaf.to_der(), &others, &want, NAMED) {
                 Ok(root) if root == crate::os::sha256(&want).unwrap() => Ok(()),
                 _ => Err(io::Error::other("not a certificate of the CA")),
             }

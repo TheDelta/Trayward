@@ -878,6 +878,12 @@ until when it's valid (2 years). Phones install it once (see [Pair a phone](#pai
 server's own certificate, which it signs, is made anew by itself when the PC's addresses change or
 it runs out, and phones keep trusting it. Its keys never leave the PC.
 
+The CA can only vouch for addresses on local networks (10.x.x.x, 172.16.x.x to 172.31.x.x,
+192.168.x.x, and IPv6 addresses starting with fc or fd), never for a website's name: your phone
+refuses anything else it would sign. So even a program that gets to use its key can't pretend to be
+a website to your phone. A CA made by an earlier test build without this limit is replaced by
+itself: install the new one on your phones.
+
 - **New certificate** (red, asks first) makes a new CA: every phone has to install the new one
   (and should remove the old one). Paired phones stay paired.
 - **Forget everything** (red, asks first) removes every paired phone, the certificates and their

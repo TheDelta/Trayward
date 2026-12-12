@@ -965,24 +965,44 @@ It's the one server Trayward runs, so it's built to take as little as it can:
     `keyCertSign, cRLSign`, both critical; a subject key id. This is what a phone installs
     (`/certificate.crt`, served to anyone: it's no secret), and its SHA-256 fingerprint is the one
     Trayward shows for the user to compare when installing it. It stays the same until it's
-    renewed. No name constraints: ones that would hold it to the PC's own names would need a new
-    CA, and every phone to trust it again, whenever the PC's name or network changes; private
-    address ranges alone don't constrain host names and would refuse the PC's global IPv6
-    addresses. Installing it means trusting this PC's Trayward for any name: its key never leaves
-    the PC, and only the user's own phones should install it (and remove it when the web companion
-    is switched off).
+    renewed.
+  - **It vouches only for addresses on local networks:** name constraints (critical, RFC 5280
+    4.2.1.10) permit IP addresses in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and fc00::/7
+    (`cert::LOCAL_NETWORKS`: the private IPv4 ranges and IPv6's unique local addresses, where the
+    server listens) and one host name, `invalid` (RFC 6761: nobody can own it), so no real host
+    name. Why: the CA's key can't be exported, but any program running as the user can sign with it
+    through CNG, as Trayward does. Without the constraints, malware on the PC could make a
+    certificate for any website, and every phone that installed the CA would trust it. With them, a
+    certificate it signs for anything else (a website, a public address, even `localhost`) is
+    refused by the browser's own check, which honours the constraints of a CA the user installed
+    (Chrome's, Firefox's and Apple's; a test checks Windows' with a forged one), so even someone
+    using its key can't impersonate websites. They hold no name of the PC's own, so a new PC name
+    or network needs no new CA. The rest still holds: only the user's own phones should install it
+    (and remove it when the web companion is switched off), since a program with the key could still
+    pose as another device on the local network. **It vouches only for TLS servers:** its
+    extended key usage is `serverAuth` alone (not critical), which Apple, Windows and Firefox hold
+    what it signs to, so a certificate made with its key can't sign mail (S/MIME, whose names the
+    constraints leave open), code, or a login. A CA made before the constraints or that usage (an
+    earlier build) is replaced by a new one when it's loaded (`cert::constrained`), as when it runs
+    out.
   - **The server's**, "Trayward web companion": signed by the CA (its authority key id the CA's);
     `CA:false` and key usage `digitalSignature`, both critical; `serverAuth`; it names the PC's
-    host name, its local addresses, `localhost` and 127.0.0.1. Valid 397 days at most (what Apple
-    and the browsers take from public CAs; a CA the user installed isn't held to it, but nothing is
-    lost) and never past the CA.
+    addresses the server listens on that are on those networks (`cert::names`), and nothing else:
+    no host name, no loopback address, which the constraints would refuse. With none (only global
+    or other addresses), no certificate is made and the web companion says it couldn't be. Valid
+    397 days at most (what Apple and the browsers take from public CAs; a CA the user installed
+    isn't held to it, but nothing is lost) and never past the CA.
   - **Made again by itself** (`get_or_create`, on every start): the server's certificate when it
-    runs out within 30 days, doesn't name all of the PC's current names and addresses, or isn't the
+    runs out within 30 days, doesn't name all of the PC's current local addresses, or isn't the
     CA's: a new key, signed by the same CA, so a phone that installed the CA keeps trusting it
-    without doing anything. The CA only when it runs out within 30 days (after ~10 years). What's
-    replaced is removed with its key.
+    without doing anything. The CA when it runs out within 30 days (after ~2 years), was made to
+    last longer than 2 years or hasn't the name constraints and the usage (both: made by an
+    earlier version). Its own span tells, not how long it has left: a clock set back doesn't take
+    a CA the phones trust. What's replaced is removed with its key.
   - **Renew** (`renew`) makes a new CA and server certificate: every phone has to install the new
-    CA (or warns), and the fingerprint changes. **Delete** removes both, their keys and the store.
+    CA (or warns), and the fingerprint changes. Renewed while it doesn't listen, the server's
+    certificate names the addresses the last one did (with none, nothing is changed). **Delete**
+    removes both, their keys and the store.
   - **What the handshake sends:** the server's certificate alone. SChannel adds a chain only from
     the system's stores, and the CA is in Trayward's own, so a phone that hasn't installed the CA
     warns, and its warning shows the server's certificate (its fingerprint, `server_sha256`,

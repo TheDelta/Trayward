@@ -12,19 +12,23 @@
 //!
 //! - **The CA**, "Trayward local CA": valid 2 years; it may sign certificates, but no
 //!   CA below it (`CA:true`, path length 0, key usage `keyCertSign` and `cRLSign`, both
-//!   critical). Its SHA-256 fingerprint is what the user compares, and stays the same
-//!   until it's renewed.
+//!   critical), and only for addresses on local networks (name constraints, critical:
+//!   [`LOCAL_NETWORKS`], and no host name but `invalid`, which nobody can own). Its
+//!   SHA-256 fingerprint is what the user compares, and stays the same until it's renewed.
 //! - **The server's**, "Trayward web companion": not a CA, `digitalSignature` only (both
-//!   critical), for `serverAuth`, with the PC's names and addresses; valid 397 days at
-//!   most (the most Apple and browsers take), never past the CA.
+//!   critical), for `serverAuth`, with the PC's addresses on those networks and nothing
+//!   else; valid 397 days at most (the most Apple and browsers take), never past the CA.
 //!
-//! No name constraints on the CA: ones that would hold it to the PC's own names would
-//! need a new CA (and every phone to trust it again) whenever the PC's name or network
-//! changes, and private address ranges alone don't constrain host names and would refuse
-//! the PC's global IPv6 addresses. The CA's key never leaves the PC (see docs/how-it-works.md).
+//! Why the constraints: the CA's key can't be exported, but any program running as the
+//! user can sign with it (that's how Trayward signs). Without them, such a program could
+//! make a certificate for any website, and every phone that installed the CA would take
+//! it. With them, the CA vouches for nothing a phone reaches on the internet. They hold
+//! no name of the PC's own, so a new name or network needs no new CA; the server listens
+//! only on these networks anyway. A CA made without them is replaced (see
+//! docs/how-it-works.md).
 
 use crate::os::{self, cert::Stored};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The name of the current user's certificate store Trayward keeps them in.
 pub const STORE: &str = "Trayward";
@@ -57,6 +61,21 @@ pub const OID_SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
 pub const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 pub const OID_AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
 pub const OID_EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+pub const OID_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
+
+/// The networks the CA may vouch for, as address and prefix length: the private IPv4
+/// ranges (RFC 1918) and IPv6's unique local addresses (RFC 4193). Where the server
+/// listens; nothing in them is reached on the internet.
+pub const LOCAL_NETWORKS: [(IpAddr, u8); 4] = [
+    (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
+    (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
+    (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
+    (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
+];
+/// The one host name the CA may vouch for: a name nobody can own (RFC 6761). A name
+/// constraint for host names is what keeps the CA from vouching for any; none would
+/// leave them all open.
+const NO_HOST: &str = "invalid";
 
 /// A name the certificate is valid for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,18 +84,11 @@ pub enum AltName {
     Ip(IpAddr),
 }
 
-/// The names to put in: `hosts` that are valid host names (lower case), the
-/// `addresses`, and always `localhost` and 127.0.0.1; each once.
-pub fn names(hosts: &[String], addresses: &[IpAddr]) -> Vec<AltName> {
+/// The names to put in: those of `addresses` on [`LOCAL_NETWORKS`] (the CA vouches for
+/// no other), each once.
+pub fn names(addresses: &[IpAddr]) -> Vec<AltName> {
     let mut out: Vec<AltName> = Vec::new();
-    let dns = hosts.iter().map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase()).chain(["localhost".into()]);
-    for host in dns.filter(|h| host_name_ok(h)) {
-        let name = AltName::Dns(host);
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    for ip in addresses.iter().copied().chain([IpAddr::from([127, 0, 0, 1])]) {
+    for ip in addresses.iter().copied().filter(local) {
         let name = AltName::Ip(ip);
         if !out.contains(&name) {
             out.push(name);
@@ -85,17 +97,64 @@ pub fn names(hosts: &[String], addresses: &[IpAddr]) -> Vec<AltName> {
     out
 }
 
-/// A host name a certificate can hold: letters, digits and hyphens in labels of at most
-/// 63, at most 253 in all.
-fn host_name_ok(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// Whether `ip` is on one of [`LOCAL_NETWORKS`].
+pub fn local(ip: &IpAddr) -> bool {
+    let bytes = octets(ip);
+    LOCAL_NETWORKS.iter().any(|(net, bits)| {
+        let (net, mask) = (octets(net), mask(*bits, bytes.len()));
+        net.len() == bytes.len() && bytes.iter().zip(net).zip(mask).all(|((b, n), m)| b & m == n & m)
+    })
+}
+
+fn octets(ip: &IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(v4) => v4.octets().to_vec(),
+        IpAddr::V6(v6) => v6.octets().to_vec(),
+    }
+}
+
+/// The mask of a prefix of `bits`, `len` bytes long.
+fn mask(bits: u8, len: usize) -> Vec<u8> {
+    (0..len).map(|i| (0xff00u16 >> usize::from(bits).saturating_sub(i * 8).min(8)) as u8).collect()
+}
+
+/// The CA's name constraints' value (RFC 5280, 4.2.1.10): permitted, addresses on
+/// [`LOCAL_NETWORKS`] (address and mask) and the host name [`NO_HOST`]; nothing else.
+fn name_constraints() -> Vec<u8> {
+    let mut subtrees: Vec<Vec<u8>> = LOCAL_NETWORKS
+        .iter()
+        .map(|(net, bits)| {
+            let net = octets(net);
+            let mask = mask(*bits, net.len());
+            seq(&[der(0x87, &[net, mask].concat())])
         })
+        .collect();
+    subtrees.push(seq(&[der(0x82, NO_HOST.as_bytes())]));
+    seq(&[der(0xa0, &subtrees.concat())])
+}
+
+/// Whether a CA valid from `not_before` until `not_after` can go on at `now`: for
+/// [`RENEW_DAYS`] more, and made to last no longer than one made now ([`CA_VALID_DAYS`], and
+/// the day it starts early). Its own span tells an earlier version's apart, not how long it
+/// has left: a clock set back (or one fast until it's set right) mustn't take a CA every
+/// phone trusts.
+fn ca_lasts(not_before: i64, not_after: i64, now: i64) -> bool {
+    not_after - now >= RENEW_DAYS * DAY && not_after - not_before <= (CA_VALID_DAYS + 1) * DAY
+}
+
+/// Whether the CA `ca` holds Trayward's name constraints as they are now (critical), and
+/// vouches only for servers: one without (made by an earlier version), or with others, is
+/// replaced.
+fn constrained(ca: &Parsed<'_>) -> bool {
+    ca.extension(OID_NAME_CONSTRAINTS).is_some_and(|e| e.critical && e.value == name_constraints())
+        && ca.extension(OID_EXTENDED_KEY_USAGE).is_some_and(|e| e.value == servers_only())
+}
+
+/// The extended key usage of the CA and its certificates: TLS servers only. On the CA too,
+/// where Apple, Windows and Firefox hold what it signs to it: nothing it signs can be one for
+/// mail (S/MIME), signing code or logging in, whatever name it has.
+fn servers_only() -> Vec<u8> {
+    seq(&[der(0x06, OID_SERVER_AUTH)])
 }
 
 /// A DER value: its tag, its length, its content.
@@ -272,6 +331,9 @@ fn ca(
             // keyCertSign and cRLSign (bits 5 and 6; one bit unused).
             (OID_KEY_USAGE, true, der(0x03, &[0x01, 0x06])),
             (OID_SUBJECT_KEY_ID, false, der(0x04, &id)),
+            // Only for addresses on local networks (critical, as RFC 5280 wants it).
+            (OID_NAME_CONSTRAINTS, true, name_constraints()),
+            (OID_EXTENDED_KEY_USAGE, false, servers_only()),
         ],
     };
     certificate(&fields, sign)
@@ -304,7 +366,7 @@ fn server(
             (OID_BASIC_CONSTRAINTS, true, seq(&[])),
             // digitalSignature (bit 0; seven bits unused).
             (OID_KEY_USAGE, true, der(0x03, &[0x07, 0x80])),
-            (OID_EXTENDED_KEY_USAGE, false, seq(&[der(0x06, OID_SERVER_AUTH)])),
+            (OID_EXTENDED_KEY_USAGE, false, servers_only()),
             (OID_AUTHORITY_KEY_ID, false, seq(&[der(0x80, ca_id)])),
         ],
     };
@@ -548,11 +610,11 @@ impl Certificate {
         parse(self.server.der()).map(|p| p.names()).unwrap_or_default()
     }
 
-    /// Whether it's valid for all of `hosts` and `addresses` (when the PC's addresses
-    /// change, [`get_or_create`] makes a new one).
-    pub fn covers(&self, hosts: &[String], addresses: &[IpAddr]) -> bool {
+    /// Whether it's valid for all of `addresses` that can be in it (when the PC's
+    /// addresses change, [`get_or_create`] makes a new one).
+    pub fn covers(&self, addresses: &[IpAddr]) -> bool {
         let has = self.names();
-        names(hosts, addresses).iter().all(|n| has.contains(n))
+        names(addresses).iter().all(|n| has.contains(n))
     }
 
     /// The server's certificate, for TLS.
@@ -563,22 +625,25 @@ impl Certificate {
 
 /// The certificates in `store`, made anew where needed:
 ///
-/// - a new CA (and so a new server certificate) when there's none or it runs out within
-///   [`RENEW_DAYS`]: every phone has to trust the new one;
+/// - a new CA (and so a new server certificate) when there's none, it runs out within
+///   [`RENEW_DAYS`], it was made to last longer than [`CA_VALID_DAYS`] or it hasn't the name
+///   constraints (both: made by an earlier version): every phone has to trust the new one;
 /// - a new server certificate, signed by the same CA, when there's none, it runs out
-///   within [`RENEW_DAYS`], it doesn't name all of `hosts` and `addresses`, or it isn't
-///   the CA's: a phone that trusts the CA trusts it too.
+///   within [`RENEW_DAYS`], it doesn't name all of `addresses` (those on
+///   [`LOCAL_NETWORKS`]), or it isn't the CA's: a phone that trusts the CA trusts it too.
 ///
+/// No `addresses` (not listening): the addresses the last server certificate named. An
+/// error, changing nothing, when that leaves none: a certificate names at least one.
 /// What they replace is removed with its key.
-pub fn get_or_create(store: &str, hosts: &[String], addresses: &[IpAddr], now: i64) -> Result<Certificate, String> {
+pub fn get_or_create(store: &str, addresses: &[IpAddr], now: i64) -> Result<Certificate, String> {
+    let wanted = wanted(store, addresses)?;
     let ca = match os::cert::load(store, CA_NAME)? {
-        Some(ca) if ca.not_after() - now >= RENEW_DAYS * DAY && parse(ca.der()).is_some() => ca,
+        Some(ca) if parse(ca.der()).is_some_and(|p| ca_lasts(p.not_before, p.not_after, now) && constrained(&p)) => ca,
         _ => {
             os::cert::delete_store(store)?;
             make_ca(store, now)?
         }
     };
-    let wanted = names(hosts, addresses);
     let server = match os::cert::load(store, NAME)? {
         Some(server) if fits(&server, &ca, &wanted, now) => server,
         _ => issue(store, &ca, &wanted, now)?,
@@ -586,6 +651,22 @@ pub fn get_or_create(store: &str, hosts: &[String], addresses: &[IpAddr], now: i
     os::cert::prune(store, NAME, &server)?;
     os::cert::prune(store, CA_NAME, &ca)?;
     Certificate::new(ca, server)
+}
+
+/// The names the server's certificate is to have: those of `addresses`, or with none,
+/// the ones the server certificate in `store` has; an error if that leaves none.
+fn wanted(store: &str, addresses: &[IpAddr]) -> Result<Vec<AltName>, String> {
+    let wanted = if addresses.is_empty() {
+        let kept = os::cert::load(store, NAME)?;
+        let had = kept.as_ref().and_then(|s| parse(s.der())).map(|p| p.names()).unwrap_or_default();
+        had.into_iter().filter(|n| matches!(n, AltName::Ip(ip) if local(ip))).collect()
+    } else {
+        names(addresses)
+    };
+    if wanted.is_empty() {
+        return Err("no address on a local network".into());
+    }
+    Ok(wanted)
 }
 
 /// Whether `server` can go on: valid for [`RENEW_DAYS`] more, signed by `ca`, for all of
@@ -615,10 +696,15 @@ fn issue(store: &str, ca: &Stored, names: &[AltName], now: i64) -> Result<Stored
 }
 
 /// A new CA and server certificate in place of the old ones: every phone has to trust
-/// the new CA (one that installed the old one installs the new one).
-pub fn renew(store: &str, hosts: &[String], addresses: &[IpAddr], now: i64) -> Result<Certificate, String> {
+/// the new CA (one that installed the old one installs the new one). For `addresses` as
+/// [`get_or_create`] takes them; nothing is removed when that leaves none.
+pub fn renew(store: &str, addresses: &[IpAddr], now: i64) -> Result<Certificate, String> {
+    // Looked at before anything is removed.
+    let wanted = wanted(store, addresses)?;
+    let addresses: Vec<IpAddr> =
+        wanted.iter().filter_map(|n| if let AltName::Ip(ip) = n { Some(*ip) } else { None }).collect();
     os::cert::delete_store(store)?;
-    get_or_create(store, hosts, addresses, now)
+    get_or_create(store, &addresses, now)
 }
 
 /// Removes the certificates and their keys (when the web companion is switched off for good).
@@ -639,6 +725,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    // cspell:ignore fbff fdff
+
     use super::*;
 
     fn ip(text: &str) -> IpAddr {
@@ -646,28 +734,97 @@ mod tests {
     }
 
     #[test]
-    fn names_are_valid_and_each_once() {
-        let hosts = ["Desk-PC".to_string(), "desk-pc.".into(), "bad name".into(), "-x".into(), String::new()];
-        let got = names(&hosts, &[ip("192.168.1.20"), ip("fd00::5"), ip("127.0.0.1")]);
-        assert_eq!(
-            got,
-            [
-                AltName::Dns("desk-pc".into()),
-                AltName::Dns("localhost".into()),
-                AltName::Ip(ip("192.168.1.20")),
-                AltName::Ip(ip("fd00::5")),
-                AltName::Ip(ip("127.0.0.1")),
-            ]
-        );
-        assert!(host_name_ok("a.b-c.d1"));
-        let long = "a".repeat(64);
-        assert!(!host_name_ok(&long) && !host_name_ok("a..b") && !host_name_ok("x-") && !host_name_ok("ä"));
-        assert!(!host_name_ok(&["a"; 130].join(".")));
+    fn names_are_local_addresses_each_once() {
+        let addresses = [
+            "192.168.1.20",
+            "fd00::5",
+            "192.168.1.20",
+            "127.0.0.1",
+            "8.8.8.8",
+            "2001:db8::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+            "10.1.2.3",
+        ];
+        let got = names(&addresses.map(ip));
+        assert_eq!(got, ["192.168.1.20", "fd00::5", "10.1.2.3"].map(|a| AltName::Ip(ip(a))));
+        assert!(names(&[]).is_empty() && names(&[ip("100.64.0.1"), ip("169.254.1.1")]).is_empty());
+    }
+
+    #[test]
+    fn local_networks_end_where_their_prefixes_do() {
+        let inside = ["10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255"];
+        let ula = ["fc00::", "fd12:3456:789a::1", "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"];
+        for a in inside.iter().chain(&ula) {
+            assert!(local(&ip(a)), "{a}");
+        }
+        let outside = ["9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0"];
+        let others = ["127.0.0.1", "0.0.0.0", "fbff::1", "fe00::", "fe80::1", "::1", "::", "::ffff:192.168.1.1"];
+        for a in outside.iter().chain(&others) {
+            assert!(!local(&ip(a)), "{a}");
+        }
+        assert_eq!(mask(12, 4), [0xff, 0xf0, 0, 0]);
+        assert_eq!(mask(7, 16).get(..2), Some(&[0xfe, 0][..]));
+        assert_eq!((mask(0, 2), mask(16, 2), mask(200, 2)), (vec![0, 0], vec![0xff, 0xff], vec![0xff, 0xff]));
+    }
+
+    /// The name constraints, byte for byte (RFC 5280, 4.2.1.10): a sequence with only
+    /// permitted subtrees ([0]), each a sequence of one general name: an iPAddress ([7])
+    /// of address and mask, or a dNSName ([2]).
+    #[test]
+    fn name_constraints_permit_local_networks_and_no_host() {
+        let ipv6 = [&[0x30, 0x22, 0x87, 0x20, 0xfc][..], &[0; 15], &[0xfe], &[0; 15]].concat();
+        let want = [
+            &[0x30, 0x55, 0xa0, 0x53][..],
+            &[0x30, 0x0a, 0x87, 0x08, 10, 0, 0, 0, 0xff, 0, 0, 0],
+            &[0x30, 0x0a, 0x87, 0x08, 172, 16, 0, 0, 0xff, 0xf0, 0, 0],
+            &[0x30, 0x0a, 0x87, 0x08, 192, 168, 0, 0, 0xff, 0xff, 0, 0],
+            &ipv6,
+            b"\x30\x09\x82\x07invalid",
+        ]
+        .concat();
+        assert_eq!(name_constraints(), want);
+        // Read back the way a verifier reads it.
+        let (tag, outer, rest) = read(&want).unwrap();
+        let (permitted, inner, after) = read(outer).unwrap();
+        assert_eq!((tag, permitted, rest.len(), after.len()), (0x30, 0xa0, 0, 0));
+        let mut subtrees = Vec::new();
+        let mut list = inner;
+        while let Some((0x30, subtree, after)) = read(list) {
+            let (kind, base, none) = read(subtree).unwrap();
+            assert!(none.is_empty());
+            subtrees.push((kind, base.to_vec()));
+            list = after;
+        }
+        assert!(list.is_empty());
+        let nets: Vec<(IpAddr, u8)> = subtrees
+            .iter()
+            .filter(|(kind, _)| *kind == 0x87)
+            .map(|(_, base)| {
+                let (net, mask) = base.split_at(base.len() / 2);
+                let net = match net.len() {
+                    4 => IpAddr::from(<[u8; 4]>::try_from(net).unwrap()),
+                    _ => IpAddr::from(<[u8; 16]>::try_from(net).unwrap()),
+                };
+                (net, mask.iter().map(|b| b.count_ones() as u8).sum())
+            })
+            .collect();
+        assert_eq!(nets, LOCAL_NETWORKS);
+        assert_eq!(subtrees.last(), Some(&(0x82, b"invalid".to_vec())));
+        assert_eq!(subtrees.len(), 5);
     }
 
     #[test]
     fn writes_and_reads_alt_names() {
-        let all = names(&["pc".into()], &[ip("10.0.0.2"), ip("fe80::1")]);
+        let all = vec![
+            AltName::Dns("pc".into()),
+            AltName::Dns("localhost".into()),
+            AltName::Ip(ip("10.0.0.2")),
+            AltName::Ip(ip("fe80::1")),
+            AltName::Ip(ip("127.0.0.1")),
+        ];
+        // Host names and other addresses are read too (and written: a certificate made
+        // elsewhere has them).
         let value = alt_names(&all);
         assert_eq!(
             value,
@@ -756,9 +913,22 @@ mod tests {
         let ext = |oid| ca.extension(oid).map(|e| (e.critical, e.value.to_vec()));
         assert_eq!(ext(OID_BASIC_CONSTRAINTS), Some((true, b"\x30\x06\x01\x01\xff\x02\x01\x00".to_vec())));
         assert_eq!(ext(OID_KEY_USAGE), Some((true, b"\x03\x02\x01\x06".to_vec())));
+        assert_eq!(ext(OID_NAME_CONSTRAINTS), Some((true, name_constraints())));
+        assert!(constrained(&ca));
+        // The extension as it's in the certificate: OID 2.5.29.30, critical, the value.
+        let whole =
+            [&[0x30, 0x61, 0x06, 0x03, 0x55, 0x1d, 0x1e, 0x01, 0x01, 0xff, 0x04, 0x57][..], &name_constraints()]
+                .concat();
+        assert!(der.windows(whole.len()).any(|w| w == whole));
         assert_eq!(ca.key_id(false), Some(&id[..]));
-        assert_eq!(ca.extensions.len(), 3);
-        assert!(ca.extension(OID_EXTENDED_KEY_USAGE).is_none() && ca.key_id(true).is_none());
+        assert_eq!(ca.extensions.len(), 5);
+        // For TLS servers only (1.3.6.1.5.5.7.3.1), not critical: phones that don't know it
+        // still take the CA.
+        let server_auth = b"0
++"
+            .to_vec();
+        assert_eq!(ext(OID_EXTENDED_KEY_USAGE), Some((false, server_auth)));
+        assert!(ca.key_id(true).is_none());
         // A failed signature: no certificate.
         assert!(super::ca(&POINT, [0x40; 16], now, |_| Err("no".into())).is_err());
     }
@@ -768,7 +938,7 @@ mod tests {
         let now = 1_796_299_200;
         let ca_der = ca(&POINT, [0x40; 16], now, fake_sign).unwrap();
         let issuer = parse(&ca_der).unwrap();
-        let all = names(&["desk-pc".into()], &[ip("192.168.1.20")]);
+        let all = names(&[ip("192.168.1.20"), ip("fd00::5")]);
         let mut point = POINT;
         point[1] = 5;
         let der = server(&point, [0x41; 16], &issuer, &all, now, fake_sign).unwrap();
@@ -787,6 +957,7 @@ mod tests {
             Some((false, b"\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01".to_vec()))
         );
         assert_eq!(ext(OID_SUBJECT_ALT_NAME).map(|e| e.0), Some(false));
+        assert!(cert.extension(OID_NAME_CONSTRAINTS).is_none());
         // Never past the CA, never before it.
         let late = server(&point, [0x41; 16], &issuer, &all, now + 3600 * DAY, fake_sign).unwrap();
         assert_eq!(parse(&late).unwrap().not_after, issuer.not_after);
@@ -844,50 +1015,146 @@ mod tests {
         use crate::os::cert::testing::{TestStore, key_exists, key_of, verify};
         let store = TestStore::new("web");
         let now = crate::os::now_ms() / 1000;
-        let hosts = ["desk-pc".to_string()];
-        let lan = [ip("192.168.1.20")];
-        let first = get_or_create(&store.0, &hosts, &lan, now).unwrap();
+        let lan = [ip("192.168.1.20"), ip("fd00::5"), ip("127.0.0.1"), ip("2001:db8::1")];
+        // Nothing to name: nothing made.
+        assert!(get_or_create(&store.0, &[], now).is_err());
+        assert!(get_or_create(&store.0, &[ip("127.0.0.1")], now).is_err());
+        assert!(renew(&store.0, &[], now).is_err());
+        assert!(os::cert::load(&store.0, CA_NAME).unwrap().is_none());
+        let first = get_or_create(&store.0, &lan, now).unwrap();
         assert_eq!(first.sha256(), crate::os::sha256(first.ca_der()).unwrap());
         assert_eq!(first.server_sha256(), crate::os::sha256(first.der()).unwrap());
-        assert!(first.covers(&hosts, &lan) && first.covers(&[], &[]));
-        assert!(!first.covers(&hosts, &[ip("192.168.1.21")]));
-        assert_eq!(first.names().len(), 4);
+        assert!(first.covers(&lan) && first.covers(&[]));
+        assert!(!first.covers(&[ip("192.168.1.21")]));
+        assert_eq!(first.names(), [AltName::Ip(lan[0]), AltName::Ip(lan[1])]);
         assert!((first.not_after() - (now + 397 * DAY)).abs() < 5);
         assert!((first.ca_not_after() - (now + 730 * DAY)).abs() < 5);
-        // Signed as it says: a chain Windows trusts, with only the CA as a root.
-        for host in ["localhost", "desk-pc", "192.168.1.20", "127.0.0.1"] {
+        // Signed as it says: a chain Windows trusts (its name constraints too), with only
+        // the CA as a root; for the local addresses and nothing else.
+        for host in ["192.168.1.20", "fd00::5"] {
             assert_eq!(verify(first.der(), &[], first.ca_der(), host), Ok(first.sha256()), "{host}");
         }
-        assert!(verify(first.der(), &[], first.ca_der(), "other-pc").is_err());
-        assert!(verify(first.ca_der(), &[], first.ca_der(), "localhost").is_err(), "the CA is no server");
+        for host in ["localhost", "127.0.0.1", "other-pc", "2001:db8::1"] {
+            assert!(verify(first.der(), &[], first.ca_der(), host).is_err(), "{host}");
+        }
+        assert!(verify(first.ca_der(), &[], first.ca_der(), "192.168.1.20").is_err(), "the CA is no server");
+        // What anyone with the CA's key could sign for another name: Windows refuses the
+        // chain itself (the name constraints), while a local address is taken.
+        let issuer = parse(first.ca_der()).unwrap();
+        let other = os::cert::new_key(NAME).unwrap().public_point().unwrap();
+        let forge =
+            |name: AltName| server(&other, serial().unwrap(), &issuer, &[name], now, |t| first.ca.sign(t)).unwrap();
+        for (host, name) in [
+            ("example.com", AltName::Dns("example.com".into())),
+            ("localhost", AltName::Dns("localhost".into())),
+            ("8.8.8.8", AltName::Ip(ip("8.8.8.8"))),
+            ("2001:db8::1", AltName::Ip(ip("2001:db8::1"))),
+        ] {
+            let refused = verify(&forge(name), &[], first.ca_der(), host);
+            assert!(refused.as_ref().is_err_and(|e| e.starts_with("chain status")), "{host}: {refused:?}");
+        }
+        let local = forge(AltName::Ip(ip("172.20.1.1")));
+        assert_eq!(verify(&local, &[], first.ca_der(), "172.20.1.1"), Ok(first.sha256()));
         let server_key = key_of(&store.0, first.der()).unwrap();
         let ca_key = key_of(&store.0, first.ca_der()).unwrap();
-        // Found again: the same.
-        let again = get_or_create(&store.0, &[], &[], now).unwrap();
+        // Found again: the same; with no addresses, the ones it has.
+        let again = get_or_create(&store.0, &[], now).unwrap();
         assert_eq!((again.sha256(), again.der()), (first.sha256(), first.der()));
         // A new address: a new server certificate from the same CA; the old one is gone.
-        let moved = get_or_create(&store.0, &hosts, &[ip("192.168.1.21")], now).unwrap();
+        let moved = get_or_create(&store.0, &[ip("192.168.1.21")], now).unwrap();
         assert_eq!((moved.sha256(), moved.ca_der()), (first.sha256(), first.ca_der()));
         assert_ne!(moved.der(), first.der());
-        assert!(moved.covers(&hosts, &[ip("192.168.1.21")]));
+        assert!(moved.covers(&[ip("192.168.1.21")]));
         assert_eq!(verify(moved.der(), &[], first.ca_der(), "192.168.1.21"), Ok(first.sha256()));
         assert!(!key_exists(&server_key) && key_exists(&ca_key));
         // Running out soon: the same again.
-        let later = get_or_create(&store.0, &hosts, &[ip("192.168.1.21")], now + 370 * DAY).unwrap();
+        let later = get_or_create(&store.0, &[ip("192.168.1.21")], now + 370 * DAY).unwrap();
         assert_eq!(later.sha256(), first.sha256());
         assert_ne!(later.der(), moved.der());
         // The CA running out: a new one, and a new server certificate with it.
-        let old_ca = get_or_create(&store.0, &hosts, &lan, now + 3630 * DAY).unwrap();
+        let old_ca = get_or_create(&store.0, &lan, now + 3630 * DAY).unwrap();
         assert_ne!(old_ca.sha256(), first.sha256());
         assert!(!key_exists(&ca_key));
-        // Renewed: a new CA.
-        let renewed = renew(&store.0, &hosts, &lan, now).unwrap();
+        // Renewed: a new CA; with no addresses, for the ones the last one had.
+        let renewed = renew(&store.0, &[], now).unwrap();
         assert_ne!(renewed.sha256(), old_ca.sha256());
-        assert!(verify(renewed.der(), &[], first.ca_der(), "localhost").is_err(), "not the old CA's");
-        assert_eq!(verify(renewed.der(), &[], renewed.ca_der(), "localhost"), Ok(renewed.sha256()));
+        assert_eq!(renewed.names(), old_ca.names());
+        assert!(verify(renewed.der(), &[], first.ca_der(), "192.168.1.20").is_err(), "not the old CA's");
+        assert_eq!(verify(renewed.der(), &[], renewed.ca_der(), "192.168.1.20"), Ok(renewed.sha256()));
+        // A renewal with nothing to name keeps what's there.
+        assert!(renew(&store.0, &[ip("127.0.0.1")], now).is_err());
+        assert_eq!(get_or_create(&store.0, &[], now).unwrap().sha256(), renewed.sha256());
         let keys = [key_of(&store.0, renewed.der()).unwrap(), key_of(&store.0, renewed.ca_der()).unwrap()];
         delete(&store.0).unwrap();
         assert!(os::cert::load(&store.0, CA_NAME).unwrap().is_none());
         assert!(keys.iter().all(|k| !key_exists(k)));
+    }
+
+    /// A CA is replaced when it runs out within the renewal window, or lasts longer than one
+    /// made now (an earlier version's, valid 10 years); not because the clock went back.
+    #[test]
+    fn a_ca_goes_when_it_runs_out_or_lasts_too_long() {
+        let now = 1_800_000_000;
+        // As `ca` makes one: valid from a day before.
+        let made = |at: i64| (at - DAY, at + CA_VALID_DAYS * DAY);
+        let (from, until) = made(now);
+        assert!(ca_lasts(from, until, now), "one made now");
+        assert!(ca_lasts(from, until, until - RENEW_DAYS * DAY));
+        assert!(!ca_lasts(from, until, until - RENEW_DAYS * DAY + 1), "runs out soon");
+        assert!(!ca_lasts(now - DAY, now + 3650 * DAY, now), "ten years: an earlier version's");
+        // The clock set back a week, or the CA made while the clock was a month fast: kept.
+        assert!(ca_lasts(from, until, now - 7 * DAY));
+        let (from, until) = made(now + 30 * DAY);
+        assert!(ca_lasts(from, until, now));
+    }
+
+    /// A CA an earlier version made, without name constraints: replaced, with its key.
+    #[cfg(windows)]
+    #[test]
+    fn replaces_a_ca_without_name_constraints() {
+        use crate::os::cert::testing::{TestStore, key_exists, key_of, verify};
+        let store = TestStore::new("web-old");
+        let now = crate::os::now_ms() / 1000;
+        let key = os::cert::new_key(CA_NAME).unwrap();
+        let point = key.public_point().unwrap();
+        // What earlier versions made: the same, but without name constraints.
+        let id = key_id(&point).unwrap();
+        let subject = name(CA_NAME, Some(&hex(&id[..8])));
+        let fields = Fields {
+            serial: serial().unwrap(),
+            issuer: &subject,
+            subject: &subject,
+            not_before: now - DAY,
+            not_after: now + CA_VALID_DAYS * DAY,
+            point: &point,
+            extensions: vec![
+                (OID_BASIC_CONSTRAINTS, true, seq(&[der(0x01, &[0xff]), der(0x02, &[0])])),
+                (OID_KEY_USAGE, true, der(0x03, &[0x01, 0x06])),
+                (OID_SUBJECT_KEY_ID, false, der(0x04, &id)),
+            ],
+        };
+        let old = certificate(&fields, |tbs| key.sign(tbs)).unwrap();
+        assert!(!constrained(&parse(&old).unwrap()));
+        // Its names constrained, but not to servers only (an earlier version's): replaced too.
+        let named = Fields {
+            extensions: vec![
+                (OID_BASIC_CONSTRAINTS, true, seq(&[der(0x01, &[0xff]), der(0x02, &[0])])),
+                (OID_KEY_USAGE, true, der(0x03, &[0x01, 0x06])),
+                (OID_SUBJECT_KEY_ID, false, der(0x04, &id)),
+                (OID_NAME_CONSTRAINTS, true, name_constraints()),
+            ],
+            ..fields
+        };
+        assert!(!constrained(&parse(&certificate(&named, |tbs| key.sign(tbs)).unwrap()).unwrap()));
+        os::cert::keep(&store.0, &old, key, CA_NAME).unwrap();
+        let old_key = key_of(&store.0, &old).unwrap();
+        let lan = [ip("10.0.0.7")];
+        let made = get_or_create(&store.0, &lan, now).unwrap();
+        assert_ne!(made.ca_der(), old.as_slice());
+        assert!(constrained(&parse(made.ca_der()).unwrap()));
+        assert!(!key_exists(&old_key));
+        assert_eq!(verify(made.der(), &[], made.ca_der(), "10.0.0.7"), Ok(made.sha256()));
+        // Found again: kept.
+        assert_eq!(get_or_create(&store.0, &lan, now).unwrap().sha256(), made.sha256());
     }
 }
