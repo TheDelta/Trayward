@@ -99,6 +99,8 @@ const POSTED_WEB: u32 = 21;
 const POSTED_WEB_FEED: u32 = 22;
 const POSTED_WEB_SENT: u32 = 23;
 const POSTED_WEB_TYPED: u32 = 24;
+const POSTED_LIVE_DIALOG: u32 = 25;
+const POSTED_LIVE_ANSWERED: u32 = 26;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -304,6 +306,10 @@ pub enum Event {
     WebJob(Box<(crate::web::page::Job, web::Reply, std::time::Instant)>),
     /// What became of the text: what was sent, and the outcome.
     WebTyped(Box<(crate::web::page::Job, crate::terminal::Typed)>),
+    /// The dialog the live view's session shows in its terminal (none found): its id, the dialog.
+    LiveDialog(Box<(String, Option<crate::web::screen::Dialog>)>),
+    /// What became of an answer picked in the live view: the session, the option, the outcome.
+    LiveAnswered(Box<(String, String, crate::terminal::Typed)>),
     /// Hand this to the web companion's thread (the settings asked, and the user agreed).
     WebCommand(crate::web::companion::Command),
     /// Why the port typed wasn't taken (or nothing to say).
@@ -481,6 +487,12 @@ struct App {
     web_note: Option<String>,
     /// When a phone's text was last typed into each session (unix ms), for the gap to the next.
     web_sent_at: HashMap<String, i64>,
+    /// The dialog the live view's session showed in its terminal when last read: its id, the
+    /// dialog (none found), when (unix ms); and whether a read is under way.
+    live_dialog: Option<(String, Option<crate::web::screen::Dialog>, i64)>,
+    live_looking: bool,
+    /// The sessions a helper presses keys in now (a text, an answer, a stop): one at a time.
+    pressing: std::collections::HashSet<String>,
     /// The pairing window, where pairing stands while it's open, and the devices paired
     /// before (to tell which one is new).
     pair: PairWindow,
@@ -1167,6 +1179,14 @@ impl App {
                 let (job, reply, deadline) = *job;
                 self.on_web_job(job, reply, deadline);
             }
+            Event::LiveDialog(read) => {
+                let (id, dialog) = *read;
+                self.on_live_dialog(id, dialog);
+            }
+            Event::LiveAnswered(answered) => {
+                let (id, label, typed) = *answered;
+                self.on_live_answered(&id, &label, &typed);
+            }
             Event::WebTyped(typed) => {
                 let (job, typed) = *typed;
                 self.on_web_typed(&job, &typed);
@@ -1775,7 +1795,10 @@ impl App {
                     let closed = self.live.input(live_window::Input::Close);
                     self.live_command(closed);
                 }
-                (true, Some(model)) => self.live.set_model(model),
+                (true, Some(model)) => {
+                    self.live.set_model(model);
+                    self.look_live();
+                }
                 (true, None) => {}
             }
         }

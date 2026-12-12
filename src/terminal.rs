@@ -95,6 +95,8 @@ const DIALOG: &str = "dialog";
 const ANSWER: &str = "answer";
 /// The helper's environment variable with the answer.
 const ANSWER_VAR: &str = "TRAYWARD_ANSWER";
+/// As [`ANSWER`], picked at the PC (the live view): not held back while the PC is in use.
+const ANSWER_HERE: &str = "answer-here";
 /// The helper's first argument to stop the turn a session works on (Esc): `stop <pid> <its
 /// start time or 0>`.
 const STOP: &str = "stop";
@@ -227,7 +229,7 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
-    if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER, STOP].contains(&a.as_str())) {
+    if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER, ANSWER_HERE, STOP].contains(&a.as_str())) {
         return console_helper(mode, args.get(1), args.get(2));
     }
     let _ = HELPER_START.set(Instant::now());
@@ -352,7 +354,7 @@ fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) ->
         STOP => unsafe { stop_checked() }.line(),
         _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
             // SAFETY: as above.
-            Ok(answer) => unsafe { answer_checked(&answer, Some(AT_PC)) }.line(),
+            Ok(answer) => unsafe { answer_checked(&answer, (mode == ANSWER).then_some(AT_PC)) }.line(),
             Err(e) => Typed::Failed(e.to_string()).line(),
         },
     });
@@ -679,9 +681,12 @@ pub fn look_into(pid: u32, started: Option<u64>) -> Result<Dialog, Typed> {
 /// Answers the dialog the terminal of the Claude process `pid` (that started at `started`)
 /// shows with `answer`, through the helper, if it may (see `answer_checked`): what became
 /// of it ([`Typed::Sent`]: answered). On a thread of its own.
-pub fn answer_into(pid: u32, started: Option<u64>, answer: &Answer) -> Typed {
+///
+/// `here`: picked at the PC, so not held back while it's in use.
+pub fn answer_into(pid: u32, started: Option<u64>, answer: &Answer, here: bool) -> Typed {
     let json = serde_json::to_string(answer).unwrap_or_default();
-    match run_helper(ANSWER, pid, started, &[(ANSWER_VAR, &json)]) {
+    let mode = if here { ANSWER_HERE } else { ANSWER };
+    match run_helper(mode, pid, started, &[(ANSWER_VAR, &json)]) {
         Ok(said) => Typed::parse(&said),
         Err(typed) => typed,
     }

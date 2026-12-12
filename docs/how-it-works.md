@@ -575,6 +575,16 @@ newest one read is such a repeat from before where reading started. A line still
 for its end. Every text is cut at a character, never inside one: an entry to 1,000 characters, a
 call's summary to one line of 300, each result line to 200. The feed keeps the last 300 entries.
 
+**Answering from the window:** while the session waits for you and runs in a terminal on Windows
+(an interactive Claude Code, not WSL), the app reads the dialog its terminal shows as the web
+companion does (`terminal::look_into`, `web/screen.rs`'s `dialog`; again every 3 seconds, since
+another dialog may have come) and the banner shows what it asks, as the terminal shows it, and the
+options a phone may pick too, as buttons. A click
+has the helper press the option's number (`answer-here`: the same checks as a phone's answer, the
+same dialog by its key and the option with its label, but not held back while the PC is in use,
+since the click came from there); the dialog is read again after, and a bubble says so only if it
+wasn't answered. It needs neither the web companion nor sending from the phone.
+
 **Reading:** while the window is open, a thread of its own reads that one transcript (found as for
 the session details; a WSL session's in its distribution): first its last 8 MB (the first line there,
 cut, is skipped), then only what's added, through the same reader as the other transcripts
@@ -1168,7 +1178,9 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   has the same key and the option is one a phone may pick with that label (else `changed`, 409);
   the dialog still there after 1.5 seconds (looked at every 250 ms) is `unsent`. Without the
   switch, both are `answer_off` (403), and `GET /api/me` says `"answer": true` while it's on.
-  Every answer shows a bubble; reading one doesn't. A text's line breaks are typed as Claude Code
+  Every answer shows a bubble; reading one doesn't. One job that presses keys runs at a time per
+  session (a text, an answer, a stop, from any phone or the live view): another meanwhile is
+  `busy`, since its keys could land on what the first one brought up. A text's line breaks are typed as Claude Code
   takes one typed: a backslash, then Enter (it removes the backslash); each such Enter only after
   the same checks as the last one (no dialog, the line shows what was typed so far, the PC not
   used), and the line must still hold it afterwards (broken, not sent), else the rest isn't typed

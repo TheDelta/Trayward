@@ -809,6 +809,7 @@ impl App {
     pub(super) fn live_model_of(&self, id: &str) -> Option<live_window::Model> {
         let s = self.sessions.get(id)?;
         let row = session_row(s, now_ms());
+        let (asks, choices) = self.live_choices(id);
         Some(live_window::Model {
             dark: self.apps_dark,
             id: s.id.clone(),
@@ -817,6 +818,8 @@ impl App {
             status: row.status,
             status_text: row.status_text,
             notice: s.waiting_for().map(str::to_string),
+            asks,
+            choices,
         })
     }
 

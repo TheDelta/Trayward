@@ -465,7 +465,12 @@ that shows what the session's agent writes, as it writes it, a second or so late
 - **What it waits for:** while the session needs you, a yellow banner on top says what (the
   notification Claude Code sent, e.g. "Claude needs your permission to use Bash", with
   [Instant updates](#instant-updates) on) and the tool call it waits on. **Go to session** brings
-  you to its VS Code window or terminal, where you answer it.
+  you to its VS Code window or terminal, where you answer it. For a session in a terminal on
+  Windows, the banner also shows the dialog as its terminal shows it (the command, the file, the
+  question: what a click approves) and its options as buttons, read from the terminal: a
+  permission's one-time **Yes** and **No**, a question's own options (others, such as "Yes, and
+  don't ask again", stay in the terminal). A click presses the option's number there, if the same
+  dialog still shows; a notification says so if it didn't work.
 - **Following:** the list stays at the newest entry. Scroll up to read, and it stays where you are;
   **New below** brings you back down when more came (so does End).
 - **Copy:** pointing at an entry (or Tab onto its button) shows a copy button: it copies the entry's

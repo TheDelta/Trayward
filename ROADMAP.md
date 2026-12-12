@@ -35,8 +35,7 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   to report them: today it doesn't. Only when resets are there, never as a button that's always
   shown.
 - **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
-- **Live view:** a subagent's own steps under its call (its transcript is a file of its own), and
-  answering a permission prompt from the window (Claude Code offers no way in from outside).
+- **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
 - **Sending and answering from the phone for sessions in WSL:** the session's terminal is the Windows
   console of the `wsl.exe` that hosts it, which can be typed into and read the same way; what's
   missing is finding that console from the session's Linux process. Also for Codex and Copilot,

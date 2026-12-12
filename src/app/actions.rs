@@ -149,6 +149,7 @@ impl App {
             Some(live_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(live_window::Command::Open(id)) => self.open_session(&id),
             Some(live_window::Command::Closed) => self.live_watch = None,
+            Some(live_window::Command::Answer(id, number)) => self.answer_live(&id, number),
             None => {}
         }
     }

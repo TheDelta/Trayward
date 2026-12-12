@@ -15,7 +15,7 @@
 //! only if sending is still on and the session still runs in a terminal and waits for a
 //! prompt, and every send shows a bubble on the PC, so nothing is typed unseen.
 
-use super::{App, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url};
+use super::{App, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url};
 use crate::pair_window::{self, Input};
 use crate::terminal::Typed;
 use crate::web::companion::{self, Command, Report};
@@ -59,6 +59,10 @@ pub(super) const SEND_WAIT: Duration = Duration::from_secs(15);
 pub(super) const START_BY: Duration = Duration::from_secs(4);
 const _: () = assert!(START_BY.as_secs() + crate::terminal::TYPE_TIMEOUT.as_secs() < SEND_WAIT.as_secs());
 
+/// While the live view's session waits for you and no dialog was found in its terminal, how
+/// long until it's read again (ms).
+const LIVE_LOOK_GAP_MS: i64 = 3_000;
+
 /// After a text was typed into a session, the next waits this long: the session works on
 /// it before its hook says so (ms).
 const SESSION_GAP_MS: i64 = 5_000;
@@ -80,11 +84,18 @@ impl App {
     /// The Claude process of session `id`, if a phone may send it text now: it runs in a
     /// terminal on this PC (not VS Code's extension, not WSL) and sending is on.
     fn web_terminal(&self, id: &str) -> Option<u32> {
+        self.prefs.web_send.then(|| self.session_terminal(id)).flatten()
+    }
+
+    /// The Claude process of session `id` if it runs in a terminal here, one Trayward can
+    /// type into: an interactive Claude Code (`cli`; not VS Code's extension, nor one run for
+    /// a script, `claude -p`, which may share another session's console), not in WSL.
+    fn session_terminal(&self, id: &str) -> Option<u32> {
         let s = self.sessions.get(id)?;
         // An interactive Claude Code in a terminal (`cli`; not VS Code's extension, nor one
         // run for a script, `claude -p`, which may share another session's console).
         let interactive = s.entrypoint.as_deref() == Some("cli");
-        (self.prefs.web_send && interactive && s.distro.is_none()).then_some(s.claude_pid).flatten()
+        (interactive && s.distro.is_none()).then_some(s.claude_pid).flatten()
     }
 
     /// A phone asks something of a session's terminal ([`Job`]): a text typed, its dialog read
@@ -135,7 +146,7 @@ impl App {
             if !waits || self.web_sent_at.contains_key(&id) {
                 return self.refuse_job(&job, &reply, NotNow::Busy, no_longer);
             }
-            self.web_sent_at.insert(id, now);
+            self.web_sent_at.insert(id.clone(), now);
         } else if stop {
             if status != crate::sessions::Status::Working {
                 return self.refuse_job(&job, &reply, NotNow::Idle, no_longer);
@@ -143,11 +154,19 @@ impl App {
         } else if status != crate::sessions::Status::NeedsInput {
             return self.refuse_job(&job, &reply, NotNow::NoDialog, no_longer);
         }
+        // One job that presses keys at a time per session (two phones, a phone and the live
+        // view): a second one's keys could land on what the first one's brought up.
+        if !matches!(job, Job::Look(_)) {
+            if self.pressing.contains(&id) {
+                return self.refuse_job(&job, &reply, NotNow::Busy, no_longer);
+            }
+            self.pressing.insert(id);
+        }
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
             let typed = match &job {
                 Job::Send(sent) => crate::terminal::type_into(pid, started, &sent.text),
-                Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer),
+                Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer, false),
                 Job::Stop(..) => crate::terminal::stop_into(pid, started),
                 Job::Look(_) => {
                     let read = crate::terminal::look_into(pid, started);
@@ -175,6 +194,11 @@ impl App {
 
     /// What became of a text or an answer: a bubble says it was done, or why not.
     pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
+        match job {
+            Job::Send(sent) => self.pressing.remove(&sent.id),
+            Job::Answer(id, ..) | Job::Stop(id, _) => self.pressing.remove(id),
+            Job::Look(_) => false,
+        };
         if let Some(bubble) = self.job_bubble(job, crate::terminal::typed_why(typed)) {
             self.show_bubble(bubble);
         }
@@ -249,6 +273,90 @@ impl App {
             detail,
             badge: None,
         }
+    }
+
+    // ----- the live view's dialog: read from the terminal, answered from the window -----
+
+    /// While the live view's session waits for you in a terminal here: the dialog it shows,
+    /// read on a thread of its own, again every [`LIVE_LOOK_GAP_MS`] (another dialog may have
+    /// come; each read starts the helper); forgotten once it doesn't wait any more.
+    pub(super) fn look_live(&mut self) {
+        let Some(id) = self.live.session().map(str::to_string) else { return };
+        let waits = self.sessions.get(&id).is_some_and(|s| s.status == crate::sessions::Status::NeedsInput);
+        if !waits {
+            self.live_dialog = None;
+            return;
+        }
+        let now = now_ms();
+        let fresh = self.live_dialog.as_ref().is_some_and(|(at, _, when)| *at == id && now - *when < LIVE_LOOK_GAP_MS);
+        let Some(pid) = self.session_terminal(&id).filter(|_| !fresh && !self.live_looking) else { return };
+        let started = self.sessions.get(&id).and_then(|s| s.claude_started);
+        self.live_looking = true;
+        let ctl = SendHwnd::new(self.ctl);
+        std::thread::spawn(move || {
+            let dialog = crate::terminal::look_into(pid, started).ok();
+            post_boxed(ctl, POSTED_LIVE_DIALOG, (id, dialog));
+        });
+    }
+
+    /// The dialog read for the live view (none found).
+    pub(super) fn on_live_dialog(&mut self, id: String, dialog: Option<crate::web::screen::Dialog>) {
+        self.live_looking = false;
+        self.live_dialog = Some((id, dialog, now_ms()));
+        if let Some(model) = self.live_model() {
+            self.live.set_model(model);
+        }
+    }
+
+    /// What the live view shows of session `id`'s dialog while it waits for you: what it
+    /// asks, as its terminal shows it (so a click approves only what's seen), and the options
+    /// a phone may pick too (one-time Yes and No, a question's own).
+    pub(super) fn live_choices(&self, id: &str) -> (Vec<String>, Vec<(u32, String)>) {
+        let waits = self.sessions.get(id).is_some_and(|s| s.status == crate::sessions::Status::NeedsInput);
+        match &self.live_dialog {
+            Some((at, Some(dialog), _)) if at == id && waits => {
+                (dialog.text.clone(), dialog.answers().into_iter().map(|c| (c.number, c.label.clone())).collect())
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Option `number` of the dialog session `id` shows, picked in the live view: its key is
+    /// pressed (the user is at the PC: no waiting for the keyboard to rest), if the dialog is
+    /// still the one read; it's read again after.
+    pub(super) fn answer_live(&mut self, id: &str, number: u32) {
+        let Some((at, Some(dialog), _)) = self.live_dialog.take() else { return };
+        let choice = dialog.answers().into_iter().find(|c| c.number == number).cloned();
+        let (Some(choice), Some(key), Some(pid)) = (choice, dialog.key(), self.session_terminal(id)) else { return };
+        if at != id || self.pressing.contains(id) {
+            return;
+        }
+        self.pressing.insert(id.to_string());
+        let started = self.sessions.get(id).and_then(|s| s.claude_started);
+        let answer = crate::web::router::Answer { number, label: choice.label.clone(), key };
+        let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
+        std::thread::spawn(move || {
+            let typed = crate::terminal::answer_into(pid, started, &answer, true);
+            post_boxed(ctl, POSTED_LIVE_ANSWERED, (id, answer.label, typed));
+        });
+        if let Some(model) = self.live_model() {
+            self.live.set_model(model);
+        }
+    }
+
+    /// What became of an answer picked in the live view: a bubble only if it wasn't given.
+    pub(super) fn on_live_answered(&mut self, id: &str, label: &str, typed: &Typed) {
+        self.pressing.remove(id);
+        let Some(why) = crate::terminal::typed_why(typed) else { return };
+        self.show_bubble(bubble::Model {
+            dark: self.dark,
+            session_id: id.to_string(),
+            status: crate::sessions::Status::NeedsInput,
+            urgent: false,
+            headline: i18n::f("Not answered: {0}", &[&label]),
+            detail: why,
+            badge: None,
+        });
     }
 
     /// Hands `command` to the companion's thread (there's none in the demo).

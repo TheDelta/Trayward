@@ -4,11 +4,11 @@ use super::actions::{message, set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
     APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
-    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT,
-    POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING,
-    POSTED_UPDATE, POSTED_WEB, POSTED_WEB_FEED, POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS,
-    STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING,
-    WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG,
+    POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS,
+    POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB, POSTED_WEB_FEED, POSTED_WEB_SENT,
+    POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING,
+    T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -277,6 +277,9 @@ pub fn run() {
             web_devices: saved.web_devices,
             web_note: None,
             web_sent_at: HashMap::new(),
+            live_dialog: None,
+            live_looking: false,
+            pressing: std::collections::HashSet::new(),
             pair: PairWindow::new(),
             pairing: None,
             pair_known: Vec::new(),
@@ -488,6 +491,8 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_WEB_FEED => boxed(value).map(Event::WebFeed),
         POSTED_WEB_SENT => boxed(value).map(Event::WebJob),
         POSTED_WEB_TYPED => boxed(value).map(Event::WebTyped),
+        POSTED_LIVE_DIALOG => boxed(value).map(Event::LiveDialog),
+        POSTED_LIVE_ANSWERED => boxed(value).map(Event::LiveAnswered),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),
