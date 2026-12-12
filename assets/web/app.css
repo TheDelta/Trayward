@@ -467,12 +467,44 @@ button.session::after {
 
 /* The bar at the bottom of a live view: the state, Top and End; above them, while this phone
    may send, the box to send a text (or the PIN). */
+/* Room below the entries for the bar at the bottom: set to its height as it changes (fitBar). */
 .live {
   padding-bottom: 4.5rem;
 }
 
-.live.composing {
-  padding-bottom: 9rem;
+/* Back and the session's name, staying at the top. */
+.live-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 -1rem;
+  padding: 0.5rem 1rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.live-top h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 1.05rem;
+}
+
+.live-top .back {
+  margin: 0;
+}
+
+/* Stop: the turn the session works on, plainly a button that stops something. */
+.send-row .stop {
+  flex: 1;
+  border-color: var(--crit);
+  color: var(--crit);
 }
 
 .live-bar {
@@ -634,7 +666,8 @@ button.session::after {
 .new-below {
   position: fixed;
   left: 50%;
-  bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  /* Above the bar at the bottom, as high as it is now (a dialog, the text box): the page sets it. */
+  bottom: calc(var(--bar-height, calc(3.75rem + env(safe-area-inset-bottom))) + 0.75rem);
   transform: translateX(-50%);
   background: var(--accent);
   border-color: var(--accent);

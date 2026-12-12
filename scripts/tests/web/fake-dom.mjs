@@ -22,6 +22,13 @@ export class Text {
   }
 }
 
+/** An element's style: its properties, and custom ones as the CSSOM sets them. */
+class Style {
+  setProperty(name, value) {
+    this[name] = String(value);
+  }
+}
+
 /** A list of pairs (or an object) as sorted JSON: equal when they hold the same. */
 const sorted = (entries) => JSON.stringify([...entries].sort());
 
@@ -36,7 +43,7 @@ export class Element {
     this.attributes = new Map();
     this.listeners = new Map();
     this.dataset = {};
-    this.style = {};
+    this.style = new Style();
     this.className = "";
     this.hidden = false;
     this.disabled = false;

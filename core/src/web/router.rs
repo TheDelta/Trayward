@@ -92,6 +92,8 @@ pub enum NotNow {
     Unsent,
     /// It doesn't work on a turn (any more): nothing to stop.
     Idle,
+    /// Its terminal can't be reached from here (one of VS Code's WSL window).
+    Unreachable,
     /// It shows no dialog a phone can answer (none, or one with several questions or
     /// options to tick, which need the PC).
     NoDialog,
@@ -273,7 +275,7 @@ struct SendRequest {
 /// pressed Enter; else why not, as `{"error": …}`: `off`, `no`, `pin` (403), `soon` (429,
 /// with `Retry-After`; the gap counts from every text that got as far as the terminal, sent
 /// or not),
-/// `empty`, `long`, `command` (400), `busy`, `elsewhere`, `in_use`, `draft`, `unseen`,
+/// `empty`, `long`, `command` (400), `busy`, `elsewhere`, `unreachable`, `in_use`, `draft`, `unseen`,
 /// `unsent` (409), `gone` (404), `failed` (503).
 fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
     let Some(body) = json_body::<SendRequest>(request) else { return Response::error(Status::BadRequest) };
@@ -309,8 +311,11 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
     let sent = cx.site.send(id, &text, &name);
     match sent {
         Ok(()) => lock(cx.pairing).sent(device, cx.now),
-        // Nothing typed: the session couldn't take it, so the gap doesn't count.
-        Err(NotNow::Gone | NotNow::Elsewhere | NotNow::Busy) => lock(cx.pairing).not_sent(device, before),
+        // Nothing typed: the session couldn't take it (or its terminal can't be reached), so
+        // the gap doesn't count.
+        Err(NotNow::Gone | NotNow::Elsewhere | NotNow::Busy | NotNow::Unreachable) => {
+            lock(cx.pairing).not_sent(device, before);
+        }
         Err(_) => {}
     }
     match sent {
@@ -365,6 +370,7 @@ fn not_now(why: NotNow) -> Response {
         NotNow::Unsent => refused(Status::Conflict, "unsent"),
         NotNow::NoDialog => refused(Status::Conflict, "none"),
         NotNow::Idle => refused(Status::Conflict, "idle"),
+        NotNow::Unreachable => refused(Status::Conflict, "unreachable"),
         NotNow::Changed => refused(Status::Conflict, "changed"),
         NotNow::Failed => refused(Status::Unavailable, "failed"),
     }
@@ -568,7 +574,8 @@ pub(crate) mod testing {
             (id == "s-1").then(|| br#"{"entries":[]}"#.to_vec())
         }
 
-        /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code,
+        /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code (and
+        /// `s-wsl-code` in its WSL window, out of reach),
         /// `s-in-use`, `s-draft`, `s-unseen`, `s-unsent` and `s-failed` say so.
         fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
             match id {
@@ -578,6 +585,7 @@ pub(crate) mod testing {
                 }
                 "s-busy" => Err(NotNow::Busy),
                 "s-code" => Err(NotNow::Elsewhere),
+                "s-wsl-code" => Err(NotNow::Unreachable),
                 "s-in-use" => Err(NotNow::InUse),
                 "s-draft" => Err(NotNow::Draft),
                 "s-unseen" => Err(NotNow::Unseen),
@@ -794,6 +802,7 @@ mod tests {
         for (session, status, why) in [
             ("s-busy", Status::Conflict, "busy"),
             ("s-code", Status::Conflict, "elsewhere"),
+            ("s-wsl-code", Status::Conflict, "unreachable"),
             ("s-9", Status::NotFound, "gone"),
         ] {
             let r = post(&f, &format!("/api/live/{session}/send"), &cookie, r#"{"text":"hi"}"#);

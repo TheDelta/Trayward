@@ -45,6 +45,7 @@ fn not_now(typed: &Typed) -> NotNow {
         Typed::Unsent => NotNow::Unsent,
         Typed::NoDialog => NotNow::NoDialog,
         Typed::Idle => NotNow::Idle,
+        Typed::Unreachable => NotNow::Unreachable,
         Typed::Changed => NotNow::Changed,
         Typed::Sent | Typed::Failed(_) => NotNow::Failed,
     }
@@ -94,10 +95,13 @@ impl App {
     pub(super) fn session_terminal(&self, id: &str) -> Option<Place> {
         let s = self.sessions.get(id)?;
         let pid = s.claude_pid.filter(|_| s.entrypoint.as_deref() == Some("cli"))?;
-        Some(match &s.distro {
+        let place = match &s.distro {
             None => Place::Windows(pid, s.claude_started),
             Some(distro) => Place::Wsl(distro.clone(), pid, s.claude_started),
-        })
+        };
+        // In WSL, only a terminal Windows shows (not one of VS Code's WSL window): until that's
+        // known (found out on the side), none.
+        (crate::terminal::reachable(&place) == Some(true)).then_some(place)
     }
 
     /// A phone asks something of a session's terminal ([`Job`]): a text typed, its dialog read

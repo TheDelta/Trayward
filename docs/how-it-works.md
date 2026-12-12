@@ -1175,7 +1175,12 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   `wsl.exe` starts itself again in the same console), and puts that console's title back. Found,
   it's kept by the distribution and the Linux process while that Windows process lives (its start
   time); finding it takes about a second, the first time. **Go to session** uses it too, so a
-  session in WSL can be switched to now, as one on Windows.
+  session in WSL can be switched to now, as one on Windows. A session in a terminal of VS Code's WSL
+  window can't be reached: that terminal belongs to VS Code's server inside the distribution, with no
+  console on Windows. The same check inside the distribution finds it (one of the session's parent
+  processes runs from `.vscode-server`), once per session process and on a thread of its own, and
+  until then and after, the phone offers neither sending nor answering for it and says why
+  (`unreachable`).
 
   The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
   password), and each device's right with the device (`Device::may_send`, in the state file).

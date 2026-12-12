@@ -32,7 +32,20 @@ const SEND_REFUSED = {
   unseen: "send_unseen",
   unsent: "send_unsent",
   idle: "send_idle",
+  unreachable: "send_unreachable",
 };
+/** How often a dialog that couldn't be read is read again, and the refusals (`{"error": …}`)
+ * it isn't for: they won't change by then. */
+const LOOK_TRIES = 5;
+const LOOK_NOT_AGAIN = new Set([
+  "answer_off",
+  "pin",
+  "no",
+  "off",
+  "elsewhere",
+  "unreachable",
+  "gone",
+]);
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
 
@@ -509,6 +522,8 @@ export class Page {
     this.stream = null;
     this.timer = null;
     this.attempt = 0;
+    /** Counts the views asked for: a load that ends after another was asked for is dropped. */
+    this.nav = 0;
     this.skew = 0;
     this.status = null;
     this.live = null;
@@ -520,6 +535,10 @@ export class Page {
     this.sendNote = null;
     /** A text (or an answer) is on its way: the PC types it. */
     this.sending = false;
+    /** A dialog that couldn't be read is read again a while later: the tries since it was
+     * read last, and the timer of the next. */
+    this.lookTries = 0;
+    this.lookTimer = null;
     /** The dialog the session shows (`GET …/choices`), the session it was read for, and the
      * key of the one the box shows. */
     this.dialog = null;
@@ -554,6 +573,7 @@ export class Page {
   async start() {
     this.env.window.addEventListener("hashchange", () => this.go());
     this.env.window.addEventListener("scroll", () => this.scrolled());
+    this.env.window.addEventListener("resize", () => this.fitBar());
     this.d.addEventListener("visibilitychange", () => this.visible());
     this.d.addEventListener("click", (ev) => this.clicked(ev));
     this.d.addEventListener("click", () => this.allowSound());
@@ -622,6 +642,10 @@ export class Page {
   /** Shows what the address asks for. */
   async go() {
     const r = route(this.env.window.location.hash);
+    this.nav += 1;
+    // A try again of the view before (offline) would load this one anew, what's typed lost.
+    this.env.clearTimeout(this.timer);
+    this.timer = null;
     this.closeStream();
     this.newBelow = false;
     if (r.view === "pair") return this.showPair(r);
@@ -632,8 +656,6 @@ export class Page {
 
   /** Loads the current view again (after going offline). */
   reload() {
-    this.env.clearTimeout(this.timer);
-    this.timer = null;
     return this.go();
   }
 
@@ -691,12 +713,18 @@ export class Page {
   }
 
   /** GETs `url`'s JSON (`{json}`, `{missing}` for 404); says why when it can't: not
-   * paired, locked out, offline (then it's tried again). */
+   * paired, locked out, offline (then it's tried again). Nothing (and no word) once another
+   * view was asked for meanwhile: that one isn't this answer's to replace. */
   async getJson(url) {
+    const nav = this.nav;
     let r;
     try {
       r = await this.env.fetch(url, { cache: "no-store", credentials: "same-origin" });
     } catch {
+      r = null;
+    }
+    if (nav !== this.nav) return null;
+    if (!r) {
       this.retry();
       return null;
     }
@@ -715,7 +743,7 @@ export class Page {
     } catch {
       // Cut off: as offline.
     }
-    this.retry();
+    if (nav === this.nav) this.retry();
     return null;
   }
 
@@ -753,7 +781,10 @@ export class Page {
   // ----- the status -----
 
   async loadStatus() {
+    const nav = this.nav;
     const got = await this.getJson("/api/status");
+    // Another view was asked for meanwhile: that one shows.
+    if (nav !== this.nav) return;
     if (got?.missing) return this.retry();
     if (!got) return;
     this.view = "status";
@@ -886,8 +917,10 @@ export class Page {
   // ----- a live view -----
 
   async loadLive(id) {
+    const nav = this.nav;
     const got = await this.getJson(`/api/live/${id}`);
-    if (!got) return;
+    // Another view was asked for meanwhile (Back, another session): that one shows.
+    if (nav !== this.nav || !got) return;
     if (got.missing) return this.ended();
     this.view = "live";
     this.attempt = 0;
@@ -915,44 +948,58 @@ export class Page {
     if (this.view === "live") this.compose();
   }
 
-  /** The box at the bottom: a text and Send while this phone may send, the PIN first when
-   * it's due, a note when it has no right; nothing while sending is off or the session
-   * isn't one that takes text (in a terminal on the PC). Send waits for the session to
-   * wait for a prompt. */
+  /** The box at the bottom, with only what fits the session's state: while it waits for a
+   * prompt, a text and Send; while it works, Stop; while it waits for you, the dialog it
+   * shows (if this phone may answer); the PIN first when it's due; a note when this phone has
+   * no right or the session can't be reached. Nothing while sending is off. */
   compose() {
     const box = this.el("compose");
     if (!box) return;
     const send = this.me?.send ?? "off";
     const shown = send !== "off" && Boolean(this.live);
     box.hidden = !shown;
-    this.el("live-section").className = shown ? "live composing" : "live";
-    if (!shown) return;
-    // A session that can't take text or answers (WSL, VS Code's extension, another agent):
-    // the box says so, rather than going without a word.
+    if (shown) this.composeRows(send);
+    this.answerBox();
+    this.fitBar();
+  }
+
+  /** The rows of the box (see `compose`). */
+  composeRows(send) {
+    // A session that can't take text or answers (VS Code's extension or its WSL window,
+    // another agent): the box says so, rather than going without a word.
     const here = this.live.terminal === true;
-    this.el("send-form").hidden = send !== "open" || !here;
-    this.el("pin-form").hidden = send !== "pin" || !here;
-    if (!here) {
-      this.setText("send-note", this.t("send_not_here")).hidden = false;
-      this.answerBox();
-      return;
-    }
-    const takes = TAKES_TEXT.has(this.live?.state);
-    this.el("send-button").disabled = !takes || this.sending;
-    const working = this.live?.state === "working";
-    this.el("send-button").hidden = working;
-    this.el("stop-button").hidden = !working;
+    const state = this.live.state;
+    const open = send === "open" && here;
+    const takes = TAKES_TEXT.has(state);
+    this.el("send-form").hidden = !open || !takes;
+    this.el("send-button").disabled = this.sending;
+    this.el("stop-row").hidden = !open || state !== "working";
     this.el("stop-button").disabled = this.sending;
+    this.el("pin-form").hidden = send !== "pin" || !here;
     let note = this.sendNote;
+    if (!here) note = ["send_not_here"];
     if (!note && send === "no") note = ["send_no"];
-    if (!note && send === "open") {
-      // What sending does, and when it doesn't, until there's something else to say (a
-      // dialog this phone may answer says it itself).
+    if (!note && open) {
+      // What each does, until there's something else to say (a dialog this phone may
+      // answer says it itself).
       if (takes) note = ["send_how"];
-      else if (!this.asks()) note = [this.live?.state === "needs_you" ? "send_waits" : "send_busy"];
+      else if (state === "working") note = ["stop_how"];
+      else if (!this.asks()) note = [state === "needs_you" ? "send_waits" : "send_busy"];
     }
     this.setText("send-note", note ? this.t(...note) : "").hidden = !note;
-    this.answerBox();
+  }
+
+  /** The live view leaves room below its entries for the bar at the bottom (fixed, as high
+   * as what it shows now), so none goes under it; New below sits above it (`--bar-height`,
+   * through the CSSOM as the padding: the CSP allows no style attributes). */
+  fitBar() {
+    const bar = this.el("live-bar");
+    const section = this.el("live-section");
+    const high = bar?.offsetHeight;
+    if (section?.style && typeof high === "number" && high > 0) {
+      section.style.paddingBottom = `${Math.ceil(high) + 16}px`;
+      section.style.setProperty("--bar-height", `${Math.ceil(high)}px`);
+    }
   }
 
   // ----- answering a dialog (when the PC switched it on, with sending) -----
@@ -969,10 +1016,12 @@ export class Page {
     const box = this.el("answer");
     if (!box) return;
     const asks = this.live?.terminal === true && this.asks();
-    box.hidden = !asks;
+    // Shown once a dialog is read (reading it says so below): never an empty frame.
+    box.hidden = !asks || !this.dialog?.options?.length;
     if (!asks) {
       this.dialog = null;
       this.looked = null;
+      this.stopLooking();
       return;
     }
     if (this.looked !== this.live.id) {
@@ -1001,7 +1050,8 @@ export class Page {
     const id = this.live?.id;
     if (!sessionIdOk(id)) return;
     this.dialog = null;
-    this.sendNote = ["answer_looking"];
+    // Read again by itself: what the last try said stays until this one says otherwise.
+    if (!this.lookTries) this.sendNote = ["answer_looking"];
     this.compose();
     let r = null;
     try {
@@ -1016,11 +1066,42 @@ export class Page {
     if (this.live?.id !== id) return;
     if (r?.ok && Array.isArray(said?.options)) {
       this.dialog = said;
+      this.lookTries = 0;
       this.sendNote = said.options.length ? null : ["answer_none"];
     } else {
       this.sendNote = this.answerRefused(r, said);
+      // Too soon after the last reading (one a second): it reads again by itself.
+      if (this.lookAgain(id, r, said) && said?.error === "soon") this.sendNote = ["answer_looking"];
     }
     this.compose();
+  }
+
+  /** A dialog that couldn't be read is read again a while later (a few times, then once the
+   * session starts waiting anew), unless why won't change by then: this phone's right, a
+   * session that isn't in a terminal or has ended. Whether it will be. */
+  lookAgain(id, r, said) {
+    if (LOOK_NOT_AGAIN.has(said?.error) || this.lookTries >= LOOK_TRIES) return false;
+    const wait =
+      said?.error === "soon"
+        ? Math.max(1, retryAfter(r?.headers?.get?.("Retry-After"), 1)) * 1000
+        : backoff(this.lookTries);
+    this.lookTries += 1;
+    this.env.clearTimeout(this.lookTimer);
+    this.lookTimer = this.env.setTimeout(() => {
+      this.lookTimer = null;
+      // Read meanwhile, or another session's view: nothing to do.
+      if (this.live?.id !== id || this.looked !== id || this.dialog) return;
+      this.looked = null;
+      this.compose();
+    }, wait);
+    return true;
+  }
+
+  /** No reading the dialog again: the session waits no more, or another view is shown. */
+  stopLooking() {
+    this.env.clearTimeout(this.lookTimer);
+    this.lookTimer = null;
+    this.lookTries = 0;
   }
 
   /** Answers the dialog with `option` (as `choices` gave it); says how it went. */
@@ -1204,6 +1285,12 @@ export class Page {
 
   liveSkeleton() {
     const d = this.d;
+    // The dialog box is new and empty: a dialog read before (this session's, from before Back)
+    // is read again and shown in it.
+    this.dialog = null;
+    this.looked = null;
+    this.shownKey = null;
+    this.stopLooking();
     const heading = h(d, "h2", { id: "live-title", tabindex: "-1" });
     const more = h(d, "button", {
       type: "button",
@@ -1237,8 +1324,7 @@ export class Page {
     ]);
     this.main().replaceChildren(
       h(d, "section", { id: "live-section", class: "live", "aria-labelledby": "live-title" }, [
-        this.backButton(),
-        heading,
+        h(d, "div", { class: "live-top" }, [this.backButton(), heading]),
         h(d, "p", { id: "live-meta", class: "meta" }),
         h(d, "p", { id: "live-state", class: "state" }),
         h(d, "div", {
@@ -1280,15 +1366,16 @@ export class Page {
       class: "primary",
       text: this.t("send"),
     });
-    // While the session works on a turn: Stop (Esc in its terminal).
+    const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send]);
+    // While the session works on a turn: Stop (Esc in its terminal), in a row of its own.
     const stop = h(d, "button", {
       id: "stop-button",
       type: "button",
+      class: "stop",
       text: this.t("stop"),
-      hidden: true,
     });
     stop.addEventListener("click", () => this.stopTurn());
-    const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send, stop]);
+    const stopRow = h(d, "div", { id: "stop-row", class: "send-row", hidden: true }, [stop]);
     sendForm.addEventListener("submit", (ev) => this.sendText(ev));
     // A password field, so the phone's password manager may keep the PIN (behind its fingerprint).
     const pin = h(d, "input", {
@@ -1313,6 +1400,7 @@ export class Page {
     return h(d, "div", { id: "compose", class: "compose", hidden: true }, [
       answer,
       sendForm,
+      stopRow,
       pinForm,
       note,
     ]);

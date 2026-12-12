@@ -62,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 108] = [
+    let pairs: [(&str, &str); 110] = [
         // The banner, the status.
         (
             "experimental",
@@ -205,7 +205,7 @@ pub fn texts() -> Value {
         (
             "send_not_here",
             t(
-                "Sending and answering from here work only for Claude Code in a terminal, on Windows or in WSL: not in VS Code's Claude Code extension, Codex or Copilot.",
+                "Sending and answering from here work only for Claude Code in a terminal Windows shows (Windows Terminal, a console window, VS Code's terminal), also for WSL: not in VS Code's WSL window or its Claude Code extension, nor for Codex or Copilot.",
             ),
         ),
         ("send_gone", t("The session has ended.")),
@@ -217,11 +217,18 @@ pub fn texts() -> Value {
             t("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands."),
         ),
         ("send_failed", t("Couldn't send: try again.")),
+        ("stop_how", t("It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.")),
+        (
+            "send_unreachable",
+            t(
+                "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Windows Terminal or a console window works.",
+            ),
+        ),
         ("notify_allow", t("Allow notifications")),
         ("notify_needs_you", t("{0} needs you")),
         ("alerts_on", t("🔔 Alerts on")),
         ("alerts_off", t("🔕 Alerts off")),
-        ("stop", t("Stop")),
+        ("stop", t("■ Stop the turn")),
         ("send_stopping", t("Stopping on the PC…")),
         ("send_stopped", t("Stopped: the session waits for you now.")),
         ("send_idle", t("It doesn't work on anything to stop.")),

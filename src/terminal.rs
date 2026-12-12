@@ -300,6 +300,8 @@ pub enum Typed {
     Changed,
     /// No turn running to stop: `idle`.
     Idle,
+    /// Its terminal is no console on Windows (one of VS Code's WSL window): `unreachable`.
+    Unreachable,
     /// It couldn't be typed, and why: `failed <why>`.
     Failed(String),
 }
@@ -316,6 +318,7 @@ impl Typed {
             Typed::NoDialog => "none".into(),
             Typed::Changed => "changed".into(),
             Typed::Idle => "idle".into(),
+            Typed::Unreachable => "unreachable".into(),
             Typed::Failed(why) => format!("failed {why}"),
         }
     }
@@ -333,6 +336,7 @@ impl Typed {
             "none" => Typed::NoDialog,
             "changed" => Typed::Changed,
             "idle" => Typed::Idle,
+            "unreachable" => Typed::Unreachable,
             other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
         }
     }
@@ -731,6 +735,7 @@ pub fn typed_why(typed: &Typed) -> Option<String> {
         Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
         Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
         Typed::Idle => t("The session showed no turn running, so nothing was pressed."),
+        Typed::Unreachable => t("Its terminal is in VS Code's WSL window, which Trayward can't type into or read."),
         Typed::Failed(why) => Some(type_failed(why)),
     }
 }
@@ -1173,12 +1178,19 @@ const TITLE_VAR: &str = "TRAYWARD_TITLE";
 const WSL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Inside the distribution: whether process `$1` is still the one (its name `$3`, and its
-/// start time `$2` in clock ticks, if known), and then its terminal (the first of its standard
-/// files that is one).
+/// start time `$2` in clock ticks, if known), then `vscode` if it runs under VS Code's server
+/// (a terminal of VS Code's WSL window, which is no console on Windows), else its terminal
+/// (the first of its standard files that is one).
 const TTY_SCRIPT: &str = r#"p=$1; s=$2; c=$3
 [ "$(cat /proc/$p/comm 2>/dev/null)" = "$c" ] || exit 3
 t=$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)
 [ -z "$s" ] || [ "$t" = "$s" ] || exit 4
+q=$p
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2)
+  [ -n "$q" ] && [ "$q" -gt 1 ] || break
+  case "$(tr '\0' ' ' < /proc/$q/cmdline 2>/dev/null)" in *.vscode-server/*) echo vscode; exit 0;; esac
+done
 for f in 0 1 2; do
   case "$(readlink /proc/$p/fd/$f)" in /dev/pts/*) readlink /proc/$p/fd/$f; exit 0;; esac
 done
@@ -1192,6 +1204,39 @@ static WSL_CONSOLES: Mutex<Option<HashMap<WslProcess, (u32, u64)>>> = Mutex::new
 
 /// A process in WSL: its distribution, its process id there.
 type WslProcess = (String, u32);
+
+/// Whether sessions in WSL can be reached, by distribution and Linux process: their
+/// terminal is a console on Windows (yes), one of VS Code's WSL window (no), or it's being
+/// found out (none).
+static WSL_REACH: std::sync::LazyLock<Mutex<HashMap<WslProcess, Option<bool>>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+fn reach() -> std::sync::MutexGuard<'static, HashMap<WslProcess, Option<bool>>> {
+    WSL_REACH.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `place`'s terminal can be typed into and read: a session on Windows can; one in
+/// WSL if it isn't in VS Code's WSL window. Not known yet: none, and it's found out on a
+/// thread of its own (once per session process), for the next time it's asked.
+pub fn reachable(place: &Place) -> Option<bool> {
+    let Place::Wsl(distro, pid, started) = place else { return Some(true) };
+    let key = (distro.clone(), *pid);
+    if let Some(known) = reach().get(&key) {
+        return *known;
+    }
+    reach().insert(key.clone(), None);
+    let (distro, pid, started) = (distro.clone(), *pid, *started);
+    std::thread::spawn(move || {
+        let found = trayward_core::os::system_program("wsl.exe").and_then(|wsl| {
+            let (p, s) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
+            let args = ["-d", &distro, "-e", "sh", "-c", TTY_SCRIPT, "sh", &p, &s, "claude"];
+            trayward_core::os::run(wsl.as_os_str(), &args, WSL_TIMEOUT).ok()
+        });
+        let tty = found.map(|out| out.stdout_text().trim().to_string()).unwrap_or_default();
+        reach().insert(key, Some(linux_terminal(&tty)));
+    });
+    None
+}
 
 /// Where a session's Claude Code runs, as Trayward reaches its terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1215,7 +1260,11 @@ pub fn console_of(place: &Place) -> Result<(u32, Option<u64>), Typed> {
     if let Some((win, win_started)) = kept.filter(|&(win, s)| crate::win::process_start_time(win) == Some(s)) {
         return Ok((win, Some(win_started)));
     }
-    let (win, win_started) = find_wsl_console(distro, pid, started, "claude", &titles, &set_title)?;
+    let found = find_wsl_console(distro, pid, started, "claude", &titles, &set_title);
+    if found == Err(Typed::Unreachable) {
+        reach().insert(key.clone(), Some(false));
+    }
+    let (win, win_started) = found?;
     WSL_CONSOLES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1247,6 +1296,9 @@ fn find_wsl_console(
     // Still that process (else it's gone), and its terminal.
     let tty = run(TTY_SCRIPT, &[&pid, &started, comm])?;
     let tty = tty.trim();
+    if tty == "vscode" {
+        return Err(Typed::Unreachable);
+    }
     if !linux_terminal(tty) {
         return Err(Typed::Gone);
     }

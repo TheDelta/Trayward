@@ -912,7 +912,10 @@ permissions skipped, without asking you), so it's fenced in:
 
 - **Only where it's safe to type:** a Claude Code session that runs in a terminal on this PC
   (console window, Windows Terminal, VS Code's terminal, on Windows or in WSL; not VS Code's Claude
-  Code extension), and only while it waits for a prompt (done or idle).
+  Code extension, and not a terminal of VS Code's WSL window, which Windows doesn't show as a
+  console), and only while it waits for a prompt (done or idle). The box at the bottom of the live
+  view shows only what fits: the text and **Send** while it waits for a prompt, **■ Stop the turn**
+  while it works, the dialog while it waits for you (if the phone may answer).
   While it works or asks you something (a permission, a question), the phone can't send.
 - **Only the phones you allow:** each one in [Paired devices](#paired-devices) with **Allow
   sending** (asks first), and **Stop sending** to take it back. A newly paired phone never may.

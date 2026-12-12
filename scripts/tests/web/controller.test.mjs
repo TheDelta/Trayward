@@ -552,7 +552,15 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   me = { send: "no" };
   await h.p.loadMe();
   assert.ok(!el("compose").hidden && el("send-form").hidden && el("pin-form").hidden);
-  assert.equal(el("live-section").className, "live composing");
+  assert.ok(!el("compose").hidden);
+  // Room below the entries for the bar, as high as it is now.
+  el("live-bar").offsetHeight = 120;
+  h.p.compose();
+  assert.equal(el("live-section").style.paddingBottom, "136px");
+  // New below above it, however high it is (the text box, a dialog): never over its controls.
+  assert.equal(el("live-section").style["--bar-height"], "120px");
+  const css = readFileSync(join(root, "assets", "web", "app.css"), "utf8");
+  assert.match(css, /\.new-below \{[^}]*bottom: calc\(var\(--bar-height,/);
   assert.match(note(), /^To send text from here, allow this phone on your PC/);
   // A session that doesn't take text (VS Code's extension, WSL): the box says so.
   h.streams.at(-1).send({ ...live, terminal: false });
@@ -635,6 +643,10 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
     [answer(409, { error: "elsewhere" }), "This session doesn't run in a terminal on the PC."],
     [answer(404, { error: "gone" }), "The session has ended."],
     [
+      answer(409, { error: "unreachable" }),
+      "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Windows Terminal or a console window works.",
+    ],
+    [
       answer(409, { error: "in_use" }),
       "Someone is using the PC: nothing was typed. Try again in a moment.",
     ],
@@ -663,11 +675,15 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
     assert.equal(note(), said);
     assert.equal(text.value, "again");
   }
-  // While the session works, Stop in Send's place: Esc on the PC.
+  // While the session works: no text box, Stop in a row of its own (Esc on the PC), said so.
   h.streams.at(-1).send({ ...live, state: "working" });
   text.dispatch("input");
-  assert.ok(el("send-button").hidden && !el("stop-button").hidden);
-  assert.equal(note(), "It's working: send when it's done.");
+  assert.ok(el("send-form").hidden && !el("stop-row").hidden);
+  assert.equal(el("stop-button").textContent, "■ Stop the turn");
+  assert.equal(
+    note(),
+    "It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.",
+  );
   await Promise.all(el("stop-button").click());
   assert.equal(sent.at(-1), "stop");
   assert.equal(note(), "Stopped: the session waits for you now.");
@@ -686,11 +702,16 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   await stopping;
   h.p.live = viewed;
   text.dispatch("input");
-  assert.equal(note(), "It's working: send when it's done.");
+  assert.equal(
+    note(),
+    "It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.",
+  );
+  // Waiting for you (and this phone may not answer): no text box, no Stop, said so.
   h.streams.at(-1).send({ ...live, state: "needs_you" });
+  assert.ok(el("send-form").hidden && el("stop-row").hidden);
   assert.equal(note(), "It waits for you on the PC.");
   h.streams.at(-1).send({ ...live, state: "done" });
-  assert.ok(!el("send-button").disabled && el("stop-button").hidden);
+  assert.ok(!el("send-form").hidden && !el("send-button").disabled && el("stop-row").hidden);
   // Several lines: a box Enter starts a new line in.
   assert.equal(text.tagName.toLowerCase(), "textarea");
   text.value = "First\nsecond";
@@ -770,6 +791,68 @@ test("a live view of a session that's gone, and addresses that aren't one", asyn
   assert.equal(tags(main(bad.d), "h2")[0].textContent, "Pair this phone");
   assert.match(main(bad.d).textContent, /That isn't a pairing code/);
   assert.equal(tags(main(bad.d), "button").length, 0);
+});
+
+test("a live view that loads after Back was tapped doesn't take over", async () => {
+  let arrive;
+  const slow = new Promise((resolve) => (arrive = resolve));
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: { ...paired(), "/api/live/demo-1": () => slow },
+  });
+  const started = h.p.start();
+  await new Promise((r) => setImmediate(r));
+  // Back before the live view came: the status shows, and stays.
+  h.location.hash = "";
+  await Promise.all(h.fire("hashchange"));
+  assert.equal(h.p.view, "status");
+  arrive(answer(200, LIVE));
+  await started;
+  assert.equal(h.p.view, "status");
+  assert.equal(h.p.live, null);
+  const open = h.streams.filter((s) => !s.closed).map((s) => s.url);
+  assert.deepEqual(open, ["/api/events"]);
+});
+
+test("trying the view before again doesn't load the one shown now anew", async () => {
+  const h = harness({ answers: { ...paired(), "/api/status": answer(500) } });
+  await h.p.start();
+  assert.equal(h.d.body.className, "offline");
+  const waits = () => h.timers.filter((t) => !t.done && t.ms === 1000);
+  assert.equal(waits().length, 1);
+  // Meanwhile a session's live view, and something typed in it: it stays.
+  h.location.hash = "#live/demo-1";
+  await Promise.all(h.fire("hashchange"));
+  assert.equal(h.p.view, "live");
+  assert.equal(waits().length, 0, "the try again went with the view it was for");
+  assert.equal(h.p.timer, null);
+});
+
+test("the status failing after a live view was asked for leaves the live view alone", async () => {
+  // Offline, cut off, or not paired by the time it answers: no word of it, no try again.
+  for (const failed of [
+    () => Promise.reject(new Error("offline")),
+    () => answer(200, new Error("cut off")),
+    () => answer(401),
+  ]) {
+    let arrive;
+    const h = harness({
+      answers: { ...paired(), "/api/status": () => new Promise((r) => (arrive = r)) },
+    });
+    const started = h.p.start();
+    await new Promise((r) => setImmediate(r));
+    h.location.hash = "#live/demo-1";
+    await Promise.all(h.fire("hashchange"));
+    assert.equal(h.p.view, "live");
+    arrive(failed());
+    await started;
+    assert.equal(h.p.view, "live");
+    assert.equal(h.d.body.className, "");
+    assert.ok(h.d.getElementById("feed"));
+    const live = h.streams.find((s) => s.url === "/api/live/demo-1/events");
+    assert.ok(!live.closed);
+    assert.ok(!h.timers.some((t) => !t.done && t.ms === 1000));
+  }
 });
 
 /** A pairing screen, opened from the QR code's address. */
@@ -1017,4 +1100,108 @@ test("a phone that may answer sees the session's dialog and picks an option", as
   h.streams.at(-1).send(live);
   await flush();
   assert.match(note(), /^Can't reach your PC/);
+});
+
+/** A live view of a session that waits for the user, on a phone that may answer; the
+ * dialog's readings answer from `replies` first. */
+async function asking(replies) {
+  const dialog = {
+    kind: "permission",
+    text: ["Bash command", "npm test"],
+    options: [
+      { number: 1, label: "Yes" },
+      { number: 3, label: "No" },
+    ],
+    key: "c".repeat(64),
+  };
+  const looks = [];
+  const live = { ...structuredClone(LIVE), state: "needs_you", terminal: true };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": () => answer(200, { send: "open", until: 1, answer: true }),
+      "/api/live/demo-1/choices": () => {
+        looks.push(1);
+        const next = replies.shift() ?? answer(200, dialog);
+        return next instanceof Error ? Promise.reject(next) : next;
+      },
+    },
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+  await h.p.start();
+  await flush();
+  const el = (id) => h.d.getElementById(id);
+  const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
+  const buttons = () => el("answer-options").children;
+  const waits = (ms) => h.timers.filter((t) => !t.done && t.ms === ms).length;
+  return { ...h, live, looks, flush, el, note, buttons, waits };
+}
+
+test("a dialog that couldn't be read is read again a while later, a few times", async () => {
+  // Too soon after the last reading (one a second): again after Retry-After, without a word.
+  const soon = await asking([answer(429, { error: "soon" }, { "Retry-After": "2" })]);
+  assert.equal(soon.looks.length, 1);
+  assert.equal(soon.note(), "Reading the dialog on the PC…");
+  assert.ok(soon.el("answer").hidden, "never an empty frame");
+  await soon.run(2000);
+  await soon.flush();
+  assert.equal(soon.looks.length, 2);
+  assert.deepEqual(
+    soon.buttons().map((b) => b.textContent),
+    ["1. Yes", "3. No"],
+  );
+  assert.equal(soon.note(), "");
+  // Offline, or none shown yet: it says so, and reads again 1, 2, 4, 8, 16 s later; then no more.
+  const none = await asking([
+    new Error("offline"),
+    ...Array.from({ length: 5 }, () => answer(409, { error: "none" })),
+  ]);
+  assert.match(none.note(), /^Can't reach your PC/);
+  for (const ms of [1000, 2000, 4000, 8000, 16000]) {
+    await none.run(ms);
+    await none.flush();
+    assert.match(none.note(), /^Nothing to answer from here/, "the last word stays meanwhile");
+  }
+  assert.equal(none.looks.length, 6);
+  assert.equal(none.p.lookTimer, null, "given up");
+  // Once it starts waiting anew: read again, the tries counted from the start.
+  none.streams.at(-1).send({ ...none.live, state: "working" });
+  none.streams.at(-1).send(none.live);
+  await none.flush();
+  assert.equal(none.looks.length, 7);
+  assert.equal(none.buttons().length, 2);
+  // Why that won't change by then (not in a terminal): not read again.
+  const elsewhere = await asking([answer(409, { error: "elsewhere" })]);
+  assert.equal(elsewhere.note(), "This session doesn't run in a terminal on the PC.");
+  assert.equal(elsewhere.waits(1000), 0);
+  // The session waits no more by then: nothing read.
+  const gone = await asking([answer(409, { error: "unseen" })]);
+  assert.equal(gone.waits(1000), 1);
+  gone.streams.at(-1).send({ ...gone.live, state: "working" });
+  assert.equal(gone.waits(1000), 0);
+  // Read meanwhile: the timer finds it read.
+  const read = await asking([answer(503, { error: "failed" })]);
+  read.p.dialog = { options: [] };
+  await read.run(1000);
+  assert.equal(read.looks.length, 1);
+});
+
+test("back to a session's live view while its dialog is up: the dialog is read and shown again", async () => {
+  const h = await asking([]);
+  assert.equal(h.buttons().length, 2);
+  h.location.hash = "";
+  await Promise.all(h.fire("hashchange"));
+  assert.equal(h.p.view, "status");
+  h.location.hash = "#live/demo-1";
+  await Promise.all(h.fire("hashchange"));
+  await h.flush();
+  assert.equal(h.looks.length, 2);
+  assert.ok(!h.el("answer").hidden);
+  assert.deepEqual(
+    h.buttons().map((b) => b.textContent),
+    ["1. Yes", "3. No"],
+  );
+  assert.equal(h.el("answer-text").children.length, 2);
 });
