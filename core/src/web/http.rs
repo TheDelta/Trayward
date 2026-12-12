@@ -19,7 +19,10 @@ pub const BODY_MAX: usize = 8 * 1024;
 /// connections; no plugins; never in a frame; no referrer; its content type as said. No
 /// `data:` images (the page has none), and Trusted Types for scripts: an HTML or script
 /// sink (`innerHTML` and the like) given a plain string throws, so even a bug can't turn
-/// an agent's text into markup.
+/// an agent's text into markup. No powerful feature (camera, microphone, location, payment,
+/// devices and the like: `Permissions-Policy`), and isolated from other sites' windows and
+/// requests (`Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`): defence in
+/// depth, the page uses none of it.
 ///
 /// No `Strict-Transport-Security`: with a certificate of its own, a renewed one (a new
 /// fingerprint) is a certificate error, and with HSTS the browser offers no way past it,
@@ -28,7 +31,10 @@ pub const BODY_MAX: usize = 8 * 1024;
 pub const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; \
 style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; \
 base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n\
-X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), \
+midi=(), display-capture=(), xr-spatial-tracking=(), publickey-credentials-get=(), screen-wake-lock=(), \
+idle-detection=()\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 /// A request's method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,6 +572,10 @@ mod tests {
         assert!(text.contains("Cache-Control: no-store\r\n") && text.ends_with("\r\n\r\n{}"));
         assert!(text.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n"));
         assert!(text.contains("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"));
+        assert!(text.contains("Permissions-Policy: camera=(), microphone=(), geolocation=()"));
+        assert!(
+            text.contains("Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n")
+        );
         assert!(!text.contains("Access-Control") && !text.contains("Strict-Transport") && !text.contains("Connection"));
         let page = String::from_utf8(Response::file("text/html", vec![]).to_bytes(true)).unwrap();
         assert!(page.contains("Cache-Control: no-cache\r\n") && page.ends_with("Connection: close\r\n\r\n"));

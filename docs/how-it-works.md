@@ -1033,7 +1033,12 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   Every answer has a fixed `Content-Security-Policy` (only its own scripts, styles, images and
   connections, no `data:` images; no plugins, no frames; no base or form elsewhere; Trusted Types,
   so an HTML or script sink given a plain string throws), `X-Content-Type-Options: nosniff`,
-  `Referrer-Policy: no-referrer`; API answers `Cache-Control: no-store`; no CORS headers, ever.
+  `Referrer-Policy: no-referrer`, a `Permissions-Policy` that turns off what the page never uses
+  (camera, microphone, location, payment, USB and other devices, screen capture, passkeys, wake
+  lock), and `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` of `same-origin` (no
+  other site's window shares its process or reads its answers); API answers `Cache-Control:
+no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignore it for an
+  address, and with a certificate of its own it would lock the page out after a renewal.
 - **Where a request is from** (`web/checks.rs`), before it's routed: `Host` must be one of the
   server's own names or addresses with its port (421 otherwise: a page of another site pointed at
   this PC by DNS sends its own name); a `POST` must come with the server's own `Origin`; and

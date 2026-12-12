@@ -182,6 +182,7 @@ words:
   - preminor
   - prepatch
   - procs
+  - publickey
   - pullrequest
   - pushd
   - pycache
