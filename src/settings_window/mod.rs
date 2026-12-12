@@ -176,8 +176,10 @@ pub struct Web {
     pub state: crate::web::companion::State,
     /// The paired devices, the newest first.
     pub devices: Vec<DeviceRow>,
-    /// Why the port typed wasn't taken, if so.
+    /// Why the port or PIN typed wasn't taken, if so.
     pub note: Option<String>,
+    /// A PIN is set for sending text (its form says whether to change or set one).
+    pub pin_set: bool,
 }
 
 /// A paired device, as the settings list it.
@@ -188,6 +190,9 @@ pub struct DeviceRow {
     /// When it was paired (a date) and last seen (how long ago, e.g. "3m").
     pub paired: String,
     pub seen: String,
+    /// It may send text, and when it last did ("sent 4m ago").
+    pub may_send: bool,
+    pub sent: Option<String>,
 }
 
 impl Model {
@@ -244,6 +249,8 @@ pub enum Field {
     DayBudget(usize),
     /// The web companion's port.
     WebPort,
+    /// The PIN phones send before they send text.
+    WebPin,
 }
 
 /// A drop-down list of the settings.
@@ -269,6 +276,8 @@ pub enum Form {
     DayBudgets,
     /// The web companion's port.
     WebPort,
+    /// The PIN phones send before they send text.
+    WebPin,
 }
 
 /// An action that forgets something saved: its button is red.
@@ -414,6 +423,10 @@ pub enum Action {
     RenewCertificate,
     /// Remove every device, the certificate and its keys, and switch off (asks first).
     ForgetWeb,
+    /// Switch sending text from phones on (asks first; a PIN first) or off.
+    WebSend(bool),
+    /// Let a paired device (by its id) send text (asks first), or no longer.
+    MaySend(String, bool),
 }
 
 /// A place the Tab key stops at: a drawn area (by its index in the hits), or a text field.
@@ -986,9 +999,12 @@ mod tests {
                         name: format!("Pixel 9 Pro number {i}"),
                         paired: "12 Nov".into(),
                         seen: "seen 4m ago".into(),
+                        may_send: i == 0,
+                        sent: (i == 0).then(|| "sent 2m ago".into()),
                     })
                     .collect(),
                 note: None,
+                pin_set: true,
             },
             extensions: crate::extensions::Snapshot {
                 dir: Some(r"C:\Users\someone\AppData\Local\Trayward\extensions".into()),

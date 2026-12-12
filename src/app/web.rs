@@ -7,22 +7,160 @@
 //! Its page (`web_page.rs`) gets the status as the flyout shows it, whenever that
 //! changes (at most once a second), and the live views of the sessions a phone follows:
 //! their transcripts are read only while one does.
+//!
+//! Sending text from a phone (experimental, off by default; `trayward_core::web::send`):
+//! the server hands a text over once the phone's right, its PIN and the text are checked,
+//! and waits for what becomes of it. Here it's typed into the session's terminal
+//! (`terminal::type_into`, which has its own checks: nobody at the PC, an empty input line)
+//! only if sending is still on and the session still runs in a terminal and waits for a
+//! prompt, and every send shows a bubble on the PC, so nothing is typed unseen.
 
-use super::{App, POSTED_WEB_FEED, open_url};
+use super::{App, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url};
 use crate::pair_window::{self, Input};
+use crate::terminal::Typed;
 use crate::web::companion::{self, Command, Report};
 use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
+use crate::web::page::Sent;
+use crate::web::router::NotNow;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
+use crate::{bubble, i18n};
 use crate::{settings_window, web_page, win};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
+/// Where the UI thread says what became of a text a phone sent (the server's thread waits
+/// there).
+pub(super) type Reply = std::sync::mpsc::Sender<Result<(), NotNow>>;
+
+/// How long the server's thread waits for that: the typing's own limit, and a little.
+pub(super) const SEND_WAIT: Duration = Duration::from_secs(15);
+
+/// By when (after the server handed a text over) the typing must start, so that it ends
+/// within [`SEND_WAIT`] (the typing's own limit is `terminal::TYPE_TIMEOUT`); later, the
+/// server has stopped waiting and told the phone it failed.
+pub(super) const START_BY: Duration = Duration::from_secs(4);
+const _: () = assert!(START_BY.as_secs() + crate::terminal::TYPE_TIMEOUT.as_secs() < SEND_WAIT.as_secs());
+
+/// After a text was typed into a session, the next waits this long: the session works on
+/// it before its hook says so (ms).
+const SESSION_GAP_MS: i64 = 5_000;
+
 impl App {
-    /// Tells the companion's thread whether it's on, and its port.
+    /// Tells the companion's thread whether sending is on (with its PIN), then whether it's
+    /// on, and its port: the PIN first, so a server that starts now has it.
     pub(super) fn configure_web(&self) {
+        self.send_web(Command::Sending(self.web_send_pin()));
         self.send_web(Command::Configure { on: self.prefs.web_companion, port: self.prefs.web_port });
+    }
+
+    /// The PIN phones send while sending text is on; none while it's off (or no PIN is set).
+    fn web_send_pin(&self) -> Option<crate::web::send::Pin> {
+        self.prefs.web_send.then(crate::settings::web_pin).flatten()
+    }
+
+    /// The Claude process of session `id`, if a phone may send it text now: it runs in a
+    /// terminal on this PC (not VS Code's extension, not WSL) and sending is on.
+    fn web_terminal(&self, id: &str) -> Option<u32> {
+        let s = self.sessions.get(id)?;
+        // An interactive Claude Code in a terminal (`cli`; not VS Code's extension, nor one
+        // run for a script, `claude -p`, which may share another session's console).
+        let interactive = s.entrypoint.as_deref() == Some("cli");
+        (self.prefs.web_send && interactive && s.distro.is_none()).then_some(s.claude_pid).flatten()
+    }
+
+    /// A phone sent session `sent.id` a text: typed into its terminal on a thread of its own,
+    /// if it still takes it (sending on, the same process still in a terminal, waiting for a
+    /// prompt, no other text sent it a moment ago) and the server still waits for the answer
+    /// (`deadline`). What became of it goes to `reply` and shows in a bubble.
+    pub(super) fn on_web_sent(&mut self, sent: Sent, reply: Reply, deadline: Instant) {
+        // This thread was busy until the server gave up: the phone was told it failed, so
+        // it isn't typed now after all (or it might be sent twice).
+        if Instant::now() > deadline {
+            let why = i18n::t("The phone stopped waiting for it, so nothing was typed.");
+            return self.refuse_sent(&sent, &reply, NotNow::Failed, why);
+        }
+        if !self.web_kept() {
+            let _ = reply.send(Err(NotNow::Elsewhere));
+            return;
+        }
+        let no_longer = i18n::t("The session no longer waits for a prompt in a terminal here.");
+        let Some(s) = self.sessions.get(&sent.id) else {
+            return self.refuse_sent(&sent, &reply, NotNow::Gone, no_longer);
+        };
+        let (started, status) = (s.claude_started, s.status);
+        let Some(pid) = self.web_terminal(&sent.id) else {
+            return self.refuse_sent(&sent, &reply, NotNow::Elsewhere, no_longer);
+        };
+        // Its process ended, and the pid may be another's by now.
+        if !win::process_alive(pid, started) {
+            let gone = crate::terminal::typed_why(&Typed::Gone).unwrap_or_default();
+            return self.refuse_sent(&sent, &reply, NotNow::Gone, &gone);
+        }
+        // A text sent it a moment ago: it's working on that, even if its hook hasn't said so.
+        let now = now_ms();
+        self.web_sent_at.retain(|_, at| now - *at < SESSION_GAP_MS);
+        let waits = matches!(status, crate::sessions::Status::Idle | crate::sessions::Status::Done);
+        if !waits || self.web_sent_at.contains_key(&sent.id) {
+            return self.refuse_sent(&sent, &reply, NotNow::Busy, no_longer);
+        }
+        self.web_sent_at.insert(sent.id.clone(), now);
+        let ctl = SendHwnd::new(self.ctl);
+        std::thread::spawn(move || {
+            let typed = crate::terminal::type_into(pid, started, &sent.text);
+            let _ = reply.send(match &typed {
+                Typed::Sent => Ok(()),
+                Typed::Gone => Err(NotNow::Gone),
+                Typed::InUse => Err(NotNow::InUse),
+                Typed::Draft => Err(NotNow::Draft),
+                Typed::Unseen => Err(NotNow::Unseen),
+                Typed::Unsent => Err(NotNow::Unsent),
+                Typed::Failed(_) => Err(NotNow::Failed),
+            });
+            post_boxed(ctl, POSTED_WEB_TYPED, (sent, typed));
+        });
+    }
+
+    /// Says why a text isn't typed: to the phone (`not`) and in a bubble (`why`).
+    fn refuse_sent(&mut self, sent: &Sent, reply: &Reply, not: NotNow, why: &str) {
+        let _ = reply.send(Err(not));
+        self.show_bubble(self.sent_bubble(sent, Some(why.to_string())));
+    }
+
+    /// What became of the text: a bubble says it was sent, or why not.
+    pub(super) fn on_web_typed(&mut self, sent: &Sent, typed: &Typed) {
+        self.show_bubble(self.sent_bubble(sent, crate::terminal::typed_why(typed)));
+    }
+
+    /// The bubble for a text a phone sent: who sent what to which session (its folder and
+    /// what it's about), or why it wasn't sent.
+    fn sent_bubble(&self, sent: &Sent, failed: Option<String>) -> bubble::Model {
+        let session = self.sessions.get(&sent.id).map_or_else(String::new, |s| match s.description() {
+            Some(about) => format!("{} · {about}", s.display_name()),
+            None => s.display_name(),
+        });
+        let device = if sent.device.is_empty() { i18n::t("A phone").to_string() } else { sent.device.clone() };
+        let start: String = sent.text.chars().take(80).collect();
+        let quote = if start.len() < sent.text.len() { format!("{start}…") } else { start };
+        let (headline, detail, status) = match failed {
+            None => (i18n::f("{0} sent: {1}", &[&device, &quote]), session, crate::sessions::Status::Working),
+            Some(why) => (
+                i18n::f("{0}'s text wasn't sent: {1}", &[&device, &quote]),
+                format!("{session}\n{why}").trim().to_string(),
+                crate::sessions::Status::NeedsInput,
+            ),
+        };
+        bubble::Model {
+            dark: self.dark,
+            session_id: sent.id.clone(),
+            status,
+            urgent: false,
+            headline,
+            detail,
+            badge: None,
+        }
     }
 
     /// Hands `command` to the companion's thread (there's none in the demo).
@@ -50,7 +188,19 @@ impl App {
                 self.web_devices = devices;
                 self.save();
             }
-            Report::Code(_) | Report::Asking(_) | Report::SendTaken(_) => {}
+            Report::SendTaken(name) => {
+                let headline = i18n::f("{0} may no longer send text: 5 wrong PINs", &[&name]);
+                self.show_bubble(bubble::Model {
+                    dark: self.dark,
+                    session_id: String::new(),
+                    status: crate::sessions::Status::NeedsInput,
+                    urgent: true,
+                    headline,
+                    detail: i18n::t("Allow it again in the web companion's settings, if it was you.").into(),
+                    badge: None,
+                });
+            }
+            Report::Code(_) | Report::Asking(_) => {}
         }
         self.refresh_views();
     }
@@ -138,6 +288,7 @@ impl App {
             state: self.web_shown(),
             devices: wc::device_rows(&devices, now),
             note: self.web_note.clone(),
+            pin_set: crate::settings::web_pin().is_some(),
         }
     }
 
@@ -171,7 +322,7 @@ impl App {
             .iter()
             .map(|row| {
                 let waiting = self.sessions.get(&row.id).and_then(|s| s.waiting_for()).map(str::to_string);
-                web_page::session(row, waiting, live)
+                web_page::session(row, waiting, live, self.web_terminal(&row.id).is_some())
             })
             .collect();
         data::Status {

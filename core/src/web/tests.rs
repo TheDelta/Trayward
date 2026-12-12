@@ -500,7 +500,10 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
     // session waits for a prompt.
     let sent = Arc::new(Mutex::new(Vec::new()));
     let into = Arc::clone(&sent);
-    page.set_sender(Box::new(move |s| into.lock().unwrap().push(s)));
+    page.set_sender(Box::new(move |s| {
+        into.lock().unwrap().push(s);
+        Ok(())
+    }));
     let say = |text: &str| post(port, want, "/api/live/s-1/send", &cookie, &format!(r#"{{"text":"{text}"}}"#));
     assert!(say("hi").starts_with("HTTP/1.1 403"));
     server.configure_sending(Some(super::send::Pin::new("471100").unwrap()));

@@ -13,6 +13,35 @@ pub const DE: Table = &[
     ("Make a new certificate? Every phone has to trust the new one: open the page, install its certificate again and remove the old one. Paired phones stay paired.", "Ein neues Zertifikat erstellen? Jedes Handy muss dem neuen vertrauen: Seite öffnen, ihr Zertifikat neu installieren und das alte entfernen. Gekoppelte Handys bleiben gekoppelt."),
     ("Forget the web companion? Every paired phone is removed, the certificate and its keys are deleted, and the web companion is switched off. Remove the certificate from phones that installed it.", "Den Web-Begleiter vergessen? Alle gekoppelten Handys werden entfernt, das Zertifikat und seine Schlüssel gelöscht und der Web-Begleiter ausgeschaltet. Entferne das Zertifikat von Handys, die es installiert haben."),
     ("Demo mode: this would now remove the phone.", "Demo-Modus: Jetzt würde das Handy entfernt."),
+    ("Demo mode: this would now change what the phone may do.", "Demo-Modus: Jetzt würde sich ändern, was das Handy darf."),
+    ("Set a PIN first, then switch it on", "Erst eine PIN setzen, dann einschalten"),
+    ("A PIN of {0} to {1} characters", "Eine PIN mit {0} bis {1} Zeichen"),
+    ("A PIN on one line, without tabs", "Eine PIN in einer Zeile, ohne Tabulatoren"),
+    ("Couldn't keep the PIN: Windows gave no random numbers", "Die PIN ließ sich nicht speichern: Windows lieferte keine Zufallszahlen"),
+    ("Let {0} send text to your sessions? It types into a session that waits for a prompt, after the PIN.", "{0} erlauben, Text an deine Sitzungen zu senden? Er wird in eine Sitzung getippt, die auf einen Prompt wartet, nach der PIN."),
+    ("Sending from the phone (experimental) lets the phones you allow type a line of text into your Claude Code sessions that run in a terminal on this PC, and press Enter, while a session waits for a prompt. It's an early, experimental feature and may have security flaws or other bugs: anyone who got around them could run commands on this PC through a session. Use it only with your own phone, on a network you trust and that's secured.
+
+What a session does with a text, it does with its permissions on this PC: in auto mode, or with permissions skipped, without asking you.
+
+Trayward types only when nobody used this PC for 10 seconds and the session's terminal shows its input line empty (other windows in front of it don't matter: it reads the terminal's text), and presses Enter only when the line then shows the text whole. It can't see more of the terminal than that: what you have open there, it may type into.
+
+A phone needs your OK for each device below and the PIN, which it asks for again every 10 minutes; five wrong PINs take its right away. Every text shows a notification here.
+
+Switch on sending from the phone?", "Vom Handy senden (experimentell) lässt die Handys, die du erlaubst, eine Zeile Text in deine Claude-Code-Sitzungen tippen, die in einem Terminal auf diesem PC laufen, und Enter drücken, während eine Sitzung auf einen Prompt wartet. Es ist eine frühe, experimentelle Funktion und kann Sicherheitslücken oder andere Fehler haben: Wer sie umgeht, könnte über eine Sitzung Befehle auf diesem PC ausführen. Nutze sie nur mit deinem eigenen Handy, in einem Netzwerk, dem du vertraust und das gesichert ist.
+
+Was eine Sitzung mit einem Text tut, tut sie mit ihren Rechten auf diesem PC: im Auto-Modus oder mit übersprungenen Berechtigungen, ohne dich zu fragen.
+
+Trayward tippt nur, wenn 10 Sekunden niemand diesen PC benutzt hat und das Terminal der Sitzung ihre Eingabezeile leer zeigt (Fenster davor spielen keine Rolle: es liest den Text des Terminals), und drückt Enter nur, wenn die Zeile dann den ganzen Text zeigt. Mehr vom Terminal sieht es nicht: Was du dort offen hast, darin kann es tippen.
+
+Ein Handy braucht dein OK für jedes Gerät unten und die PIN, nach der es alle 10 Minuten wieder fragt; fünf falsche PINs nehmen ihm das Recht. Jeder Text zeigt hier eine Benachrichtigung.
+
+Vom Handy senden einschalten?"),
+    ("The phone stopped waiting for it, so nothing was typed.", "Das Handy hat nicht mehr darauf gewartet, deshalb wurde nichts getippt."),
+    ("The session no longer waits for a prompt in a terminal here.", "Die Sitzung wartet hier nicht mehr in einem Terminal auf einen Prompt."),
+    ("{0} sent: {1}", "{0} hat gesendet: {1}"),
+    ("{0}'s text wasn't sent: {1}", "Der Text von {0} wurde nicht gesendet: {1}"),
+    ("{0} may no longer send text: 5 wrong PINs", "{0} darf keinen Text mehr senden: 5 falsche PINs"),
+    ("Allow it again in the web companion's settings, if it was you.", "Erlaube es in den Einstellungen des Web-Begleiters wieder, wenn du es warst."),
     ("Demo mode: this would now remove every paired phone.", "Demo-Modus: Jetzt würden alle gekoppelten Handys entfernt."),
     ("Demo mode: this would now make a new certificate.", "Demo-Modus: Jetzt würde ein neues Zertifikat erstellt."),
     ("Demo mode: this would now forget the web companion's phones and certificate.", "Demo-Modus: Jetzt würden die Handys und das Zertifikat des Web-Begleiters vergessen."),
@@ -233,6 +262,7 @@ pub const DE: Table = &[
     ("Off by default; asks first. A page for the phones you pair, on your local network: limits, sessions, live views. HTTPS only, private networks only.", "Standardmäßig aus; fragt vorher. Eine Seite für gekoppelte Handys im lokalen Netz: Limits, Sitzungen, Live-Ansichten. Nur HTTPS, nur private Netze."),
     ("Where your phone opens the page: this PC's addresses on private networks, never on public ones. Port: another one if a program uses it.", "Wo dein Handy die Seite öffnet: die Adressen des PCs in privaten Netzen, nie in öffentlichen. Port: ein anderer, falls ihn ein Programm nutzt."),
     ("Shows a QR code with a one-time code, valid 5 minutes. Install the CA certificate on the phone and compare its fingerprint; then allow the phone here.", "Zeigt einen QR-Code mit Einmal-Code, 5 Minuten gültig. Installiere das CA-Zertifikat auf dem Handy und vergleiche seinen Fingerabdruck; dann erlaube das Handy hier."),
+    ("Off by default. Phones you allow below type into a session's empty input line in a terminal, after a PIN set here; never while the PC is in use. Each text shows here.", "Standardmäßig aus. Handys, die du unten erlaubst, tippen nach einer PIN in die leere Eingabezeile einer Sitzung im Terminal; nie, während der PC benutzt wird. Jeder Text zeigt sich hier."),
     ("Each phone you paired, and when it was last seen. Remove takes its key back at once; one unseen for 90 days goes by itself.", "Jedes gekoppelte Handy und wann es zuletzt da war. Entfernen nimmt seinen Schlüssel sofort zurück; eins, das 90 Tage fehlt, fällt von selbst weg."),
     ("Trayward's own CA, which your phones install. New certificate: every phone must trust the new one. Forget everything: devices, certificate and keys go.", "Traywards eigene CA, die deine Handys installieren. Neues Zertifikat: Jedes Handy muss dem neuen vertrauen. Alles vergessen: Geräte, Zertifikat, Schlüssel."),
     ("Your sessions on your phone, over your local network", "Deine Sitzungen auf dem Handy, über dein lokales Netz"),
@@ -395,6 +425,18 @@ pub const DE: Table = &[
     ("Pairing needs the web companion to listen", "Koppeln geht nur, wenn der Web-Begleiter lauscht"),
     ("Port {0} to {1}", "Port {0} bis {1}"),
     ("Paired devices", "Gekoppelte Geräte"),
+    ("Send from the phone (experimental)", "Vom Handy senden (experimentell)"),
+    ("On · allowed phones type into sessions", "An · erlaubte Handys tippen in Sitzungen"),
+    ("Off · PIN set", "Aus · PIN gesetzt"),
+    ("Off · needs a PIN", "Aus · braucht eine PIN"),
+    ("PIN", "PIN"),
+    ("PIN for sending", "PIN zum Senden"),
+    ("Replaces the old one", "Ersetzt die alte"),
+    ("{0} characters or more", "{0} Zeichen oder mehr"),
+    ("Allow sending", "Senden erlauben"),
+    ("Stop sending", "Senden stoppen"),
+    ("{0} · may send", "{0} · darf senden"),
+    ("{0} · {1}", "{0} · {1}"),
     ("Remove all", "Alle entfernen"),
     ("No phone paired yet.", "Noch kein Handy gekoppelt."),
     ("Paired {0} · {1}", "Gekoppelt {0} · {1}"),
@@ -1016,8 +1058,33 @@ pub const DE: Table = &[
     ("A phone", "Ein Handy"),
     ("seen just now", "gerade eben da"),
     ("seen {0} ago", "vor {0} da"),
+    ("sent {0} ago", "vor {0} gesendet"),
     // From web_page.rs:
-    ("Experimental: this page shows what Trayward shows on your PC. Nothing here changes anything there.", "Experimentell: Diese Seite zeigt, was Trayward auf deinem PC zeigt. Nichts hier ändert dort etwas."),
+    ("Experimental: this page shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text.", "Experimentell: Diese Seite zeigt, was Trayward auf deinem PC zeigt, und ändert dort nichts, außer du lässt dieses Handy Text senden."),
+    ("Text for the session", "Text für die Sitzung"),
+    ("Send", "Senden"),
+    ("Unlock", "Entsperren"),
+    ("To send text from here, allow this phone on your PC: Settings → Web companion → Paired devices.", "Um von hier Text zu senden, erlaube dieses Handy auf deinem PC: Einstellungen → Web-Begleiter → Gekoppelte Geräte."),
+    ("Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.", "Wird ins Terminal der Sitzung auf dem PC getippt, dann Enter: nicht, während jemand den PC benutzt oder Text in seiner Eingabezeile wartet."),
+    ("Typing on the PC…", "Wird auf dem PC getippt …"),
+    ("Someone is using the PC: nothing was typed. Try again in a moment.", "Jemand benutzt den PC: Es wurde nichts getippt. Versuch es gleich noch einmal."),
+    ("The session's input line on the PC holds text already: nothing was typed.", "In der Eingabezeile der Sitzung auf dem PC steht schon Text: Es wurde nichts getippt."),
+    ("Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.", "Die Eingabezeile von Claude Code ist im Terminal der Sitzung nicht zu finden (eine Frage oder ein Menü an ihrer Stelle?): Es wurde nichts getippt. Fenster vor dem Terminal spielen keine Rolle."),
+    ("Typed, but not sent: it waits in the input line on the PC.", "Getippt, aber nicht gesendet: Er wartet in der Eingabezeile auf dem PC."),
+    ("Sent: it shows here once the session takes it.", "Gesendet: Er erscheint hier, sobald die Sitzung ihn annimmt."),
+    ("The PIN again, please: it's asked every 10 minutes.", "Bitte noch einmal die PIN: Sie wird alle 10 Minuten abgefragt."),
+    ("Wrong PIN: {0} tries left.", "Falsche PIN: noch {0} Versuche."),
+    ("Too many wrong PINs: allow this phone again on your PC.", "Zu viele falsche PINs: Erlaube dieses Handy auf deinem PC wieder."),
+    ("It's working: send when it's done.", "Sie arbeitet: Sende, wenn sie fertig ist."),
+    ("It waits for you on the PC.", "Sie wartet am PC auf dich."),
+    ("This session doesn't run in a terminal on the PC.", "Diese Sitzung läuft nicht in einem Terminal auf dem PC."),
+    ("The session has ended.", "Die Sitzung ist beendet."),
+    ("Wait {0}, then send again.", "Warte {0}, dann sende erneut."),
+    ("Nothing to send.", "Nichts zu senden."),
+    ("At most 1,000 characters.", "Höchstens 1.000 Zeichen."),
+    ("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.", "Fang mit einem Buchstaben, einer Ziffer, einem Anführungszeichen oder einer Klammer an: Andere Zeichen sind Befehle von Claude Code."),
+    ("Couldn't send: try again.", "Senden ging nicht: Versuche es noch einmal."),
+
     ("Dismiss", "Ausblenden"),
     ("No sessions right now", "Gerade keine Sitzungen"),
     ("{0} hidden in the flyout", "{0} im Flyout ausgeblendet"),
@@ -1056,7 +1123,12 @@ pub const DE: Table = &[
     // From terminal.rs:
     ("Couldn't find this session's terminal in VS Code. Is its terminal panel open?", "Das Terminal dieser Sitzung wurde in VS Code nicht gefunden. Ist der Terminalbereich offen?"),
     ("Couldn't look at the terminal: {0}", "Das Terminal konnte nicht angesehen werden: {0}"),
+    ("Couldn't type into the terminal: {0}", "Ins Terminal ließ sich nicht tippen: {0}"),
     ("The terminal of this session is gone: the session has ended.", "Das Terminal dieser Sitzung ist weg: Die Sitzung wurde beendet."),
+    ("The PC was in use a moment ago, so nothing was typed.", "Der PC wurde gerade benutzt, deshalb wurde nichts getippt."),
+    ("The session's input line holds a text already, so nothing was typed.", "In der Eingabezeile der Sitzung steht schon Text, deshalb wurde nichts getippt."),
+    ("Claude Code's input line wasn't showing in the session's terminal (a question or menu in its place?), so nothing was typed.", "Die Eingabezeile von Claude Code war im Terminal der Sitzung nicht zu finden (eine Frage oder ein Menü an ihrer Stelle?), deshalb wurde nichts getippt."),
+    ("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.", "Getippt, aber nicht gesendet: Die Eingabezeile zeigte ihn nicht vollständig, oder der PC wurde benutzt. Er wartet dort."),
     ("Couldn't find the terminal window of this session.", "Das Terminalfenster dieser Sitzung wurde nicht gefunden."),
     ("Windows didn't let Trayward bring the terminal to the front.", "Windows hat Trayward nicht erlaubt, das Terminal nach vorne zu holen."),
     // From vscode.rs:

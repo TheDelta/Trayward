@@ -343,7 +343,11 @@ automation:
 - Trayward listens only on this PC's addresses on **private** networks (never on a public one, like
   a café's), over **HTTPS** with a certificate authority of its own that your phone installs once,
   and answers only phones you **pair** with a one-time code from a QR code. Each can be removed on
-  its own; one unseen for 90 days goes by itself. Nothing on the page changes anything on the PC.
+  its own; one unseen for 90 days goes by itself. Nothing on the page changes anything on the PC,
+  unless you switch on **sending from the phone**: then the phones you allow can type a line of
+  text into a Claude Code session that waits for a prompt in a terminal on this PC, after a PIN.
+  Trayward types it only into an empty input line, never while you use the PC, and shows every
+  text.
 - Switch it on in Settings → **Extensions** → **Web companion** (it asks first, and Windows
   Firewall asks whether to allow Trayward on private networks); pair a phone on its page.
 
@@ -503,7 +507,8 @@ of its own.
   from it. Its certificate authority and keys are made on this PC and never leave it (they're kept
   non-exportable in a certificate store of your Windows account, `Trayward`); Trayward keeps only a
   hash of each phone's key. **Forget everything** on its page removes the devices, certificates and
-  keys.
+  keys. With **sending from the phone** on, Trayward reads what a session's terminal shows (its
+  input line) and types an allowed phone's text into it; nothing of the terminal leaves the PC.
 - **Update check:** once a day, `api.github.com` is asked for Trayward's newest release
   (Settings → About; switch it off there). It only tells you: nothing is downloaded or
   installed.

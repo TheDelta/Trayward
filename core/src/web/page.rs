@@ -5,7 +5,8 @@
 //! - **A shared snapshot**: the app sets the status ([`Page::set_status`]) and each
 //!   watched session's feed ([`Page::set_feed`]); a request takes a copy under a read
 //!   lock. The one thing that reaches back into the app is a text a phone sends a session
-//!   ([`Page::set_sender`]): handed over, never waited for.
+//!   ([`Page::set_sender`]): the request's thread waits for the app to type it, one text
+//!   at a time; the app's UI thread never waits for it.
 //! - **Events**: the server hands the page its event hub when it starts
 //!   ([`Site::attach`]), so the app publishes through the same object the server reads
 //!   ([`Page::publish`]); while it's stopped, nothing is published.
@@ -57,8 +58,9 @@ pub struct Sent {
     pub device: String,
 }
 
-/// Where the app takes a [`Sent`] (to its UI thread).
-pub type Sender = Box<dyn Fn(Sent) + Send + Sync>;
+/// Where the app takes a [`Sent`] and types it: whether it was sent, or why not. Called on
+/// the request's thread, one at a time; it may take seconds.
+pub type Sender = Box<dyn Fn(Sent) -> Result<(), NotNow> + Send + Sync>;
 
 /// The page the app serves (see the module's documentation).
 pub struct Page {
@@ -233,7 +235,7 @@ impl Site for Page {
 
     /// Only to a session with a live view that runs in a terminal here (`"terminal"`) and
     /// waits for a prompt (idle or done, as the status said last); the app looks again
-    /// before it types.
+    /// before it types. One text at a time: the next waits until this one is typed.
     fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
         {
             let data = self.read();
@@ -247,8 +249,7 @@ impl Site for Page {
         }
         let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
         let send = sender.as_ref().ok_or(NotNow::Elsewhere)?;
-        send(Sent { id: id.into(), text: text.into(), device: device.into() });
-        Ok(())
+        send(Sent { id: id.into(), text: text.into(), device: device.into() })
     }
 }
 
@@ -511,9 +512,15 @@ mod tests {
         assert_eq!(page.send("a", "hi", "Pixel"), Err(NotNow::Elsewhere));
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&got);
-        page.set_sender(Box::new(move |sent| into.lock().unwrap().push(sent)));
+        page.set_sender(Box::new(move |sent| {
+            let draft = sent.text == "draft";
+            into.lock().unwrap().push(sent);
+            if draft { Err(NotNow::Draft) } else { Ok(()) }
+        }));
         assert_eq!(page.send("a", "hi", "Pixel"), Ok(()));
         assert_eq!(page.send("d", "go on", "Pixel"), Ok(()));
+        // What the app says of the typing comes back.
+        assert_eq!(page.send("a", "draft", "Pixel"), Err(NotNow::Draft));
         assert_eq!(page.send("w", "hi", "Pixel"), Err(NotNow::Busy));
         assert_eq!(page.send("n", "hi", "Pixel"), Err(NotNow::Busy));
         assert_eq!(page.send("c", "hi", "Pixel"), Err(NotNow::Elsewhere));
@@ -525,6 +532,7 @@ mod tests {
             [
                 Sent { id: "a".into(), text: "hi".into(), device: "Pixel".into() },
                 Sent { id: "d".into(), text: "go on".into(), device: "Pixel".into() },
+                Sent { id: "a".into(), text: "draft".into(), device: "Pixel".into() },
             ]
         );
     }

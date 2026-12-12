@@ -7,7 +7,8 @@
 // a Rust test checks it). The status changes every few seconds and the live view grows, so
 // the events and the "New below" button can be seen. Pairing takes any code but these:
 // "wrong-code" (403) and "locked-code" (429); the "PC" allows it at the phone's second look,
-// or denies it for "denied-code".
+// or denies it for "denied-code". Sending text is on, this "phone" may send, and the PIN is
+// 1234; a text that's sent shows as a prompt in the live view.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -107,8 +108,8 @@ export function answer(state, method, path, body = "") {
     body: value === null ? "" : JSON.stringify(value),
     headers,
   });
+  if (method === "POST" && path !== "/pair") return send(state, path, body, json);
   if (method === "POST") {
-    if (path !== "/pair") return json(405, null);
     let asked;
     try {
       asked = JSON.parse(body);
@@ -137,9 +138,49 @@ export function answer(state, method, path, body = "") {
   if (!state.paired) return json(401, null);
   if (path === "/api/status") return json(200, state.status);
   if (path === "/api/events") return { status: 200, stream: "status" };
+  if (path === "/api/me")
+    return json(
+      200,
+      state.send === "open" ? { send: "open", until: 0 } : { send: state.send ?? "pin" },
+    );
   const [, id, events] = path.match(/^\/api\/live\/([\w-]{1,64})(\/events)?$/) ?? [];
   if (!id || !state.live[id]) return json(404, null);
   return events ? { status: 200, stream: id } : json(200, state.live[id]);
+}
+
+/** The preview's sending: the PIN (`1234`) and texts, as Trayward's server checks them. */
+function send(state, path, body, json) {
+  if (!path.startsWith("/api/")) return json(405, null);
+  if (!state.paired) return json(401, null);
+  let asked;
+  try {
+    asked = JSON.parse(body);
+  } catch {
+    return json(400, null);
+  }
+  if (path === "/api/unlock") {
+    if (asked?.pin !== "1234") return json(403, { error: "pin", left: 4 });
+    state.send = "open";
+    return json(200, { send: "open", until: 0 });
+  }
+  const [, id] = path.match(/^\/api\/live\/([\w-]{1,64})\/send$/) ?? [];
+  if (!id) return json(405, null);
+  const live = state.live[id];
+  if (!live) return json(404, { error: "gone" });
+  if (state.send !== "open") return json(403, { error: "pin" });
+  const text = String(asked?.text ?? "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+  if (!text) return json(400, { error: "empty" });
+  if (/^[!/#]/.test(text)) return json(400, { error: "command" });
+  const seq = (live.entries.at(-1)?.seq ?? 0) + 1;
+  const doc = { blocks: [{ type: "text", spans: [{ text }] }] };
+  state.live[id] = {
+    ...live,
+    entries: [...live.entries, { kind: "prompt", seq, at: live.now, doc }],
+  };
+  return json(200, { sent: true });
 }
 
 /** Serves the preview on 127.0.0.1:`port`; the server. */

@@ -298,9 +298,18 @@ impl Sending {
         }
     }
 
-    /// Device `id` sent at `now`.
-    pub fn sent(&mut self, id: &str, now: i64) {
-        self.held.entry(id.to_string()).or_default().last_sent = Some(now);
+    /// Device `id` sends at `now`: the gap to its next text starts. When it sent before
+    /// (for [`Sending::give_back`]).
+    pub fn sent(&mut self, id: &str, now: i64) -> Option<i64> {
+        self.held.entry(id.to_string()).or_default().last_sent.replace(now)
+    }
+
+    /// Device `id`'s text wasn't taken after all (the session couldn't take one): its gap
+    /// counts from `before` again, as [`Sending::sent`] returned it.
+    pub fn give_back(&mut self, id: &str, before: Option<i64>) {
+        if let Some(held) = self.held.get_mut(id) {
+            held.last_sent = before;
+        }
     }
 
     /// Forgets device `id`'s unlock (its right was taken back, or it was removed).

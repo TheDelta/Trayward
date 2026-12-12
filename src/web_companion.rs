@@ -51,6 +51,9 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
             name: if d.name.is_empty() { t("A phone").to_string() } else { d.name.clone() },
             paired: trayward_core::os::local_date(d.paired_at / 1000),
             seen: seen((now_ms - d.last_seen.max(d.paired_at)) / 1000),
+            may_send: d.may_send,
+            sent: (d.last_sent > 0)
+                .then(|| f("sent {0} ago", &[&crate::timefmt::ago((now_ms - d.last_sent).max(0) / 1000)])),
         })
         .collect()
 }

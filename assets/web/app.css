@@ -438,9 +438,48 @@ button.session::after {
   overflow-wrap: normal;
 }
 
-/* The bar at the bottom of a live view: the state, Top and End. */
+/* The bar at the bottom of a live view: the state, Top and End; above them, while this phone
+   may send, the box to send a text (or the PIN). */
 .live {
   padding-bottom: 4.5rem;
+}
+
+.live.composing {
+  padding-bottom: 9rem;
+}
+
+.live-bar {
+  flex-wrap: wrap;
+}
+
+.compose {
+  flex-basis: 100%;
+  order: -1;
+  min-width: 0;
+}
+
+.send-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.send-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--bg);
+}
+
+.send-note {
+  margin: 0.35rem 0 0;
+  color: var(--dim);
+  font-size: 0.9rem;
+}
+
+.send-row[hidden] {
+  display: none;
 }
 
 .live-bar {

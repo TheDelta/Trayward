@@ -798,8 +798,9 @@ it.
 
 ## Web companion page
 
-The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone, the
-paired devices and the certificate. It's in the list while the web companion is on.
+The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone,
+sending text from the phone, the paired devices and the certificate. It's in the list while the web
+companion is on.
 
 **What a paired phone shows**, at the address below, in its browser:
 
@@ -820,8 +821,9 @@ It updates by itself within a second or so. "Offline" at the top means the phone
 PC sleeps, the phone changed networks): it tries again by itself, sooner when you come back to the
 page. The page follows the phone's light or dark mode and its high-contrast setting, and speaks
 Trayward's language. A banner at the top says it's experimental (**Dismiss** hides it until the
-page is opened again). Nothing on it changes anything on the PC, and it opens nothing an agent
-wrote: links show their address as text, images their description.
+page is opened again). Nothing on it changes anything on the PC (unless you switch on
+[sending from the phone](#send-from-the-phone-experimental)), and it opens nothing an agent wrote:
+links show their address as text, images their description.
 
 ### Address
 
@@ -875,11 +877,61 @@ The window shows when the phone paired, with **Done** (closes it) and **Pair ano
 web companion listens; otherwise the card says it needs to. The QR code is black on white whatever
 the theme. Screen readers hear each part, but never the code.
 
+### Send from the phone (experimental)
+
+Off by default. On, the phones you allow can type a text into a session, as if you typed it here
+and pressed Enter: a box at the bottom of a session's live view on the phone, with **Send**. It's
+meant for your phone on your own network, away from the desk but not from home. It's early and
+experimental, and may have security flaws: use it only on a network you trust and that's secured
+(see the [web companion](#web-companion-experimental)). Whatever the
+session does with a text, it does with its permissions on this PC (in auto mode, or with
+permissions skipped, without asking you), so it's fenced in:
+
+- **Only where it's safe to type:** a Claude Code session that runs in a terminal on this PC
+  (console window, Windows Terminal, VS Code's terminal; not VS Code's Claude Code extension, not
+  WSL), and only while it waits for a prompt (done or idle).
+  While it works or asks you something (a permission, a question), the phone can't send.
+- **Only the phones you allow:** each one in [Paired devices](#paired-devices) with **Allow
+  sending** (asks first), and **Stop sending** to take it back. A newly paired phone never may.
+  Switching this off takes every phone's right away.
+- **A PIN:** **PIN** sets it (6 characters or more; a new one replaces the old, and every phone asks
+  for it again). Switching on without one asks for it first. The phone asks for it, then may send
+  for 10 minutes; 5 wrong PINs in a row take its right away (restarting Trayward doesn't start the count anew), and the PC says so. Trayward keeps only
+  a salted hash of it, encrypted for your Windows account. Your phone's password manager may keep it
+  and fill it after your fingerprint (Chrome: "Use screen lock before filling passwords"). A
+  fingerprint can't stand in for the PIN directly: browsers offer it only to sites with a domain
+  name, and the page has an address.
+- **Plain text only:** one line (line breaks become spaces), at most 1,000 characters, no keys but
+  Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
+  Claude Code's commands (`!` runs a shell command without the model, `/`, `#`, `&`, `?`). One text
+  every 5 seconds.
+- **Not while you're at the PC:** if the keyboard or mouse was used in the last 10 seconds, nothing
+  is typed, and the phone says someone is using the PC.
+- **Only into an empty input line:** Trayward reads what the terminal shows. It types only when
+  the terminal shows Claude Code's input line, empty (it reads the terminal's text, so windows in
+  front of it, a minimized terminal or another desktop don't matter): with your draft there, or a menu, a dialog or a
+  search in its place, nothing is typed. A new session's hint (`Try "…"`) counts as a draft too, so
+  a session takes text only once it had its first prompt. It presses Enter only when the line then shows the text
+  whole and the PC still wasn't used; otherwise the text waits in the input line, unsent, and both
+  the phone and the PC say so.
+- **You see it:** every text a phone sends shows a notification here, with the phone's name, the
+  session and the start of the text, or why it wasn't sent. The phone waits for that answer ("Typing
+  on the PC…"). The device list shows when each phone last sent.
+
+What it can't see: Trayward reads the terminal the way Claude Code draws it today. A Claude Code
+that draws its input line differently gets no text at all (it never types elsewhere), and
+anything that takes the keys without changing that line (vim mode's normal mode, say) gets the text
+as keys: Enter then waits, since the line doesn't show the text. Only switch it on if you paired
+your phones without a certificate warning (see [Pair a phone](#pair-a-phone)).
+
 ### Paired devices
 
 Each phone you paired: its name, when it was paired and when it was last seen. **Remove** (red,
 asks first) takes its key back at once: it can't open the page any more, and a page it has open
-stops getting news. **Remove all** does it for every one. A phone not seen for 90 days is removed by
+stops getting news. **Remove all** does it for every one. While
+[sending from the phone](#send-from-the-phone-experimental) is on, **Allow sending** (asks first) or
+**Stop sending** says whether a phone may send text (**Allow sending** only while the web companion
+listens), and its row says when it last did. A phone not seen for 90 days is removed by
 itself (it pairs again with a new code), so a lost or sold phone doesn't keep a way in. Trayward
 keeps only a hash of each phone's key, never the key.
 

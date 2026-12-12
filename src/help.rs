@@ -248,6 +248,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Shows a QR code with a one-time code, valid 5 minutes. Install the CA certificate on the phone and compare its fingerprint; then allow the phone here.",
     ),
     (
+        "Send from the phone (experimental)",
+        "Off by default. Phones you allow below type into a session's empty input line in a terminal, after a PIN set here; never while the PC is in use. Each text shows here.",
+    ),
+    (
         "Paired devices",
         "Each phone you paired, and when it was last seen. Remove takes its key back at once; one unseen for 90 days goes by itself.",
     ),

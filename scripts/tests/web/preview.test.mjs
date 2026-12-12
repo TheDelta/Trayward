@@ -59,7 +59,8 @@ test("answers as Trayward would", () => {
   assert.equal(JSON.parse(a("GET", "/text.json").body).lang, "en");
   assert.equal(a("GET", "/nothing").status, 404);
   assert.equal(a("DELETE", "/").status, 405);
-  assert.equal(a("POST", "/api/status").status, 405);
+  assert.equal(a("POST", "/api/status").status, 401, "no key: as the server, 401 first");
+  assert.equal(a("POST", "/somewhere").status, 405);
   // Not paired yet: no data.
   assert.equal(a("GET", "/api/status").status, 401);
   assert.equal(a("POST", "/pair", "{").status, 400);
@@ -80,6 +81,40 @@ test("answers as Trayward would", () => {
   assert.deepEqual(a("GET", "/api/live/demo-1/events"), { status: 200, stream: "demo-1" });
   assert.equal(a("GET", "/api/live/demo-4").status, 404);
   assert.equal(a("GET", "/api/live/../x").status, 404);
+});
+
+test("sends a session text after the PIN, as Trayward would", () => {
+  const state = preview.preview(fixture, 1_900_000_000);
+  const a = (method, path, body) => preview.answer(state, method, path, body);
+  const said = (r) => [r.status, r.body ? JSON.parse(r.body) : null];
+  const id = Object.keys(state.live)[0];
+  const send = (text) => a("POST", `/api/live/${id}/send`, JSON.stringify({ text }));
+  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "pin" }]);
+  assert.deepEqual(said(send("hi")), [403, { error: "pin" }]);
+  assert.deepEqual(said(a("POST", "/api/unlock", '{"pin":"0000"}')), [
+    403,
+    { error: "pin", left: 4 },
+  ]);
+  assert.deepEqual(said(a("POST", "/api/unlock", '{"pin":"1234"}')), [
+    200,
+    { send: "open", until: 0 },
+  ]);
+  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "open", until: 0 }]);
+  assert.deepEqual(said(send(" ")), [400, { error: "empty" }]);
+  assert.deepEqual(said(send("!dir")), [400, { error: "command" }]);
+  const before = state.live[id].entries.length;
+  assert.deepEqual(said(send("Run the\n tests")), [200, { sent: true }]);
+  const added = state.live[id].entries.at(-1);
+  assert.equal(state.live[id].entries.length, before + 1);
+  assert.deepEqual([added.kind, added.doc.blocks[0].spans[0].text], ["prompt", "Run the tests"]);
+  assert.equal(a("POST", "/api/live/nope/send", '{"text":"hi"}').status, 404);
+  assert.equal(a("POST", "/api/other", "{}").status, 405);
+  assert.equal(a("POST", "/api/unlock", "{").status, 400);
+  assert.equal(
+    preview.answer(preview.preview(fixture, 1_900_000_000, false), "POST", "/api/unlock", "{}")
+      .status,
+    401,
+  );
 });
 
 test("sends the server's security headers, word for word", () => {

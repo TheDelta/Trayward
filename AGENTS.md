@@ -44,7 +44,10 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   HTTPS only (a server certificate signed by a local CA Trayward makes itself, which the
   phone installs; their keys never leave the PC), and answers only devices paired with a
   one-time code from a QR code (each with a key of its own, revocable on its own, removed
-  after 90 days unseen); nothing on the page changes anything on the PC.
+  after 90 days unseen); nothing on the page changes anything on the PC, but for one thing the
+  user switches on (off by default, `web/send.rs`): a phone they allow, after a PIN, may type a
+  line of text into a session that runs in a terminal and waits for a prompt; every text shows on
+  the PC.
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
@@ -135,7 +138,7 @@ src/                 the Windows app
                      its status made from the flyout's limits and rows
   pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
-                     helper process that attaches to its console
+                     helper process that attaches to its console; typing a phone's text into it
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
@@ -177,7 +180,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
   web/               the web companion's server (off by default): mod.rs (what it is), cert.rs (its
                      local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
-                     pairing.rs (codes, device keys, lockouts), router.rs (routes; the app's `Site`),
+                     pairing.rs (codes, device keys, lockouts), send.rs (sending text from a phone: the
+                     PIN, each device's right, the text's rules), screen.rs (Claude Code's input line
+                     as a terminal shows it: typed only when empty), router.rs (routes; the app's `Site`),
                      events.rs (server-sent events), server.rs (listening, threads, limits, stop),
                      companion.rs (where and when it runs: private networks only, its lifecycle on a
                      thread of its own, the paired devices the app keeps), data.rs (the status and

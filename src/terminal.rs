@@ -28,14 +28,25 @@
 //!
 //! Runs on its own thread: it waits for the helper, which waits for the
 //! terminal and calls UI Automation.
+//!
+//! The same helper types a text a phone sent into a session's terminal ([`type_into`]):
+//! attached, it writes key presses into the console's input, as a keyboard would, then
+//! Enter. The text reaches it in an environment variable of its own process, never on the
+//! command line, which other programs can read. It types only when nobody used the PC for a
+//! moment ([`AT_PC`]) and the screen shows Claude Code's input line empty, and presses Enter
+//! only when the line then shows the text whole and the PC still wasn't used
+//! (`trayward_core::web::screen`); else the text isn't sent, and it says why ([`Typed`]).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use trayward_core::web::screen::{self, Line};
 use windows::Win32::Foundation::{FALSE, HWND, TRUE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Console::{
-    AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole, GetConsoleTitleW, GetConsoleWindow,
-    SetConsoleCtrlHandler, SetConsoleTitleW,
+    AttachConsole, CONSOLE_SCREEN_BUFFER_INFO, COORD, CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole,
+    GetConsoleScreenBufferInfo, GetConsoleTitleW, GetConsoleWindow, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
+    KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, ReadConsoleOutputCharacterW, SetConsoleCtrlHandler, SetConsoleTitleW,
+    WriteConsoleInputW,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, IUIAutomationElement,
@@ -67,6 +78,27 @@ const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
 /// The helper's own limit, well before it's stopped: it gives up looking in time to
 /// put the console's title back.
 const HELPER_DEADLINE: Duration = Duration::from_secs(14);
+
+/// The helper's first argument (after [`ARG`]) to type: `trayward.exe trayward-terminal
+/// type <pid> <its start time or 0>`, with the text in [`TEXT_VAR`].
+const TYPE: &str = "type";
+/// The helper's environment variable with the text it types.
+const TEXT_VAR: &str = "TRAYWARD_TYPE_TEXT";
+/// How long typing gets.
+pub const TYPE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The pause between the text and Enter: both at once look like a paste to Claude Code,
+/// which keeps a pasted Enter as a line break, and the text would wait there unsent. It's
+/// also the time Claude Code gets to show the text, before the screen is read again.
+const ENTER_AFTER: Duration = Duration::from_millis(400);
+/// Someone used the PC's keyboard or mouse less than this ago: they may be typing in that
+/// terminal, and a text would go in with theirs. Nothing is typed.
+const AT_PC: Duration = Duration::from_secs(10);
+/// The text goes in parts of this many characters, a moment apart, as fast typing would:
+/// a long text at once may look like a paste to Claude Code, which then shows it folded
+/// away, not as typed.
+const PART: usize = 16;
+/// The moment between the parts.
+const PART_GAP: Duration = Duration::from_millis(10);
 
 /// When the helper started (see [`HELPER_DEADLINE`]).
 static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -175,6 +207,9 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
+    if args.first().is_some_and(|a| a == TYPE) {
+        return type_helper(args.get(1), args.get(2));
+    }
     let _ = HELPER_START.set(Instant::now());
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return 2 };
     let code = args.get(1).and_then(|a| a.parse::<u32>().ok()).filter(|&c| c != 0);
@@ -213,6 +248,276 @@ pub fn helper(args: &[String]) -> i32 {
         let _ = writeln!(out, "{}", found.line());
     }
     0
+}
+
+/// What became of a text the helper was to type, and the word it writes for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// Typed and sent (Enter pressed): `typed`.
+    Sent,
+    /// The session has no console to attach to (any more): `gone`.
+    Gone,
+    /// Someone used the PC a moment ago ([`AT_PC`]): nothing typed. `in_use`.
+    InUse,
+    /// Claude Code's input line holds a text already: nothing typed. `draft`.
+    Draft,
+    /// No empty input line on the screen (a menu or dialog in its place): nothing typed.
+    /// `unseen`.
+    Unseen,
+    /// Typed, but the line didn't show it whole, or the PC was used meanwhile: not sent,
+    /// it waits in the input line. `unsent`.
+    Unsent,
+    /// It couldn't be typed, and why: `failed <why>`.
+    Failed(String),
+}
+
+impl Typed {
+    fn line(&self) -> String {
+        match self {
+            Typed::Sent => "typed".into(),
+            Typed::Gone => "gone".into(),
+            Typed::InUse => "in_use".into(),
+            Typed::Draft => "draft".into(),
+            Typed::Unseen => "unseen".into(),
+            Typed::Unsent => "unsent".into(),
+            Typed::Failed(why) => format!("failed {why}"),
+        }
+    }
+
+    /// What the helper wrote. Nothing at all means it ended before it could write: its
+    /// console closed while it was attached, so the terminal is gone.
+    fn parse(text: &str) -> Typed {
+        match text.trim() {
+            "typed" => Typed::Sent,
+            "gone" | "" => Typed::Gone,
+            "in_use" => Typed::InUse,
+            "draft" => Typed::Draft,
+            "unseen" => Typed::Unseen,
+            "unsent" => Typed::Unsent,
+            other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
+        }
+    }
+}
+
+/// The helper that types: attaches to the console of process `pid` (if it's still the
+/// one that started then, `started`: else the pid is another's by now), types the text of
+/// [`TEXT_VAR`] and Enter if it may ([`type_checked`]), and writes what became of it
+/// ([`Typed`]).
+fn type_helper(pid: Option<&String>, started: Option<&String>) -> i32 {
+    use std::io::Write;
+    use std::os::windows::io::AsHandle;
+    use windows::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER};
+    let Some(pid) = pid.and_then(|a| a.parse::<u32>().ok()) else { return 2 };
+    let started = started.and_then(|a| a.parse::<u64>().ok()).filter(|&s| s != 0);
+    let text = std::env::var(TEXT_VAR).unwrap_or_default();
+    let out = std::io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from);
+    let said = if !crate::win::process_alive(pid, started) {
+        Typed::Gone
+    } else {
+        // SAFETY: attaching to and detaching from another process's console; this process
+        // does nothing else.
+        unsafe {
+            let _ = FreeConsole();
+            match AttachConsole(pid) {
+                // No such process, or it has no console (any more).
+                Err(e)
+                    if [ERROR_INVALID_PARAMETER, ERROR_INVALID_HANDLE].iter().any(|n| e.code() == n.to_hresult()) =>
+                {
+                    Typed::Gone
+                }
+                // Another reason (one run as administrator): it's there, but can't be typed into.
+                Err(e) => Typed::Failed(e.message()),
+                Ok(()) => {
+                    let _ = SetConsoleCtrlHandler(Some(console_event), true);
+                    let typed = type_checked(&text, Some(AT_PC));
+                    let _ = FreeConsole();
+                    typed
+                }
+            }
+        }
+    };
+    if let Ok(mut out) = out {
+        let _ = writeln!(out, "{}", said.line());
+    }
+    0
+}
+
+/// Types `text` into the attached console and presses Enter, if it may: nobody used the PC
+/// for `at_pc` (none: not asked, for a test), the screen shows Claude Code's input line
+/// empty; Enter only when the line then shows the text whole and the PC wasn't used.
+///
+/// # Safety
+/// The process must be attached to the console.
+unsafe fn type_checked(text: &str, at_pc: Option<Duration>) -> Typed {
+    if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
+        return Typed::InUse;
+    }
+    let console = match Console::open() {
+        Ok(console) => console,
+        Err(e) => return Typed::Failed(e.to_string()),
+    };
+    match console.screen().map(|rows| screen::input_line(&rows)) {
+        Ok(Line::Empty) => {}
+        Ok(Line::Holds(_)) => return Typed::Draft,
+        Ok(Line::Unseen) | Err(_) => return Typed::Unseen,
+    }
+    let before = crate::win::last_input();
+    if let Err(e) = console.type_text(text) {
+        return Typed::Failed(e.to_string());
+    }
+    std::thread::sleep(ENTER_AFTER);
+    let shown = console.screen().is_ok_and(|rows| screen::shows(&rows, text));
+    if !shown || (at_pc.is_some() && crate::win::last_input() != before) {
+        return Typed::Unsent;
+    }
+    match console.write(&enter()) {
+        Ok(()) => Typed::Sent,
+        Err(e) => Typed::Failed(e.to_string()),
+    }
+}
+
+/// The attached console's input and screen.
+struct Console {
+    input: std::fs::File,
+    output: std::fs::File,
+}
+
+impl Console {
+    /// The console this process is attached to, whatever its own stdin and stdout are.
+    fn open() -> std::io::Result<Console> {
+        let open = |name: &str| std::fs::OpenOptions::new().read(true).write(true).open(name);
+        Ok(Console { input: open("CONIN$")?, output: open("CONOUT$")? })
+    }
+
+    fn handle(file: &std::fs::File) -> windows::Win32::Foundation::HANDLE {
+        use std::os::windows::io::AsRawHandle;
+        windows::Win32::Foundation::HANDLE(file.as_raw_handle())
+    }
+
+    /// Writes `records` into the console's input.
+    fn write(&self, records: &[INPUT_RECORD]) -> std::io::Result<()> {
+        let handle = Console::handle(&self.input);
+        let mut left = records;
+        while !left.is_empty() {
+            let mut written = 0u32;
+            // SAFETY: the console's input handle, open while `self` lives; the records are read
+            // within their length.
+            unsafe { WriteConsoleInputW(handle, left, &mut written) }.map_err(std::io::Error::other)?;
+            if written == 0 {
+                return Err(std::io::Error::other("the console took no input"));
+            }
+            left = left.get(written as usize..).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// Types `text`, in parts ([`PART`]).
+    fn type_text(&self, text: &str) -> std::io::Result<()> {
+        let chars: Vec<char> = text.chars().collect();
+        for (n, part) in chars.chunks(PART).enumerate() {
+            if n > 0 {
+                std::thread::sleep(PART_GAP);
+            }
+            self.write(&key_presses(&part.iter().collect::<String>()))?;
+        }
+        Ok(())
+    }
+
+    /// What the console shows now: its visible rows, top to bottom. Where the user scrolled a
+    /// console window up, away from its cursor, the rows as high as its window that end at the
+    /// cursor's (and the few below it) instead: what Claude Code shows now, not an old screen.
+    fn screen(&self) -> std::io::Result<Vec<String>> {
+        let handle = Console::handle(&self.output);
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        // SAFETY: the console's screen handle, open while `self` lives; a valid out-pointer.
+        unsafe { GetConsoleScreenBufferInfo(handle, &mut info) }.map_err(std::io::Error::other)?;
+        let view = info.srWindow;
+        let width = usize::try_from(i32::from(view.Right) - i32::from(view.Left) + 1).unwrap_or(0);
+        let (cursor, last) = (i32::from(info.dwCursorPosition.Y), i32::from(info.dwSize.Y) - 1);
+        let (mut top, mut bottom) = (i32::from(view.Top), i32::from(view.Bottom));
+        if cursor < top || cursor > bottom {
+            let height = bottom - top;
+            bottom = (cursor + screen::FOOTER_MAX as i32).min(last);
+            top = (bottom - height).max(0);
+        }
+        let mut rows = Vec::new();
+        let mut cells = vec![0u16; width];
+        for y in top..=bottom {
+            let y = i16::try_from(y).unwrap_or(i16::MAX);
+            let mut read = 0u32;
+            // SAFETY: as above; `cells` is written within its length.
+            unsafe { ReadConsoleOutputCharacterW(handle, &mut cells, COORD { X: view.Left, Y: y }, &mut read) }
+                .map_err(std::io::Error::other)?;
+            let row = String::from_utf16_lossy(cells.get(..read as usize).unwrap_or_default());
+            rows.push(row.trim_end().to_string());
+        }
+        Ok(rows)
+    }
+}
+
+/// A key press (`down`) or release of `unit` (a UTF-16 unit), as a console's input holds it.
+fn key(unit: u16, virtual_key: u16, down: bool) -> INPUT_RECORD {
+    INPUT_RECORD {
+        EventType: KEY_EVENT as u16,
+        Event: INPUT_RECORD_0 {
+            KeyEvent: KEY_EVENT_RECORD {
+                bKeyDown: down.into(),
+                wRepeatCount: 1,
+                wVirtualKeyCode: virtual_key,
+                wVirtualScanCode: 0,
+                uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
+                dwControlKeyState: 0,
+            },
+        },
+    }
+}
+
+/// The key presses that type `text` (each UTF-16 unit pressed and released; a character
+/// beyond the BMP as its two halves, which the reading program joins).
+fn key_presses(text: &str) -> Vec<INPUT_RECORD> {
+    text.encode_utf16().flat_map(|u| [key(u, 0, true), key(u, 0, false)]).collect()
+}
+
+/// Enter, pressed and released.
+fn enter() -> [INPUT_RECORD; 2] {
+    const VK_RETURN: u16 = 0x0D;
+    [key(u16::from(b'\r'), VK_RETURN, true), key(u16::from(b'\r'), VK_RETURN, false)]
+}
+
+/// Types `text` and Enter into the terminal of the Claude process `pid` (that started at
+/// `started`), as if typed there, through the helper, if it may (see the module's documentation): what became of
+/// it. On a thread of its own: it waits for the helper.
+pub fn type_into(pid: u32, started: Option<u64>, text: &str) -> Typed {
+    let Ok(exe) = std::env::current_exe() else { return Typed::Failed("no exe".into()) };
+    let (pid, started) = (pid.to_string(), started.unwrap_or(0).to_string());
+    let args = [ARG, TYPE, &pid, &started];
+    match trayward_core::os::run_env(exe.as_os_str(), &args, &[(TEXT_VAR, text)], TYPE_TIMEOUT) {
+        Ok(out) => Typed::parse(&out.stdout_text()),
+        Err(e) => Typed::Failed(e.to_string()),
+    }
+}
+
+/// Why a text wasn't sent, for the user (none: it was).
+pub fn typed_why(typed: &Typed) -> Option<String> {
+    let t = |text| Some(crate::i18n::t(text).to_string());
+    match typed {
+        Typed::Sent => None,
+        Typed::Gone => t("The terminal of this session is gone: the session has ended."),
+        Typed::InUse => t("The PC was in use a moment ago, so nothing was typed."),
+        Typed::Draft => t("The session's input line holds a text already, so nothing was typed."),
+        Typed::Unseen => t(
+            "Claude Code's input line wasn't showing in the session's terminal (a question or menu in its place?), so nothing was typed.",
+        ),
+        Typed::Unsent => {
+            t("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.")
+        }
+        Typed::Failed(why) => Some(type_failed(why)),
+    }
+}
+
+/// Why the text couldn't be typed, for the user.
+fn type_failed(e: impl std::fmt::Display) -> String {
+    crate::i18n::f("Couldn't type into the terminal: {0}", &[&e.to_string()])
 }
 
 /// Why the terminal couldn't be looked at, for the user.
@@ -622,6 +927,131 @@ mod tests {
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
         rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
+    }
+
+    /// The text as key presses, each pressed and released; Enter on its own.
+    #[test]
+    fn types_text_as_key_presses() {
+        let units = |records: &[INPUT_RECORD]| -> Vec<(u16, u16, bool)> {
+            records
+                .iter()
+                .map(|r| {
+                    // SAFETY: only key events are made here.
+                    let k = unsafe { r.Event.KeyEvent };
+                    // SAFETY: as made.
+                    (unsafe { k.uChar.UnicodeChar }, k.wVirtualKeyCode, k.bKeyDown.as_bool())
+                })
+                .collect()
+        };
+        let a = units(&key_presses("aé🎉"));
+        assert_eq!(a.len(), 8, "a, é and the emoji's two halves, each down and up");
+        assert_eq!(a[..4], [(0x61, 0, true), (0x61, 0, false), (0xE9, 0, true), (0xE9, 0, false)]);
+        assert_eq!((a[4].0, a[6].0), (0xD83C, 0xDF89));
+        assert!(key_presses("").is_empty());
+        assert_eq!(units(&enter()), [(13, 0x0D, true), (13, 0x0D, false)]);
+        assert!(key_presses("x").iter().all(|r| r.EventType == KEY_EVENT as u16));
+    }
+
+    /// Types into a real console: a Node program reading it raw, as Claude Code does, and
+    /// showing an input line as Claude Code draws it, gets the text, then Enter on its own
+    /// (not as part of a paste), once the line shows it; into a line that holds a draft,
+    /// nothing. Needs Node; run by hand (`cargo test -p trayward types_into_a_console --
+    /// --ignored`): it attaches this process to other consoles for a moment.
+    #[test]
+    #[ignore = "attaches the test process to another console; needs Node"]
+    fn types_into_a_console() {
+        let text = "grüße 🎉 world 中文";
+        let (got, typed) = type_into_node("", text);
+        assert_eq!(typed, Typed::Sent, "{got:?}");
+        assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
+        assert_eq!(got[..got.len() - 1].concat(), text);
+        let (got, typed) = type_into_node("half a thought", "hi");
+        assert_eq!((typed, got), (Typed::Draft, Vec::new()));
+    }
+
+    /// Starts Node in a console of its own (no window), showing an input line holding
+    /// `draft`, types `text` there as the helper does, and returns what Node read and what
+    /// became of the text.
+    fn type_into_node(draft: &str, text: &str) -> (Vec<String>, Typed) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let node = trayward_core::os::find_program("node").expect("Node");
+        let dir = std::env::temp_dir().join(format!("trayward-type-{}-{}", std::process::id(), draft.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("got.txt");
+        // The line between two rules, the cursor behind the sign and the draft; what's
+        // typed shows there.
+        let script = r#"const fs = require("fs"), tty = require("tty");
+const input = new tty.ReadStream(fs.openSync("\\\\.\\CONIN$", "r+"));
+const out = new tty.WriteStream(fs.openSync("\\\\.\\CONOUT$", "r+"));
+const rule = "─".repeat(60);
+out.write(`● Done.\n${rule}\n❯ ${process.argv[2]}\n${rule}\n  ? for shortcuts`);
+out.write(`\x1b[2A\x1b[${3 + process.argv[2].length}G`);
+input.setRawMode(true);
+input.on("data", (d) => {
+  fs.appendFileSync(process.argv[1], JSON.stringify(d.toString()) + "\n");
+  if (d.includes(13)) process.exit(0);
+  out.write(d.toString());
+});
+setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
+        let mut child = std::process::Command::new(node)
+            .args(["-e", script, out.to_str().unwrap(), draft])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ready = dir.join("got.txt.ready");
+        let start = Instant::now();
+        while !ready.exists() && start.elapsed() < Duration::from_secs(15) && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let mut why = String::new();
+            let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut why);
+            panic!("Node didn't start: {why}");
+        }
+        // SAFETY: attaching to the child's console and back, as the helper does.
+        let typed = unsafe {
+            let _ = FreeConsole();
+            AttachConsole(child.id()).unwrap();
+            let typed = type_checked(text, None);
+            let _ = FreeConsole();
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            typed
+        };
+        let start = Instant::now();
+        while typed == Typed::Sent && child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let got: Vec<String> = std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<String>(l).unwrap())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (got, typed)
+    }
+
+    /// The helper's words for what became of a text, both ways.
+    #[test]
+    fn says_what_became_of_a_text() {
+        for typed in [
+            Typed::Sent,
+            Typed::Gone,
+            Typed::InUse,
+            Typed::Draft,
+            Typed::Unseen,
+            Typed::Unsent,
+            Typed::Failed("Access is denied.".into()),
+        ] {
+            assert_eq!(Typed::parse(&format!("{}\r\n", typed.line())), typed);
+            assert_eq!(typed_why(&typed).is_none(), typed == Typed::Sent);
+        }
+        // Nothing written: it ended with its console.
+        assert_eq!(Typed::parse(""), Typed::Gone);
     }
 
     #[test]

@@ -194,18 +194,25 @@ pub fn shift_down() -> bool {
     unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
 }
 
-/// Seconds since the last mouse or keyboard input.
-pub fn idle_secs() -> u64 {
-    use windows::Win32::System::SystemInformation::GetTickCount;
+/// When the last mouse or keyboard input was, as a tick count (ms since Windows started,
+/// wrapping after 49 days), if Windows says.
+pub fn last_input() -> Option<u32> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    // SAFETY: plain queries with a valid out-pointer; tick counts wrap after 49 days.
-    unsafe {
-        if !GetLastInputInfo(&mut info).as_bool() {
-            return 0;
-        }
-        u64::from(GetTickCount().wrapping_sub(info.dwTime)) / 1000
-    }
+    // SAFETY: a plain query with a valid out-pointer.
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+/// Milliseconds since the last mouse or keyboard input (0 if Windows doesn't say).
+pub fn idle_ms() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    // SAFETY: a plain query; tick counts wrap after 49 days, hence the wrapping difference.
+    last_input().map_or(0, |at| u64::from(unsafe { GetTickCount() }.wrapping_sub(at)))
+}
+
+/// Seconds since the last mouse or keyboard input.
+pub fn idle_secs() -> u64 {
+    idle_ms() / 1000
 }
 
 /// Puts text on the clipboard (best effort).

@@ -379,6 +379,16 @@ pub fn set_mqtt_password(password: Option<&str>) {
     write_secret("MqttPassword", password);
 }
 
+/// The PIN phones send before they may send text to sessions: its salted hash
+/// (`send::Pin::to_text`, never the PIN), kept encrypted like the password.
+pub fn web_pin() -> Option<crate::web::send::Pin> {
+    read_secret("WebPin").and_then(|text| crate::web::send::Pin::from_text(&text))
+}
+
+pub fn set_web_pin(pin: Option<&crate::web::send::Pin>) {
+    write_secret("WebPin", pin.map(crate::web::send::Pin::to_text).as_deref());
+}
+
 /// Away mode's push setup, kept encrypted like the password: tokens and a
 /// webhook's address are secrets. As JSON (`push::Config::stored`); an address
 /// saved by an earlier version, encrypted or as plain text, is taken over.
@@ -603,6 +613,9 @@ pub struct Prefs {
     pub web_companion: bool,
     /// Its port ([`trayward_core::web::companion::PORTS`]).
     pub web_port: u16,
+    /// Phones may send text to sessions (`trayward_core::web::send`): experimental, off by
+    /// default; on only with a PIN ([`web_pin`]).
+    pub web_send: bool,
     /// The system monitor in the widget (`sysmon`): which values, and graphs.
     pub monitor: Monitor,
 }
@@ -822,6 +835,7 @@ impl Prefs {
             live_view: false,
             web_companion: false,
             web_port: crate::web::server::PORT,
+            web_send: false,
             monitor: Monitor {
                 on: false,
                 cpu: false,
@@ -921,6 +935,8 @@ pub fn prefs() -> Prefs {
             .and_then(|p| u16::try_from(p).ok())
             .filter(|p| crate::web::companion::PORTS.contains(p))
             .unwrap_or(crate::web::server::PORT),
+        // Off unless switched on, and only with a PIN.
+        web_send: read_dword("WebSend") == Some(1),
         // Off unless switched on: an extra next to what Trayward is about.
         monitor: Monitor {
             // Before the switch existed, the values alone decided.
@@ -1029,6 +1045,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("LiveView", u32::from(p.live_view));
     write_dword("WebCompanion", u32::from(p.web_companion));
     write_dword("WebPort", u32::from(p.web_port));
+    write_dword("WebSend", u32::from(p.web_send));
     write_dword(
         "Language",
         match p.language {

@@ -39,11 +39,13 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 70] = [
+    let pairs: [(&str, &str); 94] = [
         // The banner, the status.
         (
             "experimental",
-            t("Experimental: this page shows what Trayward shows on your PC. Nothing here changes anything there."),
+            t(
+                "Experimental: this page shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text.",
+            ),
         ),
         ("dismiss", t("Dismiss")),
         ("limits", t("Limits")),
@@ -145,6 +147,47 @@ pub fn texts() -> Value {
         ("ended", t("This session isn't listed any more.")),
         ("code", t("Code")),
         ("link", t("Link: {0}")),
+        // Sending text from the phone.
+        ("send_label", t("Text for the session")),
+        ("send", t("Send")),
+        ("pin", t("PIN")),
+        ("unlock", t("Unlock")),
+        (
+            "send_no",
+            t("To send text from here, allow this phone on your PC: Settings → Web companion → Paired devices."),
+        ),
+        (
+            "send_how",
+            t(
+                "Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.",
+            ),
+        ),
+        ("send_typing", t("Typing on the PC…")),
+        ("send_sent", t("Sent: it shows here once the session takes it.")),
+        ("send_in_use", t("Someone is using the PC: nothing was typed. Try again in a moment.")),
+        ("send_draft", t("The session's input line on the PC holds text already: nothing was typed.")),
+        (
+            "send_unseen",
+            t(
+                "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+            ),
+        ),
+        ("send_unsent", t("Typed, but not sent: it waits in the input line on the PC.")),
+        ("send_pin_again", t("The PIN again, please: it's asked every 10 minutes.")),
+        ("send_pin_wrong", t("Wrong PIN: {0} tries left.")),
+        ("send_taken", t("Too many wrong PINs: allow this phone again on your PC.")),
+        ("send_busy", t("It's working: send when it's done.")),
+        ("send_waits", t("It waits for you on the PC.")),
+        ("send_elsewhere", t("This session doesn't run in a terminal on the PC.")),
+        ("send_gone", t("The session has ended.")),
+        ("send_soon", t("Wait {0}, then send again.")),
+        ("send_empty", t("Nothing to send.")),
+        ("send_long", t("At most 1,000 characters.")),
+        (
+            "send_command",
+            t("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands."),
+        ),
+        ("send_failed", t("Couldn't send: try again.")),
     ];
     let text: Map<String, Value> = pairs.iter().map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     json!({ "lang": lang, "text": text })
@@ -215,8 +258,8 @@ pub fn copilot_limits(c: &flyout::Copilot, now: i64) -> Limits {
 }
 
 /// A session's row in the flyout, for the page: what it waits for (while it needs you),
-/// and whether it has a live view there.
-pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool) -> Session {
+/// whether it has a live view there, and whether a phone may send it text (`terminal`).
+pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, terminal: bool) -> Session {
     let provider = match row.other {
         Some("Codex") => Provider::Codex,
         Some(_) => Provider::Copilot,
@@ -235,7 +278,7 @@ pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool) ->
         agents: row.agents,
         watching: row.watching.clone(),
         live: live && provider == Provider::Claude,
-        terminal: false,
+        terminal: terminal && live && provider == Provider::Claude,
     }
 }
 
@@ -323,7 +366,7 @@ mod tests {
             .filter(|(k, v)| de["text"][k.as_str()] == **v)
             .map(|(k, _)| k)
             .collect();
-        assert_eq!(same, ["limits", "iphone", "ipad", "claude", "code", "link"]);
+        assert_eq!(same, ["limits", "iphone", "ipad", "claude", "code", "link", "pin"]);
         assert!(i18n::take_untranslated().is_empty());
         i18n::set(Choice::English);
     }
@@ -397,16 +440,16 @@ mod tests {
 
     #[test]
     fn sessions_as_the_flyout_lists_them() {
-        let waits = session(&row("a", State::NeedsInput, None), Some("Claude needs you".into()), true);
+        let waits = session(&row("a", State::NeedsInput, None), Some("Claude needs you".into()), true, false);
         assert_eq!(
             (waits.provider, waits.since, waits.waiting.as_deref(), waits.live, waits.agents),
             (Provider::Claude, NOW - 90, Some("Claude needs you"), true, 2)
         );
-        let works = session(&row("b", State::Working, None), Some("old".into()), false);
+        let works = session(&row("b", State::Working, None), Some("old".into()), false, false);
         assert_eq!((works.waiting, works.live), (None, false));
-        let codex = session(&row("c", State::Idle, Some("Codex")), None, true);
+        let codex = session(&row("c", State::Idle, Some("Codex")), None, true, false);
         assert_eq!((codex.provider, codex.live), (Provider::Codex, false), "no live view of Codex");
-        assert_eq!(session(&row("d", State::Done, Some("Copilot")), None, true).provider, Provider::Copilot);
+        assert_eq!(session(&row("d", State::Done, Some("Copilot")), None, true, false).provider, Provider::Copilot);
     }
 
     /// What the preview (`npm run web-preview`) serves has the shape the app sends:
@@ -496,7 +539,7 @@ mod tests {
                 codex_limits(&codex, NOW),
                 copilot_limits(&copilot, NOW),
             ],
-            sessions: rows.iter().map(|r| session(r, waiting(r), true)).collect(),
+            sessions: rows.iter().map(|r| session(r, waiting(r), true, true)).collect(),
             hidden: 1,
         };
         let reply = "## What I changed\n\nThe **checkout** button stays put on *mobile* now; ~~sticky~~ is gone. See [the issue](https://example.com/issues/42) and `Checkout.tsx`.\n\n1. Moved the button\n2. Added a test\n- [x] lint\n- [ ] docs\n\n> Careful: the old layout <b>breaks</b> on iOS.\n\n```tsx\nexport function Checkout() {\n  return <Button sticky={false}>Pay now and a long line that has to scroll sideways on a phone</Button>;\n}\n```\n\n| Screen | Before | After |\n|---|---|---|\n| Phone | jumps | stays |\n\n---\n\n![the new layout](https://example.com/shot.png)";

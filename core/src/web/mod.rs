@@ -10,7 +10,8 @@
 //!   No passwords.
 //! - **Read-only**, but for one thing the user switches on: nothing on the page changes
 //!   anything on the PC, except a text a phone sends a session to type, with a right per
-//!   device, a PIN and strict limits ([`send`], experimental and off by default).
+//!   device, a PIN and strict limits ([`send`], experimental and off by default), typed only
+//!   into an empty input line ([`screen`]).
 //! - **Strict** ([`http`], [`checks`]): small requests, only `GET` and `POST`, its own
 //!   host names, its own origin, fixed security headers, no CORS.
 //! - **Bounded** ([`server`]): few connections and streams, time limits on all of them,
@@ -32,6 +33,7 @@ pub mod page;
 pub mod pairing;
 pub mod ranges;
 pub mod router;
+pub mod screen;
 pub mod send;
 pub mod server;
 

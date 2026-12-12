@@ -293,7 +293,7 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   const barState = h.d.getElementById("live-bar-state");
   assert.equal(barState.getAttribute("aria-hidden"), "true");
   assert.equal(barState.textContent, h.d.getElementById("live-state").textContent);
-  const [toTop, toEnd] = tags(bar, "button");
+  const [toTop, toEnd] = tags(bar, "button").filter((b) => b.className === "jump");
   assert.deepEqual(
     [toTop.getAttribute("aria-label"), toEnd.getAttribute("aria-label")],
     ["To the top", "To the end"],
@@ -376,6 +376,221 @@ test("a session's live view: its feed, following the end, New below, back", asyn
     tags(main(h.d), "h2").map((n) => n.textContent),
     ["Limits", "Sessions"],
   );
+});
+
+/** Submits the form with `id`; whatever its listener started, awaited. */
+async function submit(h, id) {
+  const ev = { defaultPrevented: false };
+  await Promise.all(h.d.getElementById(id).dispatch("submit", ev));
+}
+
+test("a phone the PC allows sends a session text, after the PIN", async () => {
+  let me = { send: "off" };
+  const sent = [];
+  const replies = [];
+  const live = { ...structuredClone(LIVE), state: "idle" };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": () => (me instanceof Error ? Promise.reject(me) : answer(200, me)),
+      "/api/unlock": (o) =>
+        JSON.parse(o.body).pin === "4711"
+          ? answer(200, { send: "open", until: 1 })
+          : (replies.shift() ?? answer(403, { error: "pin", left: 3 })),
+      "/api/live/demo-1/send": (o) => {
+        sent.push(JSON.parse(o.body).text);
+        return replies.shift() ?? answer(200, { sent: true });
+      },
+    },
+  });
+  await h.p.start();
+  const el = (id) => h.d.getElementById(id);
+  const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
+  // Off on the PC: no box at all.
+  assert.ok(el("compose").hidden);
+  assert.equal(el("live-section").className, "live");
+  // On, but this phone may not: a note says where to allow it.
+  me = { send: "no" };
+  await h.p.loadMe();
+  assert.ok(!el("compose").hidden && el("send-form").hidden && el("pin-form").hidden);
+  assert.equal(el("live-section").className, "live composing");
+  assert.match(note(), /^To send text from here, allow this phone on your PC/);
+  // A session that doesn't take text (VS Code's extension): no box.
+  h.streams.at(-1).send({ ...live, terminal: false });
+  assert.ok(el("compose").hidden);
+  h.streams.at(-1).send(live);
+  // Allowed: the PIN first, in a field the password manager may fill.
+  me = { send: "pin" };
+  await h.p.loadMe();
+  assert.ok(el("send-form").hidden && !el("pin-form").hidden);
+  assert.equal(el("send-pin").getAttribute("type"), "password");
+  assert.equal(el("send-pin").getAttribute("autocomplete"), "current-password");
+  await submit(h, "pin-form");
+  assert.ok(!h.fetched.some(([url]) => url === "/api/unlock"), "nothing typed: nothing sent");
+  el("send-pin").value = "0000";
+  await submit(h, "pin-form");
+  assert.equal(el("send-pin").value, "", "never kept");
+  assert.equal(note(), "Wrong PIN: 3 tries left.");
+  el("send-pin").value = "4711";
+  await submit(h, "pin-form");
+  assert.ok(!el("send-form").hidden && el("pin-form").hidden);
+  assert.equal(h.d.activeElement, el("send-text"));
+  // What sending does, and when it doesn't.
+  const how =
+    "Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.";
+  assert.equal(note(), how);
+  // A text: sent, the box emptied, a note it went.
+  const text = el("send-text");
+  assert.equal(text.getAttribute("maxlength"), "1000");
+  text.value = "  ";
+  await submit(h, "send-form");
+  assert.deepEqual(sent, [], "nothing but spaces: not sent");
+  // While the PC types it: a note, and Send waits.
+  let typed;
+  replies.push(new Promise((done) => (typed = done)));
+  text.value = "Run the tests";
+  const sending = submit(h, "send-form");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(note(), "Typing on the PC…");
+  assert.ok(el("send-button").disabled);
+  await submit(h, "send-form");
+  assert.deepEqual(sent, ["Run the tests"], "not twice while it's on its way");
+  typed(answer(200, { sent: true }));
+  await sending;
+  // Another session's view by the time the answer comes: not that one's to show.
+  replies.push(new Promise((done) => (typed = done)));
+  text.value = "Run the tests";
+  const elsewhere = submit(h, "send-form");
+  await new Promise((r) => setImmediate(r));
+  const was = h.p.live;
+  h.p.live = { ...was, id: "demo-2" };
+  typed(answer(409, { error: "draft" }));
+  await elsewhere;
+  assert.equal(note(), how, "no word of the other session's text");
+  h.p.live = was;
+  text.value = "Run the tests";
+  replies.push(answer(200, { sent: true }));
+  const again = submit(h, "send-form");
+  await again;
+  assert.ok(!el("send-button").disabled);
+  const [, options] = h.fetched.findLast(([url]) => url === "/api/live/demo-1/send");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers["Content-Type"], "application/json");
+  assert.equal(text.value, "");
+  assert.equal(note(), "Sent: it shows here once the session takes it.");
+  // Typing again: the note goes, what sending does is back.
+  text.value = "a";
+  text.dispatch("input");
+  assert.equal(note(), how);
+  // Refused: each says why; the text stays to send again.
+  for (const [reply, said] of [
+    [answer(429, { error: "soon" }, { "Retry-After": "4" }), "Wait 4s, then send again."],
+    [
+      answer(400, { error: "command" }),
+      "Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.",
+    ],
+    [answer(400, { error: "long" }), "At most 1,000 characters."],
+    [answer(400, { error: "empty" }), "Nothing to send."],
+    [answer(409, { error: "busy" }), "It's working: send when it's done."],
+    [answer(409, { error: "elsewhere" }), "This session doesn't run in a terminal on the PC."],
+    [answer(404, { error: "gone" }), "The session has ended."],
+    [
+      answer(409, { error: "in_use" }),
+      "Someone is using the PC: nothing was typed. Try again in a moment.",
+    ],
+    [
+      answer(409, { error: "draft" }),
+      "The session's input line on the PC holds text already: nothing was typed.",
+    ],
+    [
+      answer(409, { error: "unseen" }),
+      "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+    ],
+    [
+      answer(409, { error: "unsent" }),
+      "Typed, but not sent: it waits in the input line on the PC.",
+    ],
+    [answer(503, { error: "failed" }), "Couldn't send: try again."],
+    [answer(500, null), "Couldn't send: try again."],
+    [
+      new Error("offline"),
+      "Can't reach your PC. Is Trayward running, and this phone on the same network?",
+    ],
+  ]) {
+    replies.push(reply instanceof Error ? Promise.reject(reply) : reply);
+    text.value = "again";
+    await submit(h, "send-form");
+    assert.equal(note(), said);
+    assert.equal(text.value, "again");
+  }
+  // While the session works or waits for the PC, Send waits.
+  h.streams.at(-1).send({ ...live, state: "working" });
+  text.dispatch("input");
+  assert.ok(el("send-button").disabled);
+  assert.equal(note(), "It's working: send when it's done.");
+  h.streams.at(-1).send({ ...live, state: "needs_you" });
+  assert.equal(note(), "It waits for you on the PC.");
+  h.streams.at(-1).send({ ...live, state: "done" });
+  assert.ok(!el("send-button").disabled);
+  // The PIN's time ran out: asked again, the text kept.
+  replies.push(answer(403, { error: "pin" }));
+  await submit(h, "send-form");
+  assert.ok(el("send-form").hidden && !el("pin-form").hidden);
+  assert.equal(note(), "The PIN again, please: it's asked every 10 minutes.");
+  // The PC took the right back meanwhile: where to allow it again, no word of wrong PINs.
+  replies.push(answer(403, { error: "no" }));
+  el("send-pin").value = "4711!";
+  await submit(h, "pin-form");
+  assert.ok(el("pin-form").hidden && el("send-form").hidden);
+  assert.match(note(), /^To send text from here, allow this phone on your PC/);
+  // Five wrong PINs: the right is gone.
+  me = { send: "pin" };
+  await h.p.loadMe();
+  replies.push(answer(403, { error: "taken" }));
+  el("send-pin").value = "9999";
+  await submit(h, "pin-form");
+  assert.ok(el("pin-form").hidden && el("send-form").hidden);
+  assert.equal(note(), "Too many wrong PINs: allow this phone again on your PC.");
+  // Switched off meanwhile, or the PC gone while unlocking.
+  me = { send: "pin" };
+  await h.p.loadMe();
+  for (const [reply, shown] of [
+    [answer(403, { error: "off" }), false],
+    [answer(500, null), true],
+  ]) {
+    me = { send: "pin" };
+    await h.p.loadMe();
+    replies.push(reply);
+    el("send-pin").value = "9999";
+    await submit(h, "pin-form");
+    assert.equal(!el("compose").hidden, shown);
+  }
+  replies.push(Promise.reject(new Error("offline")));
+  el("send-pin").value = "9999";
+  await submit(h, "pin-form");
+  assert.equal(
+    note(),
+    "Can't reach your PC. Is Trayward running, and this phone on the same network?",
+  );
+  // Off on the PC, or the PC gone: no box; nonsense from it: none either.
+  for (const next of [{ send: "off" }, { send: "maybe" }, null, new Error("offline")]) {
+    me = { send: "open" };
+    await h.p.loadMe();
+    assert.ok(!el("compose").hidden);
+    me = next;
+    await h.p.loadMe();
+    assert.ok(el("compose").hidden, JSON.stringify(next));
+  }
+  // A live view of no session (bad id): nothing sent.
+  me = { send: "open" };
+  await h.p.loadMe();
+  h.p.live = { ...live, id: "../x" };
+  text.value = "hi";
+  const before = sent.length;
+  await submit(h, "send-form");
+  assert.equal(sent.length, before);
 });
 
 test("a live view of a session that's gone, and addresses that aren't one", async () => {

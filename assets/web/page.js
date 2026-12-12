@@ -15,6 +15,23 @@
 export const CERTIFICATE = "/certificate.crt";
 /** How often a phone that asked to pair looks whether the PC's user answered (ms). */
 export const ASK_AGAIN_MS = 1500;
+/** What a phone may do with sending text, as `GET /api/me` says it. */
+export const SEND_STATES = new Set(["off", "no", "pin", "open"]);
+/** The states in which a session takes a text: it waits for a prompt. */
+export const TAKES_TEXT = new Set(["idle", "done"]);
+/** What a refused send (`{"error": …}`) says, by its error. */
+const SEND_REFUSED = {
+  empty: "send_empty",
+  long: "send_long",
+  command: "send_command",
+  busy: "send_busy",
+  elsewhere: "send_elsewhere",
+  gone: "send_gone",
+  in_use: "send_in_use",
+  draft: "send_draft",
+  unseen: "send_unseen",
+  unsent: "send_unsent",
+};
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
 
@@ -469,6 +486,11 @@ export class Page {
     this.entries = new Map();
     this.newBelow = false;
     this.dismissed = false;
+    /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
+    this.me = { send: "off" };
+    this.sendNote = null;
+    /** A text is on its way: the PC types it. */
+    this.sending = false;
   }
 
   el(id) {
@@ -725,8 +747,128 @@ export class Page {
     this.attempt = 0;
     this.live = null;
     this.entries = new Map();
+    this.sendNote = null;
     this.onLive(got.json);
     this.follow(`/api/live/${id}/events`, (l) => this.onLive(l));
+    await this.loadMe();
+  }
+
+  // ----- sending text (when the PC switched it on) -----
+
+  /** What this phone may do with sending (`GET /api/me`); the box follows. Nothing (off)
+   * when it can't be asked. */
+  async loadMe() {
+    let me = null;
+    try {
+      const r = await this.env.fetch("/api/me", { cache: "no-store", credentials: "same-origin" });
+      if (r.ok) me = await r.json();
+    } catch {
+      // Offline: the box stays as it is until the view comes back.
+    }
+    this.me = SEND_STATES.has(me?.send) ? me : { send: "off" };
+    if (this.view === "live") this.compose();
+  }
+
+  /** The box at the bottom: a text and Send while this phone may send, the PIN first when
+   * it's due, a note when it has no right; nothing while sending is off or the session
+   * isn't one that takes text (in a terminal on the PC). Send waits for the session to
+   * wait for a prompt. */
+  compose() {
+    const box = this.el("compose");
+    if (!box) return;
+    const send = this.me?.send ?? "off";
+    const shown = send !== "off" && this.live?.terminal === true;
+    box.hidden = !shown;
+    this.el("live-section").className = shown ? "live composing" : "live";
+    if (!shown) return;
+    this.el("send-form").hidden = send !== "open";
+    this.el("pin-form").hidden = send !== "pin";
+    const takes = TAKES_TEXT.has(this.live?.state);
+    this.el("send-button").disabled = !takes || this.sending;
+    let note = this.sendNote;
+    if (!note && send === "no") note = ["send_no"];
+    if (!note && send === "open") {
+      // What sending does, and when it doesn't, until there's something else to say.
+      if (takes) note = ["send_how"];
+      else note = [this.live?.state === "needs_you" ? "send_waits" : "send_busy"];
+    }
+    this.setText("send-note", note ? this.t(...note) : "").hidden = !note;
+  }
+
+  /** `POST`s `body` (JSON) to `url`: the answer, or null when the PC can't be reached. */
+  async post(url, body) {
+    try {
+      return await this.env.fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        credentials: "same-origin",
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Sends what's typed to the session; says how it went. */
+  async sendText(ev) {
+    ev.preventDefault();
+    const input = this.el("send-text");
+    const id = this.live?.id;
+    if (!String(input.value).trim() || !sessionIdOk(id) || this.sending) return;
+    // The PC types it and says how it went: a second or so.
+    this.sending = true;
+    this.sendNote = ["send_typing"];
+    this.compose();
+    const r = await this.post(`/api/live/${id}/send`, { text: String(input.value) });
+    const said = r ? await r.json().catch(() => null) : null;
+    this.sending = false;
+    // Another session's view by now: what became of the text isn't this one's to say.
+    if (this.live?.id !== id) {
+      this.sendNote = null;
+      return this.compose();
+    }
+    if (r?.ok) {
+      input.value = "";
+      this.sendNote = ["send_sent"];
+    } else {
+      // Not sent: the text stays in the box, to send again.
+      this.sendNote = this.sendRefused(r, said);
+    }
+    this.compose();
+  }
+
+  /** What a refused send says; a refusal about this phone's right or PIN changes the box. */
+  sendRefused(r, said) {
+    if (!r) return ["unreachable"];
+    const why = said?.error;
+    if (why === "pin" || why === "no" || why === "off") {
+      this.me = { send: why };
+      return why === "pin" ? ["send_pin_again"] : null;
+    }
+    if (why === "soon") return ["send_soon", `${retryAfter(r.headers?.get?.("Retry-After"), 5)}s`];
+    return [SEND_REFUSED[why] ?? "send_failed"];
+  }
+
+  /** Sends the PIN: right, the phone may send for a while; wrong, how many tries are left. */
+  async unlock(ev) {
+    ev.preventDefault();
+    const input = this.el("send-pin");
+    const pin = String(input.value);
+    if (!pin) return;
+    const r = await this.post("/api/unlock", { pin });
+    input.value = "";
+    const said = r ? await r.json().catch(() => null) : null;
+    this.sendNote = null;
+    if (r?.ok && said?.send === "open") this.me = said;
+    else if (said?.error === "pin") this.sendNote = ["send_pin_wrong", Number(said.left) || 0];
+    else if (said?.error === "taken" || said?.error === "no") {
+      // Its right went with the last wrong PIN (`taken`), or the PC took it back (`no`).
+      this.me = { send: "no" };
+      this.sendNote = said.error === "taken" ? ["send_taken"] : null;
+    } else if (said?.error === "off") this.me = { send: "off" };
+    else this.sendNote = [r ? "send_failed" : "unreachable"];
+    this.compose();
+    if (this.me.send === "open") this.el("send-text").focus();
   }
 
   /** The session isn't listed any more: says so, with Back. */
@@ -802,12 +944,13 @@ export class Page {
     });
     end.addEventListener("click", () => this.toEnd());
     const bar = h(d, "div", { id: "live-bar", class: "live-bar" }, [
+      this.composeBox(),
       h(d, "p", { id: "live-bar-state", class: "state", "aria-hidden": "true" }),
       top,
       end,
     ]);
     this.main().replaceChildren(
-      h(d, "section", { class: "live", "aria-labelledby": "live-title" }, [
+      h(d, "section", { id: "live-section", class: "live", "aria-labelledby": "live-title" }, [
         this.backButton(),
         heading,
         h(d, "p", { id: "live-meta", class: "meta" }),
@@ -828,6 +971,52 @@ export class Page {
     heading.focus();
   }
 
+  /** The box to send a text (and the PIN), hidden until `compose` shows it. */
+  composeBox() {
+    const d = this.d;
+    const text = h(d, "input", {
+      id: "send-text",
+      type: "text",
+      maxlength: "1000",
+      autocomplete: "off",
+      enterkeyhint: "send",
+      placeholder: this.t("send_label"),
+      "aria-label": this.t("send_label"),
+    });
+    text.addEventListener("input", () => {
+      this.sendNote = null;
+      this.compose();
+    });
+    const send = h(d, "button", {
+      id: "send-button",
+      type: "submit",
+      class: "primary",
+      text: this.t("send"),
+    });
+    const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send]);
+    sendForm.addEventListener("submit", (ev) => this.sendText(ev));
+    // A password field, so the phone's password manager may keep the PIN (behind its fingerprint).
+    const pin = h(d, "input", {
+      id: "send-pin",
+      type: "password",
+      autocomplete: "current-password",
+      placeholder: this.t("pin"),
+      "aria-label": this.t("pin"),
+    });
+    const unlock = h(d, "button", { type: "submit", text: this.t("unlock") });
+    const pinForm = h(d, "form", { id: "pin-form", class: "send-row", hidden: true }, [
+      pin,
+      unlock,
+    ]);
+    pinForm.addEventListener("submit", (ev) => this.unlock(ev));
+    const note = h(d, "p", { id: "send-note", class: "send-note", role: "status", hidden: true });
+    return h(d, "div", { id: "compose", class: "compose", hidden: true }, [
+      sendForm,
+      pinForm,
+      note,
+    ]);
+  }
+
   liveHead() {
     const live = this.live;
     this.setText("live-title", live.title ?? "");
@@ -846,6 +1035,7 @@ export class Page {
       stateLine(live, this.now(), this.texts),
     );
     this.setText("waiting", waitingText(live, this.texts)).hidden = live.state !== "needs_you";
+    this.compose();
   }
 
   /** The entries, each made once: one that didn't change keeps its node. */
@@ -935,17 +1125,8 @@ export class Page {
   }
 
   /** Sends `body` to `/pair`: the answer, or null when the PC can't be reached. */
-  async postPair(body) {
-    try {
-      return await this.env.fetch("/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        credentials: "same-origin",
-      });
-    } catch {
-      return null;
-    }
+  postPair(body) {
+    return this.post("/pair", body);
   }
 
   /** Asks to pair with `code` under `name`, then waits for the PC's answer; says how it went. */

@@ -6,9 +6,9 @@ use super::{
     APP, APP_NAME, App, Event, GpgTimer, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
     POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT,
     POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING,
-    POSTED_UPDATE, POSTED_WEB, POSTED_WEB_FEED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE,
-    T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now,
-    with,
+    POSTED_UPDATE, POSTED_WEB, POSTED_WEB_FEED, POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS,
+    STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING,
+    WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -150,6 +150,15 @@ pub fn run() {
         // listens on the network and never touches the certificate store. Its page is
         // shared: the server's threads read it, the app writes it.
         let web_page = Arc::new(crate::web::page::Page::new(crate::web_page::FILES));
+        // What a phone sends a session goes to the UI thread, which has it typed (or not); the
+        // request's thread waits for what became of it.
+        let sent_ctl = SendHwnd::new(ctl);
+        web_page.set_sender(Box::new(move |sent| {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let deadline = std::time::Instant::now() + super::web::START_BY;
+            post_boxed(sent_ctl, POSTED_WEB_SENT, (sent, reply, deadline));
+            answer.recv_timeout(super::web::SEND_WAIT).unwrap_or(Err(crate::web::router::NotNow::Failed))
+        }));
         let web = (!crate::demo::active()).then(|| {
             let web_ctl = SendHwnd::new(ctl);
             let site: Arc<dyn crate::web::router::Site> = Arc::clone(&web_page) as _;
@@ -267,6 +276,7 @@ pub fn run() {
             web_state: Default::default(),
             web_devices: saved.web_devices,
             web_note: None,
+            web_sent_at: HashMap::new(),
             pair: PairWindow::new(),
             pairing: None,
             pair_known: Vec::new(),
@@ -476,6 +486,8 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_LIVE => boxed(value).map(Event::LiveFeed),
         POSTED_WEB => boxed(value).map(Event::Web),
         POSTED_WEB_FEED => boxed(value).map(Event::WebFeed),
+        POSTED_WEB_SENT => boxed(value).map(Event::WebSent),
+        POSTED_WEB_TYPED => boxed(value).map(Event::WebTyped),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),

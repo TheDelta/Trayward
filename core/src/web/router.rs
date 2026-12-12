@@ -44,13 +44,14 @@ pub trait Site: Send + Sync + 'static {
     fn detach(&self, _hub: &Arc<Hub>) {}
     /// The paired device named `device` sends `text` to session `id` (its shape checked,
     /// the device allowed, the text [`send::clean`]): the app types it, if the session can
-    /// take it now. Never waits for the typing.
+    /// take it now, and says how it went (this waits for the typing, on the request's own
+    /// thread, a second or so).
     fn send(&self, _id: &str, _text: &str, _device: &str) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
 }
 
-/// Why a session can't take a text now.
+/// Why a session can't take a text now, or why it wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotNow {
     /// There's no such session (any more).
@@ -59,6 +60,17 @@ pub enum NotNow {
     Elsewhere,
     /// It's working, or waits for something else than a prompt (a permission, a question).
     Busy,
+    /// Someone used the PC's keyboard or mouse a moment ago: they may be typing there.
+    InUse,
+    /// Its input line at the PC holds a text already (a draft).
+    Draft,
+    /// Its input line wasn't seen in the terminal (a menu or dialog in its place).
+    Unseen,
+    /// Typed, but the input line didn't show it whole (or the PC was used meanwhile):
+    /// not sent, it waits in the input line.
+    Unsent,
+    /// It couldn't be typed.
+    Failed,
 }
 
 /// What to do with a request.
@@ -214,23 +226,25 @@ struct SendRequest {
     text: String,
 }
 
-/// `POST /api/live/<id>/send` (`{"text": …}`): `{"sent": true}` once the app has it to
-/// type; else why not, as `{"error": …}`: `off`, `no`, `pin` (403), `soon` (429, with
-/// `Retry-After`), `empty`, `long`, `command` (400), `busy`, `elsewhere` (409), `gone` (404).
+/// `POST /api/live/<id>/send` (`{"text": …}`): `{"sent": true}` once the app typed it and
+/// pressed Enter; else why not, as `{"error": …}`: `off`, `no`, `pin` (403), `soon` (429,
+/// with `Retry-After`; the gap counts from every text that got as far as the terminal, sent
+/// or not),
+/// `empty`, `long`, `command` (400), `busy`, `elsewhere`, `in_use`, `draft`, `unseen`,
+/// `unsent` (409), `gone` (404), `failed` (503).
 fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
     let Some(body) = json_body::<SendRequest>(request) else { return Response::error(Status::BadRequest) };
-    let name = {
-        let pairing = lock(cx.pairing);
-        match pairing.may_send(device, cx.now) {
-            Ok(()) => pairing.device(device).map(|d| d.name.clone()).unwrap_or_default(),
-            Err(Closed::Access(access)) => return refused(Status::Forbidden, access.key()),
-            Err(Closed::Soon(secs)) => {
-                let mut response = refused(Status::TooManyRequests, "soon");
-                response.headers.push(("Retry-After", secs.to_string()));
-                return response;
-            }
+    let closed = |closed: Closed| match closed {
+        Closed::Access(access) => refused(Status::Forbidden, access.key()),
+        Closed::Soon(secs) => {
+            let mut response = refused(Status::TooManyRequests, "soon");
+            response.headers.push(("Retry-After", secs.to_string()));
+            response
         }
     };
+    if let Err(no) = lock(cx.pairing).may_send(device, cx.now) {
+        return closed(no);
+    }
     let text = match send::clean(&body.text) {
         Ok(text) => text,
         Err(bad) => {
@@ -242,14 +256,30 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
             return refused(Status::BadRequest, why);
         }
     };
-    match cx.site.send(id, &text, &name) {
-        Ok(()) => {
-            lock(cx.pairing).sent(device, cx.now);
-            Response::json(serde_json::json!({ "sent": true }).to_string().into_bytes())
+    let (name, before) = {
+        let mut pairing = lock(cx.pairing);
+        match pairing.start_send(device, cx.now) {
+            Ok(before) => (pairing.device(device).map(|d| d.name.clone()).unwrap_or_default(), before),
+            Err(no) => return closed(no),
         }
+    };
+    let sent = cx.site.send(id, &text, &name);
+    match sent {
+        Ok(()) => lock(cx.pairing).sent(device, cx.now),
+        // Nothing typed: the session couldn't take it, so the gap doesn't count.
+        Err(NotNow::Gone | NotNow::Elsewhere | NotNow::Busy) => lock(cx.pairing).not_sent(device, before),
+        Err(_) => {}
+    }
+    match sent {
+        Ok(()) => Response::json(serde_json::json!({ "sent": true }).to_string().into_bytes()),
         Err(NotNow::Gone) => refused(Status::NotFound, "gone"),
         Err(NotNow::Elsewhere) => refused(Status::Conflict, "elsewhere"),
         Err(NotNow::Busy) => refused(Status::Conflict, "busy"),
+        Err(NotNow::InUse) => refused(Status::Conflict, "in_use"),
+        Err(NotNow::Draft) => refused(Status::Conflict, "draft"),
+        Err(NotNow::Unseen) => refused(Status::Conflict, "unseen"),
+        Err(NotNow::Unsent) => refused(Status::Conflict, "unsent"),
+        Err(NotNow::Failed) => refused(Status::Unavailable, "failed"),
     }
 }
 
@@ -367,7 +397,8 @@ pub(crate) mod testing {
             (id == "s-1").then(|| br#"{"entries":[]}"#.to_vec())
         }
 
-        /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code.
+        /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code,
+        /// `s-in-use`, `s-draft`, `s-unseen`, `s-unsent` and `s-failed` say so.
         fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
             match id {
                 "s-1" => {
@@ -376,6 +407,11 @@ pub(crate) mod testing {
                 }
                 "s-busy" => Err(NotNow::Busy),
                 "s-code" => Err(NotNow::Elsewhere),
+                "s-in-use" => Err(NotNow::InUse),
+                "s-draft" => Err(NotNow::Draft),
+                "s-unseen" => Err(NotNow::Unseen),
+                "s-unsent" => Err(NotNow::Unsent),
+                "s-failed" => Err(NotNow::Failed),
                 _ => Err(NotNow::Gone),
             }
         }
@@ -399,6 +435,8 @@ mod tests {
     struct Fixture {
         origins: Origins,
         pairing: Mutex<Pairing>,
+        /// Now, in unix ms ([`NOW`] unless a test moves it on).
+        now: std::cell::Cell<i64>,
     }
 
     impl Fixture {
@@ -406,6 +444,7 @@ mod tests {
             Fixture {
                 origins: Origins::new(&["desk-pc".into()], &[], 47832),
                 pairing: Mutex::new(Pairing::new(Box::new(Memory::default()))),
+                now: std::cell::Cell::new(NOW),
             }
         }
 
@@ -420,7 +459,7 @@ mod tests {
                 site: &TestSite,
                 certificate: b"\x30\x00",
                 from: "192.168.1.30".parse().unwrap(),
-                now: NOW,
+                now: self.now.get(),
             };
             route(&request, &cx)
         }
@@ -531,7 +570,7 @@ mod tests {
         for bad in ["", "{}", r#"{"text":5}"#, "text"] {
             assert_eq!(post(&f, "/api/live/s-1/send", &cookie, bad).status, Status::BadRequest, "{bad}");
         }
-        // Sessions that can't take it.
+        // Sessions that can't take it: the next text may go at once.
         for (session, status, why) in [
             ("s-busy", Status::Conflict, "busy"),
             ("s-code", Status::Conflict, "elsewhere"),
@@ -540,13 +579,28 @@ mod tests {
             let r = post(&f, &format!("/api/live/{session}/send"), &cookie, r#"{"text":"hi"}"#);
             assert_eq!(said(&r), (status, json!({ "error": why })), "{session}");
         }
+        // Got as far as the terminal, not sent: the gap to the next counts from each.
+        for (session, status, why) in [
+            ("s-in-use", Status::Conflict, "in_use"),
+            ("s-draft", Status::Conflict, "draft"),
+            ("s-unseen", Status::Conflict, "unseen"),
+            ("s-unsent", Status::Conflict, "unsent"),
+            ("s-failed", Status::Unavailable, "failed"),
+        ] {
+            let r = post(&f, &format!("/api/live/{session}/send"), &cookie, r#"{"text":"hi"}"#);
+            assert_eq!(said(&r), (status, json!({ "error": why })), "{session}");
+            let again = post(&f, &format!("/api/live/{session}/send"), &cookie, r#"{"text":"hi"}"#);
+            assert_eq!(said(&again), (Status::TooManyRequests, json!({ "error": "soon" })), "{session}");
+            f.now.set(f.now.get() + 5_000);
+        }
+        assert_eq!(f.pairing.lock().unwrap().devices()[0].last_sent, 0, "none sent yet");
         assert_eq!(post(&f, "/api/live/a b/send", &cookie, r#"{"text":"hi"}"#).status, Status::NotFound);
         assert_eq!(post(&f, "/api/live/s-1", &cookie, r#"{"text":"hi"}"#).status, Status::MethodNotAllowed);
         assert_eq!(post(&f, "/somewhere", &cookie, "{}").status, Status::MethodNotAllowed);
         // Sent: one line, with the device's name; then not again for a moment.
         assert_eq!(said(&send("Run the\ntests ")), (Status::Ok, json!({ "sent": true })));
         assert_eq!(super::testing::SENT.with(|s| s.borrow().clone()), ["Pixel: Run the tests"]);
-        assert_eq!(f.pairing.lock().unwrap().devices()[0].last_sent, NOW);
+        assert_eq!(f.pairing.lock().unwrap().devices()[0].last_sent, f.now.get());
         let soon = send("again");
         assert_eq!(said(&soon), (Status::TooManyRequests, json!({ "error": "soon" })));
         assert!(soon.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "5"));

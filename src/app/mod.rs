@@ -97,6 +97,8 @@ const POSTED_MAILBOX_DIR: u32 = 19;
 const POSTED_LIVE: u32 = 20;
 const POSTED_WEB: u32 = 21;
 const POSTED_WEB_FEED: u32 = 22;
+const POSTED_WEB_SENT: u32 = 23;
+const POSTED_WEB_TYPED: u32 = 24;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -297,6 +299,11 @@ pub enum Event {
     Web(Box<crate::web::companion::Report>),
     /// A feed for the web companion's page: its session, which watch it's from, the feed as JSON.
     WebFeed(Box<(String, u64, serde_json::Value)>),
+    /// A text a phone sent a session, to type into its terminal, where to say what became
+    /// of it (the server's thread waits there), and by when its typing must start.
+    WebSent(Box<(crate::web::page::Sent, web::Reply, std::time::Instant)>),
+    /// What became of the text: what was sent, and the outcome.
+    WebTyped(Box<(crate::web::page::Sent, crate::terminal::Typed)>),
     /// Hand this to the web companion's thread (the settings asked, and the user agreed).
     WebCommand(crate::web::companion::Command),
     /// Why the port typed wasn't taken (or nothing to say).
@@ -472,6 +479,8 @@ struct App {
     web_state: crate::web::companion::State,
     web_devices: Vec<crate::web::pairing::Device>,
     web_note: Option<String>,
+    /// When a phone's text was last typed into each session (unix ms), for the gap to the next.
+    web_sent_at: HashMap<String, i64>,
     /// The pairing window, where pairing stands while it's open, and the devices paired
     /// before (to tell which one is new).
     pair: PairWindow,
@@ -1153,6 +1162,14 @@ impl App {
             Event::WebFeed(feed) => {
                 let (id, watch, feed) = *feed;
                 self.on_web_feed(&id, watch, feed);
+            }
+            Event::WebSent(sent) => {
+                let (sent, reply, deadline) = *sent;
+                self.on_web_sent(sent, reply, deadline);
+            }
+            Event::WebTyped(typed) => {
+                let (sent, typed) = *typed;
+                self.on_web_typed(&sent, &typed);
             }
             Event::WebCommand(command) => self.send_web(command),
             Event::WebNote(note) => {

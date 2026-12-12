@@ -676,9 +676,22 @@ impl Pairing {
         self.sending.may_send(id, self.allowed(id), now)
     }
 
-    /// Device `id` sent at `now` (for the gap to the next, and the device list).
+    /// Device `id` sends now, if it may: its gap to the next text starts, so a second
+    /// request can't slip in while this one is typed. What [`Pairing::not_sent`] takes
+    /// if the session can't take it.
+    pub fn start_send(&mut self, id: &str, now: i64) -> Result<Option<i64>, Closed> {
+        self.may_send(id, now)?;
+        Ok(self.sending.sent(id, now))
+    }
+
+    /// Device `id`'s text went nowhere (the session couldn't take one, nothing was typed):
+    /// its gap counts from `before` again.
+    pub fn not_sent(&mut self, id: &str, before: Option<i64>) {
+        self.sending.give_back(id, before);
+    }
+
+    /// Device `id`'s text was typed and sent at `now` (for the device list).
     pub fn sent(&mut self, id: &str, now: i64) {
-        self.sending.sent(id, now);
         if let Some(device) = self.devices.iter_mut().find(|d| d.id == id) {
             device.last_sent = now;
             self.store.save(&self.devices);

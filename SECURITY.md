@@ -42,6 +42,10 @@ usage, so security problems matter even though it is a small app. In scope, for 
 - the hook mode (`trayward.exe trayward-hook`), which Claude Code runs with data from
   your sessions,
 - ways for another program or user to make Trayward run code or open files,
+- the web companion (the one server Trayward runs, experimental and off by default): anyone on
+  the network reaching more than the pairing page, a paired phone reaching another's data, getting
+  around a phone's right or the PIN to send text, or text typed somewhere else than the session's
+  empty input line,
 - the published `trayward.exe` not matching this repository's code (each release
   has a build provenance attestation).
 

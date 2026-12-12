@@ -1095,11 +1095,57 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   with a letter or a digit (of any script), a quote, an opening bracket or `@` (`send::first_ok`):
   anything else could be one of Claude Code's commands or shortcuts (`!` runs a shell command
   without the model, `/`, `#`, `&`, `?`), now or later, and an allowed list can't grow by itself; one
-  a device every 5 seconds (429 with `Retry-After`). The page hands it to the app (`Site::send`)
-  only for a session with a live view that runs in a terminal on this PC (`"terminal": true` in its
-  row) and waits for a prompt (idle or done): else 409 (`busy`, `elsewhere`) or 404 (`gone`).
+  a device every 5 seconds (429 with `Retry-After`), counted from each text that got as far as the
+  terminal, sent or not (`Pairing::start_send` takes the gap before the text is typed, so a second
+  request can't slip in meanwhile; a session that couldn't take it gives it back). The page hands
+  it to the app (`Site::send`) only for a session with a live view that runs in a terminal on this
+  PC (`"terminal": true` in its row) and waits for a prompt (idle or done): else 409 (`busy`,
+  `elsewhere`) or 404 (`gone`). Then the request's thread waits for what became of it (a second or
+  so; one text at a time, the page's sender is behind a lock): `{"sent": true}` once it was typed
+  and Enter pressed, else 409 (`in_use`, `draft`, `unseen`, `unsent`, below) or 503 (`failed`).
   Refusals are `{"error": …}`, so the page can say why. Requests are the page's own, as every
   `POST` (its origin, `Sec-Fetch-Site`), and their body is JSON (at most 8 KB).
+
+  The app (`app/web.rs`) looks again before it types: sending still on, the session still in a
+  terminal on this PC, its Claude process the one that started then (a pid can be another
+  process's by now: its start time is compared), waiting for a prompt, and no text typed into it
+  in the last 5 seconds (it works on that before its hook says so; one from another phone would
+  queue behind it); else the phone hears `gone`, `elsewhere` or `busy`, and a bubble says why not.
+  The server waits 15 seconds at most: a text the app gets to only after 4 (its UI thread was
+  busy) isn't typed, since the typing might outlast the wait and the phone, told it failed, would
+  send it again. It types the text through the terminal helper (`terminal::type_into`): Trayward
+  starts itself as `trayward-terminal type <pid> <start time>` with the text in an environment
+  variable (never on the command line, which other programs can read); the helper checks the
+  process is still that one, attaches to its console (a console it can't attach to for another
+  reason than its being gone, a terminal run as administrator, is `failed` with the reason) and:
+  - **Not while the PC is in use:** if the keyboard or mouse was used in the last 10 seconds
+    (`GetLastInputInfo`), it types nothing (`in_use`). The text would go in with what's typed there.
+  - **Only into an empty input line** (`web/screen.rs`): it reads the console's visible rows
+    (`CONOUT$`, `ReadConsoleOutputCharacterW`) and finds Claude Code's input line: the last two
+    rules across the screen (`────`, or an older Claude Code's box) with the prompt sign (`❯`, `>`)
+    right below the first. Text there is a draft (`draft`), and so is the hint Claude Code shows
+    in the empty line of a session that hasn't had a prompt yet (`Try "…"`): it can't be told from
+    a draft (the cursor sits at a draft's start too, after Home), so such a session takes no text
+    until it had one. No such line (a menu, a dialog, a search in its place, another program) is
+    `unseen`. Either way nothing is typed: anything not recognised counts as not empty.
+  - **Types it** into the console's input (`CONIN$`, `WriteConsoleInputW`): a key press and release
+    for each UTF-16 unit, in parts of 16 characters 10 ms apart, as fast typing (a long text at once
+    may look like a paste, which Claude Code folds away).
+  - **Enter only when the line shows it:** 400 ms later (text and Enter at once look like a paste to
+    Claude Code, which keeps a pasted Enter as a line break) it reads the screen again: Enter only if
+    the input line holds the same characters as the text (spaces aside; a wide character may read
+    twice, an emoji as `�`) and the PC's last input is still the one from before typing. Else the
+    text waits in the input line unsent (`unsent`): whatever took the keys (vim's normal mode, a
+    menu), it never gets an Enter.
+
+  It writes what became of the text (`terminal::Typed`) and the app hands that back to the request
+  and shows a bubble: the phone's name, the start of the text and the session, or why it wasn't
+  sent. It works the same in a console window, Windows Terminal and VS Code's terminal (each a
+  console underneath, whose screen reads the same); a test types into a Node program that reads its
+  console raw and draws an input line as Claude Code does.
+  The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
+  password), and each device's right with the device (`Device::may_send`, in the state file).
+
 - **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
   of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
   and publishing never waits. A stream's first event is what its topic is now (it's subscribed
@@ -1324,7 +1370,11 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   the end unless scrolled up (then **New below**), and announces the waiting banner politely
   (`aria-live`). A bar fixed at the bottom repeats the state (hidden from screen readers, which have
   it above) with Top and End; while the session works a line runs along its top and the state's dot
-  breathes (both still with `prefers-reduced-motion`). Light or dark follows the phone, high contrast its colours (`forced-colors`).
+  breathes (both still with `prefers-reduced-motion`). While this phone may send text (`GET /api/me`, asked when
+  a live view opens) and the session runs in a terminal (`"terminal": true`), the bar has a box
+  above it: the PIN first when it's due (a password field, so the password manager may keep it), then
+  a text and **Send**, which waits while the session works or needs the PC; a refusal says why
+  (`{"error": …}`), and one about the PIN or the phone's right changes the box. Light or dark follows the phone, high contrast its colours (`forced-colors`).
 - **Tested** in Node (`scripts/tests/web/`, `node --test`, no packages) with a fake document that
   records what's built, and fake fetch, EventSource and timers; at least 90 % of the scripts
   covered. `npm run web-preview` serves the page with made-up data on 127.0.0.1 (plain HTTP, the

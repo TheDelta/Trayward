@@ -88,7 +88,7 @@
         "agents": 2,
         "watching": "Wait for the pipeline",
         "live": true,
-        "terminal": false
+        "terminal": true
       },
       {
         "id": "demo-2",
@@ -103,7 +103,7 @@
         "agents": 2,
         "watching": null,
         "live": true,
-        "terminal": false
+        "terminal": true
       },
       {
         "id": "demo-3",
@@ -118,7 +118,7 @@
         "agents": 0,
         "watching": "Wait for the pipeline",
         "live": true,
-        "terminal": false
+        "terminal": true
       },
       {
         "id": "demo-4",
@@ -155,7 +155,7 @@
     "now": 1800000000,
     "lang": "en",
     "text": {
-      "experimental": "Experimental: this page shows what Trayward shows on your PC. Nothing here changes anything there.",
+      "experimental": "Experimental: this page shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text.",
       "dismiss": "Dismiss",
       "limits": "Limits",
       "sessions": "Sessions",
@@ -224,7 +224,31 @@
       "to_end": "To the end",
       "ended": "This session isn't listed any more.",
       "code": "Code",
-      "link": "Link: {0}"
+      "link": "Link: {0}",
+      "send_label": "Text for the session",
+      "send": "Send",
+      "pin": "PIN",
+      "unlock": "Unlock",
+      "send_no": "To send text from here, allow this phone on your PC: Settings → Web companion → Paired devices.",
+      "send_how": "Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.",
+      "send_typing": "Typing on the PC…",
+      "send_sent": "Sent: it shows here once the session takes it.",
+      "send_in_use": "Someone is using the PC: nothing was typed. Try again in a moment.",
+      "send_draft": "The session's input line on the PC holds text already: nothing was typed.",
+      "send_unseen": "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+      "send_unsent": "Typed, but not sent: it waits in the input line on the PC.",
+      "send_pin_again": "The PIN again, please: it's asked every 10 minutes.",
+      "send_pin_wrong": "Wrong PIN: {0} tries left.",
+      "send_taken": "Too many wrong PINs: allow this phone again on your PC.",
+      "send_busy": "It's working: send when it's done.",
+      "send_waits": "It waits for you on the PC.",
+      "send_elsewhere": "This session doesn't run in a terminal on the PC.",
+      "send_gone": "The session has ended.",
+      "send_soon": "Wait {0}, then send again.",
+      "send_empty": "Nothing to send.",
+      "send_long": "At most 1,000 characters.",
+      "send_command": "Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.",
+      "send_failed": "Couldn't send: try again."
     }
   },
   "live": {
@@ -243,7 +267,7 @@
       "agents": 2,
       "watching": "Wait for the pipeline",
       "live": true,
-      "terminal": false,
+      "terminal": true,
       "found": "read",
       "earlier": true,
       "entries": [
@@ -475,7 +499,7 @@
       "agents": 2,
       "watching": null,
       "live": true,
-      "terminal": false,
+      "terminal": true,
       "found": "looking",
       "earlier": false,
       "entries": [],
