@@ -875,6 +875,10 @@ stops getting news. **Remove all** does it for every one. A phone not seen for 9
 itself (it pairs again with a new code), so a lost or sold phone doesn't keep a way in. Trayward
 keeps only a hash of each phone's key, never the key.
 
+A paired phone's browser sends its key to this PC's address on every port, not only Trayward's:
+don't open other HTTPS services on this PC's address (another program's web page) from a paired
+phone.
+
 ### Certificate
 
 The certificate authority (CA) Trayward made for the web companion, on this PC: its fingerprint and

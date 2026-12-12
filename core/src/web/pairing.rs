@@ -493,11 +493,26 @@ pub fn set_cookie(key: &Secret) -> Secret {
     ))
 }
 
-/// A device's name as kept: one line of at most [`NAME_MAX`] printable characters.
+/// A device's name as kept: one line of at most [`NAME_MAX`] printable characters, with
+/// nothing invisible that changes how it looks.
 fn clean_name(name: &str) -> String {
-    let flat: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String =
+        name.chars().filter(|&c| !invisible_format(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Line and paragraph separators (U+2028, U+2029) are whitespace: one space, as a tab is.
     let words: Vec<&str> = flat.split_whitespace().collect();
     words.join(" ").chars().take(NAME_MAX).collect::<String>().trim_end().to_string()
+}
+
+/// Unicode's invisible format characters (general category Cf, which std doesn't know),
+/// so a name can't fake its look in the device list: bidi controls (U+061C, LRM and RLM,
+/// the embeddings and overrides U+202A-202E, the isolates U+2066-2069), zero-width ones
+/// (U+200B-200D, the word joiner and invisible operators U+2060-2064, the BOM U+FEFF),
+/// the soft hyphen, the Mongolian vowel separator, the deprecated U+206A-206F,
+/// interlinear annotations and tags. A ZWJ inside an emoji goes too: it shows as its parts.
+fn invisible_format(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -775,6 +790,14 @@ mod tests {
         assert_eq!(clean_name("a\u{0}b\u{1b}[31m"), "a b [31m");
         assert_eq!(clean_name(&format!("{}  b", "a".repeat(NAME_MAX - 1))), "a".repeat(NAME_MAX - 1));
         assert_eq!(clean_name(""), "");
+        // Nothing invisible that changes how it looks: bidi controls, zero-width and other
+        // format characters go; line and paragraph separators are a space.
+        assert_eq!(clean_name("Pixel \u{202E}7gnp.exe"), "Pixel 7gnp.exe");
+        assert_eq!(clean_name("\u{2066}i\u{200B}Pho\u{200D}ne\u{2069}\u{FEFF}"), "iPhone");
+        assert_eq!(clean_name("a\u{61C}\u{200E}\u{200F}\u{202A}\u{AD}\u{2060}\u{206F}\u{E0041}b"), "ab");
+        assert_eq!(clean_name("a\u{2028}b\u{2029}c"), "a b c");
+        assert_eq!(clean_name("\u{202E}\u{200B}"), "");
+        assert_eq!(clean_name("Müller's café 📱"), "Müller's café 📱");
         assert_eq!(bucket(ip("::ffff:10.1.2.3")), ip("10.1.2.3"));
         assert_eq!(bucket(ip("fd00:1:2:3:4:5:6:7")), ip("fd00:1:2:3::"));
     }

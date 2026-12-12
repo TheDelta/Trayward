@@ -1021,7 +1021,8 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   headers, a single `Host`, `Content-Length`, `Cookie`, `Origin`; no `Transfer-Encoding`; a body
   only for `POST`, at most 1 KB (413). A refused request is answered and the connection closes.
   Every answer has a fixed `Content-Security-Policy` (only its own scripts, styles, images and
-  connections; no frames; no base or form elsewhere), `X-Content-Type-Options: nosniff`,
+  connections, no `data:` images; no plugins, no frames; no base or form elsewhere; Trusted Types,
+  so an HTML or script sink given a plain string throws), `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`; API answers `Cache-Control: no-store`; no CORS headers, ever.
 - **Where a request is from** (`web/checks.rs`), before it's routed: `Host` must be one of the
   server's own names or addresses with its port (421 otherwise: a page of another site pointed at
@@ -1037,7 +1038,11 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   400 days). Trayward keeps only each key's SHA-256 hash with the device's id, name (one line, at
   most 40 characters), when it was paired and last seen; the app keeps that list (the `Devices`
   trait). Every request's key is hashed and compared with every device's in constant time. A
-  device can be removed on its own (its streams end at once) or all of them.
+  device can be removed on its own (its streams end at once) or all of them. Its name drops
+  control characters and Unicode's invisible format characters (bidi overrides and isolates,
+  zero-width ones: `clean_name`), so it can't fake its look in the device list. Browsers send a
+  cookie to every port of a host, so the key also goes to other HTTPS services on the PC's address:
+  the settings advise not to open any from a paired phone.
 - **Inactive devices expire** (`pairing::INACTIVE_DAYS`, 90 days): a device not seen for that
   long (its last request, or an event stream it has open) is removed, so a phone that was lost,
   sold or reset doesn't keep a way in for good (its cookie lasts 400 days). It's checked when the
@@ -1263,8 +1268,9 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   attributes, so a bar's width is set through the CSSOM (`element.style.width`). Every node is
   made with `createElement` and `textContent`: never `innerHTML` or anything else that makes HTML
   of text, no event handler attributes, no addresses from data (the one link is the page's own
-  certificate). Links in replies are text with their address after them, as in the live window. A
-  test greps the scripts for the APIs they mustn't use, and another renders a malicious reply
+  certificate). Links in replies are text with their address after them, as in the live window.
+  Safari's data detectors are off (`format-detection`), so it makes no links of phone numbers,
+  dates, addresses or email addresses in an agent's text either. A test greps the scripts for the APIs they mustn't use, and another renders a malicious reply
   (`<img onerror=…>`, `</script>`, `javascript:` links) and finds only text.
 - **On the phone** (`page.js`): the fragment says what to show (`#pair=…&ca=…` the pairing screen,
   `#live/<session>` a live view, else the status). Pairing shows the CA's fingerprint to compare

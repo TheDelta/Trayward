@@ -15,15 +15,19 @@ pub const HEADERS_MAX: usize = 50;
 pub const BODY_MAX: usize = 1024;
 
 /// What every response says about itself: only its own scripts, styles, images and
-/// connections; never in a frame; no referrer; its content type as said.
+/// connections; no plugins; never in a frame; no referrer; its content type as said. No
+/// `data:` images (the page has none), and Trusted Types for scripts: an HTML or script
+/// sink (`innerHTML` and the like) given a plain string throws, so even a bug can't turn
+/// an agent's text into markup.
 ///
 /// No `Strict-Transport-Security`: with a certificate of its own, a renewed one (a new
 /// fingerprint) is a certificate error, and with HSTS the browser offers no way past it,
 /// so the page would be locked out until the browser forgot the site. There's no plain
 /// HTTP to upgrade from anyway: the port only speaks TLS.
 pub const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; \
-style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
-form-action 'self'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; \
+base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n\
+X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
 
 /// A request's method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,7 +547,7 @@ mod tests {
         let text = String::from_utf8(Response::json(b"{}".to_vec()).to_bytes(false)).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"));
         assert!(text.contains("Cache-Control: no-store\r\n") && text.ends_with("\r\n\r\n{}"));
-        assert!(text.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n"));
+        assert!(text.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'\r\n"));
         assert!(text.contains("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"));
         assert!(!text.contains("Access-Control") && !text.contains("Strict-Transport") && !text.contains("Connection"));
         let page = String::from_utf8(Response::file("text/html", vec![]).to_bytes(true)).unwrap();

@@ -75,6 +75,21 @@ test("answers as Trayward would", () => {
   assert.equal(a("GET", "/api/live/../x").status, 404);
 });
 
+test("sends the server's security headers, word for word", () => {
+  const rust = readFileSync(join(root, "core", "src", "web", "http.rs"), "utf8");
+  const literal = rust.match(/pub const SECURITY_HEADERS: &str = "((?:[^"\\]|\\[\s\S])*)";/)?.[1];
+  assert.ok(literal, "SECURITY_HEADERS in http.rs");
+  // Rust's string: a backslash at a line's end skips the line break and the next line's
+  // indentation; `\r\n` ends a header.
+  const headers = literal
+    .replace(/\\\r?\n\s*/g, "")
+    .split("\\r\\n")
+    .filter(Boolean)
+    .map((line) => line.split(/: (.*)/s).slice(0, 2));
+  const { "Cache-Control": _, ...security } = preview.HEADERS;
+  assert.deepEqual(Object.fromEntries(headers), security);
+});
+
 test("serves on 127.0.0.1, with the server's headers and events", async () => {
   const state = preview.preview(fixture, Math.floor(Date.now() / 1000));
   const server = preview.serve(state, 0, { tick: 50 });

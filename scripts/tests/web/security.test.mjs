@@ -33,6 +33,8 @@ test("the page's scripts never turn text into HTML or code", () => {
     /\bnew\s+Function\b/,
     /\bimport\s*\(/,
     /\bsrcdoc\b/,
+    // A Trusted Types policy would let strings back into the sinks the CSP closes.
+    /\btrustedTypes\b/,
     /javascript:/i,
     /\.on[a-z]+\s*=/,
     /setAttribute\(\s*["'`]on/i,
@@ -66,7 +68,8 @@ test("nothing comes from elsewhere, nothing is inline", () => {
     const body = name.endsWith(".js") ? code(text) : text;
     assert.doesNotMatch(
       body,
-      /https?:|\/\/[a-z]|@import|url\(/i,
+      // No data: URLs either: the CSP's img-src doesn't allow them.
+      /https?:|\/\/[a-z]|@import|url\(|data:[a-z]/i,
       `${name} loads nothing from elsewhere`,
     );
   }
@@ -76,6 +79,15 @@ test("nothing comes from elsewhere, nothing is inline", () => {
   assert.doesNotMatch(html, /<style|\sstyle=|\son[a-z]+=/i);
   // The SVG has nothing that runs.
   assert.doesNotMatch(read("icon.svg"), /<script|\son[a-z]+=|href/i);
+});
+
+test("Safari makes no links of an agent's text", () => {
+  // Without it, iOS Safari turns phone numbers (and on some versions dates, addresses and
+  // email addresses) into links that call, mail or open Maps.
+  assert.match(
+    read("index.html"),
+    /<meta name="format-detection" content="telephone=no, date=no, email=no, address=no" \/>/,
+  );
 });
 
 const EVIL = [
