@@ -1273,7 +1273,9 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   has it open any more, or the session goes. Each feed is made into JSON on its watch's thread
   (`data::FeedJson`, each entry's Markdown read once), handed to the page and published; a feed
   from a watch that ended since is dropped. Until the first feed, a live view says it's reading
-  (`found: looking`). Switched off, every watch ends.
+  (`found: looking`). Switched off, every watch ends. A session offers a live view only with Session
+  details and the Live view extension on, as on the PC (`App::web_status`): a phone shows no more
+  than the PC does.
 - **The page's rules** (`assets/web/`): HTML, CSS and two JavaScript modules (`app.js` starts
   `page.js`), no third-party code, no fonts, scripts or images from elsewhere, nothing inline: the
   CSP (`script-src 'self'; style-src 'self'`) forbids inline scripts and styles and `style`

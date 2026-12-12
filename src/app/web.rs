@@ -164,7 +164,8 @@ impl App {
         .collect();
         limits.extend(self.codex_view().map(|c| web_page::codex_limits(&c, t)));
         limits.extend(self.copilot_view().map(|c| web_page::copilot_limits(&c, t)));
-        let live = self.prefs.transcripts;
+        // A phone shows no more than the PC: live views only with the Live view extension on.
+        let live = self.prefs.transcripts && self.prefs.live_view;
         let sessions = self
             .session_rows(at)
             .iter()
