@@ -684,6 +684,16 @@ impl Pairing {
         Ok(self.sending.sent(id, now))
     }
 
+    /// Device `id` reads a dialog now, if it didn't a moment ago; else in how many seconds.
+    pub fn look(&mut self, id: &str, now: i64) -> Result<(), u64> {
+        self.sending.look(id, now)
+    }
+
+    /// Device `id` answers a dialog now, if it didn't a moment ago; else in how many seconds.
+    pub fn answering(&mut self, id: &str, now: i64) -> Result<(), u64> {
+        self.sending.answering(id, now)
+    }
+
     /// Device `id`'s text went nowhere (the session couldn't take one, nothing was typed):
     /// its gap counts from `before` again.
     pub fn not_sent(&mut self, id: &str, before: Option<i64>) {

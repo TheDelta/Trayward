@@ -89,7 +89,7 @@ test("sends a session text after the PIN, as Trayward would", () => {
   const said = (r) => [r.status, r.body ? JSON.parse(r.body) : null];
   const id = Object.keys(state.live)[0];
   const send = (text) => a("POST", `/api/live/${id}/send`, JSON.stringify({ text }));
-  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "pin" }]);
+  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "pin", answer: true }]);
   assert.deepEqual(said(send("hi")), [403, { error: "pin" }]);
   assert.deepEqual(said(a("POST", "/api/unlock", '{"pin":"0000"}')), [
     403,
@@ -99,7 +99,7 @@ test("sends a session text after the PIN, as Trayward would", () => {
     200,
     { send: "open", until: 0 },
   ]);
-  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "open", until: 0 }]);
+  assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "open", until: 0, answer: true }]);
   assert.deepEqual(said(send(" ")), [400, { error: "empty" }]);
   assert.deepEqual(said(send("!dir")), [400, { error: "command" }]);
   const before = state.live[id].entries.length;
@@ -115,6 +115,31 @@ test("sends a session text after the PIN, as Trayward would", () => {
       .status,
     401,
   );
+});
+
+test("answers a dialog of a session that needs you, as Trayward would", () => {
+  const state = preview.preview(fixture, 1_900_000_000);
+  const a = (method, path, body) => preview.answer(state, method, path, body);
+  const said = (r) => [r.status, r.body ? JSON.parse(r.body) : null];
+  const [id] = Object.entries(state.live).find(([, live]) => live.state === "needs_you");
+  const other = Object.keys(state.live).find((k) => k !== id);
+  const answer = (body) => a("POST", `/api/live/${id}/answer`, JSON.stringify(body));
+  assert.deepEqual(said(a("GET", `/api/live/${id}/choices`)), [403, { error: "pin" }]);
+  assert.deepEqual(said(answer({})), [403, { error: "pin" }]);
+  a("POST", "/api/unlock", '{"pin":"1234"}');
+  const [status, dialog] = said(a("GET", `/api/live/${id}/choices`));
+  assert.equal(status, 200);
+  assert.deepEqual(
+    dialog.options.map((o) => o.label),
+    ["Yes", "No"],
+  );
+  assert.deepEqual(said(a("GET", `/api/live/${other}/choices`)), [409, { error: "none" }]);
+  const yes = { number: 1, label: "Yes", key: dialog.key };
+  assert.deepEqual(said(answer({ ...yes, key: "b".repeat(64) })), [409, { error: "changed" }]);
+  assert.deepEqual(said(answer({ ...yes, label: "No" })), [409, { error: "changed" }]);
+  assert.deepEqual(said(answer(yes)), [200, { answered: true }]);
+  assert.equal(state.live[id].state, "working");
+  assert.deepEqual(said(answer(yes)), [409, { error: "none" }]);
 });
 
 test("sends the server's security headers, word for word", () => {

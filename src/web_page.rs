@@ -39,12 +39,12 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 94] = [
+    let pairs: [(&str, &str); 100] = [
         // The banner, the status.
         (
             "experimental",
             t(
-                "Experimental: this page shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text.",
+                "Experimental: an early version that may have security flaws or other bugs. Use it only on a network you trust and that's secured. It shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text or answer.",
             ),
         ),
         ("dismiss", t("Dismiss")),
@@ -179,6 +179,12 @@ pub fn texts() -> Value {
         ("send_busy", t("It's working: send when it's done.")),
         ("send_waits", t("It waits for you on the PC.")),
         ("send_elsewhere", t("This session doesn't run in a terminal on the PC.")),
+        (
+            "send_not_here",
+            t(
+                "Sending and answering from here work only for Claude Code in a terminal on Windows: not in WSL, VS Code's Claude Code extension, Codex or Copilot.",
+            ),
+        ),
         ("send_gone", t("The session has ended.")),
         ("send_soon", t("Wait {0}, then send again.")),
         ("send_empty", t("Nothing to send.")),
@@ -188,6 +194,16 @@ pub fn texts() -> Value {
             t("Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands."),
         ),
         ("send_failed", t("Couldn't send: try again.")),
+        ("answer_looking", t("Reading the dialog on the PC…")),
+        (
+            "answer_none",
+            t(
+                "Nothing to answer from here: answer it on the PC (questions with several parts or options to tick, or answers to type).",
+            ),
+        ),
+        ("answer_pressing", t("Answering on the PC…")),
+        ("answer_given", t("Answered: {0}.")),
+        ("answer_changed", t("The dialog on the PC changed: here's the one it shows now.")),
     ];
     let text: Map<String, Value> = pairs.iter().map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     json!({ "lang": lang, "text": text })

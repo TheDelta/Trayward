@@ -141,14 +141,34 @@ export function answer(state, method, path, body = "") {
   if (path === "/api/me")
     return json(
       200,
-      state.send === "open" ? { send: "open", until: 0 } : { send: state.send ?? "pin" },
+      state.send === "open"
+        ? { send: "open", until: 0, answer: true }
+        : { send: state.send ?? "pin", answer: true },
     );
+  const [, asked] = path.match(/^\/api\/live\/([\w-]{1,64})\/choices$/) ?? [];
+  if (asked) {
+    if (state.send !== "open") return json(403, { error: "pin" });
+    const waits = state.live[asked]?.state === "needs_you";
+    return waits ? json(200, DIALOG) : json(409, { error: "none" });
+  }
   const [, id, events] = path.match(/^\/api\/live\/([\w-]{1,64})(\/events)?$/) ?? [];
   if (!id || !state.live[id]) return json(404, null);
   return events ? { status: 200, stream: id } : json(200, state.live[id]);
 }
 
-/** The preview's sending: the PIN (`1234`) and texts, as Trayward's server checks them. */
+/** The dialog a session that needs you shows in the preview, as `GET …/choices` gives it. */
+const DIALOG = {
+  kind: "permission",
+  text: ["Bash command", "npm test", "Run the tests", "Do you want to proceed?"],
+  options: [
+    { number: 1, label: "Yes" },
+    { number: 3, label: "No" },
+  ],
+  key: "a".repeat(64),
+};
+
+/** The preview's sending: the PIN (`1234`) and texts, as Trayward's server checks them; and
+ * answers to its dialog. */
 function send(state, path, body, json) {
   if (!path.startsWith("/api/")) return json(405, null);
   if (!state.paired) return json(401, null);
@@ -162,6 +182,18 @@ function send(state, path, body, json) {
     if (asked?.pin !== "1234") return json(403, { error: "pin", left: 4 });
     state.send = "open";
     return json(200, { send: "open", until: 0 });
+  }
+  const [, answered] = path.match(/^\/api\/live\/([\w-]{1,64})\/answer$/) ?? [];
+  if (answered) {
+    if (state.send !== "open") return json(403, { error: "pin" });
+    const live = state.live[answered];
+    if (live?.state !== "needs_you") return json(409, { error: "none" });
+    const option = DIALOG.options.find((o) => o.number === asked?.number);
+    if (asked?.key !== DIALOG.key || option?.label !== asked?.label) {
+      return json(409, { error: "changed" });
+    }
+    state.live[answered] = { ...live, state: "working" };
+    return json(200, { answered: true });
   }
   const [, id] = path.match(/^\/api\/live\/([\w-]{1,64})\/send$/) ?? [];
   if (!id) return json(405, null);

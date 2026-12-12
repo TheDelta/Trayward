@@ -616,6 +616,10 @@ pub struct Prefs {
     /// Phones may send text to sessions (`trayward_core::web::send`): experimental, off by
     /// default; on only with a PIN ([`web_pin`]).
     pub web_send: bool,
+    /// Phones that may send text may also answer a session's dialogs (a permission, a
+    /// question; `trayward_core::web::screen`): experimental, off by default; works only
+    /// while [`Prefs::web_send`] is on.
+    pub web_answer: bool,
     /// The system monitor in the widget (`sysmon`): which values, and graphs.
     pub monitor: Monitor,
 }
@@ -836,6 +840,7 @@ impl Prefs {
             web_companion: false,
             web_port: crate::web::server::PORT,
             web_send: false,
+            web_answer: false,
             monitor: Monitor {
                 on: false,
                 cpu: false,
@@ -937,6 +942,8 @@ pub fn prefs() -> Prefs {
             .unwrap_or(crate::web::server::PORT),
         // Off unless switched on, and only with a PIN.
         web_send: read_dword("WebSend") == Some(1),
+        // Off unless switched on, and only with sending.
+        web_answer: read_dword("WebAnswer") == Some(1),
         // Off unless switched on: an extra next to what Trayward is about.
         monitor: Monitor {
             // Before the switch existed, the values alone decided.
@@ -1046,6 +1053,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("WebCompanion", u32::from(p.web_companion));
     write_dword("WebPort", u32::from(p.web_port));
     write_dword("WebSend", u32::from(p.web_send));
+    write_dword("WebAnswer", u32::from(p.web_answer));
     write_dword(
         "Language",
         match p.language {

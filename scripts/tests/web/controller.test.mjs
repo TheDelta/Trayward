@@ -417,9 +417,10 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   assert.ok(!el("compose").hidden && el("send-form").hidden && el("pin-form").hidden);
   assert.equal(el("live-section").className, "live composing");
   assert.match(note(), /^To send text from here, allow this phone on your PC/);
-  // A session that doesn't take text (VS Code's extension): no box.
+  // A session that doesn't take text (VS Code's extension, WSL): the box says so.
   h.streams.at(-1).send({ ...live, terminal: false });
-  assert.ok(el("compose").hidden);
+  assert.ok(!el("compose").hidden && el("send-form").hidden && el("pin-form").hidden);
+  assert.match(note(), /^Sending and answering from here work only for Claude Code in a terminal/);
   h.streams.at(-1).send(live);
   // Allowed: the PIN first, in a field the password manager may fill.
   me = { send: "pin" };
@@ -753,4 +754,105 @@ test("waiting for the PC: denied, run out, or the PC gone", async () => {
   const before = back.fetched.length;
   await back.run(ASK_AGAIN_MS);
   assert.equal(back.fetched.length, before);
+});
+test("a phone that may answer sees the session's dialog and picks an option", async () => {
+  let me = { send: "open", until: 1, answer: true };
+  const dialog = {
+    kind: "permission",
+    text: ["Bash command", "npm test", "Do you want to proceed?"],
+    options: [
+      { number: 1, label: "Yes" },
+      { number: 3, label: "No" },
+    ],
+    key: "a".repeat(64),
+  };
+  const looks = [];
+  const answers = [];
+  const replies = [];
+  const live = { ...structuredClone(LIVE), state: "needs_you", terminal: true };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": () => answer(200, me),
+      "/api/live/demo-1/choices": () => {
+        looks.push(1);
+        return replies.shift() ?? answer(200, dialog);
+      },
+      "/api/live/demo-1/answer": (o) => {
+        answers.push(JSON.parse(o.body));
+        return replies.shift() ?? answer(200, { answered: true });
+      },
+    },
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+  await h.p.start();
+  await h.p.loadMe();
+  await flush();
+  const el = (id) => h.d.getElementById(id);
+  const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
+  const buttons = () => el("answer-options").children;
+  // The dialog as the terminal shows it, its options as buttons; read once.
+  assert.ok(!el("answer").hidden);
+  assert.deepEqual(
+    el("answer-text").children.map((p) => p.textContent),
+    dialog.text,
+  );
+  assert.deepEqual(
+    buttons().map((b) => b.textContent),
+    ["1. Yes", "3. No"],
+  );
+  assert.equal(note(), "");
+  h.p.compose();
+  assert.equal(looks.length, 1, "read once while it waits");
+  // Another dialog by the time it's answered: that one is read and shown.
+  replies.push(answer(409, { error: "changed" }));
+  await Promise.all(buttons()[1].click());
+  await flush();
+  assert.deepEqual(answers.at(-1), { number: 3, label: "No", key: dialog.key });
+  assert.equal(looks.length, 2);
+  // Answered.
+  await Promise.all(buttons()[0].click());
+  await flush();
+  assert.deepEqual(answers.at(-1), { number: 1, label: "Yes", key: dialog.key });
+  assert.equal(note(), "Answered: Yes.");
+  // Nothing a phone can answer; the PC in use.
+  h.streams.at(-1).send({ ...live, state: "working" });
+  assert.ok(el("answer").hidden, "not while it works");
+  replies.push(answer(409, { error: "none" }));
+  h.streams.at(-1).send(live);
+  await flush();
+  assert.match(note(), /^Nothing to answer from here/);
+  assert.equal(buttons().length, 0);
+  h.streams.at(-1).send({ ...live, state: "working" });
+  h.streams.at(-1).send(live);
+  await flush();
+  replies.push(answer(409, { error: "in_use" }));
+  await Promise.all(buttons()[0].click());
+  await flush();
+  assert.equal(note(), "Someone is using the PC: nothing was typed. Try again in a moment.");
+  // Off on the PC meanwhile: it waits for you there.
+  replies.push(answer(403, { error: "answer_off" }));
+  await Promise.all(buttons()[0].click());
+  await flush();
+  assert.ok(el("answer").hidden);
+  assert.equal(note(), "It waits for you on the PC.");
+  // Without the switch, or before the PIN: no dialog read at all.
+  const before = looks.length;
+  me = { send: "pin", answer: true };
+  await h.p.loadMe();
+  assert.ok(el("answer").hidden && !el("pin-form").hidden);
+  me = { send: "open", until: 1 };
+  await h.p.loadMe();
+  assert.ok(el("answer").hidden);
+  assert.equal(looks.length, before);
+  // The PC unreachable while reading.
+  me = { send: "open", until: 1, answer: true };
+  replies.push(Promise.reject(new Error("offline")));
+  h.streams.at(-1).send({ ...live, state: "working" });
+  await h.p.loadMe();
+  h.streams.at(-1).send(live);
+  await flush();
+  assert.match(note(), /^Can't reach your PC/);
 });

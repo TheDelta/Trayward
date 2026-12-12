@@ -36,6 +36,33 @@ Trayward tippt nur, wenn 10 Sekunden niemand diesen PC benutzt hat und das Termi
 Ein Handy braucht dein OK für jedes Gerät unten und die PIN, nach der es alle 10 Minuten wieder fragt; fünf falsche PINs nehmen ihm das Recht. Jeder Text zeigt hier eine Benachrichtigung.
 
 Vom Handy senden einschalten?"),
+    ("The session no longer waits for you in a terminal here.", "Die Sitzung wartet hier nicht mehr in einem Terminal auf dich."),
+    ("{0} answered: {1}", "{0} hat geantwortet: {1}"),
+    ("{0}'s answer wasn't given: {1}", "Die Antwort von {0} wurde nicht gegeben: {1}"),
+    ("The session shows no dialog that can be answered from a phone.", "Die Sitzung zeigt keinen Dialog, der sich vom Handy beantworten lässt."),
+    ("The session's dialog isn't the one the phone answered any more, so nothing was pressed.", "Der Dialog der Sitzung ist nicht mehr der, den das Handy beantwortet hat, deshalb wurde nichts gedrückt."),
+    ("Answer from the phone (experimental)", "Vom Handy antworten (experimentell)"),
+    ("On · allowed phones answer a session's dialogs", "An · erlaubte Handys beantworten Dialoge einer Sitzung"),
+    ("On · works while sending is on", "An · wirkt, während Senden an ist"),
+    ("Off · a session's dialogs are answered here", "Aus · Dialoge einer Sitzung werden hier beantwortet"),
+    ("Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question. It works while sending from the phone is on, with the same PIN.
+
+An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. Questions with several parts or with options to tick, and answers to type, stay at the PC.
+
+Trayward presses the option's number only when nobody used this PC for 10 seconds and the same dialog still shows. Every answer shows a notification here.
+
+Like sending, it's early and experimental, with the same risks: use it only on a network you trust and that's secured.
+
+Switch on answering from the phone?", "Vom Handy antworten (experimentell) lässt die Handys, die Text senden dürfen, auch einen Dialog beantworten, den eine Sitzung zeigt, während sie auf dich wartet: einen Befehl oder eine Änderung einmal erlauben oder ablehnen, oder eine Option ihrer Frage wählen. Es wirkt, während Vom Handy senden an ist, mit derselben PIN.
+
+Ein erlaubter Befehl läuft mit deinen Rechten auf diesem PC. Das Handy zeigt den Dialog so, wie ihn das Terminal zeigt, und nur seine einmaligen Optionen: nie eine, die etwas dauerhaft erlaubt oder den Modus wechselt. Fragen mit mehreren Teilen oder mit Optionen zum Ankreuzen und Antworten zum Tippen bleiben am PC.
+
+Trayward drückt die Zahl der Option nur, wenn 10 Sekunden niemand diesen PC benutzt hat und noch derselbe Dialog zu sehen ist. Jede Antwort zeigt hier eine Benachrichtigung.
+
+Wie das Senden ist es früh und experimentell, mit denselben Risiken: Nutze es nur in einem Netzwerk, dem du vertraust und das gesichert ist.
+
+Vom Handy antworten einschalten?"),
+    ("Off by default. Phones that may send also answer a session's dialogs: allow or refuse once, or pick an option. Never while the PC is in use.", "Standardmäßig aus. Handys, die senden dürfen, beantworten auch Dialoge einer Sitzung: einmal erlauben oder ablehnen, oder eine Option wählen. Nie, während der PC benutzt wird."),
     ("The phone stopped waiting for it, so nothing was typed.", "Das Handy hat nicht mehr darauf gewartet, deshalb wurde nichts getippt."),
     ("The session no longer waits for a prompt in a terminal here.", "Die Sitzung wartet hier nicht mehr in einem Terminal auf einen Prompt."),
     ("{0} sent: {1}", "{0} hat gesendet: {1}"),
@@ -422,7 +449,6 @@ Vom Handy senden einschalten?"),
     ("On: your paired phones see your sessions and what agents write", "An: Gekoppelte Handys sehen Sitzungen und Agenten-Texte"),
     ("Limits, sessions and live views on your phone; early, for a secured network only", "Limits, Sitzungen und Live-Ansichten auf dem Handy; früh, nur für ein gesichertes Netz"),
     ("A QR code to scan, valid 5 minutes", "Ein QR-Code zum Scannen, 5 Minuten gültig"),
-    ("Pairing needs the web companion to listen", "Koppeln geht nur, wenn der Web-Begleiter lauscht"),
     ("Port {0} to {1}", "Port {0} bis {1}"),
     ("Paired devices", "Gekoppelte Geräte"),
     ("Send from the phone (experimental)", "Vom Handy senden (experimentell)"),
@@ -443,7 +469,6 @@ Vom Handy senden einschalten?"),
     ("CA {0} · valid until {1}", "CA {0} · gültig bis {1}"),
     ("Made when the web companion first listens", "Entsteht, wenn der Web-Begleiter zum ersten Mal lauscht"),
     ("Certificate", "Zertifikat"),
-    ("Switching the web companion off keeps the paired devices and the certificate.", "Ausschalten behält die gekoppelten Geräte und das Zertifikat."),
     ("New certificate", "Neues Zertifikat"),
     ("Forget everything", "Alles vergessen"),
     ("Trayward Settings", "Trayward-Einstellungen"),
@@ -1059,14 +1084,21 @@ Vom Handy senden einschalten?"),
     ("seen just now", "gerade eben da"),
     ("seen {0} ago", "vor {0} da"),
     ("sent {0} ago", "vor {0} gesendet"),
+    ("sent just now", "gerade eben gesendet"),
     // From web_page.rs:
-    ("Experimental: this page shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text.", "Experimentell: Diese Seite zeigt, was Trayward auf deinem PC zeigt, und ändert dort nichts, außer du lässt dieses Handy Text senden."),
+    ("Experimental: an early version that may have security flaws or other bugs. Use it only on a network you trust and that's secured. It shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text or answer.", "Experimentell: eine frühe Version, die Sicherheitslücken oder andere Fehler haben kann. Nutze sie nur in einem Netzwerk, dem du vertraust und das gesichert ist. Sie zeigt, was Trayward auf deinem PC zeigt, und ändert dort nichts, außer du lässt dieses Handy Text senden oder antworten."),
     ("Text for the session", "Text für die Sitzung"),
     ("Send", "Senden"),
     ("Unlock", "Entsperren"),
     ("To send text from here, allow this phone on your PC: Settings → Web companion → Paired devices.", "Um von hier Text zu senden, erlaube dieses Handy auf deinem PC: Einstellungen → Web-Begleiter → Gekoppelte Geräte."),
     ("Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.", "Wird ins Terminal der Sitzung auf dem PC getippt, dann Enter: nicht, während jemand den PC benutzt oder Text in seiner Eingabezeile wartet."),
     ("Typing on the PC…", "Wird auf dem PC getippt …"),
+    ("Sending and answering from here work only for Claude Code in a terminal on Windows: not in WSL, VS Code's Claude Code extension, Codex or Copilot.", "Senden und Antworten von hier gehen nur für Claude Code in einem Terminal unter Windows: nicht in WSL, in der Claude-Code-Erweiterung von VS Code, bei Codex oder Copilot."),
+    ("Reading the dialog on the PC…", "Der Dialog wird auf dem PC gelesen …"),
+    ("Nothing to answer from here: answer it on the PC (questions with several parts or options to tick, or answers to type).", "Von hier gibt es nichts zu beantworten: Antworte am PC (Fragen mit mehreren Teilen oder Optionen zum Ankreuzen, oder Antworten zum Tippen)."),
+    ("Answering on the PC…", "Wird auf dem PC beantwortet …"),
+    ("Answered: {0}.", "Beantwortet: {0}."),
+    ("The dialog on the PC changed: here's the one it shows now.", "Der Dialog auf dem PC hat sich geändert: Hier ist der, den er jetzt zeigt."),
     ("Someone is using the PC: nothing was typed. Try again in a moment.", "Jemand benutzt den PC: Es wurde nichts getippt. Versuch es gleich noch einmal."),
     ("The session's input line on the PC holds text already: nothing was typed.", "In der Eingabezeile der Sitzung auf dem PC steht schon Text: Es wurde nichts getippt."),
     ("Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.", "Die Eingabezeile von Claude Code ist im Terminal der Sitzung nicht zu finden (eine Frage oder ein Menü an ihrer Stelle?): Es wurde nichts getippt. Fenster vor dem Terminal spielen keine Rolle."),

@@ -301,9 +301,9 @@ pub enum Event {
     WebFeed(Box<(String, u64, serde_json::Value)>),
     /// A text a phone sent a session, to type into its terminal, where to say what became
     /// of it (the server's thread waits there), and by when its typing must start.
-    WebSent(Box<(crate::web::page::Sent, web::Reply, std::time::Instant)>),
+    WebJob(Box<(crate::web::page::Job, web::Reply, std::time::Instant)>),
     /// What became of the text: what was sent, and the outcome.
-    WebTyped(Box<(crate::web::page::Sent, crate::terminal::Typed)>),
+    WebTyped(Box<(crate::web::page::Job, crate::terminal::Typed)>),
     /// Hand this to the web companion's thread (the settings asked, and the user agreed).
     WebCommand(crate::web::companion::Command),
     /// Why the port typed wasn't taken (or nothing to say).
@@ -1163,13 +1163,13 @@ impl App {
                 let (id, watch, feed) = *feed;
                 self.on_web_feed(&id, watch, feed);
             }
-            Event::WebSent(sent) => {
-                let (sent, reply, deadline) = *sent;
-                self.on_web_sent(sent, reply, deadline);
+            Event::WebJob(job) => {
+                let (job, reply, deadline) = *job;
+                self.on_web_job(job, reply, deadline);
             }
             Event::WebTyped(typed) => {
-                let (sent, typed) = *typed;
-                self.on_web_typed(&sent, &typed);
+                let (job, typed) = *typed;
+                self.on_web_typed(&job, &typed);
             }
             Event::WebCommand(command) => self.send_web(command),
             Event::WebNote(note) => {

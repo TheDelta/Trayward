@@ -153,10 +153,10 @@ pub fn run() {
         // What a phone sends a session goes to the UI thread, which has it typed (or not); the
         // request's thread waits for what became of it.
         let sent_ctl = SendHwnd::new(ctl);
-        web_page.set_sender(Box::new(move |sent| {
+        web_page.set_sender(Box::new(move |job| {
             let (reply, answer) = std::sync::mpsc::channel();
             let deadline = std::time::Instant::now() + super::web::START_BY;
-            post_boxed(sent_ctl, POSTED_WEB_SENT, (sent, reply, deadline));
+            post_boxed(sent_ctl, POSTED_WEB_SENT, (job, reply, deadline));
             answer.recv_timeout(super::web::SEND_WAIT).unwrap_or(Err(crate::web::router::NotNow::Failed))
         }));
         let web = (!crate::demo::active()).then(|| {
@@ -486,7 +486,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_LIVE => boxed(value).map(Event::LiveFeed),
         POSTED_WEB => boxed(value).map(Event::Web),
         POSTED_WEB_FEED => boxed(value).map(Event::WebFeed),
-        POSTED_WEB_SENT => boxed(value).map(Event::WebSent),
+        POSTED_WEB_SENT => boxed(value).map(Event::WebJob),
         POSTED_WEB_TYPED => boxed(value).map(Event::WebTyped),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),

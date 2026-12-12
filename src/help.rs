@@ -252,6 +252,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Off by default. Phones you allow below type into a session's empty input line in a terminal, after a PIN set here; never while the PC is in use. Each text shows here.",
     ),
     (
+        "Answer from the phone (experimental)",
+        "Off by default. Phones that may send also answer a session's dialogs: allow or refuse once, or pick an option. Never while the PC is in use.",
+    ),
+    (
         "Paired devices",
         "Each phone you paired, and when it was last seen. Remove takes its key back at once; one unseen for 90 days goes by itself.",
     ),

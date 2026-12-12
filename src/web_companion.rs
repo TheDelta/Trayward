@@ -52,8 +52,7 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
             paired: trayward_core::os::local_date(d.paired_at / 1000),
             seen: seen((now_ms - d.last_seen.max(d.paired_at)) / 1000),
             may_send: d.may_send,
-            sent: (d.last_sent > 0)
-                .then(|| f("sent {0} ago", &[&crate::timefmt::ago((now_ms - d.last_sent).max(0) / 1000)])),
+            sent: (d.last_sent > 0).then(|| sent((now_ms - d.last_sent).max(0) / 1000)),
         })
         .collect()
 }
@@ -61,6 +60,12 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
 /// When a device was last seen, `secs` ago: "seen just now", "seen 4m ago".
 fn seen(secs: i64) -> String {
     if secs < 60 { t("seen just now").to_string() } else { f("seen {0} ago", &[&crate::timefmt::ago(secs)]) }
+}
+
+/// When a device last sent text, `secs` ago: "sent just now", "sent 4m ago" (`ago` says
+/// "now" under a minute, which "sent {0} ago" can't take).
+fn sent(secs: i64) -> String {
+    if secs < 60 { t("sent just now").to_string() } else { f("sent {0} ago", &[&crate::timefmt::ago(secs)]) }
 }
 
 /// The CA's fingerprint and until when it's valid, for the Certificate card.
@@ -353,6 +358,25 @@ mod tests {
         let now = Device { last_seen: NOW - 5_000, ..Device::default() };
         assert_eq!(device_rows(&[now], NOW)[0].seen, "seen just now");
         assert!(device_rows(&[], NOW).is_empty());
+    }
+
+    /// When a device last sent text: never, just now (not "sent now ago"), minutes ago; in
+    /// English and German.
+    #[test]
+    fn says_when_a_device_last_sent() {
+        let at = |last_sent: i64| {
+            let d = Device { paired_at: NOW - 7_200_000, last_sent, may_send: true, ..Device::default() };
+            device_rows(&[d], NOW).remove(0).sent
+        };
+        i18n::set(Choice::English);
+        assert_eq!(at(0), None, "never");
+        assert_eq!(at(NOW - 5_000).as_deref(), Some("sent just now"));
+        assert_eq!(at(NOW + 5_000).as_deref(), Some("sent just now"), "the clock set back");
+        assert_eq!(at(NOW - 240_000).as_deref(), Some("sent 4m ago"));
+        i18n::set(Choice::German);
+        assert_eq!(at(NOW - 5_000).as_deref(), Some("gerade eben gesendet"));
+        assert!(at(NOW - 240_000).is_some_and(|s| s.starts_with("vor ") && s.ends_with(" gesendet")));
+        i18n::set(Choice::English);
     }
 
     #[test]

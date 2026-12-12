@@ -36,6 +36,8 @@ pub const PIN_MAX: usize = 64;
 pub const TEXT_MAX: usize = 1000;
 /// The least time between two sends of a device.
 pub const GAP_MS: i64 = 5_000;
+/// Between two reads of a dialog by one device (ms).
+pub const LOOK_GAP_MS: i64 = 1_000;
 /// Hash rounds for a PIN: a little work for each guess at a stolen hash.
 const ROUNDS: u32 = 10_000;
 
@@ -206,6 +208,8 @@ struct Held {
     open_until: i64,
     wrong: u32,
     last_sent: Option<i64>,
+    last_look: Option<i64>,
+    last_answer: Option<i64>,
 }
 
 /// Whether sending is on, the PIN, and each device's unlock (see the module's documentation).
@@ -312,9 +316,32 @@ impl Sending {
         }
     }
 
+    /// Device `id` reads a dialog now, if it didn't a moment ago ([`LOOK_GAP_MS`]: each read
+    /// starts a process on the PC); else in how many seconds it may.
+    pub fn look(&mut self, id: &str, now: i64) -> Result<(), u64> {
+        once_a_second(&mut self.held.entry(id.to_string()).or_default().last_look, now)
+    }
+
+    /// Device `id` answers a dialog now, if it didn't a moment ago ([`LOOK_GAP_MS`] too: each
+    /// answer starts a process and shows a notification on the PC); else in how many seconds.
+    pub fn answering(&mut self, id: &str, now: i64) -> Result<(), u64> {
+        once_a_second(&mut self.held.entry(id.to_string()).or_default().last_answer, now)
+    }
+
     /// Forgets device `id`'s unlock (its right was taken back, or it was removed).
     pub fn forget(&mut self, id: &str) {
         self.held.remove(id);
+    }
+}
+
+/// Now, if `last` is [`LOOK_GAP_MS`] ago or more (and then it's now); else in how many seconds.
+fn once_a_second(last: &mut Option<i64>, now: i64) -> Result<(), u64> {
+    match *last {
+        Some(at) if now >= at && now - at < LOOK_GAP_MS => Err(((LOOK_GAP_MS - (now - at)) as u64).div_ceil(1000)),
+        _ => {
+            *last = Some(now);
+            Ok(())
+        }
     }
 }
 

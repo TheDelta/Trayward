@@ -57,8 +57,8 @@ impl App {
         }
         let language_changed = p.language != self.prefs.language;
         let transcripts_off = self.prefs.transcripts && !p.transcripts;
-        let web_changed = (p.web_companion, p.web_port, p.web_send)
-            != (self.prefs.web_companion, self.prefs.web_port, self.prefs.web_send);
+        let web_changed = (p.web_companion, p.web_port, p.web_send, p.web_answer)
+            != (self.prefs.web_companion, self.prefs.web_port, self.prefs.web_send, self.prefs.web_answer);
         self.prefs = p;
         if web_changed {
             self.configure_web();
@@ -753,6 +753,28 @@ Switch on sending from the phone?",
                 set(p);
             }
         }
+        Action::WebAnswer(false) => {
+            p.web_answer = false;
+            set(p);
+        }
+        Action::WebAnswer(true) => {
+            let ask = i18n::t(
+                "Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question. It works while sending from the phone is on, with the same PIN.
+
+An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. Questions with several parts or with options to tick, and answers to type, stay at the PC.
+
+Trayward presses the option's number only when nobody used this PC for 10 seconds and the same dialog still shows. Every answer shows a notification here.
+
+Like sending, it's early and experimental, with the same risks: use it only on a network you trust and that's secured.
+
+Switch on answering from the phone?",
+            );
+            if p.web_answer || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.web_answer = true;
+                set(p);
+            }
+        }
         Action::MaySend(id, allow) => {
             let name = m.web.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
             let ask = i18n::f(
@@ -812,6 +834,7 @@ Switch on sending from the phone?",
                     let mut p = after_dialog(p);
                     p.web_companion = false;
                     p.web_send = false;
+                    p.web_answer = false;
                     set(p);
                 }
             }

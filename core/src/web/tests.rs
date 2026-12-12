@@ -500,9 +500,9 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
     // session waits for a prompt.
     let sent = Arc::new(Mutex::new(Vec::new()));
     let into = Arc::clone(&sent);
-    page.set_sender(Box::new(move |s| {
-        into.lock().unwrap().push(s);
-        Ok(())
+    page.set_sender(Box::new(move |job| {
+        into.lock().unwrap().push(job);
+        Ok(super::page::Done::Sent)
     }));
     let say = |text: &str| post(port, want, "/api/live/s-1/send", &cookie, &format!(r#"{{"text":"{text}"}}"#));
     assert!(say("hi").starts_with("HTTP/1.1 403"));
@@ -517,7 +517,8 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
     let ok = say("Run the tests");
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     let got = sent.lock().unwrap().clone();
-    assert_eq!(got, [super::page::Sent { id: "s-1".into(), text: "Run the tests".into(), device: "Phone".into() }]);
+    let sent = super::page::Sent { id: "s-1".into(), text: "Run the tests".into(), device: "Phone".into() };
+    assert_eq!(got, [super::page::Job::Send(sent)]);
 
     // Stopped: the page publishes nothing more.
     assert!(server.wait(Duration::from_secs(2)));

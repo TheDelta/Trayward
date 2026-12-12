@@ -1,5 +1,7 @@
 //! What a terminal shows of Claude Code's input line, so a phone's text is only typed into
-//! an empty one and only sent when it shows there whole (see [`super::send`]).
+//! an empty one and only sent when it shows there whole (see [`super::send`]); and of the
+//! dialogs it shows while a session waits for the user, so a phone can answer one
+//! ([`dialog`], below).
 //!
 //! The app reads the terminal's visible rows (`terminal.rs`) and asks
 //! [`input_line`] before typing: the line must be empty, else the text would go in with
@@ -118,6 +120,175 @@ fn wide(c: char) -> bool {
         | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
 }
 
+// ---------- dialogs ----------
+//
+// While a session waits for the user, Claude Code shows a dialog in place of its input line:
+// a permission to give (a command to run, a file to edit) or a question (its AskUserQuestion
+// tool). It starts below a rule across the terminal, lists its options numbered (`❯ 1. Yes`,
+// a description indented below some), and ends with a hint row (`Esc to cancel · …`). A
+// number key picks its option at once. [`dialog`] reads it, so a phone can be shown it and
+// answer with one of the options a phone may pick ([`Dialog::answers`]); the answer is
+// pressed only while the same dialog shows ([`Dialog::key`]).
+
+/// A dialog Claude Code shows while a session waits for the user.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Dialog {
+    /// A permission or a question.
+    pub kind: DialogKind,
+    /// What it shows above its options, row by row (the command, the file, the question).
+    pub text: Vec<String>,
+    /// Its options, numbered from 1.
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DialogKind {
+    /// A tool may run: Yes, its lasting variants, No.
+    Permission,
+    /// The session asks the user to pick (with "Type something" added, and in some versions
+    /// "Chat about this").
+    Question,
+}
+
+/// One of a dialog's options: its number (the key that picks it) and what it says.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Choice {
+    pub number: u32,
+    pub label: String,
+}
+
+/// The row a dialog ends with: what its keys do (in lower case: Claude Code writes it either
+/// way, `Esc to cancel · Tab to amend`, `↑/↓ to navigate · enter to select · esc to cancel`).
+const DIALOG_END: &str = "esc to cancel";
+/// The options Claude Code adds to a question: they need typing, not a pick. The first always,
+/// the second only in some versions.
+const QUESTION_EXTRAS: [&str; 2] = ["Type something", "Chat about this"];
+
+/// A row that's an option: `❯ 1. Yes`, `  2. No`; its number and label.
+fn option(row: &str) -> Option<Choice> {
+    option_at(row).map(|(choice, _)| choice)
+}
+
+/// A row that's an option, and the column its number is in (an option's other rows, and a
+/// label wrapped onto them, are indented further).
+fn option_at(row: &str) -> Option<(Choice, usize)> {
+    let column = row.chars().position(|c| !c.is_whitespace() && c != '❯')?;
+    let rest = row.trim_start();
+    let rest = rest.strip_prefix('❯').unwrap_or(rest).trim_start();
+    let (number, label) = rest.split_once(". ")?;
+    let number = number.parse::<u32>().ok().filter(|n| (1..=9).contains(n) && number.len() == 1)?;
+    let label = label.trim();
+    (!label.is_empty()).then(|| (Choice { number, label: label.to_string() }, column))
+}
+
+/// A row that looks like a rule, wherever it starts: inside a dialog, something drawn to look
+/// like its edge.
+fn rule_like(row: &str) -> bool {
+    let row = row.trim();
+    row.chars().count() >= RULE_MIN && row.chars().all(|c| c == '─')
+}
+
+/// The dialog on the screen, if there's one a phone can be shown: one question or one
+/// permission, its options numbered 1 to 9. A question with several parts (tabs to
+/// `Submit`) or one that takes several options (`[ ]`) isn't: none.
+///
+/// It's read from the bottom: the last row with something on it says what the keys do,
+/// above it the options (the last run that starts at 1, numbered in order, their numbers
+/// in one column), above them what it asks, up to a rule across the terminal from its first
+/// column. Anything that doesn't fit (a rule inside what it asks, options out of line, the
+/// same label twice) is read as no dialog: what the model wrote (a command, a reply, an
+/// option's label) can't be made to look like a dialog's edge or options.
+pub fn dialog(rows: &[String]) -> Option<Dialog> {
+    let end = rows.iter().rposition(|r| !r.trim().is_empty())?;
+    if !rows.get(end)?.to_lowercase().contains(DIALOG_END) {
+        return None;
+    }
+    let first = (0..end).rev().find(|&at| rows.get(at).and_then(|r| option(r)).is_some_and(|c| c.number == 1))?;
+    let mut options: Vec<Choice> = Vec::new();
+    let mut column = None;
+    for (choice, at) in rows.get(first..end)?.iter().filter_map(|r| option_at(r)) {
+        if *column.get_or_insert(at) != at || options.iter().any(|c| c.label == choice.label) {
+            return None;
+        }
+        options.push(choice);
+    }
+    if options.iter().enumerate().any(|(at, c)| c.number as usize != at + 1) {
+        return None;
+    }
+    let top = (0..first).rev().find(|&at| rows.get(at).is_some_and(|r| rule(r)))?;
+    let asks = rows.get(top + 1..first)?;
+    if !across(rows, top) || asks.iter().any(|r| rule_like(r)) {
+        return None;
+    }
+    let text: Vec<String> =
+        asks.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty() && !r.chars().all(|c| c == '╌')).collect();
+    let several = text.iter().any(|r| r.contains("Submit"));
+    let boxes = options.iter().any(|c| c.label.starts_with("[ ]") || c.label.starts_with("[✔]"));
+    if several || boxes || text.is_empty() {
+        return None;
+    }
+    // A question ends with Claude Code's extras, in their order (the second only in some
+    // versions), and has them nowhere else.
+    let extra = |c: &Choice| QUESTION_EXTRAS.iter().position(|e| c.label.starts_with(e));
+    let extras: Vec<Option<usize>> = options.iter().map(extra).collect();
+    let question = match extras.as_slice() {
+        [own @ .., Some(0), Some(1)] | [own @ .., Some(0)] if !own.is_empty() && own.iter().all(Option::is_none) => {
+            true
+        }
+        all if all.iter().all(Option::is_none) => false,
+        _ => return None,
+    };
+    let kind = if question { DialogKind::Question } else { DialogKind::Permission };
+    // Shown as they are: a bidi control in a command would make it read otherwise where it's
+    // shown (the phone, the live view) than in the terminal, where it runs.
+    let text = text.iter().map(|r| marked(r)).collect();
+    let options = options.into_iter().map(|c| Choice { label: marked(&c.label), ..c }).collect();
+    Some(Dialog { kind, text, options })
+}
+
+/// `text` with each invisible format character (a bidi control, a zero-width one: see
+/// `pairing::invisible_format`) shown as its code point, `⟨U+202E⟩`: what's shown of a
+/// command reads as it runs, neither reordered nor with hidden parts.
+pub fn marked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if super::pairing::invisible_format(c) {
+            out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl Dialog {
+    /// The options a phone may pick: a permission's one-time Yes and its No (never one that
+    /// lasts, as "Yes, and don't ask again", nor one that switches modes); a question's own
+    /// options (not those that need typing).
+    pub fn answers(&self) -> Vec<&Choice> {
+        self.options
+            .iter()
+            .filter(|c| match self.kind {
+                DialogKind::Permission => c.label == "Yes" || c.label == "No" || c.label.starts_with("No,"),
+                DialogKind::Question => !QUESTION_EXTRAS.iter().any(|extra| c.label.starts_with(extra)),
+            })
+            .collect()
+    }
+
+    /// What tells this dialog from another: a hash of what it shows (its text and options),
+    /// as hex. The phone sends it back with its answer, which is pressed only while the
+    /// dialog on the screen has the same.
+    pub fn key(&self) -> Option<String> {
+        let mut all = self.text.join("\n");
+        for c in &self.options {
+            all.push_str(&format!("\n{}. {}", c.number, c.label));
+        }
+        let hash = crate::os::sha256(all.as_bytes()).ok()?;
+        Some(hash.iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +382,177 @@ mod tests {
         assert!(shows(&screen(&["❯ grüße �� world"]), "grüße 🎉 world"));
         assert!(!shows(&screen(&["❯ grüße � world"]), "grüße world"));
         assert!(!shows(&screen(&["❯ aa"]), "a"), "narrow repeats are text");
+    }
+
+    /// A permission dialog as Claude Code 2.1 shows it (read from a real one).
+    fn permission() -> Vec<String> {
+        [
+            "❯ Run this shell command: rm -f probe.txt",
+            "  ⎿  $ rm -f probe.txt",
+            RULE,
+            " Bash command",
+            " Tip: auto mode handles these prompts for you — choose \"switch to auto mode\" below",
+            " Remove a probe file if it exists",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " rm -f probe.txt",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. Yes, and always allow access to C:\\code\\app from this project",
+            "   3. Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "   4. No",
+            " Esc to cancel · Tab to amend",
+            "",
+        ]
+        .iter()
+        .map(|r| (*r).to_string())
+        .collect()
+    }
+
+    /// A question (AskUserQuestion), as Claude Code 2.1 shows it.
+    fn question(tabs: &str, options: &[&str]) -> Vec<String> {
+        let mut out = vec!["● 1. An earlier list".to_string(), "  2. in a reply".into(), RULE.into(), tabs.into()];
+        out.push("Which fruit?".into());
+        for (n, o) in options.iter().enumerate() {
+            out.push(format!("{} {}. {o}", if n == 0 { "❯" } else { " " }, n + 1));
+            out.push(format!("     Pick {o}"));
+        }
+        let n = options.len();
+        out.extend([format!("  {}. Type something.", n + 1), RULE.into(), format!("  {}. Chat about this", n + 2)]);
+        out.push("Enter to select · ↑/↓ to navigate · Esc to cancel".into());
+        out
+    }
+
+    #[test]
+    fn reads_a_permission_dialog() {
+        let d = dialog(&permission()).unwrap();
+        assert_eq!(d.kind, DialogKind::Permission);
+        assert_eq!(d.text.first().map(String::as_str), Some("Bash command"));
+        assert!(d.text.iter().any(|r| r == "rm -f probe.txt"));
+        assert_eq!(d.text.last().map(String::as_str), Some("Do you want to proceed?"));
+        assert_eq!(d.options.len(), 4);
+        // Only the one-time Yes and the No: nothing that lasts or switches modes.
+        let answers: Vec<(u32, &str)> = d.answers().iter().map(|c| (c.number, c.label.as_str())).collect();
+        assert_eq!(answers, [(1, "Yes"), (4, "No")]);
+        let key = d.key().unwrap();
+        assert_eq!(key.len(), 64);
+        // Another command: another key.
+        let mut other = permission();
+        other[7] = " rm -rf build".into();
+        assert_ne!(dialog(&other).unwrap().key().unwrap(), key);
+        // A bidi control or a zero-width character shows: the command reads as it runs.
+        let mut hidden = permission();
+        hidden[7] = " rm -f probe.txt \u{202E}txt.\u{2066}x\u{200B}y".into();
+        hidden[11] = "   2. Ye\u{200B}s".into();
+        let d = dialog(&hidden).unwrap();
+        assert!(d.text.iter().any(|r| r == "rm -f probe.txt ⟨U+202E⟩txt.⟨U+2066⟩x⟨U+200B⟩y"), "{:?}", d.text);
+        // An option that only looks like Yes isn't one a phone is offered.
+        assert_eq!(d.options.get(1).map(|c| c.label.as_str()), Some("Ye⟨U+200B⟩s"));
+        assert_eq!(d.answers().iter().map(|c| c.number).collect::<Vec<_>>(), [1, 4]);
+    }
+
+    #[test]
+    fn reads_a_question() {
+        let d = dialog(&question(" ☐ Fruit", &["Apple", "Pear"])).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        assert_eq!(d.text, ["☐ Fruit", "Which fruit?"]);
+        // Its own options, not those that need typing; a numbered list above isn't one.
+        let answers: Vec<&str> = d.answers().iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(answers, ["Apple", "Pear"]);
+        assert_eq!(d.options.last().map(|c| c.number), Some(4));
+    }
+
+    /// A question as a later Claude Code shows it (read from a real one, in tmux): the footer in
+    /// lower case, and "Type something else" the one extra.
+    fn question_lower() -> Vec<String> {
+        [
+            "❯ Ask me a test question with the AskUserQuestion tool, three options to pick",
+            "  from.",
+            "",
+            RULE,
+            " Ask · Test",
+            "",
+            " Test question: which number do you pick?",
+            "",
+            " ❯ 1. 1",
+            "      Pick option one.",
+            "   2. 2",
+            "      Pick option two.",
+            "   3. 3",
+            "      Pick option three.",
+            "   4. Type something else",
+            "",
+            " ↑/↓ to navigate · enter to select · esc to cancel",
+            "",
+        ]
+        .iter()
+        .map(|r| (*r).to_string())
+        .collect()
+    }
+
+    #[test]
+    fn reads_a_question_with_one_extra_and_a_lower_case_footer() {
+        let d = dialog(&question_lower()).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        assert_eq!(d.text, ["Ask · Test", "Test question: which number do you pick?"]);
+        let answers: Vec<(u32, &str)> = d.answers().iter().map(|c| (c.number, c.label.as_str())).collect();
+        assert_eq!(answers, [(1, "1"), (2, "2"), (3, "3")]);
+        // The footer in either case, with or without the second extra.
+        let mut upper = question_lower();
+        upper[16] = " ↑/↓ to navigate · Enter to select · Esc to cancel".into();
+        assert_eq!(dialog(&upper).map(|d| d.kind), Some(DialogKind::Question));
+        let mut both = question_lower();
+        both.insert(15, "   5. Chat about this".into());
+        assert_eq!(dialog(&both).map(|d| d.answers().len()), Some(3));
+        // The extras out of order, or the second alone: no dialog.
+        let mut swapped = question_lower();
+        swapped[14] = "   4. Chat about this".into();
+        assert_eq!(dialog(&swapped), None);
+        swapped.insert(15, "   5. Type something else".into());
+        assert_eq!(dialog(&swapped), None);
+        // A footer that doesn't say Esc cancels: no dialog.
+        let mut other = question_lower();
+        other[16] = " ↑/↓ to navigate · enter to select".into();
+        assert_eq!(dialog(&other), None);
+    }
+
+    #[test]
+    fn leaves_out_what_a_phone_cant_answer() {
+        // Several questions (tabs to Submit), or several options to tick.
+        assert_eq!(dialog(&question("←  ☐ Fruit  ☐ Colors  ✔ Submit  →", &["Apple", "Pear"])), None);
+        assert_eq!(dialog(&question(" ☐ Colors", &["[ ] Red", "[ ] Blue"])), None);
+        // No dialog: the input line, or something else.
+        assert_eq!(dialog(&screen(&["❯ "])), None);
+        assert_eq!(dialog(&rows("1. a\n2. b\nEsc to cancel")), None, "no rule above");
+        assert_eq!(dialog(&[]), None);
+        // Options out of order, or past 9.
+        let mut skipped = permission();
+        skipped.remove(12);
+        assert_eq!(dialog(&skipped), None);
+        assert_eq!(option("  10. Ten"), None);
+        assert_eq!(option("  1. "), None);
+        assert_eq!(option("❯ 3. No"), Some(Choice { number: 3, label: "No".into() }));
+    }
+
+    /// What the model writes into a dialog (a command, an option's label) can't fake its
+    /// edge or its options: such a dialog isn't read at all.
+    #[test]
+    fn a_dialog_the_model_tampered_with_is_no_dialog() {
+        // A rule inside the command, to hide what comes before it: no dialog.
+        let mut hidden = permission();
+        hidden.insert(8, format!("  {}", "─".repeat(60)));
+        assert_eq!(dialog(&hidden), None);
+        // An option's label wrapped onto rows that look like options: out of line.
+        let mut wrapped = permission();
+        wrapped.insert(12, "      1. Type something".into());
+        wrapped.insert(13, "      2. Apple".into());
+        assert_eq!(dialog(&wrapped), None);
+        // Claude Code's extras anywhere but at a question's end, or the same label twice.
+        assert_eq!(dialog(&question(" ☐ Fruit", &["Type something", "Pear"])), None);
+        assert_eq!(dialog(&question(" ☐ Fruit", &["Pear", "Pear"])), None);
+        // A rule not across the terminal, or indented, is no dialog's top.
+        let mut narrow = permission();
+        narrow[2] = "─".repeat(20);
+        assert_eq!(dialog(&narrow), None);
     }
 }

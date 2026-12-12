@@ -873,8 +873,9 @@ ends it). Next to it, the steps, the address, and two fingerprints with **Copy**
    page shows your limits and sessions. A code that's wrong, used or expired, or a phone you didn't
    allow within 2 minutes, says so: make a new one (**New code**) and scan it again.
 
-The window shows when the phone paired, with **Done** (closes it) and **Pair another phone**. The button is there while the
-web companion listens; otherwise the card says it needs to. The QR code is black on white whatever
+The window shows when the phone paired, with **Done** (closes it) and **Pair another phone**.
+**Pair a phone** is in the Address card while the web companion listens; otherwise the card says
+why it doesn't. The QR code is black on white whatever
 the theme. Screen readers hear each part, but never the code.
 
 ### Send from the phone (experimental)
@@ -924,11 +925,33 @@ anything that takes the keys without changing that line (vim mode's normal mode,
 as keys: Enter then waits, since the line doesn't show the text. Only switch it on if you paired
 your phones without a certificate warning (see [Pair a phone](#pair-a-phone)).
 
+### Answer from the phone (experimental)
+
+Off by default. On, the phones that may [send from the phone](#send-from-the-phone-experimental) can
+also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit
+once, or pick an option of its question. It works only while sending is on, with the same PIN and
+the same right per phone (**Allow sending** in [Paired devices](#paired-devices)). An allowed command
+runs with your permissions on this PC, so it's fenced in like sending:
+
+- **What the phone shows:** while the session waits for you, the box at the bottom of its live view
+  shows the dialog as the terminal shows it (the command, the file, the question) and its options
+  as buttons. Trayward reads it from the terminal of a session that runs in one on this PC.
+- **Only one-time options:** of a permission, **Yes** and **No**, never one that allows something
+  for good ("Yes, and don't ask again…") or switches modes; of a question, its own options. A
+  question with several parts or with options to tick, and an answer to type, stay at the PC: the
+  phone says so.
+- **Only that dialog:** Trayward presses the option's number only when nobody used the keyboard or
+  mouse for 10 seconds and the terminal still shows the same dialog with that option. Another
+  dialog by then: the phone shows that one instead.
+- **You see it:** every answer shows a notification here, with the phone's name, the option and the
+  session, or why it wasn't given.
+
 ### Paired devices
 
 Each phone you paired: its name, when it was paired and when it was last seen. **Remove** (red,
 asks first) takes its key back at once: it can't open the page any more, and a page it has open
-stops getting news. **Remove all** does it for every one. While
+stops getting news. **Remove all**, at the list's top while there's more than one, does it for
+every one. The list shows two; more are counted below them. While
 [sending from the phone](#send-from-the-phone-experimental) is on, **Allow sending** (asks first) or
 **Stop sending** says whether a phone may send text (**Allow sending** only while the web companion
 listens), and its row says when it last did. A phone not seen for 90 days is removed by
@@ -944,7 +967,8 @@ phone.
 The certificate authority (CA) Trayward made for the web companion, on this PC: its fingerprint and
 until when it's valid (2 years). Phones install it once (see [Pair a phone](#pair-a-phone)); the
 server's own certificate, which it signs, is made anew by itself when the PC's addresses change or
-it runs out, and phones keep trusting it. Its keys never leave the PC.
+it runs out, and phones keep trusting it. Its keys never leave the PC. Switching the web companion
+off keeps the paired devices and the certificate.
 
 The CA can only vouch for addresses on local networks (10.x.x.x, 172.16.x.x to 172.31.x.x,
 192.168.x.x, and IPv6 addresses starting with fc or fd), never for a website's name: your phone

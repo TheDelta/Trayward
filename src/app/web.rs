@@ -21,7 +21,7 @@ use crate::terminal::Typed;
 use crate::web::companion::{self, Command, Report};
 use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
-use crate::web::page::Sent;
+use crate::web::page::{Done, Job};
 use crate::web::router::NotNow;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
@@ -33,7 +33,21 @@ use windows::Win32::Foundation::RECT;
 
 /// Where the UI thread says what became of a text a phone sent (the server's thread waits
 /// there).
-pub(super) type Reply = std::sync::mpsc::Sender<Result<(), NotNow>>;
+pub(super) type Reply = std::sync::mpsc::Sender<Result<Done, NotNow>>;
+
+/// What a phone hears when the helper couldn't do it ([`Typed::Sent`] isn't one).
+fn not_now(typed: &Typed) -> NotNow {
+    match typed {
+        Typed::Gone => NotNow::Gone,
+        Typed::InUse => NotNow::InUse,
+        Typed::Draft => NotNow::Draft,
+        Typed::Unseen => NotNow::Unseen,
+        Typed::Unsent => NotNow::Unsent,
+        Typed::NoDialog => NotNow::NoDialog,
+        Typed::Changed => NotNow::Changed,
+        Typed::Sent | Typed::Failed(_) => NotNow::Failed,
+    }
+}
 
 /// How long the server's thread waits for that: the typing's own limit, and a little.
 pub(super) const SEND_WAIT: Duration = Duration::from_secs(15);
@@ -52,6 +66,7 @@ impl App {
     /// Tells the companion's thread whether sending is on (with its PIN), then whether it's
     /// on, and its port: the PIN first, so a server that starts now has it.
     pub(super) fn configure_web(&self) {
+        self.web_page.set_answering(self.prefs.web_send && self.prefs.web_answer);
         self.send_web(Command::Sending(self.web_send_pin()));
         self.send_web(Command::Configure { on: self.prefs.web_companion, port: self.prefs.web_port });
     }
@@ -71,96 +86,129 @@ impl App {
         (self.prefs.web_send && interactive && s.distro.is_none()).then_some(s.claude_pid).flatten()
     }
 
-    /// A phone sent session `sent.id` a text: typed into its terminal on a thread of its own,
-    /// if it still takes it (sending on, the same process still in a terminal, waiting for a
-    /// prompt, no other text sent it a moment ago) and the server still waits for the answer
-    /// (`deadline`). What became of it goes to `reply` and shows in a bubble.
-    pub(super) fn on_web_sent(&mut self, sent: Sent, reply: Reply, deadline: Instant) {
+    /// A phone asks something of a session's terminal ([`Job`]): a text typed, its dialog read
+    /// or answered, on a thread of its own, if the session still takes it (on, the same process
+    /// still in a terminal; for a text, waiting for a prompt and no other text a moment ago;
+    /// for a dialog, waiting for the user and answering on), and the server still waits for
+    /// the answer (`deadline`). What came of it goes to `reply` and, but for reading, shows in
+    /// a bubble.
+    pub(super) fn on_web_job(&mut self, job: Job, reply: Reply, deadline: Instant) {
         // This thread was busy until the server gave up: the phone was told it failed, so
-        // it isn't typed now after all (or it might be sent twice).
+        // it isn't done now after all (or it might be done twice).
         if Instant::now() > deadline {
             let why = i18n::t("The phone stopped waiting for it, so nothing was typed.");
-            return self.refuse_sent(&sent, &reply, NotNow::Failed, why);
+            return self.refuse_job(&job, &reply, NotNow::Failed, why);
         }
         if !self.web_kept() {
             let _ = reply.send(Err(NotNow::Elsewhere));
             return;
         }
-        let no_longer = i18n::t("The session no longer waits for a prompt in a terminal here.");
-        let Some(s) = self.sessions.get(&sent.id) else {
-            return self.refuse_sent(&sent, &reply, NotNow::Gone, no_longer);
+        let (id, text) = match &job {
+            Job::Send(sent) => (sent.id.clone(), true),
+            Job::Look(id) | Job::Answer(id, ..) => (id.clone(), false),
         };
+        let no_longer = if text {
+            i18n::t("The session no longer waits for a prompt in a terminal here.")
+        } else {
+            i18n::t("The session no longer waits for you in a terminal here.")
+        };
+        let Some(s) = self.sessions.get(&id) else { return self.refuse_job(&job, &reply, NotNow::Gone, no_longer) };
         let (started, status) = (s.claude_started, s.status);
-        let Some(pid) = self.web_terminal(&sent.id) else {
-            return self.refuse_sent(&sent, &reply, NotNow::Elsewhere, no_longer);
+        let Some(pid) = self.web_terminal(&id).filter(|_| text || self.prefs.web_answer) else {
+            return self.refuse_job(&job, &reply, NotNow::Elsewhere, no_longer);
         };
-        // Its process ended, and the pid may be another's by now.
-        if !win::process_alive(pid, started) {
+        // Its process ended, and the pid may be another's by now: the same start time, or
+        // (none known) not known to be the same.
+        if started.is_none() || win::process_start_time(pid) != started {
             let gone = crate::terminal::typed_why(&Typed::Gone).unwrap_or_default();
-            return self.refuse_sent(&sent, &reply, NotNow::Gone, &gone);
+            return self.refuse_job(&job, &reply, NotNow::Gone, &gone);
         }
-        // A text sent it a moment ago: it's working on that, even if its hook hasn't said so.
-        let now = now_ms();
-        self.web_sent_at.retain(|_, at| now - *at < SESSION_GAP_MS);
-        let waits = matches!(status, crate::sessions::Status::Idle | crate::sessions::Status::Done);
-        if !waits || self.web_sent_at.contains_key(&sent.id) {
-            return self.refuse_sent(&sent, &reply, NotNow::Busy, no_longer);
+        if text {
+            // A text sent it a moment ago: it's working on that, even if its hook hasn't said so.
+            let now = now_ms();
+            self.web_sent_at.retain(|_, at| now - *at < SESSION_GAP_MS);
+            let waits = matches!(status, crate::sessions::Status::Idle | crate::sessions::Status::Done);
+            if !waits || self.web_sent_at.contains_key(&id) {
+                return self.refuse_job(&job, &reply, NotNow::Busy, no_longer);
+            }
+            self.web_sent_at.insert(id, now);
+        } else if status != crate::sessions::Status::NeedsInput {
+            return self.refuse_job(&job, &reply, NotNow::NoDialog, no_longer);
         }
-        self.web_sent_at.insert(sent.id.clone(), now);
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
-            let typed = crate::terminal::type_into(pid, started, &sent.text);
-            let _ = reply.send(match &typed {
-                Typed::Sent => Ok(()),
-                Typed::Gone => Err(NotNow::Gone),
-                Typed::InUse => Err(NotNow::InUse),
-                Typed::Draft => Err(NotNow::Draft),
-                Typed::Unseen => Err(NotNow::Unseen),
-                Typed::Unsent => Err(NotNow::Unsent),
-                Typed::Failed(_) => Err(NotNow::Failed),
-            });
-            post_boxed(ctl, POSTED_WEB_TYPED, (sent, typed));
+            let typed = match &job {
+                Job::Send(sent) => crate::terminal::type_into(pid, started, &sent.text),
+                Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer),
+                Job::Look(_) => {
+                    let read = crate::terminal::look_into(pid, started);
+                    let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
+                    return;
+                }
+            };
+            let done = if text { Done::Sent } else { Done::Answered };
+            let _ = reply.send(if typed == Typed::Sent { Ok(done) } else { Err(not_now(&typed)) });
+            post_boxed(ctl, POSTED_WEB_TYPED, (job, typed));
         });
     }
 
-    /// Says why a text isn't typed: to the phone (`not`) and in a bubble (`why`).
-    fn refuse_sent(&mut self, sent: &Sent, reply: &Reply, not: NotNow, why: &str) {
+    /// Says why `job` isn't done: to the phone (`not`) and, but for reading, in a bubble (`why`).
+    fn refuse_job(&mut self, job: &Job, reply: &Reply, not: NotNow, why: &str) {
         let _ = reply.send(Err(not));
-        self.show_bubble(self.sent_bubble(sent, Some(why.to_string())));
+        if let Some(bubble) = self.job_bubble(job, Some(why.to_string())) {
+            self.show_bubble(bubble);
+        }
     }
 
-    /// What became of the text: a bubble says it was sent, or why not.
-    pub(super) fn on_web_typed(&mut self, sent: &Sent, typed: &Typed) {
-        self.show_bubble(self.sent_bubble(sent, crate::terminal::typed_why(typed)));
+    /// What became of a text or an answer: a bubble says it was done, or why not.
+    pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
+        if let Some(bubble) = self.job_bubble(job, crate::terminal::typed_why(typed)) {
+            self.show_bubble(bubble);
+        }
     }
 
-    /// The bubble for a text a phone sent: who sent what to which session (its folder and
-    /// what it's about), or why it wasn't sent.
-    fn sent_bubble(&self, sent: &Sent, failed: Option<String>) -> bubble::Model {
-        let session = self.sessions.get(&sent.id).map_or_else(String::new, |s| match s.description() {
+    /// The bubble for a text a phone sent or a dialog it answered: who sent or picked what in
+    /// which session (its folder and what it's about), or why it wasn't done. None for
+    /// reading a dialog, which changes nothing.
+    fn job_bubble(&self, job: &Job, failed: Option<String>) -> Option<bubble::Model> {
+        let (id, device, quote, answered) = match job {
+            Job::Look(_) => return None,
+            Job::Send(sent) => {
+                let start: String = sent.text.chars().take(80).collect();
+                let quote = if start.len() < sent.text.len() { format!("{start}…") } else { start };
+                (&sent.id, &sent.device, quote, false)
+            }
+            Job::Answer(id, answer, device) => (id, device, answer.label.clone(), true),
+        };
+        let session = self.sessions.get(id).map_or_else(String::new, |s| match s.description() {
             Some(about) => format!("{} · {about}", s.display_name()),
             None => s.display_name(),
         });
-        let device = if sent.device.is_empty() { i18n::t("A phone").to_string() } else { sent.device.clone() };
-        let start: String = sent.text.chars().take(80).collect();
-        let quote = if start.len() < sent.text.len() { format!("{start}…") } else { start };
-        let (headline, detail, status) = match failed {
-            None => (i18n::f("{0} sent: {1}", &[&device, &quote]), session, crate::sessions::Status::Working),
-            Some(why) => (
-                i18n::f("{0}'s text wasn't sent: {1}", &[&device, &quote]),
+        let device = if device.is_empty() { i18n::t("A phone").to_string() } else { device.clone() };
+        let (headline, detail, status) = match (failed, answered) {
+            (None, false) => (i18n::f("{0} sent: {1}", &[&device, &quote]), session, crate::sessions::Status::Working),
+            (None, true) => {
+                (i18n::f("{0} answered: {1}", &[&device, &quote]), session, crate::sessions::Status::Working)
+            }
+            (Some(why), answered) => (
+                if answered {
+                    i18n::f("{0}'s answer wasn't given: {1}", &[&device, &quote])
+                } else {
+                    i18n::f("{0}'s text wasn't sent: {1}", &[&device, &quote])
+                },
                 format!("{session}\n{why}").trim().to_string(),
                 crate::sessions::Status::NeedsInput,
             ),
         };
-        bubble::Model {
+        Some(bubble::Model {
             dark: self.dark,
-            session_id: sent.id.clone(),
+            session_id: id.clone(),
             status,
             urgent: false,
             headline,
             detail,
             badge: None,
-        }
+        })
     }
 
     /// Hands `command` to the companion's thread (there's none in the demo).

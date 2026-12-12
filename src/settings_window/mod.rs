@@ -427,6 +427,8 @@ pub enum Action {
     WebSend(bool),
     /// Let a paired device (by its id) send text (asks first), or no longer.
     MaySend(String, bool),
+    /// Switch answering a session's dialogs from phones on (asks first) or off.
+    WebAnswer(bool),
 }
 
 /// A place the Tab key stops at: a drawn area (by its index in the hits), or a text field.

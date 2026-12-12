@@ -141,7 +141,7 @@ impl crate::web::router::Site for NoSite {
 /// What anyone on the network can send the web companion: requests, read in parts of a
 /// size the first byte says (0: all at once; the requests are what follows it), as a
 /// connection reads them, and routed (the checks, the cookie, a pairing request's JSON);
-/// a certificate and its names as read back; and a terminal's screen, read for its input line.
+/// a certificate and its names as read back; and a terminal's screen, read for its input line and its dialog.
 pub fn web(data: &[u8]) {
     use crate::web::{checks::Origins, http, pairing, router};
     let _ = pairing::from_base64url(&text(data));
@@ -151,6 +151,9 @@ pub fn web(data: &[u8]) {
     let rows: Vec<String> = text(data).lines().map(String::from).collect();
     let _ = crate::web::screen::input_line(&rows);
     let _ = crate::web::screen::shows(&rows, &text(data));
+    if let Some(dialog) = crate::web::screen::dialog(&rows) {
+        let _ = (dialog.answers(), dialog.key());
+    }
     let _ = crate::web::cert::read_alt_names(data);
     let _ = crate::web::cert::parse(data);
     let Some((&size, requests)) = data.split_first() else { return };

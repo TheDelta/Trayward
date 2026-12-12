@@ -489,8 +489,13 @@ export class Page {
     /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
     this.me = { send: "off" };
     this.sendNote = null;
-    /** A text is on its way: the PC types it. */
+    /** A text (or an answer) is on its way: the PC types it. */
     this.sending = false;
+    /** The dialog the session shows (`GET …/choices`), the session it was read for, and the
+     * key of the one the box shows. */
+    this.dialog = null;
+    this.looked = null;
+    this.shownKey = null;
   }
 
   el(id) {
@@ -777,22 +782,140 @@ export class Page {
     const box = this.el("compose");
     if (!box) return;
     const send = this.me?.send ?? "off";
-    const shown = send !== "off" && this.live?.terminal === true;
+    const shown = send !== "off" && Boolean(this.live);
     box.hidden = !shown;
     this.el("live-section").className = shown ? "live composing" : "live";
     if (!shown) return;
-    this.el("send-form").hidden = send !== "open";
-    this.el("pin-form").hidden = send !== "pin";
+    // A session that can't take text or answers (WSL, VS Code's extension, another agent):
+    // the box says so, rather than going without a word.
+    const here = this.live.terminal === true;
+    this.el("send-form").hidden = send !== "open" || !here;
+    this.el("pin-form").hidden = send !== "pin" || !here;
+    if (!here) {
+      this.setText("send-note", this.t("send_not_here")).hidden = false;
+      this.answerBox();
+      return;
+    }
     const takes = TAKES_TEXT.has(this.live?.state);
     this.el("send-button").disabled = !takes || this.sending;
     let note = this.sendNote;
     if (!note && send === "no") note = ["send_no"];
     if (!note && send === "open") {
-      // What sending does, and when it doesn't, until there's something else to say.
+      // What sending does, and when it doesn't, until there's something else to say (a
+      // dialog this phone may answer says it itself).
       if (takes) note = ["send_how"];
-      else note = [this.live?.state === "needs_you" ? "send_waits" : "send_busy"];
+      else if (!this.asks()) note = [this.live?.state === "needs_you" ? "send_waits" : "send_busy"];
     }
     this.setText("send-note", note ? this.t(...note) : "").hidden = !note;
+    this.answerBox();
+  }
+
+  // ----- answering a dialog (when the PC switched it on, with sending) -----
+
+  /** Whether this phone may answer the dialog the session shows now: it may send, the PC
+   * lets phones answer, and the session waits for the user. */
+  asks() {
+    return this.me?.send === "open" && this.me?.answer === true && this.live?.state === "needs_you";
+  }
+
+  /** The dialog box: hidden unless `asks`; the dialog is read once each time the session
+   * starts waiting for the user, and shown with its options as buttons. */
+  answerBox() {
+    const box = this.el("answer");
+    if (!box) return;
+    const asks = this.live?.terminal === true && this.asks();
+    box.hidden = !asks;
+    if (!asks) {
+      this.dialog = null;
+      this.looked = null;
+      return;
+    }
+    if (this.looked !== this.live.id) {
+      this.looked = this.live.id;
+      this.loadChoices();
+    }
+    if (this.shownKey === (this.dialog?.key ?? null)) return;
+    this.shownKey = this.dialog?.key ?? null;
+    const d = this.d;
+    const rows = (this.dialog?.text ?? []).map((row) => h(d, "p", { text: String(row) }));
+    this.el("answer-text").replaceChildren(...rows);
+    const options = (this.dialog?.options ?? []).map((o) => {
+      const button = h(d, "button", {
+        type: "button",
+        class: o.label === "Yes" ? "primary" : "",
+        text: `${Number(o.number)}. ${String(o.label)}`,
+      });
+      button.addEventListener("click", () => this.answer(o));
+      return button;
+    });
+    this.el("answer-options").replaceChildren(...options);
+  }
+
+  /** Reads the dialog the session shows (`GET …/choices`); says why when it can't. */
+  async loadChoices() {
+    const id = this.live?.id;
+    if (!sessionIdOk(id)) return;
+    this.dialog = null;
+    this.sendNote = ["answer_looking"];
+    this.compose();
+    let r = null;
+    try {
+      r = await this.env.fetch(`/api/live/${id}/choices`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+    } catch {
+      // Offline: said below.
+    }
+    const said = r ? await r.json().catch(() => null) : null;
+    if (this.live?.id !== id) return;
+    if (r?.ok && Array.isArray(said?.options)) {
+      this.dialog = said;
+      this.sendNote = said.options.length ? null : ["answer_none"];
+    } else {
+      this.sendNote = this.answerRefused(r, said);
+    }
+    this.compose();
+  }
+
+  /** Answers the dialog with `option` (as `choices` gave it); says how it went. */
+  async answer(option) {
+    const id = this.live?.id;
+    const key = this.dialog?.key;
+    if (!sessionIdOk(id) || !key || this.sending) return;
+    this.sending = true;
+    this.sendNote = ["answer_pressing"];
+    this.compose();
+    const body = { number: option.number, label: option.label, key };
+    const r = await this.post(`/api/live/${id}/answer`, body);
+    const said = r ? await r.json().catch(() => null) : null;
+    this.sending = false;
+    if (this.live?.id !== id) {
+      this.sendNote = null;
+      return this.compose();
+    }
+    if (r?.ok) {
+      this.sendNote = ["answer_given", String(option.label)];
+      this.dialog = null;
+    } else if (said?.error === "changed") {
+      // Another dialog by now: show that one.
+      this.looked = null;
+      this.sendNote = ["answer_changed"];
+    } else {
+      this.sendNote = this.answerRefused(r, said);
+    }
+    this.compose();
+  }
+
+  /** What a refused reading or answer says; one about this phone's right changes the box. */
+  answerRefused(r, said) {
+    const why = said?.error;
+    if (why === "answer_off") {
+      this.me = { ...this.me, answer: false };
+      return ["send_waits"];
+    }
+    if (why === "none") return ["answer_none"];
+    return this.sendRefused(r, said);
   }
 
   /** `POST`s `body` (JSON) to `url`: the answer, or null when the PC can't be reached. */
@@ -842,7 +965,7 @@ export class Page {
     if (!r) return ["unreachable"];
     const why = said?.error;
     if (why === "pin" || why === "no" || why === "off") {
-      this.me = { send: why };
+      this.me = { send: why, answer: this.me?.answer };
       return why === "pin" ? ["send_pin_again"] : null;
     }
     if (why === "soon") return ["send_soon", `${retryAfter(r.headers?.get?.("Retry-After"), 5)}s`];
@@ -1010,7 +1133,13 @@ export class Page {
     ]);
     pinForm.addEventListener("submit", (ev) => this.unlock(ev));
     const note = h(d, "p", { id: "send-note", class: "send-note", role: "status", hidden: true });
+    // A dialog the session shows, and its options as buttons, while this phone may answer.
+    const answer = h(d, "div", { id: "answer", class: "answer", hidden: true }, [
+      h(d, "div", { id: "answer-text", class: "answer-text" }),
+      h(d, "div", { id: "answer-options", class: "answer-options" }),
+    ]);
     return h(d, "div", { id: "compose", class: "compose", hidden: true }, [
+      answer,
       sendForm,
       pinForm,
       note,

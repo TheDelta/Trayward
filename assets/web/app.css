@@ -482,6 +482,35 @@ button.session::after {
   display: none;
 }
 
+/* A dialog the session shows, as its terminal shows it, and its options. */
+.answer {
+  margin-bottom: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--needs-you);
+  border-radius: 0.75rem;
+}
+
+.answer[hidden] {
+  display: none;
+}
+
+.answer-text p {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.answer-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
 .live-bar {
   position: fixed;
   left: 0;

@@ -347,7 +347,8 @@ automation:
   unless you switch on **sending from the phone**: then the phones you allow can type a line of
   text into a Claude Code session that waits for a prompt in a terminal on this PC, after a PIN.
   Trayward types it only into an empty input line, never while you use the PC, and shows every
-  text.
+  text. With **answering from the phone** on too, they can answer the dialog such a session shows
+  while it waits for you: allow or refuse a command once, or pick an option of its question.
 - Switch it on in Settings → **Extensions** → **Web companion** (it asks first, and Windows
   Firewall asks whether to allow Trayward on private networks); pair a phone on its page.
 
@@ -509,6 +510,8 @@ of its own.
   hash of each phone's key. **Forget everything** on its page removes the devices, certificates and
   keys. With **sending from the phone** on, Trayward reads what a session's terminal shows (its
   input line) and types an allowed phone's text into it; nothing of the terminal leaves the PC.
+  With **answering** on, it also reads the dialog a waiting session shows and sends it to the
+  allowed phone that asks (the command, the file or the question, and its one-time options).
 - **Update check:** once a day, `api.github.com` is asked for Trayward's newest release
   (Settings → About; switch it off there). It only tells you: nothing is downloaded or
   installed.

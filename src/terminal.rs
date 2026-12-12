@@ -39,7 +39,8 @@
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use trayward_core::web::screen::{self, Line};
+use trayward_core::web::router::Answer;
+use trayward_core::web::screen::{self, Dialog, Line};
 use windows::Win32::Foundation::{FALSE, HWND, TRUE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Console::{
@@ -84,6 +85,20 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(14);
 const TYPE: &str = "type";
 /// The helper's environment variable with the text it types.
 const TEXT_VAR: &str = "TRAYWARD_TYPE_TEXT";
+/// The helper's first argument to read the dialog a session shows: `look <pid> <its start
+/// time or 0>`; it writes [`DIALOG`] and the dialog as JSON, or why not.
+const LOOK: &str = "look";
+/// What the helper's line starts with when it read a dialog.
+const DIALOG: &str = "dialog";
+/// The helper's first argument to answer it: `answer <pid> <its start time or 0>`, with the
+/// answer as JSON in [`ANSWER_VAR`].
+const ANSWER: &str = "answer";
+/// The helper's environment variable with the answer.
+const ANSWER_VAR: &str = "TRAYWARD_ANSWER";
+/// After an answer's key, how often and how far apart the helper looks whether its dialog
+/// went (1.5 seconds in all): only then was it taken.
+const ANSWER_LOOKS: u32 = 6;
+const ANSWER_LOOK_GAP: Duration = Duration::from_millis(250);
 /// How long typing gets.
 pub const TYPE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The pause between the text and Enter: both at once look like a paste to Claude Code,
@@ -207,8 +222,8 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
-    if args.first().is_some_and(|a| a == TYPE) {
-        return type_helper(args.get(1), args.get(2));
+    if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER].contains(&a.as_str())) {
+        return console_helper(mode, args.get(1), args.get(2));
     }
     let _ = HELPER_START.set(Instant::now());
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return 2 };
@@ -265,8 +280,13 @@ pub enum Typed {
     /// `unseen`.
     Unseen,
     /// Typed, but the line didn't show it whole, or the PC was used meanwhile: not sent,
-    /// it waits in the input line. `unsent`.
+    /// it waits in the input line. `unsent`. (An answer: its key pressed, but the dialog is
+    /// still there.)
     Unsent,
+    /// No dialog a phone can answer on the screen: `none`.
+    NoDialog,
+    /// Not the dialog the answer was for, or not an option a phone may pick: `changed`.
+    Changed,
     /// It couldn't be typed, and why: `failed <why>`.
     Failed(String),
 }
@@ -280,6 +300,8 @@ impl Typed {
             Typed::Draft => "draft".into(),
             Typed::Unseen => "unseen".into(),
             Typed::Unsent => "unsent".into(),
+            Typed::NoDialog => "none".into(),
+            Typed::Changed => "changed".into(),
             Typed::Failed(why) => format!("failed {why}"),
         }
     }
@@ -294,52 +316,123 @@ impl Typed {
             "draft" => Typed::Draft,
             "unseen" => Typed::Unseen,
             "unsent" => Typed::Unsent,
+            "none" => Typed::NoDialog,
+            "changed" => Typed::Changed,
             other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
         }
     }
 }
 
-/// The helper that types: attaches to the console of process `pid` (if it's still the
-/// one that started then, `started`: else the pid is another's by now), types the text of
-/// [`TEXT_VAR`] and Enter if it may ([`type_checked`]), and writes what became of it
-/// ([`Typed`]).
-fn type_helper(pid: Option<&String>, started: Option<&String>) -> i32 {
+/// The helper that works in a session's console: attaches to the console of process `pid`
+/// (if it's still the one that started then, `started`: else the pid is another's by now)
+/// and, by `mode`, types the text of [`TEXT_VAR`] and Enter if it may ([`type_checked`]),
+/// reads the dialog it shows ([`look_checked`]) or answers it with the answer of
+/// [`ANSWER_VAR`] ([`answer_checked`]); it writes what became of it.
+fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
-    use windows::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER};
     let Some(pid) = pid.and_then(|a| a.parse::<u32>().ok()) else { return 2 };
     let started = started.and_then(|a| a.parse::<u64>().ok()).filter(|&s| s != 0);
-    let text = std::env::var(TEXT_VAR).unwrap_or_default();
     let out = std::io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from);
-    let said = if !crate::win::process_alive(pid, started) {
-        Typed::Gone
-    } else {
-        // SAFETY: attaching to and detaching from another process's console; this process
-        // does nothing else.
-        unsafe {
-            let _ = FreeConsole();
-            match AttachConsole(pid) {
-                // No such process, or it has no console (any more).
-                Err(e)
-                    if [ERROR_INVALID_PARAMETER, ERROR_INVALID_HANDLE].iter().any(|n| e.code() == n.to_hresult()) =>
-                {
-                    Typed::Gone
-                }
-                // Another reason (one run as administrator): it's there, but can't be typed into.
-                Err(e) => Typed::Failed(e.message()),
-                Ok(()) => {
-                    let _ = SetConsoleCtrlHandler(Some(console_event), true);
-                    let typed = type_checked(&text, Some(AT_PC));
-                    let _ = FreeConsole();
-                    typed
-                }
-            }
-        }
-    };
+    let said = in_console(pid, started, || match mode {
+        // SAFETY: (each) run while attached to the console, as they need.
+        TYPE => unsafe { type_checked(&std::env::var(TEXT_VAR).unwrap_or_default(), Some(AT_PC)) }.line(),
+        // SAFETY: as above.
+        LOOK => unsafe { look_checked() },
+        _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
+            // SAFETY: as above.
+            Ok(answer) => unsafe { answer_checked(&answer, Some(AT_PC)) }.line(),
+            Err(e) => Typed::Failed(e.to_string()).line(),
+        },
+    });
     if let Ok(mut out) = out {
-        let _ = writeln!(out, "{}", said.line());
+        let _ = writeln!(out, "{said}");
     }
     0
+}
+
+/// Runs `work` attached to the console of `pid` (that started at `started`), and returns
+/// what it says; or, if it can't attach, why: gone (no such process, or no console any
+/// more) or failed (another reason, a terminal run as administrator).
+fn in_console(pid: u32, started: Option<u64>, work: impl FnOnce() -> String) -> String {
+    use windows::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER};
+    // The same process as the session's, by its start time; without one, not known to be.
+    if started.is_none() || crate::win::process_start_time(pid) != started {
+        return Typed::Gone.line();
+    }
+    // SAFETY: attaching to and detaching from another process's console; this process does
+    // nothing else meanwhile.
+    unsafe {
+        let _ = FreeConsole();
+        match AttachConsole(pid) {
+            Err(e) if [ERROR_INVALID_PARAMETER, ERROR_INVALID_HANDLE].iter().any(|n| e.code() == n.to_hresult()) => {
+                Typed::Gone.line()
+            }
+            Err(e) => Typed::Failed(e.message()).line(),
+            Ok(()) => {
+                let _ = SetConsoleCtrlHandler(Some(console_event), true);
+                let said = work();
+                let _ = FreeConsole();
+                said
+            }
+        }
+    }
+}
+
+/// Reads the dialog the attached console shows: `dialog <JSON>`, or `none` when there's
+/// none a phone can answer.
+///
+/// # Safety
+/// The process must be attached to the console.
+unsafe fn look_checked() -> String {
+    let rows = match Console::open().and_then(|c| c.screen()) {
+        Ok(rows) => rows,
+        Err(e) => return Typed::Failed(e.to_string()).line(),
+    };
+    match screen::dialog(&rows).map(|d| serde_json::to_string(&d)) {
+        Some(Ok(json)) => format!("{DIALOG} {json}"),
+        Some(Err(e)) => Typed::Failed(e.to_string()).line(),
+        None => Typed::NoDialog.line(),
+    }
+}
+
+/// Answers the dialog the attached console shows with `answer`'s number key, if it may:
+/// nobody used the PC for `at_pc` (none: not asked, for a test), the dialog is the one the
+/// answer is for (its key), and the option is one a phone may pick, with that label. Then
+/// it looks whether the dialog went: still there, the key wasn't taken (`Unsent`).
+///
+/// # Safety
+/// The process must be attached to the console.
+unsafe fn answer_checked(answer: &Answer, at_pc: Option<Duration>) -> Typed {
+    if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
+        return Typed::InUse;
+    }
+    let console = match Console::open() {
+        Ok(console) => console,
+        Err(e) => return Typed::Failed(e.to_string()),
+    };
+    let shown = match console.screen() {
+        Ok(rows) => screen::dialog(&rows),
+        Err(e) => return Typed::Failed(e.to_string()),
+    };
+    let Some(shown) = shown else { return Typed::NoDialog };
+    let picks = shown.answers().iter().any(|c| c.number == answer.number && c.label == answer.label);
+    let digit = char::from_digit(answer.number, 10).filter(|_| picks);
+    let (Some(digit), true) = (digit, shown.key().as_deref() == Some(answer.key.as_str())) else {
+        return Typed::Changed;
+    };
+    if let Err(e) = console.write(&key_presses(&digit.to_string())) {
+        return Typed::Failed(e.to_string());
+    }
+    // Gone, the key was taken; Claude Code may take a moment to show it, so look a few times.
+    for _ in 0..ANSWER_LOOKS {
+        std::thread::sleep(ANSWER_LOOK_GAP);
+        let still = console.screen().ok().and_then(|rows| screen::dialog(&rows)).and_then(|d| d.key());
+        if still.as_deref() != Some(answer.key.as_str()) {
+            return Typed::Sent;
+        }
+    }
+    Typed::Unsent
 }
 
 /// Types `text` into the attached console and presses Enter, if it may: nobody used the PC
@@ -356,23 +449,32 @@ unsafe fn type_checked(text: &str, at_pc: Option<Duration>) -> Typed {
         Ok(console) => console,
         Err(e) => return Typed::Failed(e.to_string()),
     };
-    match console.screen().map(|rows| screen::input_line(&rows)) {
-        Ok(Line::Empty) => {}
-        Ok(Line::Holds(_)) => return Typed::Draft,
-        Ok(Line::Unseen) | Err(_) => return Typed::Unseen,
+    // A dialog on the screen takes the keys (a digit picks an option), whatever else shows.
+    let rows = console.screen().ok().filter(|rows| screen::dialog(rows).is_none());
+    match rows.map(|rows| screen::input_line(&rows)) {
+        Some(Line::Empty) => {}
+        Some(Line::Holds(_)) => return Typed::Draft,
+        Some(Line::Unseen) | None => return Typed::Unseen,
     }
     let before = crate::win::last_input();
     if let Err(e) = console.type_text(text) {
         return Typed::Failed(e.to_string());
     }
     std::thread::sleep(ENTER_AFTER);
-    let shown = console.screen().is_ok_and(|rows| screen::shows(&rows, text));
+    // Still no dialog: one that came up meanwhile would take Enter as its first option.
+    let shown = console.screen().is_ok_and(|rows| screen::dialog(&rows).is_none() && screen::shows(&rows, text));
     if !shown || (at_pc.is_some() && crate::win::last_input() != before) {
         return Typed::Unsent;
     }
-    match console.write(&enter()) {
-        Ok(()) => Typed::Sent,
-        Err(e) => Typed::Failed(e.to_string()),
+    if let Err(e) = console.write(&enter()) {
+        return Typed::Failed(e.to_string());
+    }
+    // Sent, the line is empty again (or the session shows something else now). The text
+    // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
+    std::thread::sleep(ENTER_AFTER);
+    match console.screen().map(|rows| screen::input_line(&rows)) {
+        Ok(Line::Holds(_)) => Typed::Unsent,
+        _ => Typed::Sent,
     }
 }
 
@@ -488,13 +590,40 @@ fn enter() -> [INPUT_RECORD; 2] {
 /// `started`), as if typed there, through the helper, if it may (see the module's documentation): what became of
 /// it. On a thread of its own: it waits for the helper.
 pub fn type_into(pid: u32, started: Option<u64>, text: &str) -> Typed {
-    let Ok(exe) = std::env::current_exe() else { return Typed::Failed("no exe".into()) };
-    let (pid, started) = (pid.to_string(), started.unwrap_or(0).to_string());
-    let args = [ARG, TYPE, &pid, &started];
-    match trayward_core::os::run_env(exe.as_os_str(), &args, &[(TEXT_VAR, text)], TYPE_TIMEOUT) {
-        Ok(out) => Typed::parse(&out.stdout_text()),
-        Err(e) => Typed::Failed(e.to_string()),
+    match run_helper(TYPE, pid, started, &[(TEXT_VAR, text)]) {
+        Ok(said) => Typed::parse(&said),
+        Err(typed) => typed,
     }
+}
+
+/// Reads the dialog the terminal of the Claude process `pid` (that started at `started`)
+/// shows, through the helper: the dialog, or why not. On a thread of its own.
+pub fn look_into(pid: u32, started: Option<u64>) -> Result<Dialog, Typed> {
+    let said = run_helper(LOOK, pid, started, &[])?;
+    match said.trim().split_once(' ') {
+        Some((DIALOG, json)) => serde_json::from_str(json).map_err(|e| Typed::Failed(e.to_string())),
+        _ => Err(Typed::parse(&said)),
+    }
+}
+
+/// Answers the dialog the terminal of the Claude process `pid` (that started at `started`)
+/// shows with `answer`, through the helper, if it may (see `answer_checked`): what became
+/// of it ([`Typed::Sent`]: answered). On a thread of its own.
+pub fn answer_into(pid: u32, started: Option<u64>, answer: &Answer) -> Typed {
+    let json = serde_json::to_string(answer).unwrap_or_default();
+    match run_helper(ANSWER, pid, started, &[(ANSWER_VAR, &json)]) {
+        Ok(said) => Typed::parse(&said),
+        Err(typed) => typed,
+    }
+}
+
+/// Starts the helper in `mode` for the console of `pid`, with `env`: what it wrote.
+fn run_helper(mode: &str, pid: u32, started: Option<u64>, env: &[(&str, &str)]) -> Result<String, Typed> {
+    let exe = std::env::current_exe().map_err(|e| Typed::Failed(e.to_string()))?;
+    let (pid, started) = (pid.to_string(), started.unwrap_or(0).to_string());
+    let out = trayward_core::os::run_env(exe.as_os_str(), &[ARG, mode, &pid, &started], env, TYPE_TIMEOUT)
+        .map_err(|e| Typed::Failed(e.to_string()))?;
+    Ok(out.stdout_text())
 }
 
 /// Why a text wasn't sent, for the user (none: it was).
@@ -511,6 +640,8 @@ pub fn typed_why(typed: &Typed) -> Option<String> {
         Typed::Unsent => {
             t("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.")
         }
+        Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
+        Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
         Typed::Failed(why) => Some(type_failed(why)),
     }
 }
@@ -955,8 +1086,9 @@ mod tests {
     /// Types into a real console: a Node program reading it raw, as Claude Code does, and
     /// showing an input line as Claude Code draws it, gets the text, then Enter on its own
     /// (not as part of a paste), once the line shows it; into a line that holds a draft,
-    /// nothing. Needs Node; run by hand (`cargo test -p trayward types_into_a_console --
-    /// --ignored`): it attaches this process to other consoles for a moment.
+    /// nothing. Needs Node; run by hand (`cargo test -p trayward a_console -- --ignored
+    /// --test-threads=1`): each attaches the test process to another console for a moment,
+    /// so they run one at a time.
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn types_into_a_console() {
@@ -973,29 +1105,78 @@ mod tests {
     /// `draft`, types `text` there as the helper does, and returns what Node read and what
     /// became of the text.
     fn type_into_node(draft: &str, text: &str) -> (Vec<String>, Typed) {
+        // SAFETY: run while attached, as it needs.
+        in_node(Some(draft), || unsafe { type_checked(text, None) }, |typed| *typed == Typed::Sent)
+    }
+
+    /// Reads and answers a permission dialog in a real console: a Node program shows one as
+    /// Claude Code draws it, reading its console raw; it gets the number key alone, and shows
+    /// its input line then. An answer for another dialog presses nothing. Needs Node; run by
+    /// hand (`cargo test -p trayward a_console -- --ignored --test-threads=1`).
+    #[test]
+    #[ignore = "attaches the test process to another console; needs Node"]
+    fn answers_a_dialog_in_a_console() {
+        // SAFETY: run while attached, as it needs.
+        let (got, said) = in_node(None, || unsafe { look_checked() }, |_| false);
+        assert!(got.is_empty(), "reading presses nothing: {got:?}");
+        let json = said.strip_prefix("dialog ").unwrap_or_else(|| panic!("{said}"));
+        let shown: Dialog = serde_json::from_str(json).unwrap();
+        assert_eq!(shown.text.last().map(String::as_str), Some("Do you want to proceed?"));
+        let no = shown.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
+        let answer = |key: String| Answer { number: no, label: "No".into(), key };
+        // Not that dialog any more: nothing pressed.
+        let other = answer("0".repeat(64));
+        // SAFETY: as above.
+        let (got, typed) = in_node(None, || unsafe { answer_checked(&other, None) }, |_| false);
+        assert_eq!((typed, got), (Typed::Changed, Vec::<String>::new()));
+        let right = answer(shown.key().unwrap());
+        // SAFETY: as above.
+        let (got, typed) = in_node(None, || unsafe { answer_checked(&right, None) }, |t| *t == Typed::Sent);
+        assert_eq!(typed, Typed::Sent, "{got:?}");
+        assert_eq!(got, [no.to_string()], "the number alone");
+    }
+
+    /// Starts Node in a console of its own (no window), showing an input line holding `draft`
+    /// (or, with none, a permission dialog), runs `work` attached to that console, and returns
+    /// what Node read and what `work` said; it waits for Node to end while `wait` says so.
+    fn in_node<R>(draft: Option<&str>, work: impl FnOnce() -> R, wait: impl Fn(&R) -> bool) -> (Vec<String>, R) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let node = trayward_core::os::find_program("node").expect("Node");
-        let dir = std::env::temp_dir().join(format!("trayward-type-{}-{}", std::process::id(), draft.len()));
+        let dir =
+            std::env::temp_dir().join(format!("trayward-type-{}-{}", std::process::id(), NODES.fetch_add(1, SeqCst)));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("got.txt");
-        // The line between two rules, the cursor behind the sign and the draft; what's
-        // typed shows there.
+        // The input line between two rules, the cursor behind the sign and the draft, where
+        // what's typed shows; or a dialog, which a key closes: the input line then.
         let script = r#"const fs = require("fs"), tty = require("tty");
 const input = new tty.ReadStream(fs.openSync("\\\\.\\CONIN$", "r+"));
 const out = new tty.WriteStream(fs.openSync("\\\\.\\CONOUT$", "r+"));
-const rule = "─".repeat(60);
-out.write(`● Done.\n${rule}\n❯ ${process.argv[2]}\n${rule}\n  ? for shortcuts`);
-out.write(`\x1b[2A\x1b[${3 + process.argv[2].length}G`);
+const rule = "─".repeat(60), dialog = process.argv[2] === "dialog", draft = process.argv[3] ?? "";
+const line = (text) => {
+  out.write(`\x1b[2J\x1b[H● Done.\n${rule}\n❯ ${text}\n${rule}\n  ? for shortcuts`);
+  out.write(`\x1b[2A\x1b[${3 + text.length}G`);
+};
+if (dialog) {
+  out.write(`● Done.\n${rule}\n Bash command\n rm -f probe.txt\n Do you want to proceed?\n`);
+  out.write(` ❯ 1. Yes\n   2. Yes, and don't ask again for rm commands\n   3. No\n Esc to cancel · Tab to amend`);
+} else line(draft);
 input.setRawMode(true);
 input.on("data", (d) => {
   fs.appendFileSync(process.argv[1], JSON.stringify(d.toString()) + "\n");
-  if (d.includes(13)) process.exit(0);
-  out.write(d.toString());
+  if (dialog) {
+    line("");
+    setTimeout(() => process.exit(0), 1500);
+  } else if (d.includes(13)) {
+    line("");
+    setTimeout(() => process.exit(0), 1500);
+  }
+  else out.write(d.toString());
 });
 setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
+        let mode = if draft.is_some() { "line" } else { "dialog" };
         let mut child = std::process::Command::new(node)
-            .args(["-e", script, out.to_str().unwrap(), draft])
+            .args(["-e", script, out.to_str().unwrap(), mode, draft.unwrap_or_default()])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1013,16 +1194,16 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             panic!("Node didn't start: {why}");
         }
         // SAFETY: attaching to the child's console and back, as the helper does.
-        let typed = unsafe {
+        let said = unsafe {
             let _ = FreeConsole();
             AttachConsole(child.id()).unwrap();
-            let typed = type_checked(text, None);
+            let said = work();
             let _ = FreeConsole();
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-            typed
+            said
         };
         let start = Instant::now();
-        while typed == Typed::Sent && child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
+        while wait(&said) && child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = child.kill();
@@ -1032,8 +1213,12 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             .map(|l| serde_json::from_str::<String>(l).unwrap())
             .collect();
         let _ = std::fs::remove_dir_all(&dir);
-        (got, typed)
+        (got, said)
     }
+
+    /// How many Node programs the tests started, for each its own folder.
+    static NODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering::SeqCst;
 
     /// The helper's words for what became of a text, both ways.
     #[test]
@@ -1045,6 +1230,8 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             Typed::Draft,
             Typed::Unseen,
             Typed::Unsent,
+            Typed::NoDialog,
+            Typed::Changed,
             Typed::Failed("Access is denied.".into()),
         ] {
             assert_eq!(Typed::parse(&format!("{}\r\n", typed.line())), typed);

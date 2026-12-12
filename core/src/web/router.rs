@@ -11,6 +11,7 @@ use super::checks::{self, Kind, Origins};
 use super::events::{Hub, Topic};
 use super::http::{Method, Request, Response, Status};
 use super::pairing::{self, Auth, Pairing, Refused};
+use super::screen::{Choice, Dialog};
 use super::send::{self, Access, BadText, Closed, Unlocked};
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -49,6 +50,21 @@ pub trait Site: Send + Sync + 'static {
     fn send(&self, _id: &str, _text: &str, _device: &str) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
+    /// Whether phones may answer dialogs (the user switched it on, with sending).
+    fn answering(&self) -> bool {
+        false
+    }
+    /// The dialog session `id` shows while it waits for the user, read from its terminal
+    /// (waits for the reading, on the request's own thread).
+    fn choices(&self, _id: &str) -> Result<Dialog, NotNow> {
+        Err(NotNow::Elsewhere)
+    }
+    /// The paired device named `device` answers the dialog session `id` shows: the app
+    /// presses the option's number key, if the dialog is still the one with `answer.key`
+    /// and the option one a phone may pick, and says how it went.
+    fn answer(&self, _id: &str, _answer: &Answer, _device: &str) -> Result<(), NotNow> {
+        Err(NotNow::Elsewhere)
+    }
 }
 
 /// Why a session can't take a text now, or why it wasn't sent.
@@ -69,6 +85,11 @@ pub enum NotNow {
     /// Typed, but the input line didn't show it whole (or the PC was used meanwhile):
     /// not sent, it waits in the input line.
     Unsent,
+    /// It shows no dialog a phone can answer (none, or one with several questions or
+    /// options to tick, which need the PC).
+    NoDialog,
+    /// The dialog on the screen isn't the one the phone answered any more.
+    Changed,
     /// It couldn't be typed.
     Failed,
 }
@@ -135,16 +156,18 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
         return Route::Respond(if path == "/api/unlock" {
             unlock(request, cx, &device)
         } else {
-            match path.strip_prefix("/api/live/").and_then(|rest| rest.strip_suffix("/send")) {
-                Some(id) if session_id_ok(id) => send_text(request, cx, &device, id),
-                Some(_) => Response::error(Status::NotFound),
-                None => Response::error(Status::MethodNotAllowed),
+            let live = path.strip_prefix("/api/live/");
+            match (live.and_then(|r| r.strip_suffix("/send")), live.and_then(|r| r.strip_suffix("/answer"))) {
+                (Some(id), _) if session_id_ok(id) => send_text(request, cx, &device, id),
+                (_, Some(id)) if session_id_ok(id) => answer(request, cx, &device, id),
+                (Some(_), _) | (_, Some(_)) => Response::error(Status::NotFound),
+                (None, None) => Response::error(Status::MethodNotAllowed),
             }
         });
     }
     if path == "/api/me" {
-        let access = lock(cx.pairing).access(&device, cx.now);
-        return Route::Respond(Response::json(access_json(access).to_string().into_bytes()));
+        let me = access_json(lock(cx.pairing).access(&device, cx.now), cx);
+        return Route::Respond(Response::json(me.to_string().into_bytes()));
     }
     if path == "/api/status" {
         return Route::Respond(Response::json(cx.site.status()));
@@ -153,6 +176,13 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
         return Route::Stream(Topic::Status, device);
     }
     let Some(rest) = path.strip_prefix("/api/live/") else { return Route::Respond(Response::error(Status::NotFound)) };
+    if let Some(id) = rest.strip_suffix("/choices") {
+        return Route::Respond(if session_id_ok(id) {
+            choices(cx, &device, id)
+        } else {
+            Response::error(Status::NotFound)
+        });
+    }
     let (id, events) = match rest.strip_suffix("/events") {
         Some(id) => (id, true),
         None => (rest, false),
@@ -171,12 +201,17 @@ pub fn session_id_ok(id: &str) -> bool {
 }
 
 /// What device may do with sending (`GET /api/me`): `{"send": "off" | "no" | "pin" | "open"}`,
-/// and while open, until when (`"until"`, unix ms).
-fn access_json(access: Access) -> serde_json::Value {
-    match access {
+/// and while open, until when (`"until"`, unix ms); `"answer": true` is added while phones
+/// may answer dialogs too.
+fn access_json(access: Access, cx: &Context<'_>) -> serde_json::Value {
+    let mut me = match access {
         Access::Open(until) => serde_json::json!({ "send": access.key(), "until": until }),
         _ => serde_json::json!({ "send": access.key() }),
+    };
+    if cx.site.answering() {
+        me["answer"] = true.into();
     }
+    me
 }
 
 /// A refusal the page tells apart: `{"error": why}` with its status.
@@ -208,7 +243,7 @@ fn unlock(request: &Request, cx: &Context<'_>, device: &str) -> Response {
     let unlocked = lock(cx.pairing).unlock(device, &body.pin, cx.now);
     pairing::wipe(body.pin.into_bytes());
     match unlocked {
-        Unlocked::Open(until) => Response::json(access_json(Access::Open(until)).to_string().into_bytes()),
+        Unlocked::Open(until) => Response::json(access_json(Access::Open(until), cx).to_string().into_bytes()),
         Unlocked::Wrong(left) => {
             let mut response =
                 Response::json(serde_json::json!({ "error": "pin", "left": left }).to_string().into_bytes());
@@ -272,14 +307,114 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
     }
     match sent {
         Ok(()) => Response::json(serde_json::json!({ "sent": true }).to_string().into_bytes()),
-        Err(NotNow::Gone) => refused(Status::NotFound, "gone"),
-        Err(NotNow::Elsewhere) => refused(Status::Conflict, "elsewhere"),
-        Err(NotNow::Busy) => refused(Status::Conflict, "busy"),
-        Err(NotNow::InUse) => refused(Status::Conflict, "in_use"),
-        Err(NotNow::Draft) => refused(Status::Conflict, "draft"),
-        Err(NotNow::Unseen) => refused(Status::Conflict, "unseen"),
-        Err(NotNow::Unsent) => refused(Status::Conflict, "unsent"),
-        Err(NotNow::Failed) => refused(Status::Unavailable, "failed"),
+        Err(why) => not_now(why),
+    }
+}
+
+/// What a phone answers a dialog with (`POST /api/live/<id>/answer`): the option's number and
+/// label, and the dialog's key, all as `GET …/choices` gave them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct Answer {
+    pub number: u32,
+    pub label: String,
+    pub key: String,
+}
+
+/// The longest option label a phone is offered and may answer with, in characters (a row of a
+/// wide terminal can be longer, and an invisible character is shown as 8: `⟨U+202E⟩`).
+pub const LABEL_MAX: usize = 300;
+
+impl Answer {
+    /// Its shape: a number key (1 to 9), a label of [`LABEL_MAX`] characters at most, a key of
+    /// 64 hex digits.
+    fn ok(&self) -> bool {
+        (1..=9).contains(&self.number)
+            && (1..=LABEL_MAX).contains(&self.label.chars().count())
+            && self.key.len() == 64
+            && self.key.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+/// Whether device `device` may answer dialogs now: its right to send and the PIN (the gap
+/// between texts doesn't count: dialogs come one after another), and answering switched on.
+fn may_answer(cx: &Context<'_>, device: &str) -> Result<(), Response> {
+    match lock(cx.pairing).may_send(device, cx.now) {
+        Ok(()) | Err(Closed::Soon(_)) => {}
+        Err(Closed::Access(access)) => return Err(refused(Status::Forbidden, access.key())),
+    }
+    if cx.site.answering() { Ok(()) } else { Err(refused(Status::Forbidden, "answer_off")) }
+}
+
+/// The answer to a dialog's refusal, by why: as `send_text`'s.
+fn not_now(why: NotNow) -> Response {
+    match why {
+        NotNow::Gone => refused(Status::NotFound, "gone"),
+        NotNow::Elsewhere => refused(Status::Conflict, "elsewhere"),
+        NotNow::Busy => refused(Status::Conflict, "busy"),
+        NotNow::InUse => refused(Status::Conflict, "in_use"),
+        NotNow::Draft => refused(Status::Conflict, "draft"),
+        NotNow::Unseen => refused(Status::Conflict, "unseen"),
+        NotNow::Unsent => refused(Status::Conflict, "unsent"),
+        NotNow::NoDialog => refused(Status::Conflict, "none"),
+        NotNow::Changed => refused(Status::Conflict, "changed"),
+        NotNow::Failed => refused(Status::Unavailable, "failed"),
+    }
+}
+
+/// `GET /api/live/<id>/choices`: the dialog session `id` shows, as `{"kind": "permission" |
+/// "question", "text": [rows], "options": [{"number", "label"}], "key"}`, with only the
+/// options a phone may pick ([`Dialog::answers`]); else why not, as `send_text`'s, and
+/// `none` (409) when it shows none a phone can answer, `answer_off` (403) while answering
+/// is off.
+fn choices(cx: &Context<'_>, device: &str, id: &str) -> Response {
+    if let Err(refusal) = may_answer(cx, device) {
+        return refusal;
+    }
+    if let Err(secs) = lock(cx.pairing).look(device, cx.now) {
+        let mut response = refused(Status::TooManyRequests, "soon");
+        response.headers.push(("Retry-After", secs.to_string()));
+        return response;
+    }
+    match cx.site.choices(id) {
+        Ok(dialog) => {
+            let Some(key) = dialog.key() else { return not_now(NotNow::Failed) };
+            let options = offered(&dialog);
+            let json = serde_json::json!({ "kind": dialog.kind, "text": dialog.text, "options": options, "key": key });
+            Response::json(json.to_string().into_bytes())
+        }
+        Err(why) => not_now(why),
+    }
+}
+
+/// The options of `dialog` a phone is offered: those it may pick ([`Dialog::answers`]) whose
+/// label it can send back ([`LABEL_MAX`]); a longer one needs the PC.
+fn offered(dialog: &Dialog) -> Vec<&Choice> {
+    dialog.answers().into_iter().filter(|c| c.label.chars().count() <= LABEL_MAX).collect()
+}
+
+/// `POST /api/live/<id>/answer` (an [`Answer`]): `{"answered": true}` once its number key
+/// was pressed in the dialog it was meant for; else why not: as `choices`, and `changed`
+/// (409) when the dialog on the screen isn't that one any more (or that option isn't one a
+/// phone may pick).
+fn answer(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
+    let Some(answer) = json_body::<Answer>(request).filter(Answer::ok) else {
+        return Response::error(Status::BadRequest);
+    };
+    if let Err(refusal) = may_answer(cx, device) {
+        return refusal;
+    }
+    let name = {
+        let mut pairing = lock(cx.pairing);
+        if let Err(secs) = pairing.answering(device, cx.now) {
+            let mut response = refused(Status::TooManyRequests, "soon");
+            response.headers.push(("Retry-After", secs.to_string()));
+            return response;
+        }
+        pairing.device(device).map(|d| d.name.clone()).unwrap_or_default()
+    };
+    match cx.site.answer(id, &answer, &name) {
+        Ok(()) => Response::json(serde_json::json!({ "answered": true }).to_string().into_bytes()),
+        Err(why) => not_now(why),
     }
 }
 
@@ -415,11 +550,48 @@ pub(crate) mod testing {
                 _ => Err(NotNow::Gone),
             }
         }
+
+        fn answering(&self) -> bool {
+            ANSWERING.with(std::cell::Cell::get)
+        }
+
+        /// `s-ask` shows [`dialog`], `s-1` none.
+        fn choices(&self, id: &str) -> Result<Dialog, NotNow> {
+            match id {
+                "s-ask" => Ok(dialog()),
+                "s-1" => Err(NotNow::NoDialog),
+                _ => Err(NotNow::Gone),
+            }
+        }
+
+        /// `s-ask` takes an answer to [`dialog`] with one of the options a phone may pick.
+        fn answer(&self, id: &str, answer: &Answer, _device: &str) -> Result<(), NotNow> {
+            let shown = dialog();
+            let picks = shown.answers().iter().any(|c| c.number == answer.number && c.label == answer.label);
+            match id {
+                "s-ask" if picks && shown.key().as_deref() == Some(answer.key.as_str()) => Ok(()),
+                "s-ask" => Err(NotNow::Changed),
+                "s-1" => Err(NotNow::NoDialog),
+                _ => Err(NotNow::Gone),
+            }
+        }
+    }
+
+    /// A permission dialog: Yes, a lasting Yes, No.
+    pub fn dialog() -> Dialog {
+        let option = |number: u32, label: &str| super::Choice { number, label: label.into() };
+        Dialog {
+            kind: crate::web::screen::DialogKind::Permission,
+            text: vec!["Bash command".into(), "rm -f probe.txt".into()],
+            options: vec![option(1, "Yes"), option(2, "Yes, and don't ask again"), option(3, "No")],
+        }
     }
 
     thread_local! {
         /// What [`TestSite`] was sent on this thread, as `device: text`.
         pub static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether [`TestSite`] lets phones answer dialogs, on this thread.
+        pub static ANSWERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 }
 
@@ -775,5 +947,97 @@ mod tests {
         for bad in ["", "a/b", "a.b", "..", "a%2e", "ä", &"a".repeat(65)] {
             assert!(!session_id_ok(bad), "{bad}");
         }
+    }
+
+    /// Answering dialogs: on only with its own switch, for a device with the right to send and
+    /// the PIN; the phone gets the options it may pick, and its answer goes only to that dialog.
+    #[test]
+    fn answers_dialogs_only_as_allowed() {
+        use crate::web::send::Pin;
+        use serde_json::json;
+        let f = Fixture::new();
+        let cookie = f.paired();
+        let id = f.pairing.lock().unwrap().devices()[0].id.clone();
+        let get = |path: &str| f.get(path, &[("cookie", cookie.as_str()), ("sec-fetch-site", "same-origin")]);
+        let key = super::testing::dialog().key().unwrap();
+        let answer = |session: &str, number: u32, label: &str, key: &str| {
+            let body = json!({ "number": number, "label": label, "key": key }).to_string();
+            post(&f, &format!("/api/live/{session}/answer"), &cookie, &body)
+        };
+        // Sending off: no right, whatever the switch says.
+        super::testing::ANSWERING.with(|a| a.set(true));
+        assert_eq!(said(&get("/api/live/s-ask/choices")), (Status::Forbidden, json!({ "error": "off" })));
+        f.pairing.lock().unwrap().configure_sending(Some(Pin::new("471100").unwrap()));
+        assert!(f.pairing.lock().unwrap().allow_send(&id, true));
+        assert_eq!(said(&get("/api/me")), (Status::Ok, json!({ "send": "pin", "answer": true })));
+        assert_eq!(said(&answer("s-ask", 1, "Yes", &key)), (Status::Forbidden, json!({ "error": "pin" })));
+        let right = post(&f, "/api/unlock", &cookie, r#"{"pin":"471100"}"#);
+        assert_eq!(right.status, Status::Ok);
+        // The dialog, with only the options a phone may pick.
+        let (status, shown) = said(&get("/api/live/s-ask/choices"));
+        assert_eq!(status, Status::Ok);
+        assert_eq!(shown["kind"], "permission");
+        assert_eq!(shown["text"], json!(["Bash command", "rm -f probe.txt"]));
+        assert_eq!(shown["options"], json!([{ "number": 1, "label": "Yes" }, { "number": 3, "label": "No" }]));
+        assert_eq!(shown["key"], key.as_str());
+        // Not again at once: each read starts a process on the PC.
+        let soon = get("/api/live/s-1/choices");
+        assert_eq!(said(&soon), (Status::TooManyRequests, json!({ "error": "soon" })));
+        assert!(soon.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "1"));
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(said(&get("/api/live/s-1/choices")), (Status::Conflict, json!({ "error": "none" })));
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(get("/api/live/a b/choices").status, Status::NotFound);
+        // Answers: in shape, to that dialog.
+        assert_eq!(said(&answer("s-ask", 1, "Yes", &key)), (Status::Ok, json!({ "answered": true })));
+        // Not again at once: each answer starts a process and shows a notification on the PC.
+        let soon = answer("s-ask", 1, "Yes", &key);
+        assert_eq!(said(&soon), (Status::TooManyRequests, json!({ "error": "soon" })));
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(
+            said(&answer("s-ask", 1, "Yes", &"0".repeat(64))),
+            (Status::Conflict, json!({ "error": "changed" }))
+        );
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(said(&answer("s-1", 1, "Yes", &key)), (Status::Conflict, json!({ "error": "none" })));
+        for (number, label, k) in
+            [(0, "Yes", key.as_str()), (10, "Yes", key.as_str()), (1, "", key.as_str()), (1, "Yes", "abc")]
+        {
+            assert_eq!(answer("s-ask", number, label, k).status, Status::BadRequest, "{number} {label} {k}");
+        }
+        assert_eq!(post(&f, "/api/live/s-ask/answer", &cookie, "{}").status, Status::BadRequest);
+        assert_eq!(post(&f, "/api/live/a b/answer", &cookie, "{}").status, Status::NotFound);
+        // Answering off: the right to send stays, answers don't go.
+        super::testing::ANSWERING.with(|a| a.set(false));
+        assert_eq!(said(&get("/api/me")).1["answer"], json!(null));
+        assert_eq!(said(&get("/api/live/s-ask/choices")), (Status::Forbidden, json!({ "error": "answer_off" })));
+        assert_eq!(said(&answer("s-ask", 1, "Yes", &key)), (Status::Forbidden, json!({ "error": "answer_off" })));
+    }
+
+    /// An option is offered only with a label the phone can send back: what it's offered, it
+    /// can answer.
+    #[test]
+    fn offers_only_options_it_takes_back() {
+        use crate::web::screen::DialogKind;
+        let choice = |number: u32, label: String| Choice { number, label };
+        // Each invisible character as 8: `⟨U+202E⟩`.
+        let marks = |n: usize| crate::web::screen::marked(&"\u{202E}".repeat(n));
+        let dialog = Dialog {
+            kind: DialogKind::Question,
+            text: vec!["Which?".into()],
+            options: vec![
+                choice(1, "a".repeat(LABEL_MAX)),
+                choice(2, "b".repeat(LABEL_MAX + 1)),
+                choice(3, marks(LABEL_MAX / 8)),
+                choice(4, marks(LABEL_MAX / 8 + 1)),
+            ],
+        };
+        let numbers: Vec<u32> = offered(&dialog).iter().map(|c| c.number).collect();
+        assert_eq!(numbers, [1, 3]);
+        let key = "0".repeat(64);
+        for c in offered(&dialog) {
+            assert!(Answer { number: c.number, label: c.label.clone(), key: key.clone() }.ok(), "{}", c.number);
+        }
+        assert!(!Answer { number: 2, label: "b".repeat(LABEL_MAX + 1), key }.ok());
     }
 }

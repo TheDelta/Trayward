@@ -17,11 +17,16 @@
 
 use super::data::{self, VERSION};
 use super::events::{Hub, Topic};
-use super::router::{Asset, NotNow, Site};
+use super::router::{Answer, Asset, NotNow, Site};
+use super::screen::Dialog;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
+
+/// How long a phone's job waits while another one's is done, at most.
+const HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One of the page's files, as the app embeds it.
 pub struct File {
@@ -58,17 +63,39 @@ pub struct Sent {
     pub device: String,
 }
 
-/// Where the app takes a [`Sent`] and types it: whether it was sent, or why not. Called on
-/// the request's thread, one at a time; it may take seconds.
-pub type Sender = Box<dyn Fn(Sent) -> Result<(), NotNow> + Send + Sync>;
+/// What a phone asks of a session's terminal, for the app to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// Type a text and send it.
+    Send(Sent),
+    /// Read the dialog it shows (session `id`).
+    Look(String),
+    /// Pick an option of the dialog it shows: session `id`, the answer, the device's name.
+    Answer(String, Answer, String),
+}
+
+/// What the app did: the text sent, the dialog read, the answer given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Done {
+    Sent,
+    Dialog(Dialog),
+    Answered,
+}
+
+/// Where the app takes a [`Job`] and does it: what it did, or why not. Called on the
+/// request's thread, one at a time; it may take seconds.
+pub type Sender = Box<dyn Fn(Job) -> Result<Done, NotNow> + Send + Sync>;
 
 /// The page the app serves (see the module's documentation).
 pub struct Page {
     files: &'static [File],
     data: RwLock<Data>,
     hub: Mutex<Option<Arc<Hub>>>,
-    /// Where texts phones send go; none: nowhere.
+    /// Where texts phones send go (and their answers, and asking for a dialog); none:
+    /// nowhere.
     sender: Mutex<Option<Sender>>,
+    /// Whether phones may answer dialogs.
+    answering: AtomicBool,
     /// Now, in unix seconds (a test's own clock).
     clock: fn() -> i64,
 }
@@ -83,12 +110,52 @@ impl Page {
     }
 
     pub fn with_clock(files: &'static [File], clock: fn() -> i64) -> Page {
-        Page { files, data: RwLock::new(Data::default()), hub: Mutex::new(None), sender: Mutex::new(None), clock }
+        Page {
+            files,
+            data: RwLock::new(Data::default()),
+            hub: Mutex::new(None),
+            sender: Mutex::new(None),
+            answering: AtomicBool::new(false),
+            clock,
+        }
     }
 
-    /// Where the texts phones send go: to the app, which types them.
+    /// Where the texts phones send go (and their answers): to the app, which types them.
     pub fn set_sender(&self, sender: Sender) {
         *self.sender.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    }
+
+    /// Whether phones may answer dialogs (the user's switch, with sending on).
+    pub fn set_answering(&self, on: bool) {
+        self.answering.store(on, Ordering::Relaxed);
+    }
+
+    /// Hands `job` to the app, one at a time (the next waits until this one is done, for
+    /// [`HAND_OVER_WAIT`] at most: then it's busy, and one phone can't keep the others out).
+    fn hand_over(&self, job: Job) -> Result<Done, NotNow> {
+        let until = std::time::Instant::now() + HAND_OVER_WAIT;
+        let sender = loop {
+            match self.sender.try_lock() {
+                Ok(sender) => break sender,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => return Err(NotNow::Busy),
+            }
+        };
+        let send = sender.as_ref().ok_or(NotNow::Elsewhere)?;
+        send(job)
+    }
+
+    /// Session `id`'s row, if it has a live view and runs in a terminal here; its state.
+    fn in_terminal(&self, id: &str) -> Result<String, NotNow> {
+        let data = self.read();
+        let head = data.heads.get(id).ok_or(NotNow::Gone)?;
+        if head["terminal"] != true {
+            return Err(NotNow::Elsewhere);
+        }
+        Ok(head["state"].as_str().unwrap_or_default().to_string())
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Data> {
@@ -237,19 +304,40 @@ impl Site for Page {
     /// waits for a prompt (idle or done, as the status said last); the app looks again
     /// before it types. One text at a time: the next waits until this one is typed.
     fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
-        {
-            let data = self.read();
-            let head = data.heads.get(id).ok_or(NotNow::Gone)?;
-            if head["terminal"] != true {
-                return Err(NotNow::Elsewhere);
-            }
-            if !matches!(head["state"].as_str(), Some("idle" | "done")) {
-                return Err(NotNow::Busy);
-            }
+        if !matches!(self.in_terminal(id)?.as_str(), "idle" | "done") {
+            return Err(NotNow::Busy);
         }
-        let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
-        let send = sender.as_ref().ok_or(NotNow::Elsewhere)?;
-        send(Sent { id: id.into(), text: text.into(), device: device.into() })
+        match self.hand_over(Job::Send(Sent { id: id.into(), text: text.into(), device: device.into() }))? {
+            Done::Sent => Ok(()),
+            _ => Err(NotNow::Failed),
+        }
+    }
+
+    fn answering(&self) -> bool {
+        self.answering.load(Ordering::Relaxed)
+    }
+
+    /// Only of a session with a live view that runs in a terminal here and waits for the
+    /// user (`needs_you`): any other shows no dialog.
+    fn choices(&self, id: &str) -> Result<Dialog, NotNow> {
+        if self.in_terminal(id)? != "needs_you" {
+            return Err(NotNow::NoDialog);
+        }
+        match self.hand_over(Job::Look(id.into()))? {
+            Done::Dialog(dialog) => Ok(dialog),
+            _ => Err(NotNow::Failed),
+        }
+    }
+
+    /// As [`Page::choices`]; the app reads the dialog again before it presses the key.
+    fn answer(&self, id: &str, answer: &Answer, device: &str) -> Result<(), NotNow> {
+        if self.in_terminal(id)? != "needs_you" {
+            return Err(NotNow::NoDialog);
+        }
+        match self.hand_over(Job::Answer(id.into(), answer.clone(), device.into()))? {
+            Done::Answered => Ok(()),
+            _ => Err(NotNow::Failed),
+        }
     }
 }
 
@@ -363,6 +451,7 @@ mod tests {
     use super::testing::FILES;
     use super::*;
     use crate::web::data::{Provider, Session, Status};
+    use crate::web::screen::DialogKind;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -496,7 +585,8 @@ mod tests {
         assert_eq!((page.following(&Topic::Status), page.publish(&Topic::Status)), (0, 0));
     }
 
-    /// A text goes to the app only for a session in a terminal that waits for a prompt.
+    /// A text goes to the app only for a session in a terminal that waits for a prompt; a
+    /// dialog is read and answered only for one that waits for the user.
     #[test]
     fn hands_a_text_to_the_app_only_when_its_session_takes_it() {
         let page = Page::with_clock(FILES, clock);
@@ -510,12 +600,18 @@ mod tests {
         page.set_status(status(vec![idle, done, busy, asks, code, session("x", false)]), texts());
         // Nobody to hand it to yet.
         assert_eq!(page.send("a", "hi", "Pixel"), Err(NotNow::Elsewhere));
+        let dialog = Dialog { kind: DialogKind::Question, text: vec!["Which?".into()], options: vec![] };
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&got);
-        page.set_sender(Box::new(move |sent| {
-            let draft = sent.text == "draft";
-            into.lock().unwrap().push(sent);
-            if draft { Err(NotNow::Draft) } else { Ok(()) }
+        let shown = dialog.clone();
+        page.set_sender(Box::new(move |job| {
+            into.lock().unwrap().push(job.clone());
+            match job {
+                Job::Send(sent) if sent.text == "draft" => Err(NotNow::Draft),
+                Job::Send(_) => Ok(Done::Sent),
+                Job::Look(_) => Ok(Done::Dialog(shown.clone())),
+                Job::Answer(..) => Ok(Done::Answered),
+            }
         }));
         assert_eq!(page.send("a", "hi", "Pixel"), Ok(()));
         assert_eq!(page.send("d", "go on", "Pixel"), Ok(()));
@@ -526,13 +622,27 @@ mod tests {
         assert_eq!(page.send("c", "hi", "Pixel"), Err(NotNow::Elsewhere));
         assert_eq!(page.send("x", "hi", "Pixel"), Err(NotNow::Gone), "no live view");
         assert_eq!(page.send("z", "hi", "Pixel"), Err(NotNow::Gone));
-        let sent = got.lock().unwrap().clone();
+        // Dialogs: only of a session that waits for the user.
+        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
+        assert_eq!(page.choices("n"), Ok(dialog));
+        assert_eq!(page.answer("n", &answer, "Pixel"), Ok(()));
+        assert_eq!(page.choices("a"), Err(NotNow::NoDialog));
+        assert_eq!(page.answer("w", &answer, "Pixel"), Err(NotNow::NoDialog));
+        assert_eq!(page.choices("c"), Err(NotNow::Elsewhere));
+        assert_eq!(page.answer("z", &answer, "Pixel"), Err(NotNow::Gone));
+        assert!(!page.answering());
+        page.set_answering(true);
+        assert!(page.answering());
+        let jobs = got.lock().unwrap().clone();
+        let sent = |id: &str, text: &str| Job::Send(Sent { id: id.into(), text: text.into(), device: "Pixel".into() });
         assert_eq!(
-            sent,
+            jobs,
             [
-                Sent { id: "a".into(), text: "hi".into(), device: "Pixel".into() },
-                Sent { id: "d".into(), text: "go on".into(), device: "Pixel".into() },
-                Sent { id: "a".into(), text: "draft".into(), device: "Pixel".into() },
+                sent("a", "hi"),
+                sent("d", "go on"),
+                sent("a", "draft"),
+                Job::Look("n".into()),
+                Job::Answer("n".into(), answer, "Pixel".into()),
             ]
         );
     }

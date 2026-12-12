@@ -37,9 +37,11 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 - **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own), and
   answering a permission prompt from the window (Claude Code offers no way in from outside).
-- **The web companion, more:** answering a prompt or a permission request from the phone (needs a
-  way into Claude Code from outside, and the page to stop being read-only: a decision of its own);
-  notifications on the phone while the page is closed (Web Push needs a service worker and a push
+- **Sending and answering from the phone for sessions in WSL:** the session's terminal is the Windows
+  console of the `wsl.exe` that hosts it, which can be typed into and read the same way; what's
+  missing is finding that console from the session's Linux process. Also for Codex and Copilot,
+  once they have a live view.
+- **The web companion, more:** notifications on the phone while the page is closed (Web Push needs a service worker and a push
   service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
   only what changed in a live view instead of the whole feed.
 - **Clippy's `indexing_slicing`:** text is no longer cut by position (`string_slice` is on) and no

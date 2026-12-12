@@ -3,7 +3,7 @@
 
 use super::layout::{BUTTON_SPACE, DescStyle, FIELD_H, Layout};
 use super::status::tone_color;
-use super::{Action, DeviceRow, Field, Form, GAP, HEIGHT, Model, NAV_W, PAD, Tone, WIDTH};
+use super::{Action, DeviceRow, Field, Form, GAP, Model, NAV_W, PAD, Tone, WIDTH};
 use crate::gfx::{NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
 use crate::web::companion::PORTS;
@@ -15,9 +15,7 @@ const H: f32 = 56.0;
 /// A paired device's row.
 const ROW_H: f32 = 38.0;
 /// Rows shown at most; the others are counted.
-pub(super) const DEVICE_ROWS: usize = 3;
-/// The certificate's card: its fingerprint, a note, and its buttons.
-const CERT_H: f32 = 112.0;
+pub(super) const DEVICE_ROWS: usize = 2;
 
 /// Lays out (and draws) the page from `y`, with `form` open.
 pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) -> Result<()> {
@@ -27,21 +25,19 @@ pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) ->
     } else {
         let status = web_companion::status(&web.state);
         l.desc_style = Some(DescStyle { color: tone_color(&l.pal, status.tone), spin: None });
-        y += l.buttons_card_h(y, H, "Address", &status.text, &[("Port".into(), Action::Edit(Form::WebPort), false)])?;
-    }
-    if web_companion::listening(&web.state) {
-        let buttons = [("Pair a phone".to_string(), Action::PairPhone, true)];
-        y += l.buttons_card_h(y, H, "Pair a phone", "A QR code to scan, valid 5 minutes", &buttons)?;
-    } else {
-        l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
-        l.card(y, H, "Pair a phone", "Pairing needs the web companion to listen", false, 0.0)?;
-        y += H + GAP;
+        // Pairing needs it to listen: its button is there only then.
+        let mut buttons = vec![("Port".to_string(), Action::Edit(Form::WebPort), false)];
+        if web_companion::listening(&web.state) {
+            buttons.push(("Pair a phone".to_string(), Action::PairPhone, true));
+        }
+        y += l.buttons_card_h(y, H, "Address", &status.text, &buttons)?;
     }
     y += if form == Some(Form::WebPin) {
         pin_form(l, y, web.pin_set, web.note.as_deref())?
     } else {
         send_card(l, y, m.prefs.web_send, web.pin_set)?
     };
+    y += answer_card(l, y, m.prefs.web_answer, m.prefs.web_send)?;
     y = devices(l, &web.devices, m.prefs.web_send, web_companion::listening(&web.state), y)?;
     certificate(l, m, y)?;
     Ok(())
@@ -70,6 +66,30 @@ fn send_card(l: &mut Layout, y: f32, on: bool, pin_set: bool) -> Result<f32> {
     let right = x + w - 18.0;
     l.segments(None, right, cy, &options)?;
     l.button(right - segments_w - BUTTON_SPACE - pin_w, false, cy, "PIN", false, pin)?;
+    Ok(H + GAP)
+}
+
+/// Answering a session's dialogs from the phone: how it stands, and Off / On.
+fn answer_card(l: &mut Layout, y: f32, on: bool, sending: bool) -> Result<f32> {
+    let title = "Answer from the phone (experimental)";
+    let desc = match (on, sending) {
+        (true, true) => {
+            l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
+            t("On · allowed phones answer a session's dialogs")
+        }
+        (true, false) => {
+            l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Info), spin: None });
+            t("On · works while sending is on")
+        }
+        (false, _) => t("Off · a session's dialogs are answered here"),
+    };
+    let options = [("Off".to_string(), Action::WebAnswer(false), !on), ("On".to_string(), Action::WebAnswer(true), on)];
+    let mut segments_w = 0.0;
+    for (o, _, _) in &options {
+        segments_w += l.g.text(&crate::i18n::tr(o), 13.0, NORMAL, None)?.width + 22.0;
+    }
+    let (x, y, w) = l.card(y, H, title, desc, false, segments_w)?;
+    l.segments(None, x + w - 18.0, y + H / 2.0, &options)?;
     Ok(H + GAP)
 }
 
@@ -156,32 +176,40 @@ fn port_form(l: &mut Layout, y: f32, port: u16, note: Option<&str>) -> Result<f3
 fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y: f32) -> Result<f32> {
     let pal = l.pal;
     let (x, w) = (NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD);
-    let title = l.g.text(&tr("Paired devices"), 14.0, SEMIBOLD, None)?;
-    let head_h = 30.0;
+    let top = y;
+    // One card: its head (the title, "?", Remove all), a line, then a row per phone.
+    let head_h = 36.0;
+    let shown = rows.len().min(DEVICE_ROWS);
+    let more = (rows.len() > DEVICE_ROWS)
+        .then(|| l.g.text(&f("{0} more", &[&(rows.len() - DEVICE_ROWS)]), 11.0, NORMAL, None))
+        .transpose()?;
+    let more_h = more.as_ref().map_or(0.0, |m| m.height + 6.0);
+    let card_h = head_h + shown.max(1) as f32 * ROW_H + more_h + 6.0;
+    if let Some(c) = l.c {
+        c.fill_round_rect(x, y, w, card_h, 6.0, pal.card);
+        c.line(x + 12.0, y + head_h, x + w - 12.0, y + head_h, 1.0, pal.divider.with_alpha(2.5));
+    }
+    let title = l.g.text(&tr("Paired devices"), 14.0, NORMAL, None)?;
     let cy = y + head_h / 2.0;
     if let Some(c) = l.c {
-        c.text(&title, x + 4.0, cy - title.height / 2.0, pal.text);
+        c.text(&title, x + 18.0, cy - title.height / 2.0, pal.text);
     }
     l.card = Some((tr("Paired devices"), String::new()));
     if let Some(tip) = crate::help::tip("Paired devices") {
-        l.help_icon(crate::help::url("Paired devices"), tip, 12.0, x + 4.0 + title.width + 6.0, cy)?;
+        l.help_icon(crate::help::url("Paired devices"), tip, 12.0, x + 18.0 + title.width + 6.0, cy)?;
     }
-    if !rows.is_empty() {
-        l.button(x + w, true, cy, "Remove all", false, Action::RemoveAllDevices)?;
+    // Removing all of them is for more than one.
+    if rows.len() > 1 {
+        l.button(x + w - 18.0, true, cy, "Remove all", false, Action::RemoveAllDevices)?;
     }
-    let mut y = y + head_h + 4.0;
-    let shown = rows.len().min(DEVICE_ROWS);
-    let box_h = shown.max(1) as f32 * ROW_H + 4.0;
-    if let Some(c) = l.c {
-        c.fill_round_rect(x, y, w, box_h, 6.0, pal.card);
-    }
+    let mut y = y + head_h + 3.0;
     if rows.is_empty() {
         let none = l.g.text(t("No phone paired yet."), 12.0, NORMAL, None)?;
         if let Some(c) = l.c {
-            c.text(&none, x + 18.0, y + (box_h - none.height) / 2.0, pal.text_dim);
+            c.text(&none, x + 18.0, y + (ROW_H - none.height) / 2.0, pal.text_dim);
         }
+        y += ROW_H;
     }
-    y += 2.0;
     for row in rows.iter().take(DEVICE_ROWS) {
         let mut detail = f("Paired {0} · {1}", &[&row.paired, &row.seen]);
         // While it may send: that (or when it last did) in place of when it was paired.
@@ -221,39 +249,24 @@ fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y
         l.button(x + w - 18.0, true, mid, "Remove", false, Action::RemoveDevice(row.id.clone()))?;
         y += ROW_H;
     }
-    y += 2.0;
-    if rows.len() > DEVICE_ROWS {
-        let more = l.g.text(&f("{0} more", &[&(rows.len() - DEVICE_ROWS)]), 11.0, NORMAL, None)?;
-        if let Some(c) = l.c {
-            c.text(&more, x + 18.0, y + 3.0, pal.text_dim);
-        }
-        y += more.height + 3.0;
+    if let (Some(more), Some(c)) = (&more, l.c) {
+        c.text(more, x + 18.0, y + 2.0, pal.text_dim);
     }
-    Ok(y + GAP + 4.0)
+    Ok(top + card_h + GAP)
 }
 
-/// The certificate's card: the CA's fingerprint and until when it's valid (all of it on
-/// hover), that switching off keeps it all, New certificate and Forget everything.
+/// The certificate's card: the CA's fingerprint and until when it's valid, then New
+/// certificate and Forget everything on a line of their own.
 fn certificate(l: &mut Layout, m: &Model, y: f32) -> Result<()> {
     let desc = match web_companion::cert_line(m.web.state.cert.as_ref()) {
         Some((fingerprint, until)) => f("CA {0} · valid until {1}", &[&fingerprint, &until]),
         None => t("Made when the web companion first listens").to_string(),
     };
-    let h = CERT_H.min(HEIGHT - 8.0 - y);
-    let (x, y, w) = l.card(y, h, "Certificate", &desc, false, 0.0)?;
-    let note = l.g.wrapped(
-        t("Switching the web companion off keeps the paired devices and the certificate."),
-        11.5,
-        NORMAL,
-        w - 36.0,
-    )?;
-    if let Some(c) = l.c {
-        c.text(&note, x + 18.0, y + 52.0, l.pal.text_dim);
-    }
-    let cy = y + h - 26.0;
-    let mut bx = x + 18.0;
-    bx += l.button(bx, false, cy, "New certificate", false, Action::RenewCertificate)? + BUTTON_SPACE;
-    l.button(bx, false, cy, "Forget everything", false, Action::ForgetWeb)?;
+    let buttons = [
+        ("New certificate".to_string(), Action::RenewCertificate, false),
+        ("Forget everything".to_string(), Action::ForgetWeb, false),
+    ];
+    l.buttons_below_card(y, "Certificate", &desc, &buttons)?;
     Ok(())
 }
 
@@ -262,7 +275,7 @@ mod tests {
     use super::super::layout::Drawn;
     use super::super::pages::render;
     use super::super::tests::model;
-    use super::super::{Web, destructive, page, page_shown};
+    use super::super::{HEIGHT, Web, destructive, page, page_shown};
     use super::*;
     use crate::gfx;
     use crate::hits::Kind;
@@ -313,8 +326,8 @@ mod tests {
         d.hits.iter().any(|h| h.action == *action)
     }
 
-    /// Up to three devices, each with Remove (red, named by the device); more are
-    /// counted; none: no Remove all.
+    /// Up to two devices, each with Remove (red, named by the device); more are counted;
+    /// Remove all only for more than one.
     #[test]
     fn lists_the_paired_devices() {
         for lang in [Choice::English, Choice::German] {
@@ -324,7 +337,7 @@ mod tests {
                 let d = draw(&m, None);
                 let removes: Vec<_> = d.hits.iter().filter(|h| matches!(h.action, Action::RemoveDevice(_))).collect();
                 assert_eq!(removes.len(), n.min(DEVICE_ROWS), "{n}");
-                assert_eq!(has(&d, &Action::RemoveAllDevices), n > 0);
+                assert_eq!(has(&d, &Action::RemoveAllDevices), n > 1, "for more than one");
                 assert!(removes.iter().all(|h| destructive(&h.action)));
                 if lang == Choice::English && n > 0 {
                     let first = &removes[0].desc;
@@ -336,13 +349,13 @@ mod tests {
         i18n::set(Choice::English);
     }
 
-    /// Pairing only while it listens; otherwise the card says it needs to, in yellow.
+    /// Pairing only while it listens: its button is in the Address card then.
     #[test]
     fn pairs_only_while_listening() {
         i18n::set(Choice::English);
         let d = draw(&model(), None);
         let pair = d.hits.iter().find(|h| h.action == Action::PairPhone).unwrap();
-        assert_eq!((pair.desc.name.as_str(), pair.desc.kind), ("Pair a phone", Kind::Button));
+        assert_eq!((pair.desc.name.as_str(), pair.desc.kind), ("Pair a phone (Address)", Kind::Button));
         let address = d.hits.iter().find(|h| h.action == Action::Edit(Form::WebPort)).unwrap();
         assert_eq!(address.desc.name, "Port (Address)");
         assert_eq!(address.desc.help, "Listening on https://192.168.1.20:47832");
@@ -395,6 +408,40 @@ mod tests {
                 assert_eq!((d.fields[0].id, d.fields[0].kind), (Field::WebPin, crate::edit::Kind::Password));
                 assert!(d.fields[0].text.is_empty(), "never shown");
                 assert!(has(&d, &Action::SaveForm) && !has(&d, &Action::WebSend(true)));
+            }
+        }
+        i18n::set(Choice::English);
+    }
+
+    /// The whole page fits the window (it doesn't scroll), at its fullest: listening, sending
+    /// and answering on, more phones than the list shows, the PIN or the port being typed.
+    #[test]
+    fn the_page_fits_the_window() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            for form in [None, Some(Form::WebPin), Some(Form::WebPort)] {
+                let prefs = crate::settings::Prefs { web_send: true, web_answer: true, ..model().prefs };
+                let state = crate::web_companion::demo_state(47832);
+                let web = Web { devices: rows(DEVICE_ROWS + 2), pin_set: true, state, ..model().web };
+                let d = draw(&Model { prefs, web, ..model() }, form);
+                let bottom = d.hits.iter().map(|h| h.y + h.h).fold(0.0f32, f32::max);
+                assert!(bottom <= HEIGHT - 8.0, "{lang:?} {form:?}: down to {bottom}");
+            }
+        }
+        i18n::set(Choice::English);
+    }
+
+    /// Answering has a switch of its own, which says whether it works (only with sending).
+    #[test]
+    fn answering_has_its_own_switch() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            for (send, answer) in [(false, false), (false, true), (true, false), (true, true)] {
+                let prefs = crate::settings::Prefs { web_send: send, web_answer: answer, ..model().prefs };
+                let d = draw(&Model { prefs, ..model() }, None);
+                let switch = d.hits.iter().find(|h| h.action == Action::WebAnswer(answer)).unwrap();
+                assert_eq!(switch.desc.state, Some(true), "the chosen one");
+                assert!(has(&d, &Action::WebAnswer(!answer)));
             }
         }
         i18n::set(Choice::English);

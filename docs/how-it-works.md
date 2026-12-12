@@ -1146,6 +1146,34 @@ It's the one server Trayward runs, so it's built to take as little as it can:
   The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
   password), and each device's right with the device (`Device::may_send`, in the state file).
 
+  **Answering a dialog** (experimental, off by default, its own switch; it works only while sending
+  is on, and needs the same right and PIN): while a session waits for the user, Claude Code shows a
+  dialog in place of its input line, a permission (`Do you want to proceed?`, `❯ 1. Yes`, …, `No`)
+  or a question (its AskUserQuestion tool), from a rule across the terminal down to a row with
+  `Esc to cancel` (or `esc to cancel`: versions differ); a number key picks an option at once. `GET /api/live/<session>/choices` has the
+  app read it (`terminal::look_into`, the helper's `look`; `web/screen.rs`'s `dialog`) only for a
+  session in a terminal here that waits for the user (`needs_you`), and answers its rows, the options
+  a phone may pick (`Dialog::answers`: of a permission only `Yes` and `No…`, never a lasting
+  "always allow" or a mode switch; of a question its own options, not "Type something" or "Chat
+  about this") and a key (a SHA-256 of what it shows). A question with several parts (tabs to
+  `Submit`) or options to tick (`[ ]`) is `none` (409). What the model wrote shows inside a
+  dialog (a command, a file, an option's label), always indented, so it can't fake what's read:
+  a rule counts only from the terminal's first column and across its width, a rule-like row
+  inside what a dialog asks makes it no dialog, the options' numbers must stand in one column
+  with no label twice, and a question is one only with Claude Code's two extras last, in order.
+  One device reads a dialog once a second at most (each read starts the helper; `soon`, 429).
+  `POST /api/live/<session>/answer` (`{"number", "label", "key"}`) has the helper's `answer` read
+  the screen again and press the number only when nobody used the PC for 10 seconds, the dialog
+  has the same key and the option is one a phone may pick with that label (else `changed`, 409);
+  the dialog still there after 1.5 seconds (looked at every 250 ms) is `unsent`. Without the
+  switch, both are `answer_off` (403), and `GET /api/me` says `"answer": true` while it's on.
+  Every answer shows a bubble; reading one doesn't. Text is never typed while a dialog shows (it
+  would take the keys: a digit picks an option), neither before typing nor before Enter; after
+  Enter, the text still in the input line (a list of suggestions took Enter) is `unsent`. One
+  phone's job waits 5 seconds at most while another's is done (then `busy`), and the helper
+  types or answers only into the session's own process, by its start time: one whose start
+  time isn't known isn't typed into.
+
 - **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
   of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
   and publishing never waits. A stream's first event is what its topic is now (it's subscribed
