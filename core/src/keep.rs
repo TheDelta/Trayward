@@ -222,6 +222,10 @@ pub fn resume(source: &Source, id: &str) -> Option<Saved> {
     Some(Saved { stats: kept.stats, agents, offset: kept.offset, mark: kept.mark })
 }
 
+/// How often a kept file is put in place before giving up, and the moment between tries.
+const RENAME_TRIES: u32 = 5;
+const RENAME_GAP: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Keeps a session's statistics; `written` is when the session was last written
 /// (`stats::stamp`). Whether it worked.
 pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
@@ -251,7 +255,14 @@ pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
             let file = std::fs::File::options().write(true).open(&tmp).ok()?;
             file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(written.max(0) as u64)).ok()?;
             drop(file);
-            std::fs::rename(&tmp, &target).ok()
+            // Windows refuses to replace a file for a moment while another replace of it is under
+            // way, or a virus scanner or the indexer looks at it: tried again a few times.
+            (0..RENAME_TRIES).find_map(|n| {
+                if n > 0 {
+                    std::thread::sleep(RENAME_GAP);
+                }
+                std::fs::rename(&tmp, &target).ok()
+            })
         })();
         if placed.is_none() {
             let _ = std::fs::remove_file(&tmp);
