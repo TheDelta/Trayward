@@ -482,14 +482,14 @@ impl<'a> Canvas<'a> {
 
     pub fn fill_circle(&self, cx: f32, cy: f32, radius: f32, c: Color) {
         self.set(c);
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: radius, radiusY: radius };
+        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: radius, radiusY: radius };
         // SAFETY: drawing between BeginDraw and EndDraw.
         unsafe { self.rt.FillEllipse(&e, &self.brush) };
     }
 
     pub fn stroke_circle(&self, cx: f32, cy: f32, radius: f32, width: f32, c: Color) {
         self.set(c);
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: radius, radiusY: radius };
+        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: radius, radiusY: radius };
         // SAFETY: drawing between BeginDraw and EndDraw.
         unsafe { self.rt.DrawEllipse(&e, &self.brush, width, None) };
     }
@@ -509,7 +509,7 @@ impl<'a> Canvas<'a> {
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Color) {
         self.set(c);
         // SAFETY: drawing between BeginDraw and EndDraw.
-        unsafe { self.rt.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, &self.brush, width, None) };
+        unsafe { self.rt.DrawLine(Vector2 { x: x0, y: y0 }, Vector2 { x: x1, y: y1 }, &self.brush, width, None) };
     }
 
     /// A small clock face with hands at about ten past twelve.
@@ -524,12 +524,7 @@ impl<'a> Canvas<'a> {
         self.set(c);
         // SAFETY: drawing between BeginDraw and EndDraw.
         unsafe {
-            self.rt.DrawTextLayout(
-                Vector2 { X: x, Y: y },
-                &t.layout,
-                &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            )
+            self.rt.DrawTextLayout(Vector2 { x, y }, &t.layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
         };
     }
 
@@ -566,12 +561,12 @@ impl<'a> Canvas<'a> {
             D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(c.with_alpha(0.0)) },
         ];
         let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center: Vector2 { X: cx, Y: cy },
-            gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+            center: Vector2 { x: cx, y: cy },
+            gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
             radiusX: radius,
             radiusY: radius,
         };
-        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: radius, radiusY: radius };
+        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: radius, radiusY: radius };
         // SAFETY: drawing between BeginDraw and EndDraw; brushes are released on drop.
         unsafe {
             let Ok(collection) = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
@@ -587,7 +582,7 @@ impl<'a> Canvas<'a> {
     /// A path through `pts`. With `base`, closed down to that y for filling.
     fn path(&self, pts: &[(f32, f32)], base: Option<f32>) -> Option<ID2D1PathGeometry> {
         let (first, last) = (pts.first()?, pts.last()?);
-        let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
+        let v = |x: f32, y: f32| Vector2 { x, y };
         let rest: Vec<Vector2> = pts.iter().skip(1).map(|&(x, y)| v(x, y)).collect();
         // SAFETY: the sink is closed before the geometry is used.
         unsafe {
@@ -614,7 +609,7 @@ impl<'a> Canvas<'a> {
 
     /// Fills a shape made of `segs`, scaled by `scale` and moved to (x, y).
     pub fn fill_path(&self, segs: &[Seg], x: f32, y: f32, scale: f32, c: Color) {
-        let v = |px: f32, py: f32| Vector2 { X: x + px * scale, Y: y + py * scale };
+        let v = |px: f32, py: f32| Vector2 { x: x + px * scale, y: y + py * scale };
         // SAFETY: the sink is closed before the geometry is drawn, between BeginDraw and EndDraw.
         unsafe {
             let Some(geometry) = self.rt.GetFactory().ok().and_then(|f| f.CreatePathGeometry().ok()) else { return };
@@ -669,8 +664,8 @@ impl<'a> Canvas<'a> {
             D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(bottom) },
         ];
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 { X: 0.0, Y: top_y },
-            endPoint: Vector2 { X: 0.0, Y: base },
+            startPoint: Vector2 { x: 0.0, y: top_y },
+            endPoint: Vector2 { x: 0.0, y: base },
         };
         // SAFETY: drawing between BeginDraw and EndDraw; brushes are released on drop.
         unsafe {
@@ -686,7 +681,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws `t` turned by `degrees` around its centre.
     pub fn text_rotated(&self, t: &Text, x: f32, y: f32, c: Color, degrees: f32) {
-        let center = Vector2 { X: x + t.width / 2.0, Y: y + t.height / 2.0 };
+        let center = Vector2 { x: x + t.width / 2.0, y: y + t.height / 2.0 };
         let mut current = Matrix3x2::identity();
         // SAFETY: drawing between BeginDraw and EndDraw; the transform is restored afterwards.
         unsafe {
@@ -745,8 +740,8 @@ impl<'a> Canvas<'a> {
         let stops: Vec<D2D1_GRADIENT_STOP> =
             stops.iter().map(|&(position, c)| D2D1_GRADIENT_STOP { position, color: d2d_color(c) }).collect();
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 { X: x, Y: y },
-            endPoint: Vector2 { X: x + t.width.max(1.0), Y: y },
+            startPoint: Vector2 { x, y },
+            endPoint: Vector2 { x: x + t.width.max(1.0), y },
         };
         // SAFETY: drawing between BeginDraw and EndDraw; brushes are released on drop.
         unsafe {
@@ -757,7 +752,7 @@ impl<'a> Canvas<'a> {
             let Ok(brush) = self.rt.CreateLinearGradientBrush(&props, None, &collection) else {
                 return self.text(t, x, y, from);
             };
-            self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            self.rt.DrawTextLayout(Vector2 { x, y }, &t.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
     }
 }

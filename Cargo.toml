@@ -24,17 +24,17 @@ default-members = [".", "core"]
 serde = { version = "1.0.228", features = ["derive"] }
 # preserve_order keeps the key order of ~/.claude/settings.json when hooks are installed.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-windows = "0.62.2"
+windows = "0.101.0"
 
 [dependencies]
 trayward-core = { path = "core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Point/matrix types used by the Direct2D API of the `windows` crate.
-windows-numerics = "0.3.1"
+windows-numerics = "0.101.0"
 # The COM objects of the screen readers' provider (a11y.rs): `#[implement]` names this
 # crate (`windows` brings it in already, the same version).
-windows-core = "0.62.2"
+windows-core = "0.101.0"
 
 [dev-dependencies]
 # Its test behaviour in this crate's tests too: a language per test thread, no real data folders.

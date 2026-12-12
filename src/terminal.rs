@@ -388,7 +388,8 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
                 let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &terminals, &cache) else { continue };
                 for i in 0..found.Length().unwrap_or(0) {
                     let Ok(e) = found.GetElement(i) else { continue };
-                    let Some(number) = e.CachedName().ok().and_then(|n| terminal_number(&n.to_string(), Some(marker)))
+                    let Some(number) =
+                        e.CachedName().ok().and_then(|n| terminal_number(&n.display().to_string(), Some(marker)))
                     else {
                         continue;
                     };
@@ -473,7 +474,7 @@ unsafe fn show_terminal(
                 for i in 0..found.Length().unwrap_or(0) {
                     let Ok(area) = found.GetElement(i) else { continue };
                     let is_area = area.CachedControlType().is_ok_and(|t| t == UIA_EditControlTypeId);
-                    let named = area.CachedName().ok().and_then(|n| terminal_number(&n.to_string(), None));
+                    let named = area.CachedName().ok().and_then(|n| terminal_number(&n.display().to_string(), None));
                     if is_area && named == Some(number) {
                         let _ = area.SetFocus();
                         return;
@@ -521,7 +522,7 @@ fn from_memory(code: u32, pid: u32) -> Option<HWND> {
         let mut entry = None;
         for i in 0..found.Length().unwrap_or(0) {
             let Ok(e) = found.GetElement(i) else { continue };
-            if e.CachedName().ok().and_then(|n| terminal_number(&n.to_string(), None)) != Some(number) {
+            if e.CachedName().ok().and_then(|n| terminal_number(&n.display().to_string(), None)) != Some(number) {
                 continue;
             }
             if e.CachedControlType().is_ok_and(|t| t == UIA_EditControlTypeId) {
