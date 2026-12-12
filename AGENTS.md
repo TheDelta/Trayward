@@ -57,7 +57,8 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   defensively: skip what isn't understood, never fail or panic on it, and add a test
   with a small sample line for every format.
 - **No personal data in the repository**: no tokens, project names, paths, window
-  titles or screenshots of real sessions. Screenshots come from `--demo` only.
+  titles or screenshots of real sessions. Screenshots come from `--demo` only (the web companion's
+  page from `npm run web-preview`, whose data is made up too).
 - **Tokens the user gives Trayward** (for `glab` and `gh`) live only in Windows Credential
   Manager (`os::secret`), go to the tool only as an environment variable of its process (never
   as an argument), and are never written elsewhere, logged or shown; errors pass through
@@ -447,7 +448,8 @@ without Claude Code.
   150 % scaling if layout changed. Smart App Control may block a fresh test binary
   (os error 4551): build again with a different optimisation level
   (`$env:CARGO_PROFILE_DEV_OPT_LEVEL = 1`).
-- **Screenshots for the docs** (`docs/images/`) come from `--demo` only.
+- **Screenshots for the docs** (`docs/images/`) come from `--demo` only; the web companion's page
+  from `npm run web-preview` (made-up data too), at a phone's size (412 px, twice the pixels).
 
 ## Known limitations
 

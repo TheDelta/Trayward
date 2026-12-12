@@ -336,6 +336,23 @@ automation:
 
 ### Web companion (experimental)
 
+> [!WARNING]
+> The web companion is an early, experimental feature: it may have security flaws or other bugs.
+> Use it only on a network you trust and that's secured (your home Wi-Fi with a strong password, no
+> guests), never on a shared or public one, and only with your own phones. Sending and answering from
+> the phone go further: a flaw there could let someone run commands on this PC through a session.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-status-dark.png">
+    <img src="docs/images/web-status-light.png" alt="The web companion on a phone: the experimental banner, then Claude Code's, Codex's and Copilot's limits as bars" width="260">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-live-dark.png">
+    <img src="docs/images/web-live-light.png" alt="A session's live view on a phone: its replies and tool calls, the permission dialog it shows with Yes and No, the text box and the session's state" width="260">
+  </picture>
+</p>
+
 - A page on your local network for the phones you pair with it: your limits and sessions as the
   flyout shows them, what a session waits for, and a Claude Code session's live view (prompts,
   formatted replies, tool calls), updating by itself. In your phone's browser, light or dark, in
