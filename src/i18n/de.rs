@@ -194,6 +194,7 @@ pub const DE: Table = &[
     ("Over pace: {0} more than even by now", "Über dem Soll: {0} mehr als bis jetzt gleichmäßig"),
     ("Use unknown: no reading from before the day began", "Verbrauch unbekannt: kein Messwert von vor Tagesbeginn"),
     ("{0} needs you", "{0} braucht dich"),
+    ("{0} · {1} more", "{0} · {1} weitere"),
     ("{0} need you", "{0} brauchen dich"),
     ("{0} working", "{0} arbeitet"),
     ("{0} working ", "{0} arbeiten"),
