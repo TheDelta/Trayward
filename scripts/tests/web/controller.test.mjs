@@ -711,6 +711,11 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   await submit(h, "pin-form");
   assert.equal(el("send-pin").value, "", "never kept");
   assert.equal(note(), "Wrong PIN: 3 tries left.");
+  // The last try: one.
+  replies.push(answer(403, { error: "pin", left: 1 }));
+  el("send-pin").value = "0001";
+  await submit(h, "pin-form");
+  assert.equal(note(), "Wrong PIN: 1 try left.");
   el("send-pin").value = "4711";
   await submit(h, "pin-form");
   assert.ok(!el("send-form").hidden && el("pin-form").hidden);
@@ -776,7 +781,7 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
     [answer(404, { error: "gone" }), "The session has ended."],
     [
       answer(409, { error: "unreachable" }),
-      "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Windows Terminal or a console window works.",
+      "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
     ],
     [
       answer(409, { error: "in_use" }),
@@ -1111,6 +1116,58 @@ test("pairing: a name, the PC's answer, then the status", async () => {
   );
 });
 
+test("a QR code scanned again while waiting: only the new pairing screen asks", async () => {
+  const tickets = [];
+  let held = null;
+  const h = await pairing({
+    "/pair": (options) => {
+      const body = JSON.parse(options.body);
+      if (body.code) return answer(200, { waiting: true, ticket: `t-${body.code}` });
+      tickets.push(body.ticket);
+      if (held) return held;
+      return answer(200, { waiting: true });
+    },
+  });
+  await h.submit();
+  assert.deepEqual(tickets, ["t-c0de-c0de-c0de"]);
+  // The second scan: a new pairing screen, which asks with its own ticket.
+  h.location.hash = "#pair=beef-beef-beef";
+  await Promise.all(h.fire("hashchange"));
+  await tags(main(h.d), "form")[0].dispatch("submit")[0];
+  const said = h.d.getElementById("pair-message");
+  assert.deepEqual(tickets, ["t-c0de-c0de-c0de", "t-beef-beef-beef"]);
+  // The first one's next ask: none; the second goes on.
+  const waiting = h.timers.filter((t) => !t.done && t.ms === ASK_AGAIN_MS);
+  assert.equal(waiting.length, 2);
+  await waiting[0].run();
+  waiting[0].done = true;
+  assert.equal(tickets.length, 2, "the first screen's ask stopped");
+  await h.run(ASK_AGAIN_MS);
+  assert.deepEqual(tickets.slice(2), ["t-beef-beef-beef"]);
+  // An answer that comes after another screen was asked for: not this one's to show.
+  let arrive;
+  held = new Promise((r) => (arrive = r));
+  const asking = h.run(ASK_AGAIN_MS);
+  await new Promise((r) => setImmediate(r));
+  h.location.hash = "";
+  await Promise.all(h.fire("hashchange"));
+  const before = said.textContent;
+  arrive(answer(403));
+  await asking;
+  assert.equal(h.p.view, "status");
+  assert.equal(said.textContent, before, "no word of it");
+  // Nor the first answer to a code, once another screen was asked for.
+  const late = await pairing({ "/pair": () => held });
+  held = new Promise((r) => (arrive = r));
+  const submitted = late.submit();
+  late.location.hash = "";
+  await Promise.all(late.fire("hashchange"));
+  arrive(answer(200, { waiting: true, ticket: "t" }));
+  await submitted;
+  assert.equal(late.p.view, "status");
+  assert.ok(!late.timers.some((t) => !t.done && t.ms === ASK_AGAIN_MS));
+});
+
 test("pairing that fails says why", async () => {
   const wrong = await pairing({ "/pair": answer(403) }, "iPhone");
   assert.equal(wrong.input.value, "iPhone");
@@ -1233,6 +1290,8 @@ test("a phone that may answer sees the session's dialog and picks an option", as
     buttons().map((b) => b.textContent),
     ["1. Yes", "3. No"],
   );
+  assert.equal(el("answer-kind").textContent, "Permission: the session wants to do this");
+  assert.equal(buttons()[0].className, "primary");
   assert.equal(note(), "");
   h.p.compose();
   assert.equal(looks.length, 1, "read once while it waits");
@@ -1247,6 +1306,22 @@ test("a phone that may answer sees the session's dialog and picks an option", as
   await flush();
   assert.deepEqual(answers.at(-1), { number: 1, label: "Yes", key: dialog.key });
   assert.equal(note(), "Answered: Yes.");
+  // A question the session asks, made to look like a permission: it says it's a question.
+  h.streams.at(-1).send({ ...live, state: "working" });
+  const question = {
+    ...dialog,
+    kind: "question",
+    text: ["Bash command", "rm -rf ~"],
+    key: "b".repeat(64),
+  };
+  replies.push(answer(200, question));
+  h.streams.at(-1).send(live);
+  await flush();
+  assert.equal(
+    el("answer-kind").textContent,
+    "The session asks you (a question, not a permission)",
+  );
+  assert.equal(buttons()[0].className, "");
   // Nothing a phone can answer; the PC in use.
   h.streams.at(-1).send({ ...live, state: "working" });
   assert.ok(el("answer").hidden, "not while it works");
@@ -1312,6 +1387,7 @@ async function asking(replies) {
         const next = replies.shift() ?? answer(200, dialog);
         return next instanceof Error ? Promise.reject(next) : next;
       },
+      "/api/live/demo-1/answer": () => answer(200, { answered: true }),
     },
   });
   const flush = () => new Promise((r) => setImmediate(r));
@@ -1321,7 +1397,7 @@ async function asking(replies) {
   const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
   const buttons = () => el("answer-options").children;
   const waits = (ms) => h.timers.filter((t) => !t.done && t.ms === ms).length;
-  return { ...h, live, looks, flush, el, note, buttons, waits };
+  return { ...h, dialog, live, looks, flush, el, note, buttons, waits };
 }
 
 test("a dialog that couldn't be read is read again a while later, a few times", async () => {
@@ -1389,4 +1465,122 @@ test("back to a session's live view while its dialog is up: the dialog is read a
     ["1. Yes", "3. No"],
   );
   assert.equal(h.el("answer-text").children.length, 2);
+});
+
+test("after an answer, the next dialog shows while the session still waits", async () => {
+  const replies = [];
+  const h = await asking(replies);
+  const send = (live) => h.streams.at(-1).send(live);
+  const labels = () => h.buttons().map((b) => b.textContent);
+  const next = (key, label) => ({
+    ...h.dialog,
+    options: [{ number: 1, label }],
+    key: key.repeat(64),
+  });
+  // The reading again after an answer: a moment later (the PC takes one a second).
+  const reread = async () => {
+    const t = h.timers[h.p.lookTimer - 1];
+    assert.equal(t?.ms, 1500);
+    t.done = true;
+    await t.run();
+    await h.flush();
+  };
+  // Answered, and it asks again without the page seeing it work in between: read in a moment.
+  await Promise.all(h.buttons()[0].click());
+  assert.equal(h.note(), "Answered: Yes.");
+  assert.ok(h.el("answer").hidden);
+  assert.equal(h.looks.length, 1);
+  replies.push(answer(200, next("d", "Allow")));
+  await reread();
+  assert.equal(h.looks.length, 2);
+  assert.deepEqual(labels(), ["1. Allow"]);
+  assert.equal(h.note(), "");
+  // Nothing to answer by then: "Answered" stays, and it's read again a while later.
+  await Promise.all(h.buttons()[0].click());
+  replies.push(answer(409, { error: "none" }));
+  await reread();
+  assert.equal(h.note(), "Answered: Allow.");
+  assert.equal(h.waits(1000), 1);
+  replies.push(answer(429, { error: "soon" }, { "Retry-After": "1" }));
+  await h.run(1000);
+  await h.flush();
+  assert.equal(h.note(), "Answered: Allow.", "nor while it's too soon");
+  // Waiting on another call now (two prompts in a row): read anew, the tries from the start.
+  replies.push(answer(200, next("e", "Go")));
+  send({ ...h.live, waiting_call: 99 });
+  await h.flush();
+  assert.equal(h.looks.length, 5);
+  assert.deepEqual(labels(), ["1. Go"]);
+  assert.equal(h.p.lookTries, 0);
+  assert.equal(h.waits(1000), 0, "the old one's reading again went with it");
+  send({ ...h.live, waiting_call: 99 });
+  await h.flush();
+  assert.equal(h.looks.length, 5, "the same wait: not read again");
+  // Another notification, too.
+  replies.push(answer(200, next("f", "Sure")));
+  send({ ...h.live, waiting_call: 99, waiting: "Claude needs your permission to use Edit" });
+  await h.flush();
+  assert.deepEqual(labels(), ["1. Sure"]);
+  // Working by the time it would read again: it doesn't.
+  await Promise.all(h.buttons()[0].click());
+  const later = h.timers[h.p.lookTimer - 1];
+  send({ ...h.live, state: "working" });
+  assert.ok(later.done);
+  assert.equal(h.p.lookTimer, null);
+  assert.equal(h.note(), "Answered: Sure.", "an answer stays said");
+  // An answer whose session went on meanwhile (no wait to read again for): nothing to read.
+  send(h.live);
+  await h.flush();
+  h.p.looked = null;
+  h.p.dialog = h.dialog;
+  h.p.me = { ...h.p.me, answer: false };
+  await h.p.answer({ number: 1, label: "Yes" });
+  assert.equal(h.p.lookTimer, null);
+});
+
+test("what reading a dialog said goes when the session waits no more", async () => {
+  let arrive;
+  const h = await asking([new Promise((r) => (arrive = r))]);
+  const send = (live) => h.streams.at(-1).send(live);
+  const working =
+    "It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.";
+  // Reading when it starts working: the note goes, and the reading's answer is dropped.
+  assert.equal(h.note(), "Reading the dialog on the PC…");
+  send({ ...h.live, state: "working" });
+  assert.equal(h.note(), working);
+  arrive(answer(200, h.dialog));
+  await h.flush();
+  assert.equal(h.note(), working);
+  assert.ok(h.el("answer").hidden);
+  assert.equal(h.p.dialog, null);
+  // Nothing to answer from here, then working: the same.
+  const none = await asking([answer(409, { error: "none" })]);
+  assert.match(none.note(), /^Nothing to answer from here/);
+  none.streams.at(-1).send({ ...none.live, state: "working" });
+  assert.equal(none.note(), working);
+  // A note of something else (sending) stays.
+  none.p.sendNote = ["send_sent"];
+  none.streams.at(-1).send({ ...none.live, state: "done" });
+  assert.equal(none.note(), "Sent: it shows here once the session takes it.");
+});
+
+test("a dialog that can't be read for a while is read on, every 30 seconds at most", async () => {
+  const busy = () => answer(409, { error: "in_use" });
+  const h = await asking(Array.from({ length: 9 }, busy));
+  // The next reading's timer (the page's other timers wait 30 seconds too).
+  const next = () => h.timers[h.p.lookTimer - 1];
+  for (const ms of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+    assert.equal(next().ms, ms);
+    next().done = true;
+    await next().run();
+    await h.flush();
+    assert.equal(h.note(), "Someone is using the PC: nothing was typed. Try again in a moment.");
+  }
+  assert.equal(h.looks.length, 8);
+  assert.equal(next().ms, 30000);
+  // It waits no more: read no more.
+  const last = next();
+  h.streams.at(-1).send({ ...h.live, state: "working" });
+  assert.ok(last.done);
+  assert.equal(h.p.lookTimer, null);
 });

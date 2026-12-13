@@ -62,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 112] = [
+    let pairs: [(&str, &str); 115] = [
         // The banner, the status.
         (
             "experimental",
@@ -200,6 +200,7 @@ pub fn texts() -> Value {
         ("send_unsent", t("Typed, but not sent: it waits in the input line on the PC.")),
         ("send_pin_again", t("The PIN again, please: it's asked every 10 minutes.")),
         ("send_pin_wrong", t("Wrong PIN: {0} tries left.")),
+        ("send_pin_wrong_one", t("Wrong PIN: 1 try left.")),
         ("send_taken", t("Too many wrong PINs: allow this phone again on your PC.")),
         ("send_busy", t("It's working: send when it's done.")),
         ("send_waits", t("It waits for you on the PC.")),
@@ -207,7 +208,7 @@ pub fn texts() -> Value {
         (
             "send_not_here",
             t(
-                "Sending and answering from here work only for Claude Code in a terminal Windows shows (Windows Terminal, a console window, VS Code's terminal), also for WSL: not in VS Code's WSL window or its Claude Code extension, nor for Codex or Copilot.",
+                "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
             ),
         ),
         ("send_gone", t("The session has ended.")),
@@ -223,7 +224,7 @@ pub fn texts() -> Value {
         (
             "send_unreachable",
             t(
-                "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Windows Terminal or a console window works.",
+                "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
             ),
         ),
         ("notify_allow", t("Allow notifications")),
@@ -244,6 +245,8 @@ pub fn texts() -> Value {
         ("answer_pressing", t("Answering on the PC…")),
         ("answer_given", t("Answered: {0}.")),
         ("answer_changed", t("The dialog on the PC changed: here's the one it shows now.")),
+        ("answer_permission", t("Permission: the session wants to do this")),
+        ("answer_question", t("The session asks you (a question, not a permission)")),
     ];
     let text: Map<String, Value> = pairs.iter().map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     json!({ "lang": lang, "text": text })

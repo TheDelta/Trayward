@@ -45,6 +45,7 @@ fn not_now(typed: &Typed) -> NotNow {
         Typed::Unsent => NotNow::Unsent,
         Typed::NoDialog => NotNow::NoDialog,
         Typed::Idle => NotNow::Idle,
+        Typed::Busy => NotNow::Busy,
         Typed::Unreachable => NotNow::Unreachable,
         Typed::Changed => NotNow::Changed,
         Typed::Sent | Typed::Failed(_) => NotNow::Failed,
@@ -54,8 +55,9 @@ fn not_now(typed: &Typed) -> NotNow {
 /// How long the server's thread waits for that: the typing's own limit, and a little.
 pub(super) const SEND_WAIT: Duration = Duration::from_secs(15);
 
-/// By when (after the server handed a text over) the typing must start, so that it ends
-/// within [`SEND_WAIT`] (the typing's own limit is `terminal::TYPE_TIMEOUT`); later, the
+/// By when (after the server handed a text over) the job must start, so that it can end
+/// within [`SEND_WAIT`] (the typing's own limit is `terminal::TYPE_TIMEOUT`; a console's helper
+/// starts only in time, a tmux pane's runs end by then: `terminal::target_of`); later, the
 /// server has stopped waiting and told the phone it failed.
 pub(super) const START_BY: Duration = Duration::from_secs(4);
 const _: () = assert!(START_BY.as_secs() + crate::terminal::TYPE_TIMEOUT.as_secs() < SEND_WAIT.as_secs());
@@ -174,9 +176,11 @@ impl App {
             self.pressing.insert(id);
         }
         let ctl = SendHwnd::new(self.ctl);
+        // Keys go nowhere once the server has told the phone it failed.
+        let until = deadline + (SEND_WAIT - START_BY) - Duration::from_secs(1);
         std::thread::spawn(move || {
-            let (pid, started) = match crate::terminal::console_of(&place) {
-                Ok(console) => console,
+            let target = match crate::terminal::target_of(&place, until) {
+                Ok(target) => target,
                 Err(typed) => {
                     let _ = reply.send(Err(not_now(&typed)));
                     if !matches!(job, Job::Look(_)) {
@@ -186,11 +190,11 @@ impl App {
                 }
             };
             let typed = match &job {
-                Job::Send(sent) => crate::terminal::type_into(pid, started, &sent.text),
-                Job::Answer(_, answer, _) => crate::terminal::answer_into(pid, started, answer, false),
-                Job::Stop(..) => crate::terminal::stop_into(pid, started),
+                Job::Send(sent) => crate::terminal::type_to(&target, &sent.text),
+                Job::Answer(_, answer, _) => crate::terminal::answer_to(&target, answer, false),
+                Job::Stop(..) => crate::terminal::stop_at(&target),
                 Job::Look(_) => {
-                    let read = crate::terminal::look_into(pid, started);
+                    let read = crate::terminal::look_at(&target);
                     let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
                     return;
                 }
@@ -314,8 +318,8 @@ impl App {
         self.live_looking = true;
         let ctl = SendHwnd::new(self.ctl);
         std::thread::spawn(move || {
-            let console = crate::terminal::console_of(&place);
-            let dialog = console.ok().and_then(|(pid, started)| crate::terminal::look_into(pid, started).ok());
+            let target = crate::terminal::target_of(&place, Instant::now() + crate::terminal::LOCAL_TIME);
+            let dialog = target.ok().and_then(|target| crate::terminal::look_at(&target).ok());
             post_boxed(ctl, POSTED_LIVE_DIALOG, (id, dialog));
         });
     }
@@ -356,8 +360,8 @@ impl App {
         let answer = crate::web::router::Answer { number, label: choice.label.clone(), key };
         let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
         std::thread::spawn(move || {
-            let typed = match crate::terminal::console_of(&place) {
-                Ok((pid, started)) => crate::terminal::answer_into(pid, started, &answer, true),
+            let typed = match crate::terminal::target_of(&place, Instant::now() + crate::terminal::LOCAL_TIME) {
+                Ok(target) => crate::terminal::answer_to(&target, &answer, true),
                 Err(typed) => typed,
             };
             post_boxed(ctl, POSTED_LIVE_ANSWERED, (id, answer.label, typed));

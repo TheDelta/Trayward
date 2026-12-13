@@ -425,7 +425,7 @@ edges, and please report them.
   CLI and GitHub Copilot's agent are read from their own files, also without Claude
   Code (untested so far).
 - **To jump to sessions:** Claude Code's VS Code extension, or a terminal (Windows Terminal,
-  the classic console or VS Code's), on Windows or in WSL.
+  the classic console or VS Code's), on Windows or in WSL (also tmux shown in one of them).
 
 ## 🚀 Install
 

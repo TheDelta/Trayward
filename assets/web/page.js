@@ -36,8 +36,8 @@ const SEND_REFUSED = {
   idle: "send_idle",
   unreachable: "send_unreachable",
 };
-/** How often a dialog that couldn't be read is read again, and the refusals (`{"error": …}`)
- * it isn't for: they won't change by then. */
+/** How often a session that waits shows no dialog a phone can answer and is read again, and
+ * the refusals (`{"error": …}`) it isn't read again for: they won't change by then. */
 const LOOK_TRIES = 5;
 const LOOK_NOT_AGAIN = new Set([
   "answer_off",
@@ -48,6 +48,8 @@ const LOOK_NOT_AGAIN = new Set([
   "unreachable",
   "gone",
 ]);
+/** When the dialog is read again after an answer (ms): the PC takes a reading a second. */
+const ANSWERED_LOOK_MS = 1500;
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
 
@@ -604,11 +606,13 @@ export class Page {
      * read last, and the timer of the next. */
     this.lookTries = 0;
     this.lookTimer = null;
-    /** The dialog the session shows (`GET …/choices`), the session it was read for, and the
-     * key of the one the box shows. */
+    /** The dialog the session shows (`GET …/choices`), what the session waited on when it was
+     * read (`waitKey`), the key of the one the box shows, and the note reading it left (gone
+     * when the session waits no more). */
     this.dialog = null;
     this.looked = null;
     this.shownKey = null;
+    this.dialogNote = null;
     /** Whether a session that starts needing you makes the phone buzz and beep (while this page
      * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
      * needed you at the last status (none yet: the first status alerts nobody). The sound,
@@ -1092,8 +1096,9 @@ export class Page {
     const send = this.me?.send ?? "off";
     const shown = send !== "off" && Boolean(this.live);
     box.hidden = !shown;
-    if (shown) this.composeRows(send);
+    // The dialog first: what it changes (a note that went with it) shows in the rows.
     this.answerBox();
+    if (shown) this.composeRows(send);
     this.fitBar();
   }
 
@@ -1144,8 +1149,15 @@ export class Page {
     return this.me?.send === "open" && this.me?.answer === true && this.live?.state === "needs_you";
   }
 
-  /** The dialog box: hidden unless `asks`; the dialog is read once each time the session
-   * starts waiting for the user, and shown with its options as buttons. */
+  /** What the session waits on, as far as the page sees it: its id, the call, the
+   * notification. Another one (a second prompt right after the first) is read anew. */
+  waitKey() {
+    const live = this.live;
+    return JSON.stringify([live?.id ?? null, live?.waiting_call ?? null, live?.waiting ?? null]);
+  }
+
+  /** The dialog box: hidden unless `asks`; the dialog is read each time the session starts
+   * waiting for the user (or on something else), and shown with its options as buttons. */
   answerBox() {
     const box = this.el("answer");
     if (!box) return;
@@ -1153,24 +1165,37 @@ export class Page {
     // Shown once a dialog is read (reading it says so below): never an empty frame.
     box.hidden = !asks || !this.dialog?.options?.length;
     if (!asks) {
+      // What the box said of reading the dialog goes with it (an answer given stays said).
+      if (this.sendNote && this.sendNote === this.dialogNote) this.sendNote = null;
       this.dialog = null;
       this.looked = null;
       this.stopLooking();
       return;
     }
-    if (this.looked !== this.live.id) {
-      this.looked = this.live.id;
+    const key = this.waitKey();
+    if (this.looked !== key) {
+      // Waiting on something else than when it was read: read from the start.
+      if (this.looked !== null) this.stopLooking();
+      this.looked = key;
       this.loadChoices();
     }
     if (this.shownKey === (this.dialog?.key ?? null)) return;
     this.shownKey = this.dialog?.key ?? null;
     const d = this.d;
+    // What it is, from the PC's reading: a question the session asks can't pass for a permission.
+    const permission = this.dialog?.kind === "permission";
+    this.el("answer-kind").textContent = this.t(
+      permission ? "answer_permission" : "answer_question",
+    );
     const rows = (this.dialog?.text ?? []).map((row) => h(d, "p", { text: String(row) }));
-    this.el("answer-text").replaceChildren(...rows);
+    const text = this.el("answer-text");
+    text.replaceChildren(...rows);
+    // A long one scrolls in its box, from its start: what it runs is at the top.
+    text.scrollTop = 0;
     const options = (this.dialog?.options ?? []).map((o) => {
       const button = h(d, "button", {
         type: "button",
-        class: o.label === "Yes" ? "primary" : "",
+        class: permission && o.label === "Yes" ? "primary" : "",
         text: `${Number(o.number)}. ${String(o.label)}`,
       });
       button.addEventListener("click", () => this.answer(o));
@@ -1182,10 +1207,13 @@ export class Page {
   /** Reads the dialog the session shows (`GET …/choices`); says why when it can't. */
   async loadChoices() {
     const id = this.live?.id;
+    const key = this.looked;
     if (!sessionIdOk(id)) return;
     this.dialog = null;
-    // Read again by itself: what the last try said stays until this one says otherwise.
-    if (!this.lookTries) this.sendNote = ["answer_looking"];
+    // Read again by itself: what the last try said stays until this one says otherwise; so
+    // does an answer just given, until there's another dialog.
+    const answered = () => this.sendNote?.[0] === "answer_given";
+    if (!this.lookTries && !answered()) this.dialogNote = this.sendNote = ["answer_looking"];
     this.compose();
     let r = null;
     try {
@@ -1197,38 +1225,50 @@ export class Page {
       // Offline: said below.
     }
     const said = r ? await r.json().catch(() => null) : null;
-    if (this.live?.id !== id) return;
+    // Another view, or the session waits on something else or no more: not this reading's.
+    if (this.live?.id !== id || this.looked !== key || !this.asks()) return;
     if (r?.ok && Array.isArray(said?.options)) {
       this.dialog = said;
       this.lookTries = 0;
-      this.sendNote = said.options.length ? null : ["answer_none"];
+      this.dialogNote = this.sendNote = said.options.length ? null : ["answer_none"];
     } else {
-      this.sendNote = this.answerRefused(r, said);
+      const note = this.answerRefused(r, said);
+      const again = this.lookAgain(key, r, said);
       // Too soon after the last reading (one a second): it reads again by itself.
-      if (this.lookAgain(id, r, said) && said?.error === "soon") this.sendNote = ["answer_looking"];
+      const soon = again && said?.error === "soon";
+      const quiet = answered() && (soon || said?.error === "none");
+      if (!quiet) this.dialogNote = this.sendNote = soon ? ["answer_looking"] : note;
     }
     this.compose();
   }
 
-  /** A dialog that couldn't be read is read again a while later (a few times, then once the
-   * session starts waiting anew), unless why won't change by then: this phone's right, a
-   * session that isn't in a terminal or has ended. Whether it will be. */
-  lookAgain(id, r, said) {
-    if (LOOK_NOT_AGAIN.has(said?.error) || this.lookTries >= LOOK_TRIES) return false;
+  /** A dialog that couldn't be read is read again a while later, unless why won't change by
+   * then: this phone's right, a session that isn't in a terminal or has ended. None a phone
+   * can answer is read a few times (it may not show yet), then not until the session waits
+   * anew; anything else (offline, the PC in use) on and on while it waits, every 30 seconds
+   * at most. Whether it will be. */
+  lookAgain(key, r, said) {
+    if (LOOK_NOT_AGAIN.has(said?.error)) return false;
+    if (said?.error === "none" && this.lookTries >= LOOK_TRIES) return false;
     const wait =
       said?.error === "soon"
         ? Math.max(1, retryAfter(r?.headers?.get?.("Retry-After"), 1)) * 1000
         : backoff(this.lookTries);
     this.lookTries += 1;
+    this.lookIn(key, wait);
+    return true;
+  }
+
+  /** Reads the dialog again in `wait` ms, while the session waits on what `key` says. */
+  lookIn(key, wait) {
     this.env.clearTimeout(this.lookTimer);
     this.lookTimer = this.env.setTimeout(() => {
       this.lookTimer = null;
-      // Read meanwhile, or another session's view: nothing to do.
-      if (this.live?.id !== id || this.looked !== id || this.dialog) return;
+      // Read meanwhile, or another wait or session's view: nothing to do.
+      if (this.looked !== key || this.dialog) return;
       this.looked = null;
       this.compose();
     }, wait);
-    return true;
   }
 
   /** No reading the dialog again: the session waits no more, or another view is shown. */
@@ -1257,6 +1297,10 @@ export class Page {
     if (r?.ok) {
       this.sendNote = ["answer_given", String(option.label)];
       this.dialog = null;
+      // It may ask again at once (a second prompt, the next of its questions) without the page
+      // seeing it work in between: read again in a moment, while it still waits.
+      this.stopLooking();
+      if (this.looked !== null) this.lookIn(this.looked, ANSWERED_LOOK_MS);
     } else if (said?.error === "changed") {
       // Another dialog by now: show that one.
       this.looked = null;
@@ -1361,8 +1405,10 @@ export class Page {
     const said = r ? await r.json().catch(() => null) : null;
     this.sendNote = null;
     if (r?.ok && said?.send === "open") this.me = said;
-    else if (said?.error === "pin") this.sendNote = ["send_pin_wrong", Number(said.left) || 0];
-    else if (said?.error === "taken" || said?.error === "no") {
+    else if (said?.error === "pin") {
+      const left = Number(said.left) || 0;
+      this.sendNote = left === 1 ? ["send_pin_wrong_one"] : ["send_pin_wrong", left];
+    } else if (said?.error === "taken" || said?.error === "no") {
       // Its right went with the last wrong PIN (`taken`), or the PC took it back (`no`).
       this.me = { send: "no" };
       this.sendNote = said.error === "taken" ? ["send_taken"] : null;
@@ -1528,6 +1574,7 @@ export class Page {
     const note = h(d, "p", { id: "send-note", class: "send-note", role: "status", hidden: true });
     // A dialog the session shows, and its options as buttons, while this phone may answer.
     const answer = h(d, "div", { id: "answer", class: "answer", hidden: true }, [
+      h(d, "p", { id: "answer-kind", class: "answer-kind" }),
       h(d, "div", { id: "answer-text", class: "answer-text" }),
       h(d, "div", { id: "answer-options", class: "answer-options" }),
     ]);
@@ -1655,10 +1702,14 @@ export class Page {
 
   /** Asks to pair with `code` under `name`, then waits for the PC's answer; says how it went. */
   async pair(code, name, button, said) {
+    // The pairing screen it's for: another one meanwhile (a QR code scanned again) asks on its
+    // own, and this one stops.
+    const nav = this.nav;
     button.disabled = true;
     said.textContent = this.t("pairing");
     const r = await this.postPair({ code, name: String(name).trim().slice(0, 40) });
     const asked = r?.ok ? await r.json().catch(() => null) : null;
+    if (nav !== this.nav) return;
     if (typeof asked?.ticket === "string") {
       // The code is used up: the ticket asks from here on.
       this.forgetCode();
@@ -1667,7 +1718,7 @@ export class Page {
       const check = this.el("pair-check");
       check.textContent = typeof asked.check === "string" ? asked.check : "";
       check.hidden = !check.textContent;
-      return this.askAgain(asked.ticket, said, 0);
+      return this.askAgain(asked.ticket, said, 0, nav);
     }
     if (!r) {
       said.textContent = this.t("unreachable");
@@ -1681,16 +1732,19 @@ export class Page {
   }
 
   /** Asks with `ticket` whether the PC's user answered (after `misses` tries that didn't
-   * reach the PC): paired, refused, or again in a moment. */
-  async askAgain(ticket, said, misses) {
-    if (this.view !== "pair") return;
+   * reach the PC): paired, refused, or again in a moment. Only while the pairing screen it
+   * was asked from (`nav`) shows: one asks at a time. */
+  async askAgain(ticket, said, misses, nav) {
+    const gone = () => this.view !== "pair" || this.nav !== nav;
+    if (gone()) return;
     const r = await this.postPair({ ticket });
+    if (gone()) return;
     if (!r) {
       if (misses >= 5) {
         said.textContent = this.t("unreachable");
         return;
       }
-      this.env.setTimeout(() => this.askAgain(ticket, said, misses + 1), backoff(misses));
+      this.env.setTimeout(() => this.askAgain(ticket, said, misses + 1, nav), backoff(misses));
       return;
     }
     if (!r.ok) {
@@ -1698,8 +1752,9 @@ export class Page {
       return;
     }
     const answer = await r.json().catch(() => null);
+    if (gone()) return;
     if (answer?.waiting) {
-      this.env.setTimeout(() => this.askAgain(ticket, said, 0), ASK_AGAIN_MS);
+      this.env.setTimeout(() => this.askAgain(ticket, said, 0, nav), ASK_AGAIN_MS);
       return;
     }
     return this.go();

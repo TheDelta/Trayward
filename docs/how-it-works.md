@@ -1176,16 +1176,53 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   reads its terminal (`/proc/<pid>/fd/0` to `2`, a `/dev/pts/N`); else it's `gone`. Then it reads
   the titles of the consoles of the Windows processes such a terminal can be in (`wsl.exe`,
   `bash.exe`, the distribution's launcher), writes a random marker as the Linux terminal's title
-  (an OSC 0 sequence, which shows nothing), looks which console took it (the first of them, as
-  `wsl.exe` starts itself again in the same console), and puts that console's title back. Found,
-  it's kept by the distribution and the Linux process while that Windows process lives (its start
-  time); finding it takes about a second, the first time. **Go to session** uses it too, so a
+  (an OSC 0 sequence, which shows nothing; its title before kept on the terminal's stack of titles,
+  where it has one), looks which console took it (the first of them, as `wsl.exe` starts itself
+  again in the same console), and puts that console's title back (none, if it couldn't be read
+  before). One look at a time for a terminal: the live view's and a phone's would take each
+  other's marker for the title. Found, it's kept by the distribution, the Linux process and its
+  start time while that Windows process lives (its start time); finding it takes about a second,
+  the first time. A terminal no console shows (one of WSLg, ssh into WSL, GNU screen) gets its
+  title back from that stack (else none), and its session isn't offered to phones for 5 minutes,
+  so the marker isn't written into its title again with each look. The check of the process
+  runs again for every text, answer and stop (one `wsl.exe` run), so keys never go to a console
+  whose session ended; a session whose start time isn't known isn't reached at all. Whatever the
+  steps take, keys go nowhere after the phone was told it failed: each run in WSL ends by then, and
+  the helper (which types for up to 10 seconds) only starts in time to end by then too. **Go to session** uses it too, so a
   session in WSL can be switched to now, as one on Windows. A session in a terminal of VS Code's WSL
   window can't be reached: that terminal belongs to VS Code's server inside the distribution, with no
   console on Windows. The same check inside the distribution finds it (one of the session's parent
   processes runs from `.vscode-server`), once per session process and on a thread of its own, and
   until then and after, the phone offers neither sending nor answering for it and says why
   (`unreachable`).
+
+  **Sessions in tmux** (`terminal::Tmux`): the same check reads the session's `TMUX` (the tmux
+  server's socket) and `TMUX_PANE` from `/proc/<pid>/environ`, and takes them only when that pane's
+  terminal (`#{pane_tty}`) is the session's own; the socket must be an absolute path of plain
+  characters and the pane `%` and digits, and both go to tmux as arguments, never into a script.
+  Then Trayward reads the pane with `tmux capture-pane -p` and types with `tmux send-keys`: a text
+  literally (`-l`), from an environment variable passed into WSL (`WSLENV`), never on a command line;
+  semicolons at its end as their key code (`-H 3b`), since tmux takes an argument that ends in one as
+  the end of its command. Every step is one `wsl.exe` run (about 150 ms): pressing keys and reading
+  the pane after a moment go in one, and no run starts or goes on after the phone was told it
+  failed. Before any key, the pane must be as its screen was read: not in a mode (copy mode,
+  scrolled back, where keys are tmux's own commands), its window's panes not synchronized (keys
+  would go to all of them) and its input on (`#{pane_in_mode}`, `#{synchronize-panes}`,
+  `#{pane_input_off}`); else nothing is pressed and the PC says why. And it must still show what
+  it showed when Trayward last read it, as far as the checks read it (the script hashes
+  `capture-pane`'s output with `sha256sum`, the rows below the input line's bottom rule only as
+  their number and whether one says a turn runs, since a status line there changes by itself; a
+  dialog whole; and compares it with the read's, which the read's run hashed the same way): the
+  steps are separate `wsl.exe` runs, and a dialog that came up in between would take the keys
+  (Enter or a digit picks an option). Keys
+  after a run that didn't read the pane wait for the next read; only Esc alone (stopping a turn,
+  while the screen moves) goes without. Keys go to a session in WSL only while its Claude Code is
+  the program in front in its terminal (`/proc/<pid>/stat`: not stopped, its process group the
+  terminal's foreground one): one suspended with Ctrl+Z, with another program started in its
+  place, would otherwise get them. The checks
+  are the same code as for a console (`terminal::Term`). It works wherever tmux is shown, VS Code's
+  WSL window included, and is tried before that window's check. **Go to session** looks for the
+  console of a tmux client that shows the pane's session (`tmux list-clients`).
 
   The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
   password), and each device's right with the device (`Device::may_send`, in the state file).
@@ -1205,7 +1242,13 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   a rule counts only from the terminal's first column and across its width, a rule-like row
   inside what a dialog asks makes it no dialog, the options' numbers must stand in one column
   with no label twice, and a question is one only with Claude Code's two extras last, in order.
-  One device reads a dialog once a second at most (each read starts the helper; `soon`, 429).
+  One device reads a dialog once a second at most, and answers one once a second at most (each
+  starts the helper, an answer shows a bubble; `soon`, 429). Invisible format characters in what a
+  dialog shows (bidi controls, zero-width ones) come as their code points (`⟨U+202E⟩`,
+  `screen::marked`), and so do they in a tool call's summary in the live view: the browser and
+  DirectWrite would reorder a command by them, the terminal doesn't, so a command would read
+  otherwise than it runs. The phone heads a permission and a question differently (a question an
+  agent words like a permission says it's a question).
   `POST /api/live/<session>/answer` (`{"number", "label", "key"}`) has the helper's `answer` read
   the screen again and press the number only when nobody used the PC for 10 seconds, the dialog
   has the same key and the option is one a phone may pick with that label (else `changed`, 409);
@@ -1226,7 +1269,11 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   its `·`-separated parts, and no dialog is in its place, which Esc would refuse) and the input
   line is empty (with a draft there, Esc would act on it instead: `draft`), then looks for 1.5 seconds whether the hint went
   (`unsent` if not). It isn't held back while the PC is in use: Esc stops a turn and takes nothing
-  typed there away. Every stop shows a bubble. Text is never typed while a dialog shows (it
+  typed there away. Every stop shows a bubble. Text isn't typed while a turn runs either (the
+  footer says Esc stops it: `busy`), whatever the session list said: a turn can start without a
+  prompt (a background task's notification), and a dialog it brings up would take the rest of the
+  keys. A console's helper looks between the parts it types (16 characters each) and stops when a
+  dialog came up. Text is never typed while a dialog shows (it
   would take the keys: a digit picks an option), neither before typing nor before Enter; after
   Enter, the text still in the input line (a list of suggestions took Enter) is `unsent`. One
   phone's job waits 5 seconds at most while another's is done (then `busy`), and the helper

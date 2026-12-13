@@ -512,6 +512,20 @@ yellow, and the [Web companion page](#web-companion-page) is in the list on the 
   the PC.
 - **Windows Firewall** asks the first time whether Trayward may be reached; allow it on private
   networks only.
+- **What it can't guard against**, and why it's for a secured network you trust:
+  - Someone who already controls your network could stand between your phone and the PC when it
+    first pairs. **Compare the fingerprints** as [Pair a phone](#pair-a-phone) says, and pair only
+    when they're the same.
+  - Any device on the network can keep the page busy, so that your phone doesn't reach it for a
+    while, or keep a pairing code from being used (it needs nothing for that but the address).
+  - Browsers send a site's cookie to every port of its address: if your paired phone opens another
+    HTTPS page this PC serves (a development server, say), that page gets the phone's key, and with
+    it what the companion shows. Remove the phone in [Paired devices](#paired-devices) if that
+    happened.
+  - On a company's domain network, every device on it can reach the page (but sees nothing
+    unpaired).
+  - A text or answer a phone already sent goes on when you remove the phone or take its right to
+    send a moment later (one at most, within seconds); every one after that is refused.
 
 Switching it off stops the server at once; the paired phones and the certificate stay for the next
 time ([Forget everything](#certificate) removes them). Details:
@@ -914,7 +928,8 @@ permissions skipped, without asking you), so it's fenced in:
 - **Only where it's safe to type:** a Claude Code session that runs in a terminal on this PC
   (console window, Windows Terminal, VS Code's terminal, on Windows or in WSL; not VS Code's Claude
   Code extension, and not a terminal of VS Code's WSL window, which Windows doesn't show as a
-  console), and only while it waits for a prompt (done or idle). The box at the bottom of the live
+  console, unless Claude Code runs in tmux there: see below), and only while it waits for a prompt
+  (done or idle). The box at the bottom of the live
   view shows only what fits: the text and **Send** while it waits for a prompt, **■ Stop the turn**
   while it works, the dialog while it waits for you (if the phone may answer).
   While it works or asks you something (a permission, a question), the phone can't send.
@@ -932,7 +947,7 @@ permissions skipped, without asking you), so it's fenced in:
   Enter), at most 1,000 characters, no keys but Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
   Claude Code's commands (`!` runs a shell command without the model, `/`, `#`, `&`, `?`). One text
   every 5 seconds.
-- **Stop:** while a session works on a turn, **Stop** in **Send**'s place presses Esc in its
+- **Stop:** while a session works on a turn, **■ Stop the turn** presses Esc in its
   terminal, which stops the turn as Esc at the PC does, only when the terminal shows a turn running
   ("esc to interrupt" below the input line). It's not held back while the PC is in use: stopping
   takes nothing away that's typed there.
@@ -948,6 +963,54 @@ permissions skipped, without asking you), so it's fenced in:
 - **You see it:** every text a phone sends shows a notification here, with the phone's name, the
   session and the start of the text, or why it wasn't sent. The phone waits for that answer ("Typing
   on the PC…"). The device list shows when each phone last sent.
+
+**Claude Code in tmux (WSL):** needed in one case only, a session in **VS Code's WSL window**: its
+terminal isn't a console Windows shows, so Trayward can reach it only through
+[tmux](https://github.com/tmux/tmux). Everywhere else (Windows Terminal, a console window, on
+Windows or in WSL) a session takes text and answers without it. A session in tmux takes them
+wherever tmux is shown, and while no terminal shows it at all: Trayward reads and types into its
+tmux pane, with the same checks as above. To start Claude Code in tmux, add this to your
+`~/.bashrc` in WSL (one tmux session per project folder; `ct` joins the one that runs there):
+
+```sh
+ct() {
+  if [ -n "$TMUX" ]; then claude "$@"; return; fi
+  local name="claude-${PWD##*/}"
+  tmux new-session -A -s "${name//[.:]/_}" -c "$PWD" claude "$@"
+}
+```
+
+Then start it with `ct` instead of `claude` (`ct -c` continues the last conversation there; `cc`
+would hide the C compiler). tmux behaves more like the terminal around it with these lines in
+`~/.tmux.conf` (reload a running tmux with `tmux source-file ~/.tmux.conf`):
+
+```sh
+# The tab shows Claude Code's title, not "tmux"
+set -g set-titles on
+set -g set-titles-string '#T'
+# The wheel scrolls, from the first step on, 5 lines a step (raise the 5s to scroll faster);
+# hold Shift to select text the terminal's own way
+set -g mouse on
+bind -n WheelUpPane if -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' { send -M } { copy-mode -e; send -X -N 5 scroll-up }
+bind -T copy-mode WheelUpPane send -X -N 5 scroll-up
+bind -T copy-mode WheelDownPane send -X -N 5 scroll-down
+set -g history-limit 50000
+# Esc at once (tmux waits 500 ms by default), focus events for Claude Code, colours,
+# Shift+Enter, copying to the clipboard
+set -s escape-time 10
+set -g focus-events on
+set -g default-terminal "tmux-256color"
+set -as terminal-features ',xterm*:RGB,xterm*:extkeys'
+set -s extended-keys on
+set -s set-clipboard on
+```
+
+In VS Code, the tab shows that title with `"terminal.integrated.tabs.title": "${sequence}"` in its
+settings (by default it shows the program: `tmux`). Scrolling in tmux goes through its copy mode
+(leave it with `q` or by scrolling to the end), a step at a time rather than smoothly; while the
+pane is scrolled back, nothing is typed into it. **Go to session** switches to a terminal on Windows
+that shows that tmux session, if one does. Whether you're at the PC is Windows' keyboard and mouse:
+typing into the tmux session from elsewhere (over SSH) isn't seen.
 
 What it can't see: Trayward reads the terminal the way Claude Code draws it today. A Claude Code
 that draws its input line differently gets no text at all (it never types elsewhere), and

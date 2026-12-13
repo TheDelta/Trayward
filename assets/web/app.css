@@ -588,6 +588,17 @@ button.session::after {
   display: none;
 }
 
+.answer-kind {
+  margin: 0 0 0.3rem;
+  font-weight: 600;
+}
+
+/* A long dialog scrolls in its box: the bar it's in stays below the screen's top. */
+.answer-text {
+  max-height: 35vh;
+  overflow-y: auto;
+}
+
 .answer-text p {
   margin: 0;
   font-family: var(--mono);

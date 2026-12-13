@@ -84,11 +84,13 @@ words:
   - ecdsa
   - Efmt
   - endgroup
+  - endswith
   - engtype
   - enterkeyhint
   - esac
   - esbenp
   - euclid
+  - extkeys
   - filetime
   - flowinfo
   - Flyouts
@@ -220,6 +222,7 @@ words:
   - Segoe
   - segs
   - serde
+  - setraw
   - setsockopt
   - shellcheck
   - Sidechain
@@ -237,17 +240,20 @@ words:
   - statsig
   - stdlib
   - strikethrough
+  - Strg # Ctrl on German keyboards
   - subsec
   - taiki
   - tamasfe
   - tanuki
   - taskkill
   - Terminalfenster
+  - termios
   - Thursday
   - thursday
   - timefmt
   - tojson
   - toks
+  - tolower
   - Toolhelp
   - toolu
   - tostring
@@ -270,6 +276,7 @@ words:
   - winsqlite
   - winver
   - worktrees
+  - wslenv
   - wslpath
   - xlink
   - zizmor

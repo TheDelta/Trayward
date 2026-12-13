@@ -101,6 +101,9 @@ const ANSWER_HERE: &str = "answer-here";
 /// The helper's first argument to stop the turn a session works on (Esc): `stop <pid> <its
 /// start time or 0>`.
 const STOP: &str = "stop";
+/// The helper's environment variable with the app's language ([`lang_word`]): the reasons it
+/// writes are shown in it.
+const LANG_VAR: &str = "TRAYWARD_LANGUAGE";
 /// After an answer's key, how often and how far apart the helper looks whether its dialog
 /// went (1.5 seconds in all): only then was it taken.
 const ANSWER_LOOKS: u32 = 6;
@@ -300,6 +303,9 @@ pub enum Typed {
     Changed,
     /// No turn running to stop: `idle`.
     Idle,
+    /// A turn runs (its footer says Esc stops it), and a dialog it brings up would take the
+    /// keys: nothing typed. `busy`.
+    Busy,
     /// Its terminal is no console on Windows (one of VS Code's WSL window): `unreachable`.
     Unreachable,
     /// It couldn't be typed, and why: `failed <why>`.
@@ -318,6 +324,7 @@ impl Typed {
             Typed::NoDialog => "none".into(),
             Typed::Changed => "changed".into(),
             Typed::Idle => "idle".into(),
+            Typed::Busy => "busy".into(),
             Typed::Unreachable => "unreachable".into(),
             Typed::Failed(why) => format!("failed {why}"),
         }
@@ -336,6 +343,7 @@ impl Typed {
             "none" => Typed::NoDialog,
             "changed" => Typed::Changed,
             "idle" => Typed::Idle,
+            "busy" => Typed::Busy,
             "unreachable" => Typed::Unreachable,
             other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
         }
@@ -345,31 +353,53 @@ impl Typed {
 /// The helper that works in a session's console: attaches to the console of process `pid`
 /// (if it's still the one that started then, `started`: else the pid is another's by now)
 /// and, by `mode`, types the text of [`TEXT_VAR`] and Enter if it may ([`type_checked`]),
-/// reads the dialog it shows ([`look_checked`]) or answers it with the answer of
+/// reads the dialog it shows ([`look_line`]) or answers it with the answer of
 /// [`ANSWER_VAR`] ([`answer_checked`]); it writes what became of it.
 fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
     let Some(pid) = pid.and_then(|a| a.parse::<u32>().ok()) else { return 2 };
     let started = started.and_then(|a| a.parse::<u64>().ok()).filter(|&s| s != 0);
+    if let Some(choice) = std::env::var(LANG_VAR).ok().as_deref().and_then(lang_choice) {
+        crate::i18n::set(choice);
+    }
     let out = std::io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from);
-    let said = in_console(pid, started, || match mode {
-        // SAFETY: (each) run while attached to the console, as they need.
-        TYPE => unsafe { type_checked(&std::env::var(TEXT_VAR).unwrap_or_default(), Some(AT_PC)) }.line(),
-        // SAFETY: as above.
-        LOOK => unsafe { look_checked() },
-        // SAFETY: as above.
-        STOP => unsafe { stop_checked() }.line(),
-        _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
-            // SAFETY: as above.
-            Ok(answer) => unsafe { answer_checked(&answer, (mode == ANSWER).then_some(AT_PC)) }.line(),
-            Err(e) => Typed::Failed(e.to_string()).line(),
-        },
+    let said = in_console(pid, started, || {
+        // Attached by now: the console's own input and screen, whatever this process's are.
+        let console = match Console::open() {
+            Ok(console) => console,
+            Err(e) => return Typed::Failed(e.to_string()).line(),
+        };
+        match mode {
+            TYPE => type_checked(&console, &std::env::var(TEXT_VAR).unwrap_or_default(), Some(AT_PC)).line(),
+            LOOK => look_line(&console),
+            STOP => stop_checked(&console).line(),
+            _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
+                Ok(answer) => answer_checked(&console, &answer, (mode == ANSWER).then_some(AT_PC)).line(),
+                Err(e) => Typed::Failed(e.to_string()).line(),
+            },
+        }
     });
     if let Ok(mut out) = out {
         let _ = writeln!(out, "{said}");
     }
     0
+}
+
+/// The app's language choice as the helper gets it ([`LANG_VAR`]).
+fn lang_word(choice: crate::i18n::Choice) -> &'static str {
+    match choice {
+        crate::i18n::Choice::System => "system",
+        crate::i18n::Choice::English => "en",
+        crate::i18n::Choice::German => "de",
+    }
+}
+
+/// The language choice [`lang_word`] wrote; none for anything else.
+fn lang_choice(word: &str) -> Option<crate::i18n::Choice> {
+    [crate::i18n::Choice::System, crate::i18n::Choice::English, crate::i18n::Choice::German]
+        .into_iter()
+        .find(|&c| lang_word(c) == word)
 }
 
 /// Runs `work` attached to the console of `pid` (that started at `started`), and returns
@@ -400,19 +430,47 @@ fn in_console(pid: u32, started: Option<u64>, work: impl FnOnce() -> String) -> 
     }
 }
 
-/// Stops the turn the attached console's session works on: Esc, if it shows a turn running
-/// (its footer says Esc stops it, and no dialog is in its input line's place, which Esc would
+/// A key Trayward presses in a session's terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key<'a> {
+    /// Text, typed as it is (no line break in it).
+    Text(&'a str),
+    Enter,
+    Escape,
+}
+
+/// A terminal Trayward reads and presses keys in: the console it's attached to on Windows
+/// ([`Console`]), or a tmux pane in WSL ([`Tmux`]). The checks before and after each key are
+/// the same for both (`type_checked` and the others).
+trait Term {
+    /// What it shows now: its visible rows, top to bottom.
+    fn screen(&self) -> std::io::Result<Vec<String>>;
+
+    /// Presses `keys`, one after the other.
+    fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()>;
+
+    /// Presses `keys`, waits `wait` for the session to draw what they did, and reads the
+    /// screen.
+    fn press_look(&self, keys: &[Key<'_>], wait: Duration) -> std::io::Result<Vec<String>> {
+        self.press(keys)?;
+        std::thread::sleep(wait);
+        self.screen()
+    }
+
+    /// Whether `runs` key presses and screen reads, with `waits` between them, end in the time
+    /// it has. A console's helper has its own ([`TYPE_TIMEOUT`]), and starts only in time to
+    /// use it all ([`target_of`]).
+    fn in_time(&self, _runs: u32, _waits: Duration) -> bool {
+        true
+    }
+}
+
+/// Stops the turn the session in `term` works on: Esc, if it shows a turn running (its
+/// footer says Esc stops it, and no dialog is in its input line's place, which Esc would
 /// refuse); then it looks whether the turn stopped. Not held back while the PC is in use:
 /// stopping takes nothing away that's typed there.
-///
-/// # Safety
-/// The process must be attached to the console.
-unsafe fn stop_checked() -> Typed {
-    let console = match Console::open() {
-        Ok(console) => console,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
-    let Ok(rows) = console.screen() else { return Typed::Unseen };
+fn stop_checked(term: &impl Term) -> Typed {
+    let Ok(rows) = term.screen() else { return Typed::Unseen };
     if !screen::working(&rows) {
         return Typed::Idle;
     }
@@ -420,52 +478,66 @@ unsafe fn stop_checked() -> Typed {
     if matches!(screen::input_line(&rows), Line::Holds(_)) {
         return Typed::Draft;
     }
-    const VK_ESCAPE: u16 = 0x1B;
-    if let Err(e) = console.write(&[key(0x1B, VK_ESCAPE, true), key(0x1B, VK_ESCAPE, false)]) {
+    if let Err(e) = term.press(&[Key::Escape]) {
         return Typed::Failed(e.to_string());
     }
+    // Stopped once the screen shows no turn running: one that can't be read shows nothing.
+    let mut read = false;
     for _ in 0..ANSWER_LOOKS {
         std::thread::sleep(ANSWER_LOOK_GAP);
-        if !console.screen().is_ok_and(|rows| screen::working(&rows)) {
-            return Typed::Sent;
+        match term.screen() {
+            Ok(rows) if !screen::working(&rows) => return Typed::Sent,
+            Ok(_) => read = true,
+            Err(_) => {}
         }
     }
-    Typed::Unsent
+    if read { Typed::Unsent } else { unread() }
 }
 
-/// Reads the dialog the attached console shows: `dialog <JSON>`, or `none` when there's
-/// none a phone can answer.
-///
-/// # Safety
-/// The process must be attached to the console.
-unsafe fn look_checked() -> String {
-    let rows = match Console::open().and_then(|c| c.screen()) {
-        Ok(rows) => rows,
-        Err(e) => return Typed::Failed(e.to_string()).line(),
-    };
-    match screen::dialog(&rows).map(|d| serde_json::to_string(&d)) {
-        Some(Ok(json)) => format!("{DIALOG} {json}"),
-        Some(Err(e)) => Typed::Failed(e.to_string()).line(),
-        None => Typed::NoDialog.line(),
+/// After a key, the screen couldn't be read: whether the key was taken isn't known.
+fn unread() -> Typed {
+    Typed::Failed(crate::i18n::t("its screen couldn't be read after the key").to_string())
+}
+
+/// The screen after a key, looked at a few times if it can't be read at once ([`unread`]).
+fn screen_after(term: &impl Term) -> Result<Vec<String>, Typed> {
+    for n in 0..ANSWER_LOOKS {
+        if n > 0 {
+            std::thread::sleep(ANSWER_LOOK_GAP);
+        }
+        if let Ok(rows) = term.screen() {
+            return Ok(rows);
+        }
+    }
+    Err(unread())
+}
+
+/// The dialog `term` shows that a phone can answer; none when there's none.
+fn dialog_of(term: &impl Term) -> Result<Option<Dialog>, Typed> {
+    term.screen().map(|rows| screen::dialog(&rows)).map_err(|e| Typed::Failed(e.to_string()))
+}
+
+/// [`dialog_of`] as the helper writes it: `dialog <JSON>`, or `none`.
+fn look_line(term: &impl Term) -> String {
+    match dialog_of(term) {
+        Ok(Some(dialog)) => match serde_json::to_string(&dialog) {
+            Ok(json) => format!("{DIALOG} {json}"),
+            Err(e) => Typed::Failed(e.to_string()).line(),
+        },
+        Ok(None) => Typed::NoDialog.line(),
+        Err(typed) => typed.line(),
     }
 }
 
-/// Answers the dialog the attached console shows with `answer`'s number key, if it may:
-/// nobody used the PC for `at_pc` (none: not asked, for a test), the dialog is the one the
-/// answer is for (its key), and the option is one a phone may pick, with that label. Then
-/// it looks whether the dialog went: still there, the key wasn't taken (`Unsent`).
-///
-/// # Safety
-/// The process must be attached to the console.
-unsafe fn answer_checked(answer: &Answer, at_pc: Option<Duration>) -> Typed {
+/// Answers the dialog `term` shows with `answer`'s number key, if it may: nobody used the
+/// PC for `at_pc` (none: not asked, for a test), the dialog is the one the answer is for (its
+/// key), and the option is one a phone may pick, with that label. Then it looks whether the
+/// dialog went: still there, the key wasn't taken (`Unsent`).
+fn answer_checked(term: &impl Term, answer: &Answer, at_pc: Option<Duration>) -> Typed {
     if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
         return Typed::InUse;
     }
-    let console = match Console::open() {
-        Ok(console) => console,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
-    let shown = match console.screen() {
+    let shown = match term.screen() {
         Ok(rows) => screen::dialog(&rows),
         Err(e) => return Typed::Failed(e.to_string()),
     };
@@ -475,86 +547,102 @@ unsafe fn answer_checked(answer: &Answer, at_pc: Option<Duration>) -> Typed {
     let (Some(digit), true) = (digit, shown.key().as_deref() == Some(answer.key.as_str())) else {
         return Typed::Changed;
     };
-    if let Err(e) = console.write(&key_presses(&digit.to_string())) {
+    if let Err(e) = term.press(&[Key::Text(&digit.to_string())]) {
         return Typed::Failed(e.to_string());
     }
     // Gone, the key was taken; Claude Code may take a moment to show it, so look a few times.
+    // A screen that can't be read shows nothing gone.
+    let mut read = false;
     for _ in 0..ANSWER_LOOKS {
         std::thread::sleep(ANSWER_LOOK_GAP);
-        let still = console.screen().ok().and_then(|rows| screen::dialog(&rows)).and_then(|d| d.key());
-        if still.as_deref() != Some(answer.key.as_str()) {
+        let Ok(rows) = term.screen() else { continue };
+        read = true;
+        if screen::dialog(&rows).and_then(|d| d.key()).as_deref() != Some(answer.key.as_str()) {
             return Typed::Sent;
         }
     }
-    Typed::Unsent
+    if read { Typed::Unsent } else { unread() }
 }
 
-/// Types `text` into the attached console and presses Enter, if it may: nobody used the PC
-/// for `at_pc` (none: not asked, for a test), the screen shows Claude Code's input line
-/// empty; Enter only when the line then shows the text whole and the PC wasn't used.
-///
-/// # Safety
-/// The process must be attached to the console.
-unsafe fn type_checked(text: &str, at_pc: Option<Duration>) -> Typed {
+/// Types `text` into `term` and presses Enter, if it may: nobody used the PC for `at_pc`
+/// (none: not asked, for a test), the screen shows Claude Code's input line empty; Enter
+/// only when the line then shows the text whole and the PC wasn't used.
+fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed {
     if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
         return Typed::InUse;
     }
-    let console = match Console::open() {
-        Ok(console) => console,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
+    // A turn that runs can bring up a dialog any moment, which would take the rest of the
+    // keys (a digit picks an option): none typed then, whatever the session list said.
+    let rows = term.screen().ok();
+    if rows.as_deref().is_some_and(screen::working) {
+        return Typed::Busy;
+    }
     // A dialog on the screen takes the keys (a digit picks an option), whatever else shows.
-    let rows = console.screen().ok().filter(|rows| screen::dialog(rows).is_none());
+    let rows = rows.filter(|rows| screen::dialog(rows).is_none());
     match rows.map(|rows| screen::input_line(&rows)) {
         Some(Line::Empty) => {}
         Some(Line::Holds(_)) => return Typed::Draft,
         Some(Line::Unseen) | None => return Typed::Unseen,
     }
+    // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
+    // Each line break: its line and its Enter, each looked at; then the last line, Enter, a look.
+    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
+    let parts = u32::try_from(text.chars().count() / PART).unwrap_or(u32::MAX);
+    let waits = LINE_LOOK
+        .saturating_mul(breaks.saturating_mul(2))
+        .saturating_add(ENTER_AFTER.saturating_mul(2))
+        .saturating_add(PART_GAP.saturating_mul(parts.saturating_mul(2)));
+    if !term.in_time(breaks.saturating_mul(2).saturating_add(3), waits) {
+        return Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string());
+    }
     let before = crate::win::last_input();
     let used = || at_pc.is_some() && crate::win::last_input() != before;
+    let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
     // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
     // that Enter checked as the last one is (no dialog came up, the line shows what was typed,
     // the PC wasn't used), and afterwards the line must still hold it: broken, not sent.
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len().saturating_sub(1);
     let mut typed = String::new();
-    for (n, line) in text.split('\n').enumerate() {
+    let mut shown = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
         if n > 0 {
-            if let Err(e) = console.type_line("\\") {
-                return Typed::Failed(e.to_string());
-            }
-            std::thread::sleep(LINE_LOOK);
-            let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
-            if !console.screen().is_ok_and(|rows| shows(&rows, &format!("{typed}\\"))) || used() {
-                return Typed::Unsent;
-            }
-            if let Err(e) = console.write(&enter()) {
-                return Typed::Failed(e.to_string());
-            }
-            std::thread::sleep(LINE_LOOK);
-            if !console.screen().is_ok_and(|rows| shows(&rows, &typed)) {
-                return Typed::Unsent;
+            match term.press_look(&[Key::Enter], LINE_LOOK) {
+                Ok(rows) if shows(&rows, &typed) => {}
+                Ok(_) => return Typed::Unsent,
+                Err(e) => return Typed::Failed(e.to_string()),
             }
             typed.push('\n');
         }
-        if let Err(e) = console.type_line(line) {
-            return Typed::Failed(e.to_string());
-        }
         typed.push_str(line);
+        if n < last {
+            let keyed = format!("{line}\\");
+            match term.press_look(&[Key::Text(&keyed)], LINE_LOOK) {
+                Ok(rows) if shows(&rows, &format!("{typed}\\")) && !used() => {}
+                Ok(_) => return Typed::Unsent,
+                Err(e) => return Typed::Failed(e.to_string()),
+            }
+        } else {
+            match term.press_look(&[Key::Text(line)], ENTER_AFTER) {
+                Ok(rows) => shown = rows,
+                Err(e) => return Typed::Failed(e.to_string()),
+            }
+        }
     }
-    std::thread::sleep(ENTER_AFTER);
     // Still no dialog: one that came up meanwhile would take Enter as its first option.
-    let shown = console.screen().is_ok_and(|rows| screen::dialog(&rows).is_none() && screen::shows(&rows, text));
-    if !shown || used() {
+    if !shows(&shown, text) || used() {
         return Typed::Unsent;
-    }
-    if let Err(e) = console.write(&enter()) {
-        return Typed::Failed(e.to_string());
     }
     // Sent, the line is empty again (or the session shows something else now). The text
     // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
+    if let Err(e) = term.press(&[Key::Enter]) {
+        return Typed::Failed(e.to_string());
+    }
     std::thread::sleep(ENTER_AFTER);
-    match console.screen().map(|rows| screen::input_line(&rows)) {
+    match screen_after(term).map(|rows| screen::input_line(&rows)) {
         Ok(Line::Holds(_)) => Typed::Unsent,
-        _ => Typed::Sent,
+        Ok(Line::Empty | Line::Unseen) => Typed::Sent,
+        Err(unread) => unread,
     }
 }
 
@@ -593,12 +681,16 @@ impl Console {
         Ok(())
     }
 
-    /// Types `line` (no line break in it), in parts ([`PART`]).
+    /// Types `line` (no line break in it), in parts ([`PART`]); none after a dialog came up,
+    /// which would take them (a digit picks an option).
     fn type_line(&self, line: &str) -> std::io::Result<()> {
         let chars: Vec<char> = line.chars().collect();
         for (n, part) in chars.chunks(PART).enumerate() {
             if n > 0 {
                 std::thread::sleep(PART_GAP);
+                if self.rows().is_ok_and(|rows| screen::dialog(&rows).is_some()) {
+                    return Err(std::io::Error::other(crate::i18n::t("a dialog came up while it typed")));
+                }
             }
             self.write(&key_presses(&part.iter().collect::<String>()))?;
         }
@@ -608,7 +700,7 @@ impl Console {
     /// What the console shows now: its visible rows, top to bottom. Where the user scrolled a
     /// console window up, away from its cursor, the rows as high as its window that end at the
     /// cursor's (and the few below it) instead: what Claude Code shows now, not an old screen.
-    fn screen(&self) -> std::io::Result<Vec<String>> {
+    fn rows(&self) -> std::io::Result<Vec<String>> {
         let handle = Console::handle(&self.output);
         let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
         // SAFETY: the console's screen handle, open while `self` lives; a valid out-pointer.
@@ -637,6 +729,23 @@ impl Console {
     }
 }
 
+impl Term for Console {
+    fn screen(&self) -> std::io::Result<Vec<String>> {
+        self.rows()
+    }
+
+    fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()> {
+        for key in keys {
+            match key {
+                Key::Text(text) => self.type_line(text)?,
+                Key::Enter => self.write(&enter())?,
+                Key::Escape => self.write(&escape())?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A key press (`down`) or release of `unit` (a UTF-16 unit), as a console's input holds it.
 fn key(unit: u16, virtual_key: u16, down: bool) -> INPUT_RECORD {
     INPUT_RECORD {
@@ -658,6 +767,12 @@ fn key(unit: u16, virtual_key: u16, down: bool) -> INPUT_RECORD {
 /// beyond the BMP as its two halves, which the reading program joins).
 fn key_presses(text: &str) -> Vec<INPUT_RECORD> {
     text.encode_utf16().flat_map(|u| [key(u, 0, true), key(u, 0, false)]).collect()
+}
+
+/// Esc, pressed and released.
+fn escape() -> [INPUT_RECORD; 2] {
+    const VK_ESCAPE: u16 = 0x1B;
+    [key(0x1B, VK_ESCAPE, true), key(0x1B, VK_ESCAPE, false)]
 }
 
 /// Enter, pressed and released.
@@ -704,8 +819,20 @@ pub fn answer_into(pid: u32, started: Option<u64>, answer: &Answer, here: bool) 
 fn run_helper(mode: &str, pid: u32, started: Option<u64>, env: &[(&str, &str)]) -> Result<String, Typed> {
     let exe = std::env::current_exe().map_err(|e| Typed::Failed(e.to_string()))?;
     let (pid, started) = (pid.to_string(), started.unwrap_or(0).to_string());
-    let out = trayward_core::os::run_env(exe.as_os_str(), &[ARG, mode, &pid, &started], env, TYPE_TIMEOUT)
+    // In the app's language: what it writes is shown in it.
+    let mut env = env.to_vec();
+    env.push((LANG_VAR, lang_word(crate::i18n::choice())));
+    let out = trayward_core::os::run_env(exe.as_os_str(), &[ARG, mode, &pid, &started], &env, TYPE_TIMEOUT)
         .map_err(|e| Typed::Failed(e.to_string()))?;
+    helper_said(&out)
+}
+
+/// What a helper wrote, if it ended by itself. Stopped because it took too long, it wrote
+/// nothing yet, which would read as gone: the session runs on, and a text may be half typed.
+fn helper_said(out: &trayward_core::os::Output) -> Result<String, Typed> {
+    if !out.complete {
+        return Err(Typed::Failed(crate::i18n::t("it took too long").to_string()));
+    }
     Ok(out.stdout_text())
 }
 
@@ -715,6 +842,295 @@ pub fn stop_into(pid: u32, started: Option<u64>) -> Typed {
     match run_helper(STOP, pid, started, &[]) {
         Ok(said) => Typed::parse(&said),
         Err(typed) => typed,
+    }
+}
+
+/// A tmux pane in WSL that a session runs in: the distribution, the tmux server's socket and
+/// the pane's id (`%3`). It works whatever terminal shows tmux (VS Code's WSL window too), and
+/// while none does. Each look and each run of keys is one `wsl.exe` run of tmux there (about
+/// 150 ms); a text goes in an environment variable, never on the command line.
+pub struct Tmux {
+    distro: String,
+    socket: String,
+    pane: String,
+    /// When it stops: no run starts after it, and none goes on past it, so nothing is typed
+    /// after the phone was told it failed (the job's own end, see [`target_of`]).
+    until: Instant,
+    /// The SHA-256 (hex) of what the checks read of the pane when it was last read, until keys
+    /// went to it: keys go only while it still shows that (see [`TMUX_SCRIPT`]).
+    seen: std::sync::Mutex<Option<String>>,
+    /// How long its last read took: each run starts `wsl.exe` ([`Term::in_time`]).
+    cost: std::sync::Mutex<Option<Duration>>,
+}
+
+/// What a run of [`TMUX_SCRIPT`] is taken to take before one was timed.
+const TMUX_RUN: Duration = Duration::from_millis(300);
+
+/// Whether `runs` that take `cost` each, and `waits`, end within `left`, with a quarter to spare.
+fn fits(cost: Duration, runs: u32, waits: Duration, left: Duration) -> bool {
+    let need = cost.saturating_mul(runs).saturating_add(waits);
+    need.saturating_add(need / 4) <= left
+}
+
+/// Where a session's keys go: the console of a process on Windows (and that one's start
+/// time), or a tmux pane in WSL.
+pub enum Target {
+    Console(u32, Option<u64>),
+    Tmux(Tmux),
+}
+
+/// The environment variable a text reaches tmux in.
+const TMUX_TEXT_VAR: &str = "TRAYWARD_TMUX_TEXT";
+
+/// Inside the distribution: with tmux server socket `$1`, in pane `$2`, presses the keys
+/// named after `$4` (`text`: the next part of the text of [`TMUX_TEXT_VAR`], which holds one
+/// part a line, literally; `semi`: a semicolon, as its key code; `enter`, `escape`; `gap`: a
+/// moment between a text's parts ([`PART_GAP`]), after which a pane that ends as a dialog does
+/// takes no more keys: it writes `dialog` and ends, 8), then, unless `$3` is `-`, waits `$3`
+/// seconds and writes the SHA-256 of what the checks read of the pane (`v`, below) on a line,
+/// and then what the pane shows. Before any key, the pane must be as its screen was read: not
+/// in a mode (copy mode, scrolled back, where keys are tmux's commands), its window's panes not
+/// synchronized (keys would go to all of them) and its input not off, else it writes `mode`
+/// and ends (8); and, unless `$4` is `-`, showing what it showed when it was read, as far as
+/// the checks read it, whose SHA-256 `$4` is (a dialog that came up since would take the keys),
+/// else it writes `moved` and ends (8).
+///
+/// What the checks read (`v`): every row with something on it, but those below the last rule
+/// (the input line's footer: a status line, hints, which change by themselves) only as one
+/// each, and whether one says a turn runs (Esc stops it); unless the last row ends a dialog,
+/// which is read whole.
+const TMUX_SCRIPT: &str = r#"s=$1; t=$2; w=$3; g=$4; shift 4
+r=$TRAYWARD_TMUX_TEXT
+n='
+'
+v() {
+  sed 's/[[:space:]]*$//' | grep -v '^$' | awk '
+    { row[NR] = $0 }
+    /^(╭|╰)?──────────(─)*(╮|╯)?$/ { last = NR }
+    END {
+      d = tolower(row[NR]) ~ /esc to cancel/
+      for (i = 1; i <= NR; i++)
+        if (d || i <= last) print row[i]
+        else if (tolower(row[i]) ~ /esc to interrupt/) print "x"
+        else print "-"
+    }' | sha256sum
+}
+if [ $# -gt 0 ]; then
+  m=$(tmux -S "$s" display-message -p -t "$t" '#{pane_in_mode}#{synchronize-panes}#{pane_input_off}') || exit 6
+  [ "$m" = 000 ] || { echo mode; exit 8; }
+  if [ "$g" != - ]; then
+    h=$(tmux -S "$s" capture-pane -p -t "$t" | v) || exit 6
+    [ "${h%% *}" = "$g" ] || { echo moved; exit 8; }
+  fi
+fi
+for k in "$@"; do
+  case $k in
+    text) p=${r%%"$n"*}; r=${r#*"$n"}; tmux -S "$s" send-keys -t "$t" -l -- "$p" || exit 6;;
+    gap) sleep 0.01
+      l=$(tmux -S "$s" capture-pane -p -t "$t" | grep -v '^[[:space:]]*$' | tail -n 1)
+      case $l in *[Ee]"sc to cancel"*) echo dialog; exit 8;; esac;;
+    semi) tmux -S "$s" send-keys -t "$t" -H 3b || exit 6;;
+    enter) tmux -S "$s" send-keys -t "$t" Enter || exit 6;;
+    escape) tmux -S "$s" send-keys -t "$t" Escape || exit 6;;
+    *) exit 7;;
+  esac
+done
+[ "$w" = "-" ] && exit 0
+sleep "$w"
+c=$(tmux -S "$s" capture-pane -p -t "$t") || exit 6
+h=$(printf '%s\n' "$c" | v)
+printf '%s\n%s\n' "${h%% *}" "$c""#;
+
+/// Inside the distribution: the terminals of the tmux clients that show pane `$2`'s session
+/// (tmux server socket `$1`), one a line.
+const CLIENTS_SCRIPT: &str = r#"tmux -S "$1" list-clients -t "$2" -F '#{client_tty}'"#;
+
+/// `keys` as one run of [`TMUX_SCRIPT`]: its words, and the text its `text` words type, one
+/// part a line. A text goes in parts of [`PART`] characters a moment apart, as on a console:
+/// at once, a long one looks like a paste to Claude Code, which shows it folded away. Semicolons
+/// at a part's end go as their key code: tmux takes an argument that ends in one as the end of
+/// its command (and `\;` as `;`).
+fn tmux_keys(keys: &[Key<'_>]) -> (Vec<&'static str>, String) {
+    let (mut words, mut text) = (Vec::new(), String::new());
+    for key in keys {
+        match key {
+            Key::Text(line) => {
+                let chars: Vec<char> = line.chars().collect();
+                for (n, part) in chars.chunks(PART).enumerate() {
+                    if n > 0 {
+                        words.push("gap");
+                    }
+                    let part: String = part.iter().collect();
+                    let body = part.trim_end_matches(';');
+                    if !body.is_empty() {
+                        words.push("text");
+                        text.push_str(body);
+                        text.push('\n');
+                    }
+                    words.extend(std::iter::repeat_n("semi", part.len() - body.len()));
+                }
+            }
+            Key::Enter => words.push("enter"),
+            Key::Escape => words.push("escape"),
+        }
+    }
+    (words, text)
+}
+
+/// Whether `said` names a tmux pane ([`TTY_SCRIPT`]'s `tmux <socket> <pane>`): the socket an
+/// absolute path of plain characters, the pane `%` and digits. They're passed to tmux as
+/// arguments, never into a script.
+fn tmux_target(said: &str) -> Option<(String, String)> {
+    let (socket, pane) = said.strip_prefix("tmux ")?.rsplit_once(' ')?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
+    let socket_ok = socket.starts_with('/') && !socket.contains("..") && socket.bytes().all(plain);
+    let pane_ok = pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (socket_ok && pane_ok).then(|| (socket.to_string(), pane.to_string()))
+}
+
+impl Tmux {
+    fn new(distro: String, socket: String, pane: String, until: Instant) -> Self {
+        Tmux { distro, socket, pane, until, seen: std::sync::Mutex::new(None), cost: std::sync::Mutex::new(None) }
+    }
+
+    /// What the pane showed when it was last read (none: keys went since, or not read).
+    fn seen(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One run of [`TMUX_SCRIPT`]: `words`, `text`, and then the pane's rows after `wait`
+    /// (none: not read). With `guard`, keys go only while the pane shows what it showed when
+    /// it was last read.
+    fn run(&self, words: &[&str], text: Option<&str>, wait: Option<Duration>, guard: bool) -> std::io::Result<String> {
+        let failed = |why: &str| std::io::Error::other(why.to_string());
+        let wsl = trayward_core::os::system_program("wsl.exe").ok_or_else(|| failed("wsl.exe"))?;
+        let reads = wait.is_some();
+        let wait = wait.map_or_else(|| "-".to_string(), |w| format!("{:.2}", w.as_secs_f64()));
+        let moved = || failed(crate::i18n::t("its tmux pane changed before the keys went, so none was pressed"));
+        // Guarded, but not read since keys went (or never): nothing to hold it to, so no keys.
+        let seen = if guard { self.seen().clone().ok_or_else(moved)? } else { "-".to_string() };
+        if !words.is_empty() {
+            *self.seen() = None;
+        }
+        let mut args =
+            vec!["-d", &self.distro, "-e", "sh", "-c", TMUX_SCRIPT, "sh", &self.socket, &self.pane, &wait, &seen];
+        args.extend_from_slice(words);
+        // The text into WSL by the environment (WSLENV), as it is: never on a command line.
+        let wslenv = match std::env::var("WSLENV") {
+            Ok(had) if !had.is_empty() => format!("{had}:{TMUX_TEXT_VAR}/u"),
+            _ => format!("{TMUX_TEXT_VAR}/u"),
+        };
+        let env: Vec<(&str, &str)> = text.map(|t| vec![(TMUX_TEXT_VAR, t), ("WSLENV", &wslenv)]).unwrap_or_default();
+        let time = left(self.until).ok_or_else(|| failed(crate::i18n::t("it took too long")))?;
+        let began = Instant::now();
+        let out = trayward_core::os::run_env(wsl.as_os_str(), &args, &env, time).map_err(|e| failed(&e))?;
+        // A read alone (no keys, no wait), timed: what a run takes.
+        if words.is_empty() && wait == "0.00" {
+            *self.cost.lock().unwrap_or_else(PoisonError::into_inner) = Some(began.elapsed());
+        }
+        if !out.success {
+            if out.stdout_text().trim() == "mode" {
+                return Err(failed(crate::i18n::t(
+                    "its tmux pane is scrolled back (copy mode) or synchronized with other panes",
+                )));
+            }
+            if out.stdout_text().trim() == "moved" {
+                return Err(moved());
+            }
+            if out.stdout_text().trim() == "dialog" {
+                return Err(failed(crate::i18n::t("a dialog came up while it typed")));
+            }
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(failed(if why.is_empty() { crate::i18n::t("tmux didn't take it") } else { &why }));
+        }
+        let said = out.stdout_text();
+        if !reads {
+            return Ok(said);
+        }
+        // Read: what the checks read of it, hashed, on a line of its own before the rows.
+        let (hash, rows) = said.split_once('\n').unwrap_or((said.as_str(), ""));
+        let hash = hash.trim();
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(failed(crate::i18n::t("tmux didn't take it")));
+        }
+        *self.seen() = Some(hash.to_string());
+        Ok(rows.to_string())
+    }
+
+    /// The run `keys` take, reading the pane after `wait` (none: not read): what it showed.
+    /// It goes only while the pane shows what it showed when it was read (Esc alone, which
+    /// stops a turn, goes anyway: the screen moves while one runs, and Esc picks nothing in a
+    /// dialog).
+    fn keys(&self, keys: &[Key<'_>], wait: Option<Duration>) -> std::io::Result<String> {
+        let (words, text) = tmux_keys(keys);
+        let guard = !matches!(keys, [Key::Escape]);
+        self.run(&words, Some(text.as_str()).filter(|t| !t.is_empty()), wait, guard)
+    }
+
+    /// The terminals of the tmux clients that show this pane's session.
+    fn clients(&self) -> Vec<String> {
+        let Some(wsl) = trayward_core::os::system_program("wsl.exe") else { return Vec::new() };
+        let args = ["-d", &self.distro, "-e", "sh", "-c", CLIENTS_SCRIPT, "sh", &self.socket, &self.pane];
+        let out = trayward_core::os::run(wsl.as_os_str(), &args, WSL_TIMEOUT).map(|o| o.stdout_text());
+        out.unwrap_or_default().lines().map(str::trim).filter(|t| linux_terminal(t)).map(str::to_string).collect()
+    }
+}
+
+/// Rows as tmux writes a pane: one a line, without the spaces at their ends.
+fn pane_rows(said: &str) -> Vec<String> {
+    said.lines().map(|l| l.trim_end().to_string()).collect()
+}
+
+impl Term for Tmux {
+    fn screen(&self) -> std::io::Result<Vec<String>> {
+        self.run(&[], None, Some(Duration::ZERO), false).map(|said| pane_rows(&said))
+    }
+
+    fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()> {
+        self.keys(keys, None).map(|_| ())
+    }
+
+    fn press_look(&self, keys: &[Key<'_>], wait: Duration) -> std::io::Result<Vec<String>> {
+        self.keys(keys, Some(wait)).map(|said| pane_rows(&said))
+    }
+
+    fn in_time(&self, runs: u32, waits: Duration) -> bool {
+        let cost = self.cost.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(TMUX_RUN);
+        fits(cost, runs, waits, self.until.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Types `text` and Enter into `target`, if it may (see `type_checked`): what became of it.
+/// On a thread of its own.
+pub fn type_to(target: &Target, text: &str) -> Typed {
+    match target {
+        Target::Console(pid, started) => type_into(*pid, *started, text),
+        Target::Tmux(tmux) => type_checked(tmux, text, Some(AT_PC)),
+    }
+}
+
+/// The dialog `target` shows, or why not. On a thread of its own.
+pub fn look_at(target: &Target) -> Result<Dialog, Typed> {
+    match target {
+        Target::Console(pid, started) => look_into(*pid, *started),
+        Target::Tmux(tmux) => dialog_of(tmux)?.ok_or(Typed::NoDialog),
+    }
+}
+
+/// Answers the dialog `target` shows with `answer`, if it may (see `answer_checked`; `here`:
+/// picked at the PC, so not held back while it's in use). On a thread of its own.
+pub fn answer_to(target: &Target, answer: &Answer, here: bool) -> Typed {
+    match target {
+        Target::Console(pid, started) => answer_into(*pid, *started, answer, here),
+        Target::Tmux(tmux) => answer_checked(tmux, answer, (!here).then_some(AT_PC)),
+    }
+}
+
+/// Stops the turn `target`'s session works on (see `stop_checked`). On a thread of its own.
+pub fn stop_at(target: &Target) -> Typed {
+    match target {
+        Target::Console(pid, started) => stop_into(*pid, *started),
+        Target::Tmux(tmux) => stop_checked(tmux),
     }
 }
 
@@ -735,7 +1151,10 @@ pub fn typed_why(typed: &Typed) -> Option<String> {
         Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
         Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
         Typed::Idle => t("The session showed no turn running, so nothing was pressed."),
-        Typed::Unreachable => t("Its terminal is in VS Code's WSL window, which Trayward can't type into or read."),
+        Typed::Busy => t("The session was working on a turn, so nothing was typed."),
+        Typed::Unreachable => t(
+            "Its terminal is in VS Code's WSL window, which Trayward can't type into or read. Started in tmux there, it can.",
+        ),
         Typed::Failed(why) => Some(type_failed(why)),
     }
 }
@@ -1177,14 +1596,43 @@ const TITLE_VAR: &str = "TRAYWARD_TITLE";
 /// How long a command in the distribution gets.
 const WSL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a command in the distribution gets, to end by `until`: [`WSL_TIMEOUT`] at most,
+/// none when it's past.
+fn left(until: Instant) -> Option<Duration> {
+    Some(until.saturating_duration_since(Instant::now()).min(WSL_TIMEOUT)).filter(|d| !d.is_zero())
+}
+
+/// How long work that no phone waits for may take (the live view's answer, Go to session).
+pub const LOCAL_TIME: Duration = Duration::from_secs(30);
+
 /// Inside the distribution: whether process `$1` is still the one (its name `$3`, and its
-/// start time `$2` in clock ticks, if known), then `vscode` if it runs under VS Code's server
-/// (a terminal of VS Code's WSL window, which is no console on Windows), else its terminal
-/// (the first of its standard files that is one).
-const TTY_SCRIPT: &str = r#"p=$1; s=$2; c=$3
-[ "$(cat /proc/$p/comm 2>/dev/null)" = "$c" ] || exit 3
+/// start time `$2` in clock ticks, if known); with `$4` (keys are to go to it), `behind`
+/// unless it's in front in its terminal (not stopped, its process group the terminal's
+/// foreground one: not suspended with Ctrl+Z, another program started there after it); then
+/// where its terminal is: `tmux <socket>
+/// <pane>` if it runs in a tmux pane (its `TMUX` and `TMUX_PANE`, and that pane's terminal is
+/// its own), else `vscode` if it runs under VS Code's server (a terminal of VS Code's WSL
+/// window, which is no console on Windows), else its terminal (the first of its standard
+/// files that is one). `gone` when it's not that process any more, or it has no terminal: a
+/// failure to run it (WSL busy, too slow) is no answer, and never taken for one.
+const TTY_SCRIPT: &str = r#"p=$1; s=$2; c=$3; k=$4
+[ "$(cat /proc/$p/comm 2>/dev/null)" = "$c" ] || { echo gone; exit 0; }
 t=$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)
-[ -z "$s" ] || [ "$t" = "$s" ] || exit 4
+[ -z "$s" ] || [ "$t" = "$s" ] || { echo gone; exit 0; }
+if [ -n "$k" ]; then
+  set -- $(sed 's/.*) //' /proc/$p/stat)
+  case $1 in T|t) echo behind; exit 0;; esac
+  [ "$3" = "$6" ] || { echo behind; exit 0; }
+fi
+e=$(tr '\0' '\n' < /proc/$p/environ 2>/dev/null)
+m=$(printf '%s\n' "$e" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p' | head -n 1)
+n=$(printf '%s\n' "$e" | sed -n 's/^TMUX_PANE=//p' | head -n 1)
+if [ -n "$m" ] && [ -n "$n" ] && [ -S "$m" ]; then
+  y=$(tmux -S "$m" display-message -p -t "$n" '#{pane_tty}' 2>/dev/null)
+  for f in 0 1 2; do
+    [ -n "$y" ] && [ "$(readlink /proc/$p/fd/$f)" = "$y" ] && { echo "tmux $m $n"; exit 0; }
+  done
+fi
 q=$p
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2)
@@ -1194,49 +1642,91 @@ done
 for f in 0 1 2; do
   case "$(readlink /proc/$p/fd/$f)" in /dev/pts/*) readlink /proc/$p/fd/$f; exit 0;; esac
 done
-exit 5"#;
-/// Inside the distribution: terminal `$1`'s title to `$2` (OSC 0, which shows nothing).
-const MARK_SCRIPT: &str = r#"printf '\033]0;%s\007' "$2" > "$1""#;
+echo gone"#;
+/// Inside the distribution: terminal `$1`'s title to `$2` (OSC 0, which shows nothing), its
+/// title before kept on the terminal's stack of titles, where it has one (xterm's, VTE's; others
+/// ignore it).
+const MARK_SCRIPT: &str = r#"printf '\033[22;0t\033]0;%s\007' "$2" > "$1""#;
+/// Inside the distribution: terminal `$1`'s title back from its stack where it has one, else
+/// none ([`MARK_SCRIPT`]).
+const UNMARK_SCRIPT: &str = r#"printf '\033]0;\007\033[23;0t' > "$1""#;
+/// How long putting a terminal's title back gets.
+const UNMARK_TIME: Duration = Duration::from_secs(5);
 
-/// The consoles found for sessions in WSL, by distribution and Linux process: the Windows
-/// process attached to it, and that one's start time.
+/// The consoles found for sessions in WSL, by Linux process: the Windows process attached
+/// to it, and that one's start time. Only what the lookup found: the process is checked
+/// again each time ([`target_of`]).
 static WSL_CONSOLES: Mutex<Option<HashMap<WslProcess, (u32, u64)>>> = Mutex::new(None);
 
-/// A process in WSL: its distribution, its process id there.
-type WslProcess = (String, u32);
+/// A process in WSL: its distribution, its process id there and its start time (another
+/// process that gets the id later is another key).
+type WslProcess = (String, u32, u64);
 
-/// Whether sessions in WSL can be reached, by distribution and Linux process: their
-/// terminal is a console on Windows (yes), one of VS Code's WSL window (no), or it's being
-/// found out (none).
-static WSL_REACH: std::sync::LazyLock<Mutex<HashMap<WslProcess, Option<bool>>>> =
-    std::sync::LazyLock::new(Mutex::default);
+/// How many processes the caches keep: more, and they start afresh (sessions come and go).
+const WSL_KEPT: usize = 256;
 
-fn reach() -> std::sync::MutexGuard<'static, HashMap<WslProcess, Option<bool>>> {
+/// Whether a session in WSL can be reached, as last found out.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// Yes (a console on Windows or a tmux pane), no (VS Code's WSL window, a terminal no
+    /// console shows, or it ended), or being found out (none).
+    known: Option<bool>,
+    /// When it's found out again: after a failure (WSL slow or busy), in a while.
+    again: Option<Instant>,
+    /// No console on Windows showed its terminal's marker (until `again`).
+    nowhere: bool,
+}
+
+/// Whether sessions in WSL can be reached, by process.
+static WSL_REACH: std::sync::LazyLock<Mutex<HashMap<WslProcess, Reach>>> = std::sync::LazyLock::new(Mutex::default);
+
+fn reach() -> std::sync::MutexGuard<'static, HashMap<WslProcess, Reach>> {
     WSL_REACH.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// After a failed look whether a session can be reached, when it's looked again.
+const REACH_RETRY: Duration = Duration::from_secs(60);
+
 /// Whether `place`'s terminal can be typed into and read: a session on Windows can; one in
-/// WSL if it isn't in VS Code's WSL window. Not known yet: none, and it's found out on a
-/// thread of its own (once per session process), for the next time it's asked.
+/// WSL if it runs in tmux or isn't in VS Code's WSL window (and its start time is known, to
+/// tell it from a process that gets its id later). Not known yet: none, and it's found out
+/// on a thread of its own (once per session process, again a while after a failure), for
+/// the next time it's asked.
 pub fn reachable(place: &Place) -> Option<bool> {
     let Place::Wsl(distro, pid, started) = place else { return Some(true) };
-    let key = (distro.clone(), *pid);
-    if let Some(known) = reach().get(&key) {
-        return *known;
+    let Some(started) = *started else { return Some(false) };
+    let key = (distro.clone(), *pid, started);
+    let mut known = reach();
+    if let Some(r) = known.get(&key).filter(|r| r.again.is_none_or(|at| Instant::now() < at)) {
+        return r.known;
     }
-    reach().insert(key.clone(), None);
-    let (distro, pid, started) = (distro.clone(), *pid, *started);
+    if known.len() >= WSL_KEPT {
+        known.clear();
+    }
+    known.insert(key.clone(), Reach { known: None, again: None, nowhere: false });
+    drop(known);
+    let (distro, pid) = (distro.clone(), *pid);
     std::thread::spawn(move || {
-        let found = trayward_core::os::system_program("wsl.exe").and_then(|wsl| {
-            let (p, s) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
-            let args = ["-d", &distro, "-e", "sh", "-c", TTY_SCRIPT, "sh", &p, &s, "claude"];
-            trayward_core::os::run(wsl.as_os_str(), &args, WSL_TIMEOUT).ok()
-        });
-        let tty = found.map(|out| out.stdout_text().trim().to_string()).unwrap_or_default();
-        reach().insert(key, Some(linux_terminal(&tty)));
+        let found = resolve(&distro, pid, Some(started), "claude", false, Instant::now() + WSL_TIMEOUT);
+        reach().insert(key, reach_of(&found));
     });
     None
 }
+
+/// Whether a session in WSL can be reached, by where its terminal was found: for good, but
+/// after a failure (WSL slow or busy), found out again in a while.
+fn reach_of(found: &Result<Resolved, Typed>) -> Reach {
+    let (known, again) = match found {
+        Ok(Resolved::Tty(_) | Resolved::Tmux(..)) => (Some(true), None),
+        Ok(Resolved::VsCode) | Err(Typed::Gone) => (Some(false), None),
+        Err(_) => (Some(false), Some(Instant::now() + REACH_RETRY)),
+    };
+    Reach { known, again, nowhere: false }
+}
+
+/// After no console showed a terminal's marker, when it's looked for again: each look writes
+/// the marker into that terminal's title.
+const NOWHERE_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Where a session's Claude Code runs, as Trayward reaches its terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1247,35 +1737,184 @@ pub enum Place {
     Wsl(String, u32, Option<u64>),
 }
 
-/// The console `place`'s terminal is, on Windows: a process attached to it, and that one's
-/// start time. A WSL session's is found once ([`find_wsl_console`]) and kept while that
-/// process lives. On a thread of its own: finding one runs `wsl.exe` and the helper.
-pub fn console_of(place: &Place) -> Result<(u32, Option<u64>), Typed> {
-    let (distro, pid, started) = match place {
-        Place::Windows(pid, started) => return Ok((*pid, *started)),
-        Place::Wsl(distro, pid, started) => (distro, *pid, *started),
+/// Where the keys for `place`'s session go: its console on Windows, or, in WSL, the tmux pane
+/// it runs in or the console its terminal is (found once, [`console_for_tty`], and kept while
+/// that process lives). In WSL the process is checked each time (that it's still Claude Code
+/// started then), the start time must be known, and keys go nowhere after `until` (when the
+/// phone is told it failed): a console's helper, which types for up to [`TYPE_TIMEOUT`], only
+/// starts in time to end by then. On a thread of its own: finding it runs `wsl.exe` and the
+/// helper.
+pub fn target_of(place: &Place, until: Instant) -> Result<Target, Typed> {
+    target_for(place, until, true)
+}
+
+/// [`target_of`]; with `keys`, keys are to go to it, so in WSL Claude Code must be the program
+/// in front in its terminal (switching to it presses none).
+fn target_for(place: &Place, until: Instant, keys: bool) -> Result<Target, Typed> {
+    let too_late = || Typed::Failed(crate::i18n::t("it took too long").to_string());
+    let in_time = |win: u32, started: Option<u64>| {
+        let ends = Instant::now().checked_add(TYPE_TIMEOUT);
+        if ends.is_some_and(|ends| ends <= until) { Ok(Target::Console(win, started)) } else { Err(too_late()) }
     };
-    let key = (distro.clone(), pid);
-    let kept = WSL_CONSOLES.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|m| m.get(&key).copied());
-    if let Some((win, win_started)) = kept.filter(|&(win, s)| crate::win::process_start_time(win) == Some(s)) {
-        return Ok((win, Some(win_started)));
+    let (distro, pid, started) = match place {
+        Place::Windows(pid, started) => return in_time(*pid, *started),
+        Place::Wsl(distro, pid, Some(started)) => (distro, *pid, *started),
+        Place::Wsl(..) => return Err(Typed::Gone),
+    };
+    let key = (distro.clone(), pid, started);
+    match resolve(distro, pid, Some(started), "claude", keys, until)? {
+        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::new(distro.clone(), socket, pane, until))),
+        Resolved::VsCode => {
+            reach().insert(key, Reach { known: Some(false), again: None, nowhere: false });
+            Err(Typed::Unreachable)
+        }
+        Resolved::Tty(tty) => {
+            let consoles = || WSL_CONSOLES.lock().unwrap_or_else(PoisonError::into_inner);
+            let kept = || {
+                let kept = consoles().as_ref().and_then(|m| m.get(&key).copied());
+                kept.filter(|&(win, s)| crate::win::process_start_time(win) == Some(s))
+            };
+            if let Some((win, win_started)) = kept() {
+                return in_time(win, Some(win_started));
+            }
+            // One lookup at a time for this terminal (the live view's look and a phone's job may
+            // come together): another one's marker would be taken for its title. What the one
+            // before found, or found missing, holds.
+            let lookup = tty_lookup(distro, &tty);
+            let _one = lookup.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((win, win_started)) = kept() {
+                return in_time(win, Some(win_started));
+            }
+            if reach().get(&key).is_some_and(|r| r.nowhere && r.again.is_some_and(|at| Instant::now() < at)) {
+                return Err(not_shown());
+            }
+            let (win, win_started) = match find_console(distro, &tty, &titles, &set_title, until) {
+                Ok(found) => found,
+                // No console shows it (a terminal of WSLg, ssh into WSL, screen): no keys go to
+                // it, nor markers into its title, for a while.
+                Err(NoConsole::Nowhere) => {
+                    let again = Some(Instant::now() + NOWHERE_RETRY);
+                    reach().insert(key, Reach { known: Some(false), again, nowhere: true });
+                    return Err(not_shown());
+                }
+                Err(NoConsole::Failed(typed)) => return Err(typed),
+            };
+            let mut kept = consoles();
+            let map = kept.get_or_insert_with(HashMap::new);
+            if map.len() >= WSL_KEPT {
+                map.clear();
+            }
+            map.insert(key, (win, win_started));
+            drop(kept);
+            in_time(win, Some(win_started))
+        }
     }
-    let found = find_wsl_console(distro, pid, started, "claude", &titles, &set_title);
-    if found == Err(Typed::Unreachable) {
-        reach().insert(key.clone(), Some(false));
+}
+
+/// The console `place`'s terminal is shown in, on Windows, to switch to it: a process attached
+/// to it, and that one's start time. A session in tmux: the console of a tmux client that shows
+/// its pane's session. It presses no keys, so a Claude Code in the background there (Ctrl+Z)
+/// is switched to as well. On a thread of its own.
+pub fn console_of(place: &Place) -> Result<(u32, Option<u64>), Typed> {
+    match target_for(place, Instant::now() + LOCAL_TIME, false)? {
+        Target::Console(pid, started) => Ok((pid, started)),
+        Target::Tmux(tmux) => {
+            let not_found = || Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string());
+            let found = tmux
+                .clients()
+                .iter()
+                .find_map(|tty| console_for_tty(&tmux.distro, tty, &titles, &set_title, tmux.until).ok());
+            found.map(|(win, started)| (win, Some(started))).ok_or_else(not_found)
+        }
     }
-    let (win, win_started) = found?;
-    WSL_CONSOLES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashMap::new)
-        .insert(key, (win, win_started));
-    Ok((win, Some(win_started)))
+}
+
+/// Where a terminal in WSL is ([`TTY_SCRIPT`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Resolved {
+    /// A Linux terminal (`/dev/pts/N`), a console on Windows shows it, if any.
+    Tty(String),
+    /// A tmux pane: the server's socket, the pane's id.
+    Tmux(String, String),
+    /// A terminal of VS Code's WSL window.
+    VsCode,
+}
+
+/// Runs `script` in WSL distribution `distro` with `args`, to end by `until`: what it wrote.
+fn wsl_sh(distro: &str, script: &str, args: &[&str], until: Instant) -> Result<String, Typed> {
+    let not_found = || Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string());
+    let time = left(until).ok_or_else(|| Typed::Failed(crate::i18n::t("it took too long").to_string()))?;
+    let wsl = trayward_core::os::system_program("wsl.exe").ok_or_else(not_found)?;
+    let mut all = vec!["-d", distro, "-e", "sh", "-c", script, "sh"];
+    all.extend_from_slice(args);
+    let out = trayward_core::os::run(wsl.as_os_str(), &all, time).map_err(Typed::Failed)?;
+    wsl_said(&out)
+}
+
+/// What a command in WSL wrote, if it ran to its end. Stopped because it took too long, or
+/// not run (`wsl.exe` failed: WSL starting or busy), it failed: never a terminal that's gone,
+/// which the scripts say themselves.
+fn wsl_said(out: &trayward_core::os::Output) -> Result<String, Typed> {
+    if !out.complete {
+        return Err(Typed::Failed(crate::i18n::t("it took too long").to_string()));
+    }
+    if !out.success {
+        // wsl.exe writes its own errors in UTF-16: its zeros dropped, they read in ASCII at least.
+        let words =
+            |b: &[u8]| String::from_utf8_lossy(b).replace('\0', "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let why = [words(&out.stderr), words(&out.stdout)].into_iter().find(|w| !w.is_empty());
+        return Err(Typed::Failed(why.unwrap_or_else(|| crate::i18n::t("WSL didn't run it").to_string())));
+    }
+    Ok(out.stdout_text())
+}
+
+/// Where the terminal of process `pid` (named `comm`, started at `started`) in WSL
+/// distribution `distro` is, found by `until`; gone if it's not that process any more. With
+/// `keys` (they're to go to it), it must be the program in front in its terminal.
+fn resolve(
+    distro: &str,
+    pid: u32,
+    started: Option<u64>,
+    comm: &str,
+    keys: bool,
+    until: Instant,
+) -> Result<Resolved, Typed> {
+    let (pid, started) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
+    let keys = if keys { "keys" } else { "" };
+    resolved(&wsl_sh(distro, TTY_SCRIPT, &[&pid, &started, comm, keys], until)?)
+}
+
+/// Where [`TTY_SCRIPT`] said the terminal is.
+fn resolved(said: &str) -> Result<Resolved, Typed> {
+    let said = said.trim();
+    if said == "gone" {
+        return Err(Typed::Gone);
+    }
+    if said == "behind" {
+        return Err(Typed::Failed(
+            crate::i18n::t(
+                "Claude Code isn't the program in front in its terminal (suspended with Ctrl+Z, or another one runs there)",
+            )
+            .to_string(),
+        ));
+    }
+    if said == "vscode" {
+        return Ok(Resolved::VsCode);
+    }
+    if let Some((socket, pane)) = tmux_target(said) {
+        return Ok(Resolved::Tmux(socket, pane));
+    }
+    if linux_terminal(said) {
+        return Ok(Resolved::Tty(said.to_string()));
+    }
+    // Not an answer of the script's: found out again later.
+    Err(Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string()))
 }
 
 /// Finds the console of the terminal process `pid` (named `comm`, started at `started`) runs
-/// in, in WSL distribution `distro`: see the section's comment. `titles` reads consoles' titles
-/// and `set_title` sets one's ([`titles`], [`set_title`]: through the helper).
+/// in, in WSL distribution `distro` (in tmux: that of a client showing it). `titles` reads
+/// consoles' titles and `set_title` sets one's ([`titles`], [`set_title`]: through the helper).
+#[cfg(test)]
 fn find_wsl_console(
     distro: &str,
     pid: u32,
@@ -1285,45 +1924,137 @@ fn find_wsl_console(
     set_title: &dyn Fn(u32, &str),
 ) -> Result<(u32, u64), Typed> {
     let not_found = || Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string());
-    let wsl = trayward_core::os::system_program("wsl.exe").ok_or_else(not_found)?;
-    let run = |script: &str, args: &[&str]| -> Result<String, Typed> {
-        let mut all = vec!["-d", distro, "-e", "sh", "-c", script, "sh"];
-        all.extend_from_slice(args);
-        let out = trayward_core::os::run(wsl.as_os_str(), &all, WSL_TIMEOUT).map_err(Typed::Failed)?;
-        Ok(out.stdout_text())
-    };
-    let (pid, started) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
-    // Still that process (else it's gone), and its terminal.
-    let tty = run(TTY_SCRIPT, &[&pid, &started, comm])?;
-    let tty = tty.trim();
-    if tty == "vscode" {
-        return Err(Typed::Unreachable);
+    let until = Instant::now() + LOCAL_TIME;
+    match resolve(distro, pid, started, comm, false, until)? {
+        Resolved::VsCode => Err(Typed::Unreachable),
+        Resolved::Tty(tty) => console_for_tty(distro, &tty, titles, set_title, until),
+        Resolved::Tmux(socket, pane) => {
+            let tmux = Tmux::new(distro.to_string(), socket, pane, until);
+            let found =
+                tmux.clients().iter().find_map(|tty| console_for_tty(distro, tty, titles, set_title, until).ok());
+            found.ok_or_else(not_found)
+        }
     }
+}
+
+/// Why the console of a Linux terminal wasn't found.
+#[derive(Debug, PartialEq, Eq)]
+enum NoConsole {
+    /// No console on Windows showed its marker: none shows it (a terminal of WSLg, ssh into
+    /// WSL, screen), or none Trayward can attach to.
+    Nowhere,
+    /// Something else, and what: the terminal gone, WSL slow or busy, out of time.
+    Failed(Typed),
+}
+
+/// A terminal's console wasn't found, as the user hears it.
+fn not_shown() -> Typed {
+    Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string())
+}
+
+/// What a Linux terminal's console is looked for under: one lookup at a time, as each sets its
+/// own marker as the title.
+type Lookup = std::sync::Arc<Mutex<()>>;
+
+/// Each Linux terminal's [`Lookup`], by distribution and terminal.
+static TTY_LOOKUPS: std::sync::LazyLock<Mutex<HashMap<(String, String), Lookup>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// The lock the console of terminal `tty` in `distro` is looked for under.
+fn tty_lookup(distro: &str, tty: &str) -> Lookup {
+    let mut all = TTY_LOOKUPS.lock().unwrap_or_else(PoisonError::into_inner);
+    if all.len() >= WSL_KEPT {
+        // Those no lookup holds now.
+        all.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+    }
+    all.entry((distro.to_string(), tty.to_string())).or_default().clone()
+}
+
+/// Finds the console on Windows that shows Linux terminal `tty` of WSL distribution `distro`
+/// ([`find_console`]), one lookup at a time for that terminal.
+fn console_for_tty(
+    distro: &str,
+    tty: &str,
+    titles: &dyn Fn(&[u32]) -> HashMap<u32, String>,
+    set_title: &dyn Fn(u32, &str),
+    until: Instant,
+) -> Result<(u32, u64), Typed> {
+    let lookup = tty_lookup(distro, tty);
+    let _one = lookup.lock().unwrap_or_else(PoisonError::into_inner);
+    find_console(distro, tty, titles, set_title, until).map_err(|e| match e {
+        NoConsole::Nowhere => not_shown(),
+        NoConsole::Failed(typed) => typed,
+    })
+}
+
+/// Finds the console on Windows that shows Linux terminal `tty` of WSL distribution `distro`:
+/// see the section's comment. Its caller holds the terminal's lookup ([`tty_lookup`]).
+fn find_console(
+    distro: &str,
+    tty: &str,
+    titles: &dyn Fn(&[u32]) -> HashMap<u32, String>,
+    set_title: &dyn Fn(u32, &str),
+    until: Instant,
+) -> Result<(u32, u64), NoConsole> {
     if !linux_terminal(tty) {
-        return Err(Typed::Gone);
+        return Err(NoConsole::Failed(Typed::Gone));
     }
     // The consoles it may be in: those of the programs WSL starts a terminal's shell through.
     let table = crate::win::process_table();
     let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.exe, distro)).map(|(p, _)| *p).collect();
     if candidates.is_empty() {
-        return Err(not_found());
+        return Err(NoConsole::Nowhere);
     }
     let before = titles(&candidates);
     let mut bytes = [0u8; 8];
-    trayward_core::os::random(&mut bytes).map_err(Typed::Failed)?;
+    trayward_core::os::random(&mut bytes).map_err(|e| NoConsole::Failed(Typed::Failed(e)))?;
     let marker = format!("Trayward {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    run(MARK_SCRIPT, &[tty, &marker])?;
-    let marked: Vec<u32> = titles(&candidates).into_iter().filter(|(_, t)| *t == marker).map(|(p, _)| p).collect();
-    // Several processes share a console (wsl.exe starts itself again in it): the first that
-    // isn't another's child among them.
-    let topmost = marked.iter().copied().find(|p| table.get(p).is_none_or(|e| !marked.contains(&e.parent)));
-    let win = topmost.or_else(|| marked.first().copied()).ok_or_else(not_found)?;
-    // Its title back: Claude Code sets its own again as it goes.
-    if let Some(old) = before.get(&win) {
-        set_title(win, old);
-    }
-    let win_started = crate::win::process_start_time(win).ok_or_else(not_found)?;
+    wsl_sh(distro, MARK_SCRIPT, &[tty, &marker], until).map_err(NoConsole::Failed)?;
+    let looked = Instant::now();
+    let Some(win) = marked_console(&candidates, &marker, &table, titles, until) else {
+        // Out of time before the marker had its while: whether a console shows it isn't known.
+        let waited = looked.elapsed() >= TAB_WAIT;
+        // Not found: the terminal's own title back where it keeps one, else none rather than
+        // the marker. Even past the job's time: it's no key.
+        let _ = wsl_sh(distro, UNMARK_SCRIPT, &[tty], Instant::now() + UNMARK_TIME);
+        if !waited {
+            return Err(NoConsole::Failed(Typed::Failed(crate::i18n::t("it took too long").to_string())));
+        }
+        return Err(NoConsole::Nowhere);
+    };
+    // Its title back: Claude Code sets its own again as it goes. Not read before (the helper
+    // couldn't attach then): none rather than the marker.
+    set_title(win, before.get(&win).map_or("", String::as_str));
+    let win_started = crate::win::process_start_time(win).ok_or_else(|| NoConsole::Failed(not_shown()))?;
     Ok((win, win_started))
+}
+
+/// How often the consoles' titles are read while the marker is on its way.
+const MARK_GAP: Duration = Duration::from_millis(100);
+
+/// Which of `candidates` (in process table `table`) shows `marker` as its console's title. It
+/// gets there a moment after it was written, through WSL's relay: looked for up to [`TAB_WAIT`]
+/// (by `until`). Several processes share a console (wsl.exe starts itself again in it): the
+/// first that isn't another's child among them.
+fn marked_console(
+    candidates: &[u32],
+    marker: &str,
+    table: &HashMap<u32, crate::win::ProcEntry>,
+    titles: &dyn Fn(&[u32]) -> HashMap<u32, String>,
+    until: Instant,
+) -> Option<u32> {
+    let start = Instant::now();
+    loop {
+        let marked: Vec<u32> = titles(candidates).into_iter().filter(|(_, t)| t == marker).map(|(p, _)| p).collect();
+        let topmost = marked.iter().copied().find(|p| table.get(p).is_none_or(|e| !marked.contains(&e.parent)));
+        if let Some(win) = topmost.or_else(|| marked.first().copied()) {
+            return Some(win);
+        }
+        if start.elapsed() >= TAB_WAIT || Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(MARK_GAP);
+    }
 }
 
 /// Whether `tty` is a Linux pseudo terminal's path (`/dev/pts/<n>`): the one place the
@@ -1484,8 +2215,7 @@ mod tests {
     /// `draft`, types `text` there as the helper does, and returns what Node read and what
     /// became of the text.
     fn type_into_node(draft: &str, text: &str) -> (Vec<String>, Typed) {
-        // SAFETY: run while attached, as it needs.
-        in_node("line", draft, || unsafe { type_checked(text, None) }, |typed| *typed == Typed::Sent)
+        in_node("line", draft, || type_checked(&console(), text, None), |typed| *typed == Typed::Sent)
     }
 
     /// Reads and answers a permission dialog in a real console: a Node program shows one as
@@ -1495,8 +2225,7 @@ mod tests {
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn answers_a_dialog_in_a_console() {
-        // SAFETY: run while attached, as it needs.
-        let (got, said) = in_node("dialog", "", || unsafe { look_checked() }, |_| false);
+        let (got, said) = in_node("dialog", "", || look_line(&console()), |_| false);
         assert!(got.is_empty(), "reading presses nothing: {got:?}");
         let json = said.strip_prefix("dialog ").unwrap_or_else(|| panic!("{said}"));
         let shown: Dialog = serde_json::from_str(json).unwrap();
@@ -1505,12 +2234,10 @@ mod tests {
         let answer = |key: String| Answer { number: no, label: "No".into(), key };
         // Not that dialog any more: nothing pressed.
         let other = answer("0".repeat(64));
-        // SAFETY: as above.
-        let (got, typed) = in_node("dialog", "", || unsafe { answer_checked(&other, None) }, |_| false);
+        let (got, typed) = in_node("dialog", "", || answer_checked(&console(), &other, None), |_| false);
         assert_eq!((typed, got), (Typed::Changed, Vec::<String>::new()));
         let right = answer(shown.key().unwrap());
-        // SAFETY: as above.
-        let (got, typed) = in_node("dialog", "", || unsafe { answer_checked(&right, None) }, |t| *t == Typed::Sent);
+        let (got, typed) = in_node("dialog", "", || answer_checked(&console(), &right, None), |t| *t == Typed::Sent);
         assert_eq!(typed, Typed::Sent, "{got:?}");
         assert_eq!(got, [no.to_string()], "the number alone");
     }
@@ -1521,15 +2248,12 @@ mod tests {
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn stops_a_turn_in_a_console() {
-        // SAFETY: run while attached, as it needs.
-        let (got, typed) = in_node("line", "", || unsafe { stop_checked() }, |_| false);
+        let (got, typed) = in_node("line", "", || stop_checked(&console()), |_| false);
         assert_eq!((typed, got), (Typed::Idle, Vec::<String>::new()));
         // A draft in the line: Esc would act on it, not stop the turn.
-        // SAFETY: as above.
-        let (got, typed) = in_node("working", "half a thought", || unsafe { stop_checked() }, |_| false);
+        let (got, typed) = in_node("working", "half a thought", || stop_checked(&console()), |_| false);
         assert_eq!((typed, got), (Typed::Draft, Vec::<String>::new()));
-        // SAFETY: as above.
-        let (got, typed) = in_node("working", "", || unsafe { stop_checked() }, |t| *t == Typed::Sent);
+        let (got, typed) = in_node("working", "", || stop_checked(&console()), |t| *t == Typed::Sent);
         assert_eq!(typed, Typed::Sent, "{got:?}");
         assert_eq!(got, ["\u{1b}"], "Esc alone");
     }
@@ -1632,6 +2356,11 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         (got, said)
     }
 
+    /// The console the test is attached to.
+    fn console() -> Console {
+        Console::open().unwrap()
+    }
+
     /// How many Node programs the tests started, for each its own folder.
     static NODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     use std::sync::atomic::Ordering::SeqCst;
@@ -1656,6 +2385,15 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         }
         // Nothing written: it ended with its console.
         assert_eq!(Typed::parse(""), Typed::Gone);
+        // Stopped because it took too long: not gone, whatever it wrote.
+        let out = |complete: bool| trayward_core::os::Output {
+            success: complete,
+            complete,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(helper_said(&out(true)).map(|said| Typed::parse(&said)), Ok(Typed::Gone));
+        assert!(matches!(helper_said(&out(false)), Err(Typed::Failed(why)) if why.contains("too long")));
     }
 
     #[test]
@@ -1739,6 +2477,17 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
     fn the_helper_needs_a_process() {
         assert_eq!(helper(&[]), 2);
         assert_eq!(helper(&["not a pid".into(), "0".into()]), 2);
+    }
+
+    /// The helper speaks the app's language, whatever the system's is.
+    #[test]
+    fn the_helper_gets_the_apps_language() {
+        use crate::i18n::Choice;
+        for choice in [Choice::System, Choice::English, Choice::German] {
+            assert_eq!(lang_choice(lang_word(choice)), Some(choice));
+        }
+        assert_eq!(lang_choice(""), None);
+        assert_eq!(lang_choice("fr"), None);
     }
 
     /// Windows that aren't there, and VS Code processes that aren't either: nothing.
@@ -1921,14 +2670,312 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         let pid = pid.expect("the sleep's pid");
         let found = find_wsl_console("Ubuntu", pid, None, "sleep", &read_titles, &write_title);
         let other = find_wsl_console("Ubuntu", pid, None, "claude", &read_titles, &write_title);
+        // Keys go to it only while it's the program in front: not once it's stopped (Ctrl+Z).
+        let until = Instant::now() + LOCAL_TIME;
+        let front = resolve("Ubuntu", pid, None, "sleep", true, until);
+        let _ = read(&["-d", "Ubuntu", "-e", "kill", "-STOP", &pid.to_string()]);
+        let behind = resolve("Ubuntu", pid, None, "sleep", true, until);
+        let looked = resolve("Ubuntu", pid, None, "sleep", false, until);
         // SAFETY: back to this test's own console (reading the titles attached elsewhere).
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
         let table = crate::win::process_table();
-        let _ = read(&["-d", "Ubuntu", "-e", "sh", "-c", &format!("kill {pid}; rm -f {file}")]);
+        let _ = read(&["-d", "Ubuntu", "-e", "sh", "-c", &format!("kill {pid}; kill -CONT {pid}; rm -f {file}")]);
         let (win, _) = found.unwrap();
         // The console's process: the wsl.exe started here, or the one it started in its console.
         assert!(win == child || table.get(&win).is_some_and(|e| e.parent == child), "{win} vs {child}");
         assert_eq!(other, Err(Typed::Gone));
+        assert!(matches!(front, Ok(Resolved::Tty(_))), "{front:?}");
+        assert!(matches!(&behind, Err(Typed::Failed(why)) if why.contains("in front")), "{behind:?}");
+        assert!(matches!(looked, Ok(Resolved::Tty(_))), "{looked:?}");
+    }
+
+    /// Keys as a run of tmux: texts in parts, one a line, semicolons at a part's end as their
+    /// key code.
+    #[test]
+    fn presses_keys_in_tmux_runs() {
+        let words = |keys: &[Key<'_>]| tmux_keys(keys);
+        let run = |words: &[&'static str], text: &str| (words.to_vec(), text.to_string());
+        assert_eq!(words(&[Key::Text("hi")]), run(&["text"], "hi\n"));
+        assert_eq!(words(&[Key::Enter, Key::Escape]), run(&["enter", "escape"], ""));
+        assert_eq!(words(&[Key::Text("ls;;")]), run(&["text", "semi", "semi"], "ls\n"));
+        assert_eq!(words(&[Key::Text(";")]), run(&["semi"], ""));
+        assert_eq!(words(&[Key::Text("a\\;")]), run(&["text", "semi"], "a\\\n"));
+        assert_eq!(words(&[Key::Text("")]), run(&[], ""));
+        assert_eq!(words(&[Key::Text("a"), Key::Enter, Key::Text("b")]), run(&["text", "enter", "text"], "a\nb\n"));
+        // A long text in parts, a moment apart; a part that ends in a semicolon as any other text.
+        let long = "grüße 🎉 one two three four five six seven";
+        let parts = ["grüße 🎉 one two ", "three four five ", "six seven", ""].join("\n");
+        assert_eq!(words(&[Key::Text(long)]), run(&["text", "gap", "text", "gap", "text"], &parts));
+        let semi = format!("{};b", "a".repeat(PART - 1));
+        assert_eq!(
+            words(&[Key::Text(&semi)]),
+            run(&["text", "semi", "gap", "text"], &format!("{}\nb\n", "a".repeat(PART - 1)))
+        );
+    }
+
+    /// Only a socket path and a pane id of plain characters are taken.
+    #[test]
+    fn waits_no_longer_than_its_job() {
+        // What's left for a command in WSL: its own limit at most, none once it's past.
+        assert_eq!(left(Instant::now()), None);
+        assert!(left(Instant::now() + Duration::from_secs(3)).is_some_and(|d| d <= Duration::from_secs(3)));
+        assert_eq!(left(Instant::now() + Duration::from_secs(60)), Some(WSL_TIMEOUT));
+        // A console's helper starts only in time to end by then.
+        let soon = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(target_of(&Place::Windows(4, Some(1)), soon), Err(Typed::Failed(_))));
+        let later = Instant::now() + LOCAL_TIME;
+        assert!(matches!(target_of(&Place::Windows(4, Some(1)), later), Ok(Target::Console(4, Some(1)))));
+        // A process in WSL whose start time isn't known: not told from one that took its id later.
+        let unknown = Place::Wsl("Ubuntu".into(), 4, None);
+        assert_eq!(target_of(&unknown, later).err(), Some(Typed::Gone));
+        assert_eq!(reachable(&unknown), Some(false));
+    }
+
+    /// A terminal in WSL is gone only when the script says so: a WSL that took too long or
+    /// didn't run it is a failure, and whether the session can be reached is found out again.
+    #[test]
+    fn tells_a_failure_in_wsl_from_a_session_gone() {
+        let out = |success: bool, complete: bool, stdout: &[u8], stderr: &[u8]| trayward_core::os::Output {
+            success,
+            complete,
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        assert_eq!(wsl_said(&out(true, true, b"gone\n", b"")), Ok("gone\n".to_string()));
+        assert!(matches!(wsl_said(&out(false, false, b"", b"")), Err(Typed::Failed(why)) if why.contains("too long")));
+        // wsl.exe's own error, in UTF-16.
+        let utf16: Vec<u8> = "Catastrophic failure\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(wsl_said(&out(false, true, &utf16, b"")), Err(Typed::Failed("Catastrophic failure".into())));
+        assert!(matches!(wsl_said(&out(false, true, b"", b"")), Err(Typed::Failed(why)) if why.contains("WSL")));
+        assert_eq!(resolved("gone\n"), Err(Typed::Gone));
+        assert_eq!(resolved("/dev/pts/3\n"), Ok(Resolved::Tty("/dev/pts/3".into())));
+        assert_eq!(
+            resolved("tmux /tmp/tmux-1000/default %3"),
+            Ok(Resolved::Tmux("/tmp/tmux-1000/default".into(), "%3".into()))
+        );
+        assert_eq!(resolved("vscode"), Ok(Resolved::VsCode));
+        assert!(matches!(resolved("behind"), Err(Typed::Failed(why)) if why.contains("in front")));
+        assert!(matches!(resolved(""), Err(Typed::Failed(_))));
+        // Reachable for good, or not; after a failure, asked again in a while.
+        assert_eq!(reach_of(&Ok(Resolved::Tty("/dev/pts/3".into()))).known, Some(true));
+        for gone in [Ok(Resolved::VsCode), Err(Typed::Gone)] {
+            let r = reach_of(&gone);
+            assert_eq!((r.known, r.again), (Some(false), None));
+        }
+        let r = reach_of(&Err(Typed::Failed("it took too long".into())));
+        assert_eq!((r.known, r.nowhere), (Some(false), false));
+        assert!(r.again.is_some_and(|at| at > Instant::now()));
+    }
+
+    /// A terminal's console is looked for once at a time: the same lock for the same terminal,
+    /// another for another; those no lookup holds go when there are many.
+    #[test]
+    fn looks_for_a_terminals_console_once_at_a_time() {
+        let one = tty_lookup("Ubuntu", "/dev/pts/901");
+        assert!(std::sync::Arc::ptr_eq(&one, &tty_lookup("Ubuntu", "/dev/pts/901")));
+        assert!(!std::sync::Arc::ptr_eq(&one, &tty_lookup("Ubuntu", "/dev/pts/902")));
+        assert!(!std::sync::Arc::ptr_eq(&one, &tty_lookup("Debian", "/dev/pts/901")));
+        for n in 0..WSL_KEPT {
+            drop(tty_lookup("Test", &format!("/dev/pts/{n}")));
+        }
+        let all = TTY_LOOKUPS.lock().unwrap();
+        assert!(all.len() <= WSL_KEPT, "{}", all.len());
+        assert!(all.contains_key(&("Ubuntu".to_string(), "/dev/pts/901".to_string())), "held, so kept");
+    }
+
+    /// Typing in a tmux pane starts only if it can end in time: each run starts `wsl.exe`.
+    #[test]
+    fn types_into_tmux_only_what_fits_its_time() {
+        let ms = Duration::from_millis;
+        assert!(fits(ms(200), 3, ms(800), ms(2_000)));
+        assert!(!fits(ms(200), 3, ms(800), ms(1_500)), "a quarter to spare");
+        // Twenty lines at about 300 ms a run: more than a phone's text has.
+        assert!(!fits(ms(300), 41, LINE_LOOK * 38 + ENTER_AFTER * 2, TYPE_TIMEOUT));
+        assert!(!fits(Duration::MAX, u32::MAX, Duration::MAX, TYPE_TIMEOUT));
+        let tmux = Tmux::new("Ubuntu".into(), "/tmp/s".into(), "%1".into(), Instant::now() + ms(1_000));
+        assert!(!tmux.in_time(3, ms(800)), "untimed, a run is taken to take {TMUX_RUN:?}");
+        *tmux.cost.lock().unwrap() = Some(ms(10));
+        assert!(tmux.in_time(3, ms(700)));
+    }
+
+    #[test]
+    fn takes_only_a_plain_tmux_pane() {
+        let pane = |socket: &str, pane: &str| Some((socket.to_string(), pane.to_string()));
+        assert_eq!(tmux_target("tmux /tmp/tmux-1000/default %3"), pane("/tmp/tmux-1000/default", "%3"));
+        assert_eq!(tmux_target("tmux /tmp/tmux-1000/my_work.1 %12"), pane("/tmp/tmux-1000/my_work.1", "%12"));
+        for no in [
+            "tmux /tmp/tmux-1000/default 3",
+            "tmux /tmp/tmux-1000/default %",
+            "tmux /tmp/tmux-1000/default %3x",
+            "tmux tmp/default %3",
+            "tmux /tmp/../etc/default %3",
+            "tmux /tmp/a;b %3",
+            "tmux /tmp/a$(id) %3",
+            "tmux %3",
+            "/dev/pts/3",
+            "vscode",
+            "",
+        ] {
+            assert_eq!(tmux_target(no), None, "{no}");
+        }
+        assert_eq!(pane_rows("a  \r\nb\n"), ["a", "b"]);
+    }
+
+    /// Types into, reads, answers and stops a session in a real tmux pane in WSL: a Python
+    /// program draws Claude Code's input line (or a dialog, or a turn running) and logs what it
+    /// reads, raw. Text with quotes, a `$`, emoji and a semicolon at its end arrives as typed,
+    /// a line break as a backslash and Enter, Enter on its own. Needs a running Ubuntu with tmux
+    /// and Python; run by hand (`cargo test -p trayward tmux_pane -- --ignored`).
+    #[test]
+    #[ignore = "starts tmux in WSL; needs a running Ubuntu with tmux and Python"]
+    fn works_in_a_tmux_pane() {
+        let text = "it's \"$HOME\" 🎉 `x`; a long line goes in parts;\nand a second line;";
+        let (got, typed) = in_tmux("line", "", |t| type_checked(t, text, None));
+        assert_eq!(typed, Typed::Sent, "{got:?}");
+        assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
+        assert_eq!(got[..got.len() - 1].concat(), text.replace('\n', "\\\r"));
+        // In parts, as typed: not at once, as a paste.
+        assert!(got.iter().all(|read| read.chars().count() <= PART), "{got:?}");
+        let (got, typed) = in_tmux("line", "half a thought", |t| type_checked(t, "hi", None));
+        assert_eq!((typed, got), (Typed::Draft, Vec::new()));
+        // A status line that changes by itself below the input line holds nothing up.
+        let (got, typed) = in_tmux("ticking", "", |t| type_checked(t, "one\ntwo", None));
+        assert_eq!(typed, Typed::Sent, "{got:?}");
+        assert_eq!(got.concat(), "one\\\rtwo\r");
+        // A dialog: read, and answered with its number alone.
+        let (got, shown) = in_tmux("dialog", "", dialog_of);
+        assert!(got.is_empty(), "reading presses nothing: {got:?}");
+        let shown = shown.unwrap().expect("a dialog");
+        let no = shown.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
+        let answer = Answer { number: no, label: "No".into(), key: shown.key().unwrap() };
+        let (got, typed) = in_tmux("dialog", "", |t| answer_checked(t, &answer, None));
+        assert_eq!((typed, got), (Typed::Sent, vec![no.to_string()]));
+        // A turn running: Esc alone.
+        let (got, typed) = in_tmux("working", "", stop_checked);
+        assert_eq!((typed, got), (Typed::Sent, vec!["\u{1b}".to_string()]));
+        // Scrolled back (copy mode): the keys would be tmux's commands, so none is pressed.
+        let (got, typed) = in_tmux("line", "", |t| {
+            let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
+            let args = ["-d", "Ubuntu", "-e", "tmux", "-S", &t.socket, "copy-mode", "-t", &t.pane];
+            trayward_core::os::run(wsl.as_os_str(), &args, Duration::from_secs(20)).unwrap();
+            type_checked(t, "hi", None)
+        });
+        assert!(matches!(&typed, Typed::Failed(why) if why.contains("copy mode")), "{typed:?}");
+        assert_eq!(got, Vec::<String>::new());
+        // A turn running: no text, as a dialog it brings up would take the keys.
+        let (got, typed) = in_tmux("working", "", |t| type_checked(t, "hi", None));
+        assert_eq!((typed, got), (Typed::Busy, Vec::<String>::new()));
+        // The pane changed after it was read (here a key from elsewhere): no keys, none without
+        // a read either.
+        let (got, said) = in_tmux("line", "", |t| {
+            let unread = t.press(&[Key::Text("a")]).unwrap_err().to_string();
+            t.screen().unwrap();
+            let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
+            let args = ["-d", "Ubuntu", "-e", "tmux", "-S", &t.socket, "send-keys", "-t", &t.pane, "x"];
+            trayward_core::os::run(wsl.as_os_str(), &args, Duration::from_secs(20)).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            (unread, t.press(&[Key::Text("hi")]).unwrap_err().to_string())
+        });
+        assert!(said.0.contains("changed") && said.1.contains("changed"), "{said:?}");
+        assert_eq!(got, ["x"]);
+    }
+
+    /// Starts a Python program in a new tmux session in Ubuntu showing an input line holding
+    /// `draft` (`line`; `ticking`: with a status line that changes by itself), a permission
+    /// dialog (`dialog`) or a turn running (`working`), runs
+    /// `work` on its pane, and returns what the program read (one read a line) and what `work`
+    /// said.
+    fn in_tmux<R>(mode: &str, draft: &str, work: impl FnOnce(&Tmux) -> R) -> (Vec<String>, R) {
+        let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
+        let sh = |script: &str, args: &[&str]| {
+            let mut all = vec!["-d", "Ubuntu", "-e", "sh", "-c", script, "sh"];
+            all.extend_from_slice(args);
+            trayward_core::os::run(wsl.as_os_str(), &all, Duration::from_secs(20)).unwrap().stdout_text()
+        };
+        let name = format!("trayward-test-{}-{}", std::process::id(), NODES.fetch_add(1, SeqCst));
+        let log = format!("/tmp/{name}.log");
+        let fake = r#"import json, os, select, sys, termios, tty
+log, mode, typed = sys.argv[1], sys.argv[2], sys.argv[3]
+rule = "─" * 60
+working = mode == "working"
+tick = 0
+def draw():
+    first, *more = typed.split("\n")
+    footer = "  ⏸ manual mode on · esc to interrupt" if working else "  ? for shortcuts"
+    if mode == "ticking":
+        footer += f"\r\n  🕒 {tick}"
+    rows = "".join(f"  {m}\r\n" for m in more)
+    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n❯ {first}\r\n{rows}{rule}\r\n{footer}")
+    sys.stdout.flush()
+if mode == "dialog":
+    sys.stdout.write(f"● Done.\r\n{rule}\r\n Bash command\r\n rm -f probe.txt\r\n Do you want to proceed?\r\n")
+    sys.stdout.write(" ❯ 1. Yes\r\n   2. Yes, and don't ask again for rm commands\r\n   3. No\r\n Esc to cancel · Tab to amend")
+    sys.stdout.flush()
+else:
+    draw()
+tty.setraw(0)
+open(log + ".ready", "w").close()
+while True:
+    # A status line that changes by itself, as a clock in it would.
+    if mode == "ticking" and not select.select([0], [], [], 0.05)[0]:
+        tick += 1
+        draw()
+        continue
+    data = os.read(0, 4096).decode("utf-8", "replace")
+    with open(log, "a") as f:
+        f.write(json.dumps(data) + "\n")
+    if mode == "dialog":
+        typed, mode = "", "line"
+        draw()
+        continue
+    for c in data:
+        if working and c == "\x1b":
+            working = False
+        elif c != "\r":
+            typed += c
+        elif typed.endswith("\\"):
+            typed = typed[:-1] + "\n"
+        else:
+            typed = ""
+    draw()
+"#;
+        let start = r#"n=$1; l=$2; shift 2
+tmux new-session -d -s "$n" -x 100 -y 30 python3 -c "$@" || exit 1
+i=0; while [ ! -e "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+sleep 0.2
+tmux display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
+        let said = sh(start, &[&name, &log, fake, &log, mode, draft]);
+        let (socket, pane) = said.trim().rsplit_once(' ').map(|(s, p)| (s.to_string(), p.to_string())).unwrap();
+        let tmux = Tmux::new("Ubuntu".into(), socket, pane, Instant::now() + Duration::from_secs(60));
+        let said = work(&tmux);
+        std::thread::sleep(Duration::from_millis(500));
+        let read = sh(r#"cat "$2"; tmux kill-session -t "$1"; rm -f "$2" "$2.ready""#, &[&name, &log]);
+        let got = read.lines().map(|l| serde_json::from_str::<String>(l).unwrap()).collect();
+        (got, said)
+    }
+
+    /// The marker reaches a console a moment after it's written: looked for a while, the
+    /// console that shows it, the first of several that share it.
+    #[test]
+    fn waits_for_the_marker_to_reach_the_console() {
+        let later = Instant::now() + LOCAL_TIME;
+        let reads = std::cell::Cell::new(0);
+        // wsl.exe (8) started another (9) in its console: both show it, from the third read;
+        // another terminal's (7) never does.
+        let titles = |pids: &[u32]| {
+            reads.set(reads.get() + 1);
+            let title = |p: u32| if p == 7 || reads.get() < 3 { "✳ Fix the cart" } else { "Trayward 1a" };
+            pids.iter().map(|&p| (p, title(p).to_string())).collect::<HashMap<_, _>>()
+        };
+        let t = table(&[(9, 8, "wsl.exe"), (8, 1, "wsl.exe"), (7, 1, "wsl.exe")]);
+        assert_eq!(marked_console(&[7, 8, 9], "Trayward 1a", &t, &titles, later), Some(8));
+        assert_eq!(reads.get(), 3);
+        // Never there: not found, once the wait is over (or the job's time).
+        let none = |_: &[u32]| HashMap::new();
+        let start = Instant::now();
+        assert_eq!(marked_console(&[7], "Trayward 1a", &t, &none, later), None);
+        assert!(start.elapsed() >= TAB_WAIT);
+        assert_eq!(marked_console(&[7], "Trayward 1a", &t, &none, Instant::now()), None);
     }
 
     #[test]
