@@ -523,6 +523,11 @@ impl SettingsWindow {
         self.form = None;
         self.select = None;
         self.fields.clear();
+        // Laid out again without the list or the form: opening the window with the same
+        // model lays out nothing, and their areas would be left (a list's options taking
+        // every click).
+        (self.top, self.chosen) = (None, None);
+        self.relayout();
     }
 
     /// Shows new values, repainting only when something changed.
@@ -985,8 +990,11 @@ mod tests {
         assert!(!w.close_select());
         w.set_select(Some(Select::Language));
         assert!(w.close_select());
+        // Closed with a list open: its options are gone too.
+        (w.select, w.top, w.chosen) = (Some(Select::Language), Some(1), Some(2));
         w.close();
         assert_eq!((w.form, w.select, w.hover), (None, None, None));
+        assert_eq!((w.top, w.chosen), (None, None));
     }
 
     #[test]
