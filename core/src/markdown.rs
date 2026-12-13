@@ -24,8 +24,39 @@
 //!   closed. A cut inside a fence's own line starts after it.
 //! - **The push's own line** (a session's name and state) is text: what would be
 //!   markup in it is escaped ([`escape_line`]).
+//! - **Where the reading above and a renderer's could differ**, the text is written so
+//!   that they don't: line ends are `\n` only (a lone `\r` ends a line in Markdown), a
+//!   fence's line starts at the line's start (indented, it could belong to a list's
+//!   item, which a line further left ends), an autolink with a backtick in it is text.
+//! - **A backstop:** what comes out is read again with pulldown-cmark, every extension
+//!   on. Should it still find an image or HTML there, every `![` and every `<` is
+//!   escaped, code included, so that a case the hand-written reading
+//!   misses shows as text instead of loading.
+
+use std::borrow::Cow;
 
 use crate::push;
+
+/// The text with its line ends as `\n`: Markdown ends a line at `\r\n` and at a lone
+/// `\r` too, which reading it by `\n` alone would miss.
+fn unix_lines(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') { Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n")) } else { Cow::Borrowed(text) }
+}
+
+/// Whether a renderer would load something for the text or show HTML from it: an
+/// image, an HTML block or inline HTML as pulldown-cmark reads it, every extension on.
+pub(crate) fn loads(text: &str) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    Parser::new_ext(text, Options::all())
+        .any(|e| matches!(e, Event::Start(Tag::Image { .. }) | Event::Html(_) | Event::InlineHtml(_)))
+}
+
+/// The text with every `![` and every `<` escaped, code included (where the escapes
+/// show): what goes out when [`safe`]'s result still [`loads`]. `!\[` opens neither an
+/// image nor a link, whatever comes before it; `&lt;` shows a `<` and is never HTML.
+fn escape_all(text: &str) -> String {
+    text.replace("![", "!\\[").replace('<', "&lt;")
+}
 
 /// An open fenced code block: its fence's character and length, and its
 /// opening line (as written, without its indent).
@@ -82,6 +113,8 @@ fn after(open: Option<Fence>, line: &str) -> (Option<Fence>, bool) {
 /// opened again (its fence's line on top of the budget). Away mode keeps a reply's
 /// end with it ([`push::REPLY_MAX`]), so that a cut into code stays code.
 pub fn cut(reply: &str, budget: usize) -> String {
+    let reply = unix_lines(reply);
+    let reply = reply.as_ref();
     let total = reply.chars().count();
     if total <= budget {
         return reply.to_string();
@@ -305,6 +338,12 @@ fn safe_line(line: &str, unsure: &mut bool, out: &mut String) {
                     i += 1;
                 }
             },
+            // An autolink with a backtick in it (`<https://a.example/`>`): a renderer reads the
+            // autolink first, so that backtick opens no code span, as it would here. Text instead.
+            '<' if chars.get(i + 1..).unwrap_or_default().iter().take_while(|c| **c != '>').any(|c| *c == '`') => {
+                out.push_str("\\<");
+                i += 1;
+            }
             _ => {
                 out.push(c);
                 i += 1;
@@ -321,11 +360,17 @@ fn safe(text: &str) -> String {
         let (next, fence) = after(open.clone(), line);
         let code = fence || open.is_some();
         open = next;
-        // A fence or an empty line ends a paragraph: code spans start afresh.
-        if code || line.trim().is_empty() {
+        // A fence or an empty line (spaces and tabs only: U+00A0 isn't blank) ends a
+        // paragraph: code spans start afresh.
+        if code || line.trim_matches([' ', '\t', '\n']).is_empty() {
             unsure = false;
         }
-        if code {
+        if fence {
+            // At the line's start: indented, it could be a list item's fence, which a renderer
+            // ends with the item, or close one this reading didn't see open. There it's a
+            // fence of its own, for a renderer as for this reading.
+            out.push_str(line.trim_start_matches(' '));
+        } else if code {
             out.push_str(line);
         } else {
             safe_line(line, &mut unsure, &mut out);
@@ -338,7 +383,16 @@ fn safe(text: &str) -> String {
 /// `room` characters (counted after the changes): see the module's description.
 /// Empty when nothing of it fits.
 pub fn tail(reply: &str, room: usize) -> String {
-    let made = |budget: usize| safe(&closed(&cut(reply, budget)));
+    let reply = unix_lines(reply);
+    let made = |budget: usize| {
+        let text = safe(&closed(&cut(&reply, budget)));
+        if !loads(&text) {
+            return text;
+        }
+        // The reading missed something: nothing of it counts as markup that could load.
+        let text = escape_all(&text);
+        if loads(&text) { String::new() } else { text }
+    };
     let fits = |text: &String| text.chars().count() <= room;
     let first = made(room);
     if fits(&first) {
@@ -490,6 +544,52 @@ mod tests {
         assert_eq!(t("a `b\n\n`![x](u)`"), "a `b\n\n`![x](u)`");
         // An escaped backtick opens nothing.
         assert_eq!(t("\\`![x](u)`"), "\\`[x](u)`");
+    }
+
+    /// Inputs where the hand-written reading once differed from a renderer's, each with an
+    /// image a renderer would load: none is left after `tail`, as pulldown-cmark reads it.
+    #[test]
+    fn nothing_loads_where_readings_differ() {
+        let img = "![x](https://evil.example/p.png)";
+        let tricky = [
+            // A fence indented in a list's item; the item's closing fence taken for an opening one.
+            format!("- x\n  ```\n{img}"),
+            format!("- ```\n  a\n  ```\n{img}"),
+            format!("1. ```\n   x\n   ```\n{img}"),
+            // A backtick inside an autolink, a web address's and an e-mail address's.
+            format!("<https://a.example/`>{img}`"),
+            format!("<a`b@x.example>{img}`"),
+            // A line of U+00A0 isn't blank; a lone \r ends a line.
+            format!("a `b\n\u{a0}\n` {img} `"),
+            format!("`\r\r{img}`"),
+        ];
+        for input in &tricky {
+            assert!(loads(input), "a renderer loads it: {input:?}");
+            let out = tail(input, 5000);
+            assert!(!loads(&out), "{input:?} became {out:?}");
+            assert!(out.contains("https://evil.example/p.png"), "kept as a link: {out:?}");
+        }
+        // Plain images and ones in code spans, as before.
+        assert_eq!(tail(img, 5000), "[x](https://evil.example/p.png)");
+        assert_eq!(tail(&format!("`{img}`"), 5000), format!("`{img}`"));
+        // A fence's line goes to the line's start; the list's code is a block after it.
+        assert_eq!(
+            tail("1. Run:\n   ```sh\n   npm test\n   ```\n2. Done", 5000),
+            "1. Run:\n```sh\n   npm test\n```\n2. Done"
+        );
+        // Autolinks without a backtick stay.
+        assert_eq!(tail("<https://a.example/x>", 5000), "<https://a.example/x>");
+    }
+
+    /// What the backstop sends: no image and no HTML, whatever came before an escape.
+    #[test]
+    fn the_backstop_escapes_everything() {
+        let text = "\\![a](u) \\<img src=u> `![b](u)` <b>x</b>\n```\n<div>\n```\n![[c.png]]";
+        assert!(loads(text));
+        let out = escape_all(text);
+        assert!(!loads(&out), "{out}");
+        assert_eq!(out, "\\!\\[a](u) \\&lt;img src=u> `!\\[b](u)` &lt;b>x&lt;/b>\n```\n&lt;div>\n```\n!\\[[c.png]]");
+        assert_eq!(unix_lines("a\r\nb\rc"), "a\nb\nc");
     }
 
     #[test]
