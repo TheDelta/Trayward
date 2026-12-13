@@ -103,7 +103,7 @@ jobs:
           persist-credentials: false
 
       # A prebuilt cargo-deny, checked against the action's checksums
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-deny@0.21.0
 
@@ -163,7 +163,7 @@ jobs:
 
       # A prebuilt cargo-llvm-cov, checked against the action's checksums (no build
       # from source on every run)
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         if: matrix.role == 'newest'
         with:
           tool: cargo-llvm-cov@0.9.1
