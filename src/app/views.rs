@@ -655,7 +655,7 @@ impl App {
         let group = |s: &Session| match s.status {
             Status::NeedsInput => (0, s.since_ms),
             Status::Working => (1, s.since_ms),
-            _ if s.recently_done(at, DONE_STAYS_MS) || !s.watchers(at).is_empty() => {
+            _ if s.recently_done(at, DONE_STAYS_MS) || s.shell || !s.watchers(at).is_empty() => {
                 (2, s.done_at.unwrap_or(s.since_ms))
             }
             _ => (3, s.since_ms),
@@ -988,8 +988,14 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
     // Background work still running, shown with an eye: done with the turn,
     // but not finished.
     let watchers = s.watchers(at_ms);
-    let watching = (s.status != Status::Working && !watchers.is_empty())
-        .then(|| watchers.iter().map(|w| watch_label(w)).collect::<Vec<_>>().join(" · "));
+    let mut labels: Vec<String> = watchers.iter().map(|w| watch_label(w)).collect();
+    // A command in the background the transcript doesn't show (a subagent's): Claude Code's
+    // list says one runs. A monitor is one too (its command runs in a shell).
+    use transcripts::WatchKind::{Command, Monitor};
+    if s.shell && !watchers.iter().any(|w| matches!(w.kind, Command | Monitor)) {
+        labels.push(i18n::t("shell").into());
+    }
+    let watching = (s.status != Status::Working && !labels.is_empty()).then(|| labels.join(" · "));
     let agents = s.running_agents(at_ms);
     // A finished session that was already seen still shows as done for a while,
     // and as long as something it started runs in the background.
@@ -1171,6 +1177,33 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session idle at its prompt while a command runs in the background that its transcript
+    /// doesn't show (a subagent's): the row says a shell runs, and the session counts as done.
+    #[test]
+    fn shows_a_shell_the_list_says_runs() {
+        use crate::sessions::{Listed, ListedState, Sessions};
+        let listed = |shell| Listed {
+            id: "s1".into(),
+            pid: 1,
+            started: None,
+            cwd: "C:\\code\\game".into(),
+            name: None,
+            state: ListedState::Idle,
+            shell,
+            state_at_ms: 1_000,
+            entrypoint: None,
+            distro: None,
+            started_ms: None,
+        };
+        let mut list = Sessions::default();
+        list.sync(&[listed(true)], 2_000);
+        let row = session_row(list.get("s1").unwrap(), 2_000);
+        assert_eq!((row.watching.as_deref(), row.status), (Some("shell"), Status::Done));
+        list.sync(&[listed(false)], 3_000);
+        let row = session_row(list.get("s1").unwrap(), 3_000);
+        assert_eq!((row.watching, row.status), (None, Status::Idle));
+    }
 
     #[test]
     fn leaves_out_titles_the_row_already_says() {

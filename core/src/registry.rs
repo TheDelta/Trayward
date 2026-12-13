@@ -49,6 +49,7 @@ pub(crate) fn parse(v: &Value, distro: Option<&str>) -> Option<Listed> {
         cwd: text("cwd").unwrap_or_default(),
         name: text("name"),
         state: ListedState::parse(v["status"].as_str().unwrap_or_default()),
+        shell: v["status"] == "shell",
         state_at_ms: v["statusUpdatedAt"].as_i64().or_else(|| v["updatedAt"].as_i64()).unwrap_or(0),
         entrypoint: text("entrypoint"),
         started_ms: v["startedAt"].as_i64(),
@@ -161,6 +162,11 @@ mod tests {
         assert_eq!(l.state_at_ms, 1_794_431_736_725);
         assert_eq!(l.name.as_deref(), Some("x-ae"));
         assert_eq!(parse(&v, Some("Ubuntu")).unwrap().distro.as_deref(), Some("Ubuntu"));
+        // Idle, with a command started in the background still running.
+        let shell = json!({"pid": 7, "sessionId": "b", "kind": "interactive", "status": "shell", "statusUpdatedAt": 5});
+        let shell = parse(&shell, None).unwrap();
+        assert_eq!((shell.state, shell.shell), (ListedState::Idle, true));
+        assert!(!l.shell);
     }
 
     #[test]
