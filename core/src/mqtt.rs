@@ -121,6 +121,12 @@ fn host_ok(host: &str) -> bool {
 
 /// Reads a broker address. `tcp://` and `ssl://` work too; the port
 /// defaults to 1883, or 8883 over TLS.
+/// Whether two brokers are the same one, a saved password's: the same host (in any
+/// case) and port.
+pub fn same_broker(a: &Broker, b: &Broker) -> bool {
+    a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port
+}
+
 pub fn parse(url: &str) -> Result<Broker, BadAddress> {
     let url = url.trim();
     let lower = url.to_ascii_lowercase();
@@ -719,6 +725,15 @@ mod tests {
         let b = Broker::new(false, "mqtt://me:mine@ha", "", "", Some("pw")).unwrap();
         assert_eq!(b.password.as_deref(), Some("mine"));
         assert_eq!(Broker::new(false, "mqtt://ha", "", "", Some("pw")).unwrap().password, None);
+    }
+
+    /// A saved password is kept only for the same broker: host (in any case) and port.
+    #[test]
+    fn the_same_broker_is_its_host_and_port() {
+        let b = |s: &str| parse(s).unwrap();
+        assert!(same_broker(&b("mqtt://ha@Core-Mosquitto:1883"), &b("mqtts://other@core-mosquitto:1883")));
+        assert!(!same_broker(&b("mqtt://ha@core-mosquitto"), &b("mqtt://ha@test-broker")));
+        assert!(!same_broker(&b("mqtt://ha@core-mosquitto"), &b("mqtt://ha@core-mosquitto:1884")));
     }
 
     #[test]

@@ -145,6 +145,12 @@ fn parse(url: &str) -> Option<Address> {
     Some(Address { host, port, secure, path })
 }
 
+/// Whether two server addresses (as [`server_address`] makes them) are the same server:
+/// a saved token or topic is only kept for that one.
+fn same_server(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 /// A server's address as kept: its origin and path, without a query or a slash at the end.
 fn server_address(url: &str) -> Option<String> {
     let a = parse(url)?;
@@ -217,7 +223,8 @@ impl Config {
     }
 
     /// The setup the form describes, or what's missing or wrong. A secret left
-    /// empty keeps the one saved for the same service.
+    /// empty keeps the one saved for the same service on the same server: it never
+    /// goes to another.
     pub fn build(service: Service, f: &Fields, saved: Option<&Config>) -> Result<Config, String> {
         let typed = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let address = |f: &Fields, saved: Option<&str>| {
@@ -234,12 +241,14 @@ impl Config {
         };
         match service {
             Service::Ntfy => {
-                let (saved_topic, saved_token) = match saved {
-                    Some(Config::Ntfy { topic, token, .. }) => (Some(topic.clone()), token.clone()),
-                    _ => (None, None),
-                };
                 let server = server_address(&typed(&f.server).unwrap_or_else(|| NTFY_SERVER.to_string()))
                     .ok_or(t("The server isn't an http:// or https:// address"))?;
+                let (saved_topic, saved_token) = match saved {
+                    Some(Config::Ntfy { server: was, topic, token }) if same_server(was, &server) => {
+                        (Some(topic.clone()), token.clone())
+                    }
+                    _ => (None, None),
+                };
                 let topic = typed(&f.topic).or(saved_topic).ok_or(t("Enter the topic"))?;
                 if !topic_ok(&topic) {
                     return Err(t("A topic has letters, digits, - and _ only"));
@@ -251,12 +260,12 @@ impl Config {
                 Ok(Config::Ntfy { server, topic, token })
             }
             Service::Gotify => {
-                let saved_token = match saved {
-                    Some(Config::Gotify { token, .. }) => Some(token.clone()),
-                    _ => None,
-                };
                 let server = typed(&f.server).ok_or(t("Enter the server's address"))?;
                 let server = server_address(&server).ok_or(t("The server isn't an http:// or https:// address"))?;
+                let saved_token = match saved {
+                    Some(Config::Gotify { server: was, token }) if same_server(was, &server) => Some(token.clone()),
+                    _ => None,
+                };
                 let token = typed(&f.token).or(saved_token).ok_or(t("Enter the app's token (Gotify → Apps)"))?;
                 if !token_ok(&token) {
                     return Err(t("The token has a space or another character it can't have"));
@@ -605,17 +614,24 @@ mod tests {
             c,
             Config::Ntfy { server: "https://ntfy.home.lan".into(), topic: "alerts".into(), token: Some("tk_1".into()) }
         );
-        // Left empty, the saved topic and token stay; the server can change.
-        let again = Config::build(Service::Ntfy, &fields("https://ntfy.sh", "", "", ""), Some(&c)).unwrap();
-        assert_eq!(
-            again,
-            Config::Ntfy { server: NTFY_SERVER.into(), topic: "alerts".into(), token: Some("tk_1".into()) }
-        );
+        // Left empty, the saved topic and token stay, on the same server.
+        let again = Config::build(Service::Ntfy, &fields("https://NTFY.home.lan", "", "", ""), Some(&c)).unwrap();
+        assert_eq!(again, c);
+        // On another server they don't: the topic is asked for again, the token is gone.
+        assert!(Config::build(Service::Ntfy, &fields("https://ntfy.sh", "", "", ""), Some(&c)).is_err());
+        let moved = Config::build(Service::Ntfy, &fields("https://ntfy.sh", "alerts", "", ""), Some(&c)).unwrap();
+        assert_eq!(moved, Config::Ntfy { server: NTFY_SERVER.into(), topic: "alerts".into(), token: None });
         // Gotify: the server and the app's token.
         assert!(Config::build(Service::Gotify, &fields("https://push.example.org", "", "", ""), None).is_err());
         assert!(Config::build(Service::Gotify, &fields("push.example.org", "", "AbC", ""), None).is_err());
         let g = Config::build(Service::Gotify, &fields("https://push.example.org/", "", "AbC", ""), None).unwrap();
         assert_eq!(g, Config::Gotify { server: "https://push.example.org".into(), token: "AbC".into() });
+        // The saved token stays on the same server, and isn't sent to another.
+        assert_eq!(
+            Config::build(Service::Gotify, &fields("https://push.example.org", "", "", ""), Some(&g)).unwrap(),
+            g
+        );
+        assert!(Config::build(Service::Gotify, &fields("https://other.example.org", "", "", ""), Some(&g)).is_err());
         // Another service's secrets aren't taken over.
         assert!(Config::build(Service::Gotify, &fields("https://push.example.org", "", "", ""), Some(&c)).is_err());
         // Webhooks: the address, kept when left empty.

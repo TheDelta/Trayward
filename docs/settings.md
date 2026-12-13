@@ -638,7 +638,8 @@ on your own network (a Gotify or ntfy at home): that one isn't encrypted, so the
 It's kept encrypted for your Windows account, and the card shows only the service and, for ntfy,
 Gotify and a JSON address, its host:
 topics, tokens and webhook addresses are secrets. For the same reason **Edit** shows the saved server
-but not the secrets; left empty, they stay as saved. **Test** sends "Trayward can reach your
+but not the secrets; left empty, they stay as saved, as long as the server stays the same (on
+another server, ntfy's topic and token and Gotify's token are asked for again). **Test** sends "Trayward can reach your
 phone." and shows whether the server took it (a 401 or 403 means the token is wrong). **Remove**
 (red) forgets the service after asking.
 
@@ -732,7 +733,8 @@ Click **Edit** and fill in the broker as Home Assistant's MQTT settings show it:
   `192.168.1.10`.
 - **Port:** empty for the default, 1883 (8883 with TLS).
 - **User name** and **Password:** empty when the broker takes anyone. A saved password isn't shown;
-  leaving the field empty keeps it.
+  leaving the field empty keeps it, for the same address and port: for another broker, type it
+  again.
 
 Enter saves, Escape cancels, Tab goes on to the next field or button. **Paste address** fills the fields from a
 copied `mqtt://user:password@host:1883` (or `mqtts://…:8883`). **Remove** (red) forgets the broker
