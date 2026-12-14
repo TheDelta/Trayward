@@ -165,9 +165,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Then the checks before Trayward types into a terminal, against a real console: a Node
+      # program stands in for Claude Code (terminal.rs). Each attaches the test process to
+      # that console for a moment, so they run apart and one at a time
       - name: Tests
         if: matrix.role == 'oldest'
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --locked -p trayward a_console -- --ignored --test-threads=1
 
       # Broken links and HTML in doc comments (rustdoc lints in Cargo.toml)
       - name: Docs
@@ -187,8 +192,10 @@ jobs:
         if: matrix.role == 'newest'
         run: |
           mkdir -p coverage/rust # llvm-cov doesn't make the folder
-          cargo llvm-cov --workspace --locked --lcov --output-path coverage/rust/lcov.info
-          cargo llvm-cov report --summary-only
+          cargo llvm-cov --workspace --locked --no-report
+          cargo llvm-cov --locked -p trayward --no-report -- --ignored --test-threads=1 a_console
+          cargo llvm-cov report --workspace --lcov --output-path coverage/rust/lcov.info
+          cargo llvm-cov report --workspace --summary-only
           python - <<'EOF'
           import os, pathlib
           report, root = pathlib.Path("coverage/rust/lcov.info"), os.getcwd()

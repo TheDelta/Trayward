@@ -1150,7 +1150,10 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
     in the empty line of a session that hasn't had a prompt yet (`Try "…"`): it can't be told from
     a draft (the cursor sits at a draft's start too, after Home), so such a session takes no text
     until it had one. No such line (a menu, a dialog, a search in its place, another program) is
-    `unseen`. Either way nothing is typed: anything not recognised counts as not empty.
+    `unseen`; a screen that can't be read is `failed`, with the reason. Either way nothing is
+    typed: anything not recognised counts as not empty. Nor is a text that wouldn't end in the
+    helper's time (10 seconds from its start, a second to spare): stopped then, it would wait half
+    typed.
   - **Types it** into the console's input (`CONIN$`, `WriteConsoleInputW`): a key press and release
     for each UTF-16 unit, in parts of 16 characters 10 ms apart, as fast typing (a long text at once
     may look like a paste, which Claude Code folds away).
@@ -1159,7 +1162,9 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
     the input line holds the same characters as the text (spaces aside; a wide character may read
     twice, an emoji as `�`) and the PC's last input is still the one from before typing. Else the
     text waits in the input line unsent (`unsent`): whatever took the keys (vim's normal mode, a
-    menu), it never gets an Enter.
+    menu), it never gets an Enter. So does a text whose keys failed after some went in. A line
+    break goes as a backslash and Enter; an Enter that sent the line instead (the input line empty
+    again) is `failed`, saying so, and the rest isn't typed.
 
   It writes what became of the text (`terminal::Typed`) and the app hands that back to the request
   and shows a bubble: the phone's name, the start of the text and the session, or why it wasn't

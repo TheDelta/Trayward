@@ -442,6 +442,14 @@ without Claude Code.
   `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).
+- **Keys in a terminal** (`terminal.rs`, what a phone and the live view press): the checks before
+  and after each key (an empty input line, no turn running, the dialog an answer is for, none come
+  up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
+  (`Claude` in its tests); the same against a real console with a Node program in Claude Code's
+  place (`--ignored`, named `…a_console`: CI runs them apart, one at a time), and in WSL and tmux by
+  hand (`--ignored`, needs Ubuntu with tmux and Python). A new check gets a case in the fake. What
+  the app decides on a phone's job before any key (`app/web.rs`, `admit`) is a plain function with
+  its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
   changelog generator, the release notes, the pull request title help.
 - **The web companion's page** (`scripts/tests/web/`, Node's own `node --test`, no packages;

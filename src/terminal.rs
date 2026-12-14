@@ -126,7 +126,7 @@ const PART_GAP: Duration = Duration::from_millis(10);
 /// Before a line break's Enter, and after it: time for Claude Code to show the line.
 const LINE_LOOK: Duration = Duration::from_millis(150);
 
-/// When the helper started (see [`HELPER_DEADLINE`]).
+/// When the helper started (see [`HELPER_DEADLINE`], and [`Console`]'s time).
 static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 /// Whether the helper must stop looking: [`HELPER_DEADLINE`] has passed since `start`
@@ -358,6 +358,8 @@ impl Typed {
 fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
+    // Its time ([`TYPE_TIMEOUT`]) runs from here: what's typed must end by then.
+    let _ = HELPER_START.set(Instant::now());
     let Some(pid) = pid.and_then(|a| a.parse::<u32>().ok()) else { return 2 };
     let started = started.and_then(|a| a.parse::<u64>().ok()).filter(|&s| s != 0);
     if let Some(choice) = std::env::var(LANG_VAR).ok().as_deref().and_then(lang_choice) {
@@ -458,11 +460,9 @@ trait Term {
     }
 
     /// Whether `runs` key presses and screen reads, with `waits` between them, end in the time
-    /// it has. A console's helper has its own ([`TYPE_TIMEOUT`]), and starts only in time to
-    /// use it all ([`target_of`]).
-    fn in_time(&self, _runs: u32, _waits: Duration) -> bool {
-        true
-    }
+    /// it has: a console's helper what's left of its [`TYPE_TIMEOUT`] (it starts only in time
+    /// to use it all, [`target_of`]), a tmux pane what's left of its job.
+    fn in_time(&self, runs: u32, waits: Duration) -> bool;
 }
 
 /// Stops the turn the session in `term` works on: Esc, if it shows a turn running (its
@@ -564,6 +564,19 @@ fn answer_checked(term: &impl Term, answer: &Answer, at_pc: Option<Duration>) ->
     if read { Typed::Unsent } else { unread() }
 }
 
+/// What typing `text` takes ([`type_checked`]): its runs of keys and screen reads, and the
+/// waits between them. Each line break: its line and its Enter, each looked at; then the last
+/// line, Enter, a look.
+fn typing_cost(text: &str) -> (u32, Duration) {
+    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
+    let parts = u32::try_from(text.chars().count() / PART).unwrap_or(u32::MAX);
+    let waits = LINE_LOOK
+        .saturating_mul(breaks.saturating_mul(2))
+        .saturating_add(ENTER_AFTER.saturating_mul(2))
+        .saturating_add(PART_GAP.saturating_mul(parts.saturating_mul(2)));
+    (breaks.saturating_mul(2).saturating_add(3), waits)
+}
+
 /// Types `text` into `term` and presses Enter, if it may: nobody used the PC for `at_pc`
 /// (none: not asked, for a test), the screen shows Claude Code's input line empty; Enter
 /// only when the line then shows the text whole and the PC wasn't used.
@@ -572,32 +585,35 @@ fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed 
         return Typed::InUse;
     }
     // A turn that runs can bring up a dialog any moment, which would take the rest of the
-    // keys (a digit picks an option): none typed then, whatever the session list said.
-    let rows = term.screen().ok();
-    if rows.as_deref().is_some_and(screen::working) {
+    // keys (a digit picks an option): none typed then, whatever the session list said. A
+    // screen that can't be read says why, not that something else showed.
+    let rows = match term.screen() {
+        Ok(rows) => rows,
+        Err(e) => return Typed::Failed(e.to_string()),
+    };
+    if screen::working(&rows) {
         return Typed::Busy;
     }
     // A dialog on the screen takes the keys (a digit picks an option), whatever else shows.
-    let rows = rows.filter(|rows| screen::dialog(rows).is_none());
-    match rows.map(|rows| screen::input_line(&rows)) {
-        Some(Line::Empty) => {}
-        Some(Line::Holds(_)) => return Typed::Draft,
-        Some(Line::Unseen) | None => return Typed::Unseen,
+    if screen::dialog(&rows).is_some() {
+        return Typed::Unseen;
+    }
+    match screen::input_line(&rows) {
+        Line::Empty => {}
+        Line::Holds(_) => return Typed::Draft,
+        Line::Unseen => return Typed::Unseen,
     }
     // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
-    // Each line break: its line and its Enter, each looked at; then the last line, Enter, a look.
-    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
-    let parts = u32::try_from(text.chars().count() / PART).unwrap_or(u32::MAX);
-    let waits = LINE_LOOK
-        .saturating_mul(breaks.saturating_mul(2))
-        .saturating_add(ENTER_AFTER.saturating_mul(2))
-        .saturating_add(PART_GAP.saturating_mul(parts.saturating_mul(2)));
-    if !term.in_time(breaks.saturating_mul(2).saturating_add(3), waits) {
+    let (runs, waits) = typing_cost(text);
+    if !term.in_time(runs, waits) {
         return Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string());
     }
     let before = crate::win::last_input();
     let used = || at_pc.is_some() && crate::win::last_input() != before;
     let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
+    // A run of keys that failed: before any key went in, why; after, what was typed waits in
+    // the input line, unsent (whatever the failed run says of its own keys).
+    let failed = |e: std::io::Error, keyed: bool| if keyed { Typed::Unsent } else { Typed::Failed(e.to_string()) };
     // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
     // that Enter checked as the last one is (no dialog came up, the line shows what was typed,
     // the PC wasn't used), and afterwards the line must still hold it: broken, not sent.
@@ -609,23 +625,33 @@ fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed 
         if n > 0 {
             match term.press_look(&[Key::Enter], LINE_LOOK) {
                 Ok(rows) if shows(&rows, &typed) => {}
+                // The line is empty again: that Enter sent what was typed before it as a prompt.
+                Ok(rows) if screen::dialog(&rows).is_none() && screen::input_line(&rows) == Line::Empty => {
+                    return Typed::Failed(
+                        crate::i18n::t(
+                            "Enter for a line break sent the text before it as a prompt, so the rest wasn't typed",
+                        )
+                        .to_string(),
+                    );
+                }
                 Ok(_) => return Typed::Unsent,
-                Err(e) => return Typed::Failed(e.to_string()),
+                Err(e) => return failed(e, true),
             }
             typed.push('\n');
         }
         typed.push_str(line);
+        // The first run of keys is the first line's: any later one comes after keys went in.
         if n < last {
             let keyed = format!("{line}\\");
             match term.press_look(&[Key::Text(&keyed)], LINE_LOOK) {
                 Ok(rows) if shows(&rows, &format!("{typed}\\")) && !used() => {}
                 Ok(_) => return Typed::Unsent,
-                Err(e) => return Typed::Failed(e.to_string()),
+                Err(e) => return failed(e, n > 0),
             }
         } else {
             match term.press_look(&[Key::Text(line)], ENTER_AFTER) {
                 Ok(rows) => shown = rows,
-                Err(e) => return Typed::Failed(e.to_string()),
+                Err(e) => return failed(e, n > 0),
             }
         }
     }
@@ -636,7 +662,7 @@ fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed 
     // Sent, the line is empty again (or the session shows something else now). The text
     // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
     if let Err(e) = term.press(&[Key::Enter]) {
-        return Typed::Failed(e.to_string());
+        return failed(e, true);
     }
     std::thread::sleep(ENTER_AFTER);
     match screen_after(term).map(|rows| screen::input_line(&rows)) {
@@ -650,13 +676,29 @@ fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed 
 struct Console {
     input: std::fs::File,
     output: std::fs::File,
+    /// When the helper is stopped: [`TYPE_TIMEOUT`] after it started (outside the helper,
+    /// after the console was opened).
+    until: Instant,
+}
+
+/// What a run of keys and a screen read take on a console, at most.
+const CONSOLE_RUN: Duration = Duration::from_millis(10);
+/// What a console's helper keeps of its time to spare: it started a moment before it timed
+/// itself, and a text's parts are read between.
+const CONSOLE_SPARE: Duration = Duration::from_secs(1);
+
+/// Whether `runs` on a console, and `waits`, end within `left`, with [`CONSOLE_SPARE`].
+fn console_fits(runs: u32, waits: Duration, left: Duration) -> bool {
+    CONSOLE_RUN.saturating_mul(runs).saturating_add(waits).saturating_add(CONSOLE_SPARE) <= left
 }
 
 impl Console {
     /// The console this process is attached to, whatever its own stdin and stdout are.
     fn open() -> std::io::Result<Console> {
         let open = |name: &str| std::fs::OpenOptions::new().read(true).write(true).open(name);
-        Ok(Console { input: open("CONIN$")?, output: open("CONOUT$")? })
+        let start = HELPER_START.get().copied().unwrap_or_else(Instant::now);
+        let until = start.checked_add(TYPE_TIMEOUT).unwrap_or(start);
+        Ok(Console { input: open("CONIN$")?, output: open("CONOUT$")?, until })
     }
 
     fn handle(file: &std::fs::File) -> windows::Win32::Foundation::HANDLE {
@@ -699,7 +741,8 @@ impl Console {
 
     /// What the console shows now: its visible rows, top to bottom. Where the user scrolled a
     /// console window up, away from its cursor, the rows as high as its window that end at the
-    /// cursor's (and the few below it) instead: what Claude Code shows now, not an old screen.
+    /// last one written below the cursor instead ([`scrolled_view`]): what Claude Code shows
+    /// now, not an old screen.
     fn rows(&self) -> std::io::Result<Vec<String>> {
         let handle = Console::handle(&self.output);
         let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
@@ -707,26 +750,38 @@ impl Console {
         unsafe { GetConsoleScreenBufferInfo(handle, &mut info) }.map_err(std::io::Error::other)?;
         let view = info.srWindow;
         let width = usize::try_from(i32::from(view.Right) - i32::from(view.Left) + 1).unwrap_or(0);
-        let (cursor, last) = (i32::from(info.dwCursorPosition.Y), i32::from(info.dwSize.Y) - 1);
-        let (mut top, mut bottom) = (i32::from(view.Top), i32::from(view.Bottom));
-        if cursor < top || cursor > bottom {
-            let height = bottom - top;
-            bottom = (cursor + screen::FOOTER_MAX as i32).min(last);
-            top = (bottom - height).max(0);
-        }
-        let mut rows = Vec::new();
         let mut cells = vec![0u16; width];
-        for y in top..=bottom {
+        let mut row = |y: i32| -> std::io::Result<String> {
             let y = i16::try_from(y).unwrap_or(i16::MAX);
             let mut read = 0u32;
             // SAFETY: as above; `cells` is written within its length.
             unsafe { ReadConsoleOutputCharacterW(handle, &mut cells, COORD { X: view.Left, Y: y }, &mut read) }
                 .map_err(std::io::Error::other)?;
             let row = String::from_utf16_lossy(cells.get(..read as usize).unwrap_or_default());
-            rows.push(row.trim_end().to_string());
-        }
-        Ok(rows)
+            Ok(row.trim_end().to_string())
+        };
+        let (cursor, last) = (i32::from(info.dwCursorPosition.Y), i32::from(info.dwSize.Y) - 1);
+        let (top, bottom) = scrolled_view((i32::from(view.Top), i32::from(view.Bottom)), cursor, last, |y| {
+            row(y).is_ok_and(|r| !r.is_empty())
+        });
+        (top..=bottom).map(row).collect()
     }
+}
+
+/// The rows (`top`, `bottom`) to read of a console whose window shows rows `view` of its
+/// buffer (its last row `last`), with its cursor on row `cursor`: the window itself, unless the
+/// user scrolled it away from the cursor; then as many rows, ending at the last row with
+/// something on it (`written`) up to a window's height below the cursor. Claude Code may keep
+/// its cursor on its input line, above the line's other rows, its bottom rule and footer.
+fn scrolled_view(view: (i32, i32), cursor: i32, last: i32, mut written: impl FnMut(i32) -> bool) -> (i32, i32) {
+    let (top, bottom) = view;
+    if (top..=bottom).contains(&cursor) {
+        return view;
+    }
+    let height = bottom - top;
+    let below = (cursor + height).min(last);
+    let end = (cursor + 1..=below).rev().find(|&y| written(y)).unwrap_or(cursor);
+    ((end - height).max(0), end)
 }
 
 impl Term for Console {
@@ -743,6 +798,10 @@ impl Term for Console {
             }
         }
         Ok(())
+    }
+
+    fn in_time(&self, runs: u32, waits: Duration) -> bool {
+        console_fits(runs, waits, self.until.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -2195,9 +2254,10 @@ mod tests {
     /// Types into a real console: a Node program reading it raw, as Claude Code does, and
     /// showing an input line as Claude Code draws it, gets the text, then Enter on its own
     /// (not as part of a paste), once the line shows it; into a line that holds a draft,
-    /// nothing. Needs Node; run by hand (`cargo test -p trayward a_console -- --ignored
-    /// --test-threads=1`): each attaches the test process to another console for a moment,
-    /// so they run one at a time.
+    /// nothing. Needs Node; CI runs them apart from the others, and so can you (`cargo test
+    /// -p trayward a_console -- --ignored --test-threads=1`): each attaches the test process
+    /// to another console for a moment, so they run one at a time. The checks themselves, case
+    /// by case, run against a fake ([`Claude`]) with the other tests.
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn types_into_a_console() {
@@ -2220,8 +2280,8 @@ mod tests {
 
     /// Reads and answers a permission dialog in a real console: a Node program shows one as
     /// Claude Code draws it, reading its console raw; it gets the number key alone, and shows
-    /// its input line then. An answer for another dialog presses nothing. Needs Node; run by
-    /// hand (`cargo test -p trayward a_console -- --ignored --test-threads=1`).
+    /// its input line then. An answer for another dialog presses nothing. Needs Node; run as
+    /// the others.
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn answers_a_dialog_in_a_console() {
@@ -2244,7 +2304,7 @@ mod tests {
 
     /// Stops a turn in a real console: a Node program shows one running as Claude Code does
     /// (its footer says Esc stops it); it gets Esc alone, and shows the turn stopped. With no
-    /// turn running, nothing is pressed. Needs Node; run by hand as the others.
+    /// turn running, nothing is pressed. Needs Node; run as the others.
     #[test]
     #[ignore = "attaches the test process to another console; needs Node"]
     fn stops_a_turn_in_a_console() {
@@ -2364,6 +2424,364 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
     /// How many Node programs the tests started, for each its own folder.
     static NODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     use std::sync::atomic::Ordering::SeqCst;
+
+    /// Claude Code in a terminal, as the checks see it: its input line or a permission dialog,
+    /// a turn running or not, what each key does there; and what can go wrong meanwhile.
+    #[derive(Default)]
+    struct Claude {
+        /// What the input line holds.
+        line: String,
+        /// A turn runs: the footer says Esc stops it.
+        working: bool,
+        /// A permission dialog shows in the input line's place.
+        dialog: bool,
+        /// The keys pressed, as text: a text as typed, `⏎` for Enter, `⎋` for Esc.
+        pressed: Vec<String>,
+        /// What Enter sent.
+        sent: Vec<String>,
+        /// A dialog comes up after this many presses (a turn a notification started).
+        dialog_after: Option<usize>,
+        /// The line shows only the first character of what's typed (keys lost).
+        loses_keys: bool,
+        /// Enter goes elsewhere (a suggestion list): the line keeps its text.
+        eats_enter: bool,
+        /// The dialog stays whatever is pressed.
+        keeps_dialog: bool,
+        /// Esc doesn't stop the turn.
+        keeps_working: bool,
+        /// The screen can't be read.
+        broken: bool,
+        /// The screen can't be read once this many keys were pressed.
+        blind_after: Option<usize>,
+        /// What the keys would take is more than the time it has.
+        slow: bool,
+        /// Keys can't be pressed once this many were.
+        stuck_after: Option<usize>,
+        /// Enter after a backslash sends the line, the backslash too, as Enter does elsewhere.
+        breaks_send: bool,
+        /// What the keys were asked to fit in: runs, and waits.
+        asked: std::cell::Cell<Option<(u32, Duration)>>,
+    }
+
+    /// [`Claude`] as a [`Term`]: rows as Claude Code draws them, keys as it takes them.
+    struct Fake(std::cell::RefCell<Claude>);
+
+    impl Fake {
+        fn new(claude: Claude) -> Fake {
+            Fake(std::cell::RefCell::new(claude))
+        }
+
+        fn pressed(&self) -> Vec<String> {
+            self.0.borrow().pressed.clone()
+        }
+    }
+
+    impl Term for Fake {
+        fn screen(&self) -> std::io::Result<Vec<String>> {
+            let c = self.0.borrow();
+            if c.broken || c.blind_after.is_some_and(|n| c.pressed.len() >= n) {
+                return Err(std::io::Error::other("no screen"));
+            }
+            let rule = "─".repeat(60);
+            let mut rows = vec!["● Done.".to_string(), rule.clone()];
+            if c.dialog {
+                for row in [
+                    " Bash command",
+                    " rm -f probe.txt",
+                    " Do you want to proceed?",
+                    " ❯ 1. Yes",
+                    "   2. Yes, and don't ask again for rm commands",
+                    "   3. No",
+                    " Esc to cancel · Tab to amend",
+                ] {
+                    rows.push(row.into());
+                }
+                return Ok(rows);
+            }
+            let mut lines = c.line.split('\n');
+            rows.push(format!("❯ {}", lines.next().unwrap_or_default()));
+            rows.extend(lines.map(|l| format!("  {l}")));
+            rows.push(rule);
+            rows.push(if c.working { "  ⏸ manual mode on · esc to interrupt" } else { "  ? for shortcuts" }.into());
+            Ok(rows)
+        }
+
+        fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()> {
+            let mut c = self.0.borrow_mut();
+            if c.stuck_after.is_some_and(|n| c.pressed.len() >= n) {
+                return Err(std::io::Error::other("no keys"));
+            }
+            for key in keys {
+                c.pressed.push(match key {
+                    Key::Text(t) => (*t).to_string(),
+                    Key::Enter => "⏎".into(),
+                    Key::Escape => "⎋".into(),
+                });
+                match key {
+                    Key::Text(t) if c.dialog => c.dialog = c.keeps_dialog || !t.chars().all(|d| d.is_ascii_digit()),
+                    Key::Escape if c.dialog => c.dialog = c.keeps_dialog,
+                    Key::Text(t) if c.loses_keys => c.line.extend(t.chars().take(1)),
+                    Key::Text(t) => c.line.push_str(t),
+                    // A backslash before Enter: a new line, as in Claude Code.
+                    Key::Enter if c.line.ends_with('\\') && !c.breaks_send => {
+                        c.line.pop();
+                        c.line.push('\n');
+                    }
+                    Key::Enter if !c.eats_enter => {
+                        let line = std::mem::take(&mut c.line);
+                        c.sent.push(line);
+                    }
+                    Key::Escape if !c.keeps_working => c.working = false,
+                    Key::Enter | Key::Escape => {}
+                }
+                if c.dialog_after == Some(c.pressed.len()) {
+                    c.dialog = true;
+                }
+            }
+            Ok(())
+        }
+
+        fn in_time(&self, runs: u32, waits: Duration) -> bool {
+            let c = self.0.borrow();
+            c.asked.set(Some((runs, waits)));
+            !c.slow
+        }
+    }
+
+    /// A text goes only if all of it can be typed in the time there is: else none of it.
+    #[test]
+    fn types_nothing_that_would_end_half_typed() {
+        let fake = Fake::new(Claude { slow: true, ..Claude::default() });
+        let typed = type_checked(&fake, "one\ntwo", None);
+        assert!(matches!(&typed, Typed::Failed(why) if why.contains("too long")), "{typed:?}");
+        assert!(fake.pressed().is_empty());
+        // Each line break: its line and Enter, looked at; the last line, Enter and a look.
+        let fake = Fake::new(Claude::default());
+        assert_eq!(type_checked(&fake, "one\ntwo\nthree", None), Typed::Sent);
+        assert_eq!(fake.0.borrow().asked.get(), Some((7, LINE_LOOK * 4 + ENTER_AFTER * 2)));
+    }
+
+    #[test]
+    fn types_only_into_an_empty_input_line() {
+        let fake = Fake::new(Claude::default());
+        assert_eq!(type_checked(&fake, "run the tests", None), Typed::Sent);
+        assert_eq!(fake.pressed(), ["run the tests", "⏎"], "the text, then Enter on its own");
+        assert_eq!(fake.0.borrow().sent, ["run the tests"]);
+        // Several lines: each but the last ends in a backslash and Enter, as Claude Code takes
+        // a line break typed.
+        let fake = Fake::new(Claude::default());
+        assert_eq!(type_checked(&fake, "one\ntwo\nthree", None), Typed::Sent);
+        assert_eq!(fake.pressed(), ["one\\", "⏎", "two\\", "⏎", "three", "⏎"]);
+        assert_eq!(fake.0.borrow().sent, ["one\ntwo\nthree"]);
+        // Nothing pressed: a draft in the line, a turn running, a dialog in its place, no screen
+        // (and why: not taken for something else in the line's place).
+        for (claude, typed) in [
+            (Claude { line: "half a thought".into(), ..Claude::default() }, Typed::Draft),
+            (Claude { working: true, ..Claude::default() }, Typed::Busy),
+            (Claude { dialog: true, ..Claude::default() }, Typed::Unseen),
+            (Claude { broken: true, ..Claude::default() }, Typed::Failed("no screen".into())),
+        ] {
+            let fake = Fake::new(claude);
+            assert_eq!(type_checked(&fake, "hi", None), typed);
+            assert!(fake.pressed().is_empty(), "{typed:?}: {:?}", fake.pressed());
+        }
+    }
+
+    /// Keys that fail after others went in: what was typed waits in the line, unsent; it isn't
+    /// told of as nothing pressed. Before any: why.
+    #[test]
+    fn keys_that_fail_after_a_text_leave_it_unsent() {
+        // The first line's run: nothing went in.
+        let fake = Fake::new(Claude { stuck_after: Some(0), ..Claude::default() });
+        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Failed("no keys".into()));
+        assert!(fake.pressed().is_empty());
+        // A line break's Enter, the next line, the last Enter.
+        for (after, text, pressed) in
+            [(1, "one\ntwo", &["one\\"][..]), (2, "one\ntwo", &["one\\", "⏎"][..]), (1, "hi", &["hi"][..])]
+        {
+            let fake = Fake::new(Claude { stuck_after: Some(after), ..Claude::default() });
+            assert_eq!(type_checked(&fake, text, None), Typed::Unsent, "{text:?} after {after}");
+            assert_eq!(fake.pressed(), pressed);
+            assert!(fake.0.borrow().sent.is_empty());
+        }
+    }
+
+    /// Enter for a line break that sends the line instead: said so, not taken for a text that
+    /// waits typed, and nothing more is typed.
+    #[test]
+    fn a_line_break_that_sends_is_told_of() {
+        let fake = Fake::new(Claude { breaks_send: true, ..Claude::default() });
+        let typed = type_checked(&fake, "one\ntwo", None);
+        assert!(matches!(&typed, Typed::Failed(why) if why.contains("as a prompt")), "{typed:?}");
+        assert_eq!(fake.pressed(), ["one\\", "⏎"]);
+        assert_eq!(fake.0.borrow().sent, ["one\\"]);
+    }
+
+    /// A console's helper types only what ends in its time, the longest text a phone sends too.
+    #[test]
+    fn types_into_a_console_only_what_fits_its_time() {
+        use trayward_core::web::send::{LINES_MAX, TEXT_MAX};
+        let line = "x".repeat(TEXT_MAX / LINES_MAX - 1);
+        let longest = vec![line; LINES_MAX].join("\n");
+        assert!(longest.chars().count() <= TEXT_MAX);
+        let (runs, waits) = typing_cost(&longest);
+        // Started a moment ago, it has all but that moment.
+        assert!(console_fits(runs, waits, TYPE_TIMEOUT - Duration::from_millis(300)));
+        assert!(!console_fits(runs, waits, TYPE_TIMEOUT / 2));
+        assert!(!console_fits(u32::MAX, Duration::MAX, TYPE_TIMEOUT));
+        let (runs, waits) = typing_cost("hi");
+        assert!(console_fits(runs, waits, Duration::from_secs(2)));
+        assert!(!console_fits(runs, waits, Duration::from_secs(1)));
+    }
+
+    /// A console window scrolled up: as many rows as it shows, ending at the last one written
+    /// below the cursor (Claude Code's footer below its input line, where its cursor may be).
+    #[test]
+    fn reads_a_scrolled_console_down_to_its_last_row() {
+        let none = |_: i32| false;
+        // The cursor in the window: the window.
+        assert_eq!(scrolled_view((10, 39), 30, 9000, none), (10, 39));
+        // Scrolled away, the cursor at the end of what's written: the rows up to it.
+        assert_eq!(scrolled_view((0, 29), 100, 9000, none), (71, 100));
+        // The cursor on the input line: its bottom rule and a footer of six rows below it.
+        let written = |y: i32| (101..=107).contains(&y);
+        assert_eq!(scrolled_view((0, 29), 100, 9000, written), (78, 107));
+        // At the buffer's end, and its start.
+        assert_eq!(scrolled_view((0, 29), 8995, 9000, |y| y == 9000), (8971, 9000));
+        assert_eq!(scrolled_view((50, 79), 3, 9000, none), (0, 3));
+    }
+
+    #[test]
+    fn a_dialog_that_comes_up_while_typing_gets_no_enter() {
+        // After the text: Enter would pick the dialog's first option (Yes).
+        let fake = Fake::new(Claude { dialog_after: Some(1), ..Claude::default() });
+        assert_eq!(type_checked(&fake, "hi", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["hi"]);
+        // After a line of several: no Enter for its line break either.
+        let fake = Fake::new(Claude { dialog_after: Some(1), ..Claude::default() });
+        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["one\\"]);
+        // After a line break's Enter: nothing more.
+        let fake = Fake::new(Claude { dialog_after: Some(2), ..Claude::default() });
+        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["one\\", "⏎"]);
+    }
+
+    #[test]
+    fn sends_only_what_the_line_shows_whole() {
+        // Keys lost on the way: the line isn't the text, so it isn't sent.
+        let fake = Fake::new(Claude { loses_keys: true, ..Claude::default() });
+        assert_eq!(type_checked(&fake, "hello", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["hello"]);
+        let fake = Fake::new(Claude { loses_keys: true, ..Claude::default() });
+        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["one\\"]);
+        // Enter went elsewhere: the text waits in the line, unsent.
+        let fake = Fake::new(Claude { eats_enter: true, ..Claude::default() });
+        assert_eq!(type_checked(&fake, "hello", None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["hello", "⏎"]);
+        assert!(fake.0.borrow().sent.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_pressed_while_someone_uses_the_pc() {
+        // Nobody can have rested that long.
+        let fake = Fake::new(Claude { dialog: true, working: true, ..Claude::default() });
+        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
+        assert_eq!(answer_checked(&fake, &answer, Some(Duration::MAX)), Typed::InUse);
+        let fake = Fake::new(Claude::default());
+        assert_eq!(type_checked(&fake, "hi", Some(Duration::MAX)), Typed::InUse);
+        assert!(fake.pressed().is_empty());
+    }
+
+    /// The fake's dialog, read as the helper reads it.
+    fn shown() -> Dialog {
+        let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
+        dialog_of(&fake).unwrap().unwrap()
+    }
+
+    #[test]
+    fn answers_only_the_dialog_the_answer_is_for() {
+        let key = shown().key().unwrap();
+        let answer = |number: u32, label: &str, key: &str| Answer { number, label: label.into(), key: key.into() };
+        let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
+        assert_eq!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::Sent);
+        assert_eq!(fake.pressed(), ["3"], "the number alone");
+        // Nothing pressed: another dialog's answer, an option that lasts, a label that isn't the
+        // option's, an option there isn't.
+        for wrong in [
+            answer(3, "No", &"0".repeat(64)),
+            answer(2, "Yes, and don't ask again for rm commands", &key),
+            answer(3, "Yes", &key),
+            answer(9, "No", &key),
+        ] {
+            let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
+            assert_eq!(answer_checked(&fake, &wrong, None), Typed::Changed, "{wrong:?}");
+            assert!(fake.pressed().is_empty());
+        }
+        // No dialog (any more), or no screen.
+        let fake = Fake::new(Claude::default());
+        assert_eq!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::NoDialog);
+        let fake = Fake::new(Claude { broken: true, ..Claude::default() });
+        assert!(matches!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::Failed(_)));
+        assert!(fake.pressed().is_empty());
+        // The key pressed, but the dialog stays: not taken.
+        let fake = Fake::new(Claude { dialog: true, keeps_dialog: true, ..Claude::default() });
+        assert_eq!(answer_checked(&fake, &answer(1, "Yes", &key), None), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["1"]);
+    }
+
+    #[test]
+    fn reads_a_dialog_as_the_helper_writes_it() {
+        let said = look_line(&Fake::new(Claude { dialog: true, ..Claude::default() }));
+        let json = said.strip_prefix("dialog ").unwrap();
+        assert_eq!(serde_json::from_str::<Dialog>(json).unwrap(), shown());
+        assert_eq!(look_line(&Fake::new(Claude::default())), "none");
+        assert!(look_line(&Fake::new(Claude { broken: true, ..Claude::default() })).starts_with("failed "));
+    }
+
+    #[test]
+    fn stops_only_a_running_turn() {
+        let fake = Fake::new(Claude { working: true, ..Claude::default() });
+        assert_eq!(stop_checked(&fake), Typed::Sent);
+        assert_eq!(fake.pressed(), ["⎋"], "Esc alone");
+        // Nothing pressed: no turn running, a draft Esc would act on, a dialog Esc would
+        // refuse, no screen.
+        for (claude, typed) in [
+            (Claude::default(), Typed::Idle),
+            (Claude { working: true, line: "half".into(), ..Claude::default() }, Typed::Draft),
+            (Claude { working: true, dialog: true, ..Claude::default() }, Typed::Idle),
+            (Claude { broken: true, ..Claude::default() }, Typed::Unseen),
+        ] {
+            let fake = Fake::new(claude);
+            assert_eq!(stop_checked(&fake), typed);
+            assert!(fake.pressed().is_empty(), "{typed:?}");
+        }
+        // Esc pressed, but the turn runs on.
+        let fake = Fake::new(Claude { working: true, keeps_working: true, ..Claude::default() });
+        assert_eq!(stop_checked(&fake), Typed::Unsent);
+        assert_eq!(fake.pressed(), ["⎋"]);
+    }
+
+    /// A screen that can't be read after the key says nothing about it: not taken for done.
+    #[test]
+    fn a_key_is_done_only_as_the_screen_shows_it() {
+        let unread = |typed: &Typed| matches!(typed, Typed::Failed(why) if why.contains("after the key"));
+        let fake = Fake::new(Claude { working: true, blind_after: Some(1), ..Claude::default() });
+        let stopped = stop_checked(&fake);
+        assert!(unread(&stopped), "{stopped:?}");
+        assert_eq!(fake.pressed(), ["⎋"]);
+        let key = shown().key().unwrap();
+        let fake = Fake::new(Claude { dialog: true, blind_after: Some(1), ..Claude::default() });
+        let answered = answer_checked(&fake, &Answer { number: 3, label: "No".into(), key }, None);
+        assert!(unread(&answered), "{answered:?}");
+        assert_eq!(fake.pressed(), ["3"]);
+        // Enter pressed, but whether it sent the text isn't known.
+        let fake = Fake::new(Claude { blind_after: Some(2), ..Claude::default() });
+        let typed = type_checked(&fake, "hi", None);
+        assert!(unread(&typed), "{typed:?}");
+        assert_eq!(fake.pressed(), ["hi", "⏎"]);
+    }
 
     /// The helper's words for what became of a text, both ways.
     #[test]
