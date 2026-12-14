@@ -178,6 +178,8 @@ pub trait Devices: Send {
     fn save(&mut self, devices: &[Device]);
     /// A phone asks to pair (or no longer does: answered, cancelled, run out).
     fn asking(&mut self, _asking: Option<&Asking>) {}
+    /// `device` sent a wrong PIN, with `left` tries left.
+    fn pin_wrong(&mut self, _device: &Device, _left: u32) {}
     /// `device` lost its right to send: too many wrong PINs.
     fn send_taken(&mut self, _device: &Device) {}
 }
@@ -638,6 +640,8 @@ impl Pairing {
         }
         let Some(device) = self.devices.iter_mut().find(|d| d.id == id && d.may_send != allow) else { return false };
         device.may_send = allow;
+        // Its PIN anew: the wrong ones it sent so far don't count any more, after a restart neither.
+        device.pin_wrong = 0;
         self.sending.forget(id);
         self.store.save(&self.devices);
         true
@@ -652,21 +656,43 @@ impl Pairing {
         self.sending.access(id, self.allowed(id), now)
     }
 
-    /// Device `id` sends `pin`: wrong for the last time, its right is gone, and the app told.
+    /// Device `id` sends `pin`: wrong, the app is told (for its log); wrong for the last time,
+    /// its right is gone, and the app told that.
     pub fn unlock(&mut self, id: &str, pin: &str, now: i64) -> Unlocked {
-        let unlocked = self.sending.unlock(id, self.allowed(id), pin, now);
-        let wrong = self.sending.wrong(id);
-        if let Some(device) = self.devices.iter_mut().find(|d| d.id == id) {
-            let taken = unlocked == Unlocked::Taken;
-            if taken || device.pin_wrong != wrong {
-                device.may_send &= !taken;
-                device.pin_wrong = wrong;
-                let device = device.clone();
-                self.store.save(&self.devices);
-                if taken {
-                    self.store.send_taken(&device);
-                }
+        match self.begin_unlock(id, now) {
+            Ok(kept) => {
+                let right = kept.matches(pin);
+                self.finish_unlock(id, &kept, right, now)
             }
+            Err(unlocked) => unlocked,
+        }
+    }
+
+    /// Device `id` sends a PIN: what to compare it with, outside the lock that holds this
+    /// (comparing takes a while on purpose); then [`Pairing::finish_unlock`]. One at a time
+    /// per device.
+    pub fn begin_unlock(&mut self, id: &str, now: i64) -> Result<Pin, Unlocked> {
+        self.sending.begin_unlock(id, self.allowed(id), now)
+    }
+
+    /// Device `id`'s PIN, compared with `kept`, was `right` or not: as [`Pairing::unlock`].
+    pub fn finish_unlock(&mut self, id: &str, kept: &Pin, right: bool, now: i64) -> Unlocked {
+        let unlocked = self.sending.finish_unlock(id, self.allowed(id), kept, right, now);
+        let wrong = self.sending.wrong(id);
+        let Some(device) = self.devices.iter_mut().find(|d| d.id == id) else { return unlocked };
+        let taken = unlocked == Unlocked::Taken;
+        let changed = taken || device.pin_wrong != wrong;
+        device.may_send &= !taken;
+        device.pin_wrong = wrong;
+        let device = device.clone();
+        if changed {
+            self.store.save(&self.devices);
+        }
+        // Told every time, whatever was kept before.
+        match unlocked {
+            Unlocked::Wrong(left) => self.store.pin_wrong(&device, left),
+            Unlocked::Taken => self.store.send_taken(&device),
+            _ => {}
         }
         unlocked
     }
@@ -1281,5 +1307,34 @@ mod tests {
         let mut p = Pairing::new(Box::new(Memory(std::sync::Arc::clone(&kept))));
         p.configure_sending(Some(new));
         assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(3));
+    }
+
+    /// Taking a device's right and giving it back starts its PIN anew, the kept count too; and
+    /// every wrong PIN is told, whatever count was kept.
+    #[test]
+    fn every_wrong_pin_is_told_and_allowing_again_starts_anew() {
+        use crate::web::send::{Pin, Unlocked};
+        #[derive(Clone, Default)]
+        struct Told(Arc<Mutex<Vec<Device>>>, Arc<Mutex<Vec<u32>>>);
+        impl Devices for Told {
+            fn load(&mut self) -> Vec<Device> {
+                self.0.lock().unwrap().clone()
+            }
+            fn save(&mut self, devices: &[Device]) {
+                *self.0.lock().unwrap() = devices.to_vec();
+            }
+            fn pin_wrong(&mut self, _: &Device, left: u32) {
+                self.1.lock().unwrap().push(left);
+            }
+        }
+        let told = Told::default();
+        told.0.lock().unwrap().push(Device { id: "a".into(), may_send: true, ..Device::default() });
+        let mut p = Pairing::new(Box::new(told.clone()));
+        p.configure_sending(Some(Pin::new("471100").unwrap()));
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(4));
+        assert!(p.allow_send("a", false) && p.allow_send("a", true));
+        assert_eq!(told.0.lock().unwrap()[0].pin_wrong, 0, "kept anew");
+        assert_eq!(p.unlock("a", "000000", T0), Unlocked::Wrong(4));
+        assert_eq!(*told.1.lock().unwrap(), [4, 4], "both told");
     }
 }

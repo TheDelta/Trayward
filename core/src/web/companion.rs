@@ -22,7 +22,7 @@
 
 use super::cert::{self, Certificate};
 use super::pairing::{self, Asking, Device, Devices, Pairing};
-use super::router::Site;
+use super::router::{Phone, Site};
 use super::send::Pin;
 use super::server::{Config, Limits, Server, StartError};
 use crate::os::{LocalAddress, NetworkKind};
@@ -233,8 +233,17 @@ pub enum Report {
     /// A phone that sent the code asks to pair, for the PC's user to allow ([`Command::Answer`]);
     /// `None` when it no longer does.
     Asking(Option<Asking>),
-    /// The device (its name) lost its right to send text: too many wrong PINs.
-    SendTaken(String),
+    /// What became of the PC's user's answer ([`Command::Answer`]): it counted (the phone
+    /// still asked), or came too late (the request ran out, or the server stopped) and changed
+    /// nothing.
+    Answered {
+        allow: bool,
+        counted: bool,
+    },
+    /// The device sent a wrong PIN, with this many tries left.
+    WrongPin(Phone, u32),
+    /// The device lost its right to send text: too many wrong PINs.
+    SendTaken(Phone),
 }
 
 /// What the app tells the companion.
@@ -285,8 +294,9 @@ pub trait Backend {
     /// A new pairing code from the running server.
     fn start_pairing(&mut self) -> Result<pairing::Secret, String>;
     fn cancel_pairing(&mut self);
-    /// The PC's user answered the phone asking to pair.
-    fn answer_pairing(&mut self, allow: bool);
+    /// The PC's user answered the phone asking to pair; whether one still asked (else the
+    /// answer changed nothing).
+    fn answer_pairing(&mut self, allow: bool) -> bool;
     /// Removes a device from the running server (its streams end); whether it was there.
     fn revoke(&mut self, id: &str) -> bool;
     fn revoke_all(&mut self);
@@ -330,8 +340,12 @@ impl Devices for Kept {
         (self.post)(Report::Asking(asking.cloned()));
     }
 
+    fn pin_wrong(&mut self, device: &Device, left: u32) {
+        (self.post)(Report::WrongPin(Phone { id: device.id.clone(), name: device.name.clone() }, left));
+    }
+
     fn send_taken(&mut self, device: &Device) {
-        (self.post)(Report::SendTaken(device.name.clone()));
+        (self.post)(Report::SendTaken(Phone { id: device.id.clone(), name: device.name.clone() }));
     }
 }
 
@@ -407,9 +421,8 @@ impl<B: Backend> Companion<B> {
             }
             Command::CancelPair => self.backend.cancel_pairing(),
             Command::Answer(allow) => {
-                if self.running.is_some() {
-                    self.backend.answer_pairing(allow);
-                }
+                let counted = self.running.is_some() && self.backend.answer_pairing(allow);
+                self.post(Report::Answered { allow, counted });
             }
             Command::Revoke(id) => {
                 if self.running.is_none() || !self.backend.revoke(&id) {
@@ -688,10 +701,8 @@ impl Backend for System {
         }
     }
 
-    fn answer_pairing(&mut self, allow: bool) {
-        if let Some(server) = &self.server {
-            server.answer_pairing(allow);
-        }
+    fn answer_pairing(&mut self, allow: bool) -> bool {
+        self.server.as_ref().is_some_and(|s| s.answer_pairing(allow))
     }
 
     fn revoke(&mut self, id: &str) -> bool {
@@ -835,6 +846,8 @@ mod tests {
         server_until: i64,
         /// Certificates made so far (each with its own fingerprint).
         made: u8,
+        /// The PC's user answers after the phone stopped asking.
+        late: bool,
         log: Vec<String>,
         /// The running server's devices.
         devices: Option<Box<dyn Devices>>,
@@ -906,8 +919,10 @@ mod tests {
             self.world().log.push("cancel".into());
         }
 
-        fn answer_pairing(&mut self, allow: bool) {
-            self.world().log.push(format!("answer {allow}"));
+        fn answer_pairing(&mut self, allow: bool) -> bool {
+            let mut w = self.world();
+            w.log.push(format!("answer {allow}"));
+            !w.late
         }
 
         fn revoke(&mut self, id: &str) -> bool {
@@ -1200,7 +1215,10 @@ mod tests {
         let (tx, rx) = channel();
         let mut kept = Kept::new(Vec::new(), Arc::new(move |r| tx.send(r).unwrap()));
         kept.send_taken(&device("a"));
-        assert!(matches!(rx.try_recv(), Ok(Report::SendTaken(name)) if name == "Phone a"));
+        assert!(matches!(rx.try_recv(), Ok(Report::SendTaken(p)) if p.name == "Phone a" && !p.id.is_empty()));
+        // A wrong PIN, for the log: the name and the tries left.
+        kept.pin_wrong(&device("a"), 3);
+        assert!(matches!(rx.try_recv(), Ok(Report::WrongPin(p, 3)) if p.name == "Phone a"));
     }
 
     #[test]
@@ -1217,10 +1235,26 @@ mod tests {
         assert_eq!(code.address, "https://192.168.1.20:47832");
         assert_eq!(code.expires_at, NOW + 5 * 60_000);
         assert_eq!(code.cert.server_sha256, [101; 32]);
+        // The app hears whether an answer counted: the phone still asked, or not any more.
+        let answered = |rx: &Receiver<Report>| {
+            rx.try_iter()
+                .find_map(|r| if let Report::Answered { allow, counted } = r { Some((allow, counted)) } else { None })
+        };
         c.handle(Command::Answer(true), NOW);
         assert_eq!(fake.log().last().map(String::as_str), Some("answer true"));
+        assert_eq!(answered(&rx), Some((true, true)));
+        fake.world().late = true;
+        c.handle(Command::Answer(false), NOW);
+        assert_eq!(answered(&rx), Some((false, false)));
         c.handle(Command::CancelPair, NOW);
         assert_eq!(fake.log().last().map(String::as_str), Some("cancel"));
+        // Not listening: nobody asks.
+        fake.world().late = false;
+        c.handle(Command::Configure { on: false, port: 47832 }, NOW);
+        fake.log();
+        c.handle(Command::Answer(true), NOW);
+        assert!(fake.log().is_empty());
+        assert_eq!(answered(&rx), Some((true, false)));
     }
 
     /// The devices reported since the last look (their ids).
@@ -1334,6 +1368,7 @@ mod tests {
         assert!(!system.revoke("x"));
         system.revoke_all();
         system.cancel_pairing();
+        assert!(!system.answer_pairing(true), "no server");
         let local = ips(&["127.0.0.1"]);
         let config = Config { addresses: local.clone(), port: 0, names: system.names(), limits: Limits::default() };
         assert!(matches!(system.start(&config, Box::new(pairing::Memory::default())), Err(StartError::Certificate(_))));
@@ -1349,6 +1384,7 @@ mod tests {
         assert!(bound.len() == 1 && bound[0].ip() == local[0] && bound[0].port() != 0);
         let code = system.start_pairing().unwrap();
         assert_eq!(code.expose().len(), 22);
+        assert!(!system.answer_pairing(true), "nobody asks");
         system.cancel_pairing();
         // Started again (another network): the same pairing, with its lockout.
         let first_pairing = system.pairing.clone().unwrap();

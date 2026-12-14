@@ -1107,7 +1107,8 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   answer is `taken`, and the PC says so), so a guesser gets five tries: the count is kept with the
   device (`Device::pin_wrong`, in the state file), so restarting Trayward gives no new ones; a right
   PIN, or a new PIN, starts it anew. The PIN has 6 characters at least and is kept as a salted hash (SHA-256, 10,000 rounds),
-  never as itself. Browsers offer fingerprints and passkeys (WebAuthn) only to a site with a domain
+  never as itself. A PIN is compared outside the lock every request needs, one per device at a
+  time (another sent meanwhile: `soon`, 429), so tries sent at once still get five. Browsers offer fingerprints and passkeys (WebAuthn) only to a site with a domain
   name, never to an address (and Chrome refuses `.local` names), so it's a PIN; the phone's password
   manager may fill it behind its own fingerprint. `GET /api/me` says where the device stands:
   `{"send": "off" | "no" | "pin" | "open"}` (with `until` while open). A text (`POST
@@ -1360,6 +1361,17 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   them to the thread at start; the server's pairing saves through a store (`companion::Kept`) that
   reports every change back, and the app saves it with the rest of the state (`store::Writer`). A
   state file from before has none. Removing works whether it listens or not.
+- **The activity log** (`web/activity.rs`) lives in the state file too (`web_activity`), for the
+  PC's user only: shown in the settings, never on a phone's page, nor sent anywhere. The app adds an
+  entry when a phone's text, answer or stop ended (done, or refused and why: the bubble's words), a
+  phone sent a wrong PIN or lost its right (the store's `pin_wrong` and `send_taken`, as reports),
+  and a request to pair was allowed, refused or not answered (with the address it came from). An
+  answer names what the dialog asked: the app keeps the last dialogs read for phones (16, by their
+  key) and finds the one an answer's key is for. A text is kept to its first 80 characters, and
+  every text is cleaned (`activity::clean`: invisible format characters as code points, line breaks
+  as `⏎`, other control characters left out). The same entry within an hour is counted on the last
+  one; the log keeps 200 entries and 30 days at most. Reading a dialog isn't logged (it changes
+  nothing, and comes every few seconds), nor is anything in the demo, which shows made-up entries.
 - **Renew** makes a new CA and server certificate (`cert::renew`) and starts again; **Forget
   everything** stops, removes every device, deletes the certificates and their keys
   (`cert::delete`) and switches off. Switching off alone keeps both.

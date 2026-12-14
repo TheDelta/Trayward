@@ -179,6 +179,7 @@ words:
   - ossf
   - pathlib
   - PBGRA
+  - peekable
   - pokémon
   - Polybar
   - popd

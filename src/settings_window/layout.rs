@@ -47,7 +47,8 @@ fn button_icon(action: &Action) -> Option<char> {
         | Action::RemoveToken(..)
         | Action::RemoveDevice(_)
         | Action::RemoveAllDevices
-        | Action::ForgetWeb => Some(BIN),
+        | Action::ForgetWeb
+        | Action::ClearActivity => Some(BIN),
         Action::RenewCertificate => Some(RENEW),
         _ => None,
     }

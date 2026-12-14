@@ -181,7 +181,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
-  web/               the web companion's server (off by default): mod.rs (what it is), cert.rs (its
+  web/               the web companion's server (off by default): mod.rs (what it is), activity.rs (what
+                     phones did and tried, for the settings' log: kept short and for 30 days), cert.rs (its
                      local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
                      pairing.rs (codes, device keys, lockouts), send.rs (sending text from a phone: the
                      PIN, each device's right, the text's rules), screen.rs (Claude Code's input line

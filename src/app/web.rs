@@ -15,20 +15,25 @@
 //! only if sending is still on and the session still runs in a terminal and waits for a
 //! prompt, and every send shows a bubble on the PC, so nothing is typed unseen.
 
-use super::{App, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url};
+use super::{
+    App, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url,
+};
 use crate::pair_window::{self, Input};
 use crate::sessions::Status;
-use crate::terminal::{Place, Typed};
+use crate::terminal::{Place, Press, Typed};
+use crate::web::activity::{Entry, Kind};
 use crate::web::companion::{self, Command, Report};
 use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
 use crate::web::page::{Done, Job};
-use crate::web::router::{Answer, NotNow};
+use crate::web::pairing::Asking;
+use crate::web::router::{Answer, NotNow, Phone};
 use crate::web::screen::Dialog;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
 use crate::{bubble, i18n};
 use crate::{settings_window, web_page, win};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
@@ -91,6 +96,16 @@ impl Ask {
             Ask::Look | Ask::Answer => Done::Answered,
         }
     }
+
+    /// What its keys are for, for the words of what became of them (reading presses none: as
+    /// the answer it's for).
+    fn press(self) -> Press {
+        match self {
+            Ask::Text => Press::Text,
+            Ask::Look | Ask::Answer => Press::Answer,
+            Ask::Stop => Press::Stop,
+        }
+    }
 }
 
 /// How the app and a session stand when a phone's job for it comes: what [`admit`] decides on.
@@ -100,6 +115,9 @@ struct Standing {
     late: bool,
     /// The companion is on (never in the demo, which doesn't listen).
     kept: bool,
+    /// Sending is on (the user may have just switched it off: the server hears so a moment
+    /// later).
+    sending: bool,
     /// The session's state; none for a session not known (any more).
     status: Option<Status>,
     /// Sending is on, and the session runs in a terminal Trayward can type into.
@@ -123,6 +141,8 @@ enum Why {
     NoLonger,
     /// Its process ended.
     Gone,
+    /// Another job presses keys in it right now, or a text went to it a moment ago.
+    Busy,
 }
 
 /// Whether a phone's job is done: `Ok`, or what the phone hears and why (none: no bubble,
@@ -133,20 +153,20 @@ fn admit(ask: Ask, s: &Standing) -> Result<(), (NotNow, Option<Why>)> {
     if s.late {
         return Err((NotNow::Failed, Some(Why::Late)));
     }
-    if !s.kept {
+    // Off, or switched off a moment ago (sending, or answering for a dialog): nothing to say,
+    // the user did it.
+    if !s.kept || !s.sending || (matches!(ask, Ask::Look | Ask::Answer) && !s.answering) {
         return Err((NotNow::Elsewhere, None));
     }
     let Some(status) = s.status else { return Err((NotNow::Gone, Some(Why::NoLonger))) };
-    // Reading and answering a dialog need their own switch, on top of sending.
-    if !s.terminal || (matches!(ask, Ask::Look | Ask::Answer) && !s.answering) {
+    if !s.terminal {
         return Err((NotNow::Elsewhere, Some(Why::NoLonger)));
     }
     if s.gone {
         return Err((NotNow::Gone, Some(Why::Gone)));
     }
     let refused = match ask {
-        // A text sent it a moment ago: it's working on that, even if its hook hasn't said so.
-        Ask::Text if !matches!(status, Status::Idle | Status::Done) || s.sent_lately => Some(NotNow::Busy),
+        Ask::Text if !matches!(status, Status::Idle | Status::Done) => Some(NotNow::Busy),
         Ask::Stop if status != Status::Working => Some(NotNow::Idle),
         Ask::Look | Ask::Answer if status != Status::NeedsInput => Some(NotNow::NoDialog),
         _ => None,
@@ -154,19 +174,30 @@ fn admit(ask: Ask, s: &Standing) -> Result<(), (NotNow, Option<Why>)> {
     if let Some(not) = refused {
         return Err((not, Some(Why::NoLonger)));
     }
-    // One job that presses keys at a time per session (two phones, a phone and the live
-    // view): a second one's keys could land on what the first one's brought up.
-    if ask.presses() && s.pressing {
-        return Err((NotNow::Busy, Some(Why::NoLonger)));
+    // A text sent it a moment ago: it's working on that, even if its hook hasn't said so. And
+    // one job that presses keys at a time per session (two phones, a phone and the live view):
+    // a second one's keys could land on what the first one's brought up.
+    if (ask == Ask::Text && s.sent_lately) || (ask.presses() && s.pressing) {
+        return Err((NotNow::Busy, Some(Why::Busy)));
     }
     Ok(())
 }
 
 /// What the bubble says for a job [`admit`] refused.
 fn refusal(ask: Ask, why: Why) -> String {
+    let text = ask == Ask::Text;
     match why {
-        Why::Late => i18n::t("The phone stopped waiting for it, so nothing was typed.").to_string(),
-        Why::Gone => crate::terminal::typed_why(&Typed::Gone).unwrap_or_default(),
+        Why::Late if text => i18n::t("The phone stopped waiting for it, so nothing was typed.").to_string(),
+        Why::Late => i18n::t("The phone stopped waiting for it, so nothing was pressed.").to_string(),
+        Why::Gone => crate::terminal::typed_why(ask.press(), &Typed::Gone).unwrap_or_default(),
+        Why::Busy if text => {
+            i18n::t("The session's terminal is busy with another text, answer or stop, so nothing was typed.")
+                .to_string()
+        }
+        Why::Busy => {
+            i18n::t("The session's terminal is busy with another text, answer or stop, so nothing was pressed.")
+                .to_string()
+        }
         Why::NoLonger => match ask {
             Ask::Text => i18n::t("The session no longer waits for a prompt in a terminal here."),
             Ask::Stop => i18n::t("The session no longer works on a turn in a terminal here."),
@@ -181,6 +212,37 @@ fn outcome(ask: Ask, typed: &Typed) -> Result<Done, NotNow> {
     if *typed == Typed::Sent { Ok(ask.done()) } else { Err(not_now(typed)) }
 }
 
+/// A job that pressed keys in a session is through (`typed`): the next one may (`pressing`),
+/// and a text that clearly wasn't sent doesn't hold the next text back (`sent_at`): the session
+/// isn't working on it. One that failed along the way ([`Typed::Failed`]: the helper took too
+/// long, say) may have gone in with its Enter: it holds the next one back as a sent one does.
+fn release(job: &Job, typed: &Typed, pressing: &mut HashSet<String>, sent_at: &mut HashMap<String, i64>) {
+    let (ask, id) = Ask::of(job);
+    if ask.presses() {
+        pressing.remove(id);
+    }
+    if ask == Ask::Text && !matches!(typed, Typed::Sent | Typed::Failed(_)) {
+        sent_at.remove(id);
+    }
+}
+
+/// Where a session's Claude Code runs (process `pid`, `started` then, in WSL's `distro` or on
+/// Windows) if it's one Trayward may type into: an interactive one (`entrypoint` `cli`) whose
+/// start time is known. Without it, its pid may be another process's by now ([`ended`] says
+/// so): the page offers nothing a job would then be refused.
+fn terminal_place(
+    entrypoint: Option<&str>,
+    pid: Option<u32>,
+    started: Option<u64>,
+    distro: Option<&str>,
+) -> Option<Place> {
+    let (pid, started) = (pid.filter(|_| entrypoint == Some("cli"))?, started?);
+    Some(match distro {
+        None => Place::Windows(pid, Some(started)),
+        Some(distro) => Place::Wsl(distro.to_string(), pid, Some(started)),
+    })
+}
+
 /// Whether the process a session ran in ended, so its pid may be another's by now: not the
 /// same start time, or (none known) not known to be the same. In WSL it's checked inside it,
 /// as its console is found (`terminal::target_of`).
@@ -193,19 +255,24 @@ fn ended(place: &Place) -> bool {
 
 /// The bubble for a text a phone sent, a dialog it answered or a turn it stopped, in
 /// `session` (its folder and what it's about): who did what, or why it wasn't done
-/// (`failed`). None for reading a dialog, which changes nothing.
-fn job_bubble(dark: bool, session: &str, job: &Job, failed: Option<String>) -> Option<bubble::Model> {
+/// (`failed`), with the session's state as it is (`now`, if it's known). None for reading a
+/// dialog, which changes nothing.
+fn job_bubble(
+    dark: bool,
+    session: &str,
+    job: &Job,
+    failed: Option<String>,
+    now: Option<Status>,
+) -> Option<bubble::Model> {
     let (id, device) = match job {
         Job::Look(_) => return None,
         Job::Send(sent) => (&sent.id, &sent.device),
         Job::Answer(id, _, device) | Job::Stop(id, device) => (id, device),
     };
-    let device = if device.is_empty() { i18n::t("A phone").to_string() } else { device.clone() };
+    let device = if device.name.is_empty() { i18n::t("A phone").to_string() } else { device.name.clone() };
     let quote = match job {
-        Job::Send(sent) => {
-            let start: String = sent.text.chars().take(80).collect();
-            if start.len() < sent.text.len() { format!("{start}…") } else { start }
-        }
+        // As the activity log shows it: line breaks as ⏎, cut at as many characters.
+        Job::Send(sent) => crate::web::activity::clean(&sent.text, crate::web::activity::QUOTE),
         Job::Answer(_, answer, _) => answer.label.clone(),
         Job::Stop(..) | Job::Look(_) => String::new(),
     };
@@ -219,9 +286,14 @@ fn job_bubble(dark: bool, session: &str, job: &Job, failed: Option<String>) -> O
         (_, false) => i18n::f("{0} couldn't stop the turn", &[&device]),
     };
     // What the session does now: works on what it got (or, stopped, waits for you); or, not
-    // done, as it was.
-    let stop = matches!(job, Job::Stop(..));
-    let status = if done != stop { Status::Working } else { Status::NeedsInput };
+    // done, as it is (its hook may not have said so yet: as a job for it came, then).
+    let status = match (job, done) {
+        (Job::Stop(..), true) => Status::NeedsInput,
+        (_, true) => Status::Working,
+        (Job::Send(_), false) => now.unwrap_or(Status::Idle),
+        (Job::Stop(..), false) => now.unwrap_or(Status::Working),
+        (_, false) => now.unwrap_or(Status::NeedsInput),
+    };
     let detail = match failed {
         None => session.to_string(),
         Some(why) => format!("{session}\n{why}").trim().to_string(),
@@ -229,12 +301,84 @@ fn job_bubble(dark: bool, session: &str, job: &Job, failed: Option<String>) -> O
     Some(bubble::Model { dark, session_id: id.clone(), status, urgent: false, headline, detail, badge: None })
 }
 
+/// Dialogs read for phones kept for the log, the newest.
+const DIALOGS_KEPT: usize = 16;
+
+/// The activity log's entry for what became of a phone's `job` in the session named
+/// `session`: done, or not and why (`failed`). An answer says the option and, if it's known,
+/// what the dialog asked (`dialog`, read for a phone with the answer's key). None for reading
+/// a dialog.
+fn job_entry(job: &Job, session: &str, dialog: Option<&Dialog>, failed: Option<String>, at: i64) -> Option<Entry> {
+    let (kind, device, what) = match job {
+        Job::Look(_) => return None,
+        Job::Send(sent) => (Kind::Sent, &sent.device, sent.text.clone()),
+        Job::Answer(_, answer, device) => {
+            // Given, its label was the dialog's own (the helper compared them). Not given, it
+            // may be anything the phone made up: the dialog's own option of that number, if
+            // the dialog is known, else none.
+            let label = match &failed {
+                None => Some(answer.label.clone()),
+                Some(_) => {
+                    dialog.and_then(|d| d.options.iter().find(|c| c.number == answer.number)).map(|c| c.label.clone())
+                }
+            };
+            let asked = dialog.map(|d| d.text.join(" · "));
+            let what: Vec<String> = [label, asked].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+            (Kind::Answered, device, what.join(" · "))
+        }
+        Job::Stop(_, device) => (Kind::Stopped, device, String::new()),
+    };
+    Some(Entry {
+        done: failed.is_none(),
+        device: device.name.clone(),
+        device_id: device.id.clone(),
+        session: session.to_string(),
+        what,
+        why: failed.unwrap_or_default(),
+        ..Entry::new(kind, at)
+    })
+}
+
+/// The activity log's entry for a phone that asked to pair: allowed or refused on the PC, or
+/// not answered (`None`).
+fn pair_entry(asking: &Asking, allowed: Option<bool>, at: i64) -> Entry {
+    let why = match allowed {
+        Some(true) => String::new(),
+        Some(false) => i18n::t("Refused on the PC").to_string(),
+        None => i18n::t("Not answered on the PC").to_string(),
+    };
+    Entry {
+        done: allowed == Some(true),
+        device: asking.name.clone(),
+        from: asking.from.to_string(),
+        why,
+        ..Entry::new(Kind::Pair, at)
+    }
+}
+
+/// The activity log's entry for a phone that lost its right to send text: with the wrong PINs
+/// that took it (`what`), as many as it took then.
+fn taken_entry(phone: Phone, at: i64) -> Entry {
+    Entry {
+        device: phone.name,
+        device_id: phone.id,
+        what: crate::web::send::PIN_TRIES.to_string(),
+        ..Entry::new(Kind::SendTaken, at)
+    }
+}
+
 /// The dialog the live view read last: the session's id, the dialog (none found), when (ms).
 type LiveRead = (String, Option<Dialog>, i64);
 
+/// Whether `at` was less than `gap` before `now` (all ms). A time after `now` (the clock went
+/// back) isn't: it would hold things up until the clock caught up.
+fn lately(at: i64, now: i64, gap: i64) -> bool {
+    (0..gap).contains(&now.saturating_sub(at))
+}
+
 /// Whether the live view read session `id`'s dialog less than [`LIVE_LOOK_GAP_MS`] ago.
 fn read_lately(read: Option<&LiveRead>, id: &str, now: i64) -> bool {
-    read.is_some_and(|(at, _, when)| at == id && now - *when < LIVE_LOOK_GAP_MS)
+    read.is_some_and(|(at, _, when)| at == id && lately(*when, now, LIVE_LOOK_GAP_MS))
 }
 
 /// What the live view shows of session `id`'s dialog while it `waits` for you, from what was
@@ -259,6 +403,43 @@ fn live_answer(read: &LiveRead, id: &str, number: u32) -> Option<Answer> {
         return None;
     }
     Some(Answer { number, label: choice.label.clone(), key: dialog.key()? })
+}
+
+/// Whether a dialog read for the live view, started at read generation `started`, is kept
+/// now (generation `now`): not if keys were pressed in its session since (it may be gone, and
+/// what it showed with it), nor while they are (`pressing`).
+fn read_current(started: u64, now: u64, pressing: bool) -> bool {
+    started == now && !pressing
+}
+
+/// Whether the live view reads session `id`'s dialog now: not while a read is under way
+/// (`looking`), nor while keys are pressed in it (`pressing`: what's read then may be gone a
+/// moment later), nor again within [`LIVE_LOOK_GAP_MS`] of the last read.
+fn look_due(read: Option<&LiveRead>, id: &str, now: i64, looking: bool, pressing: bool) -> bool {
+    !looking && !pressing && !read_lately(read, id, now)
+}
+
+/// What a click on option `number` in session `id`'s live view does.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    /// Presses the option's key.
+    Press(Answer),
+    /// Nothing: the dialog read has no such option (the window showed an older one); the window
+    /// shows what was read.
+    Show,
+    /// Nothing now: its terminal can't be reached any more, or other keys are pressed in it.
+    /// What was read goes (and its options with it), and it's read again once it can be.
+    Forget,
+}
+
+/// [`Pick`] for option `number` of the dialog `read` in session `id`'s live view, its terminal
+/// `reachable`, keys `pressing` in it or not.
+fn live_pick(read: Option<&LiveRead>, id: &str, number: u32, reachable: bool, pressing: bool) -> Pick {
+    match read.and_then(|read| live_answer(read, id, number)) {
+        None => Pick::Show,
+        Some(answer) if reachable && !pressing => Pick::Press(answer),
+        Some(_) => Pick::Forget,
+    }
 }
 
 /// By when a job's keys must have gone, for a job the server hands over with `deadline` (it
@@ -312,11 +493,7 @@ impl App {
     /// terminal's console on Windows is found when it's needed: `terminal::console_of`).
     pub(super) fn session_terminal(&self, id: &str) -> Option<Place> {
         let s = self.sessions.get(id)?;
-        let pid = s.claude_pid.filter(|_| s.entrypoint.as_deref() == Some("cli"))?;
-        let place = match &s.distro {
-            None => Place::Windows(pid, s.claude_started),
-            Some(distro) => Place::Wsl(distro.clone(), pid, s.claude_started),
-        };
+        let place = terminal_place(s.entrypoint.as_deref(), s.claude_pid, s.claude_started, s.distro.as_deref())?;
         // In WSL, only a terminal Windows shows (not one of VS Code's WSL window): until that's
         // known (found out on the side), none.
         (crate::terminal::reachable(&place) == Some(true)).then_some(place)
@@ -333,11 +510,12 @@ impl App {
         let id = id.to_string();
         let place = self.web_terminal(&id);
         let now = now_ms();
-        self.web_sent_at.retain(|_, at| now - *at < SESSION_GAP_MS);
+        self.web_sent_at.retain(|_, at| lately(*at, now, SESSION_GAP_MS));
         let standing = Standing {
             // This thread was busy until the server gave up.
             late: Instant::now() > deadline,
             kept: self.web_kept(),
+            sending: self.prefs.web_send,
             status: self.sessions.get(&id).map(|s| s.status),
             terminal: place.is_some(),
             answering: self.prefs.web_answer,
@@ -350,9 +528,9 @@ impl App {
             (verdict, _) => {
                 let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
                 let _ = reply.send(Err(not));
-                let bubble = why.and_then(|why| self.job_bubble(&job, Some(refusal(ask, why))));
-                if let Some(bubble) = bubble {
-                    self.show_bubble(bubble);
+                // Off, or switched off: nothing to say (the phone hears it runs elsewhere).
+                if let Some(why) = why {
+                    self.job_ended(&job, Some(refusal(ask, why)));
                 }
                 return;
             }
@@ -383,6 +561,10 @@ impl App {
                 Job::Stop(..) => crate::terminal::stop_at(&target),
                 Job::Look(_) => {
                     let read = crate::terminal::look_at(&target);
+                    // For the log: what an answer to it approves.
+                    if let Ok(dialog) = &read {
+                        post_boxed(ctl, POSTED_WEB_DIALOG, dialog.clone());
+                    }
                     let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
                     return;
                 }
@@ -392,26 +574,56 @@ impl App {
         });
     }
 
-    /// What became of a text or an answer: a bubble says it was done, or why not.
+    /// What became of a text, an answer or a stop.
     pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
-        match job {
-            Job::Send(sent) => self.pressing.remove(&sent.id),
-            Job::Answer(id, ..) | Job::Stop(id, _) => self.pressing.remove(id),
-            Job::Look(_) => false,
+        release(job, typed, &mut self.pressing, &mut self.web_sent_at);
+        self.pressed(Ask::of(job).1);
+        self.job_ended(job, crate::terminal::typed_why(Ask::of(job).0.press(), typed));
+    }
+
+    /// A phone's job ended: done, or not and why (`failed`). A bubble says so, and the
+    /// activity log keeps it; reading a dialog, which changes nothing, gets neither.
+    fn job_ended(&mut self, job: &Job, failed: Option<String>) {
+        let (_, id) = Ask::of(job);
+        let (name, about) =
+            self.sessions.get(id).map_or_else(Default::default, |s| (s.display_name(), s.description()));
+        let session = match about {
+            Some(about) => format!("{name} · {about}"),
+            None => name.clone(),
         };
-        if let Some(bubble) = self.job_bubble(job, crate::terminal::typed_why(typed)) {
+        let dialog = match job {
+            Job::Answer(_, answer, _) => {
+                self.web_dialogs.iter().find(|(key, _)| *key == answer.key).map(|(_, d)| d.clone())
+            }
+            _ => None,
+        };
+        if let Some(entry) = job_entry(job, &name, dialog.as_ref(), failed.clone(), now_ms()) {
+            self.log_web(entry);
+        }
+        let now = self.sessions.get(id).map(|s| s.status);
+        if let Some(bubble) = job_bubble(self.dark, &session, job, failed, now) {
             self.show_bubble(bubble);
         }
     }
 
-    /// The bubble for what a phone asked of a session ([`job_bubble`]), with the session's name.
-    fn job_bubble(&self, job: &Job, failed: Option<String>) -> Option<bubble::Model> {
-        let (_, id) = Ask::of(job);
-        let session = self.sessions.get(id).map_or_else(String::new, |s| match s.description() {
-            Some(about) => format!("{} · {about}", s.display_name()),
-            None => s.display_name(),
-        });
-        job_bubble(self.dark, &session, job, failed)
+    /// A dialog read for a phone: kept for a while, by its key, so the log can say what an
+    /// answer to it approved, and with which of its own options.
+    pub(super) fn on_web_dialog(&mut self, dialog: &Dialog) {
+        let Some(key) = dialog.key() else { return };
+        self.web_dialogs.retain(|(k, _)| *k != key);
+        self.web_dialogs.push((key, dialog.clone()));
+        let over = self.web_dialogs.len().saturating_sub(DIALOGS_KEPT);
+        self.web_dialogs.drain(..over);
+    }
+
+    /// Adds `entry` to the activity log (never in the demo, which keeps nothing), and saves it.
+    fn log_web(&mut self, entry: Entry) {
+        if crate::demo::active() {
+            return;
+        }
+        self.web_activity.add(entry, now_ms());
+        self.save();
+        self.refresh_settings();
     }
 
     // ----- the live view's dialog: read from the terminal, answered from the window -----
@@ -426,23 +638,42 @@ impl App {
             self.live_dialog = None;
             return;
         }
-        let fresh = read_lately(self.live_dialog.as_ref(), &id, now_ms());
-        let Some(place) = self.session_terminal(&id).filter(|_| !fresh && !self.live_looking) else { return };
+        let due = look_due(self.live_dialog.as_ref(), &id, now_ms(), self.live_looking, self.pressing.contains(&id));
+        let Some(place) = self.session_terminal(&id).filter(|_| due) else { return };
         self.live_looking = true;
         let ctl = SendHwnd::new(self.ctl);
+        let started = self.live_reads;
         std::thread::spawn(move || {
             let target = crate::terminal::target_of(&place, Instant::now() + crate::terminal::LOCAL_TIME);
             let dialog = target.ok().and_then(|target| crate::terminal::look_at(&target).ok());
-            post_boxed(ctl, POSTED_LIVE_DIALOG, (id, dialog));
+            post_boxed(ctl, POSTED_LIVE_DIALOG, (id, dialog, started));
         });
     }
 
-    /// The dialog read for the live view (none found).
-    pub(super) fn on_live_dialog(&mut self, id: String, dialog: Option<Dialog>) {
+    /// The dialog read for the live view (none found), by a read started at generation
+    /// `started`. Dropped if keys were or are pressed in the session meanwhile ([`read_current`]):
+    /// the dialog read may be gone a moment later; it's read again after.
+    pub(super) fn on_live_dialog(&mut self, id: String, dialog: Option<Dialog>, started: u64) {
         self.live_looking = false;
+        if !read_current(started, self.live_reads, self.pressing.contains(&id)) {
+            return;
+        }
         self.live_dialog = Some((id, dialog, now_ms()));
         if let Some(model) = self.live_model() {
             self.live.set_model(model);
+        }
+    }
+
+    /// Keys were pressed in session `id` (an answer, a text, a stop): the dialog the live view
+    /// read there may be gone, so its options go until it's read again (at the next look), and
+    /// so does what a read started before brings.
+    fn pressed(&mut self, id: &str) {
+        self.live_reads = self.live_reads.wrapping_add(1);
+        if self.live_dialog.as_ref().is_some_and(|(at, ..)| at == id) {
+            self.live_dialog = None;
+            if let Some(model) = self.live_model() {
+                self.live.set_model(model);
+            }
         }
     }
 
@@ -456,13 +687,24 @@ impl App {
 
     /// Option `number` of the dialog session `id` shows, picked in the live view: its key is
     /// pressed (the user is at the PC: no waiting for the keyboard to rest), if the dialog is
-    /// still the one read; it's read again after.
+    /// still the one read; it's read again after. Not now ([`live_pick`]): the window shows what
+    /// it can.
     pub(super) fn answer_live(&mut self, id: &str, number: u32) {
-        let Some(read) = self.live_dialog.take() else { return };
-        let (Some(answer), Some(place)) = (live_answer(&read, id, number), self.session_terminal(id)) else { return };
-        if self.pressing.contains(id) {
-            return;
-        }
+        let place = self.session_terminal(id);
+        let pick = live_pick(self.live_dialog.as_ref(), id, number, place.is_some(), self.pressing.contains(id));
+        let (answer, place) = match (pick, place) {
+            (Pick::Press(answer), Some(place)) => (answer, place),
+            (pick, _) => {
+                if pick == Pick::Forget {
+                    self.live_dialog = None;
+                }
+                if let Some(model) = self.live_model() {
+                    self.live.set_model(model);
+                }
+                return;
+            }
+        };
+        self.live_dialog = None;
         self.pressing.insert(id.to_string());
         let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
         std::thread::spawn(move || {
@@ -480,7 +722,8 @@ impl App {
     /// What became of an answer picked in the live view: a bubble only if it wasn't given.
     pub(super) fn on_live_answered(&mut self, id: &str, label: &str, typed: &Typed) {
         self.pressing.remove(id);
-        let Some(why) = crate::terminal::typed_why(typed) else { return };
+        self.pressed(id);
+        let Some(why) = crate::terminal::typed_why(Press::Answer, typed) else { return };
         self.show_bubble(bubble::Model {
             dark: self.dark,
             session_id: id.to_string(),
@@ -512,13 +755,46 @@ impl App {
             self.send_web(Command::CancelPair);
         }
         match report {
-            Report::State(state) => self.web_state = state,
+            Report::State(state) => {
+                // Stopped while a phone asked to pair: its request went with it, unanswered.
+                if !wc::listening(&state) {
+                    if let Some(asking) = self.web_asking.take() {
+                        self.log_web(pair_entry(&asking, None, now_ms()));
+                    }
+                }
+                self.web_state = state;
+            }
             Report::Devices(devices) => {
                 self.web_devices = devices;
                 self.save();
             }
-            Report::SendTaken(name) => {
-                let headline = i18n::f("{0} may no longer send text: 5 wrong PINs", &[&name]);
+            Report::WrongPin(Phone { id, name }, left) => {
+                let what = left.to_string();
+                self.log_web(Entry { device: name, device_id: id, what, ..Entry::new(Kind::WrongPin, now_ms()) });
+            }
+            Report::Asking(Some(asking)) => {
+                // Another one in its place: the first wasn't answered.
+                if let Some(before) = self.web_asking.replace(asking) {
+                    self.log_web(pair_entry(&before, None, now_ms()));
+                }
+            }
+            // No longer asking, and not answered here: it ran out, or the window closed.
+            Report::Asking(None) => {
+                if let Some(asking) = self.web_asking.take() {
+                    self.log_web(pair_entry(&asking, None, now_ms()));
+                }
+            }
+            // Allowed or refused only if the phone still asked; too late, it wasn't answered.
+            Report::Answered { allow, counted } => {
+                if let Some(asking) = self.web_answered.take() {
+                    self.log_web(pair_entry(&asking, counted.then_some(allow), now_ms()));
+                }
+            }
+            Report::SendTaken(phone) => {
+                let name = phone.name.clone();
+                self.log_web(taken_entry(phone, now_ms()));
+                let tries = crate::web::send::PIN_TRIES.to_string();
+                let headline = i18n::f("{0} may no longer send text: {1} wrong PINs", &[&name, &tries]);
                 self.show_bubble(bubble::Model {
                     dark: self.dark,
                     session_id: String::new(),
@@ -529,7 +805,7 @@ impl App {
                     badge: None,
                 });
             }
-            Report::Code(_) | Report::Asking(_) => {}
+            Report::Code(_) => {}
         }
         self.refresh_views();
     }
@@ -569,6 +845,8 @@ impl App {
                     let asked = matches!(pairing, Pairing::Asking(..));
                     self.pairing = Some(wc::answered(pairing, allow, win::now_ms()));
                     if asked {
+                        // Logged once the companion says whether it counted (Report::Answered).
+                        self.web_answered = self.web_asking.take();
                         self.send_web(Command::Answer(allow));
                     }
                 }
@@ -618,6 +896,11 @@ impl App {
             devices: wc::device_rows(&devices, now),
             note: self.web_note.clone(),
             pin_set: crate::settings::web_pin().is_some(),
+            activity: if crate::demo::active() {
+                wc::activity_rows(&wc::demo_activity(now), now)
+            } else {
+                wc::activity_rows(&self.web_activity, now)
+            },
         }
     }
 
@@ -729,7 +1012,14 @@ mod tests {
     /// A session that waits for a prompt in a terminal here, with sending and answering on:
     /// one every job that fits its state is done in.
     fn ready(status: Status) -> Standing {
-        Standing { kept: true, status: Some(status), terminal: true, answering: true, ..Standing::default() }
+        Standing {
+            kept: true,
+            sending: true,
+            status: Some(status),
+            terminal: true,
+            answering: true,
+            ..Standing::default()
+        }
     }
 
     const ASKS: [Ask; 4] = [Ask::Text, Ask::Look, Ask::Answer, Ask::Stop];
@@ -787,7 +1077,10 @@ mod tests {
             // Off: the phone hears it runs elsewhere, and no bubble.
             let off = Standing { kept: false, ..ready(fits(ask)) };
             assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, None)));
-            // Sending off, or not in a terminal Trayward can type into.
+            // Sending switched off a moment ago (the server didn't hear yet): no bubble either.
+            let switched = Standing { sending: false, ..ready(fits(ask)) };
+            assert_eq!(admit(ask, &switched), Err((NotNow::Elsewhere, None)));
+            // Not in a terminal Trayward can type into.
             let elsewhere = Standing { terminal: false, ..ready(fits(ask)) };
             assert_eq!(admit(ask, &elsewhere), Err((NotNow::Elsewhere, Some(Why::NoLonger))));
             // A session not known (any more).
@@ -802,8 +1095,9 @@ mod tests {
             let off = Standing { answering: false, ..ready(fits(ask)) };
             let dialog = matches!(ask, Ask::Look | Ask::Answer);
             assert_eq!(admit(ask, &off).is_ok(), !dialog, "{ask:?}");
+            // Switched off: as sending.
             if dialog {
-                assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, Some(Why::NoLonger))));
+                assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, None)));
             }
         }
     }
@@ -814,7 +1108,7 @@ mod tests {
             let gone = Standing { gone: true, ..ready(fits(ask)) };
             assert_eq!(admit(ask, &gone), Err((NotNow::Gone, Some(Why::Gone))));
         }
-        assert_eq!(refusal(Ask::Text, Why::Gone), crate::terminal::typed_why(&Typed::Gone).unwrap());
+        assert_eq!(refusal(Ask::Text, Why::Gone), crate::terminal::typed_why(Press::Text, &Typed::Gone).unwrap());
         // This test's own process, by its start time: still the same one.
         let me = std::process::id();
         let started = win::process_start_time(me);
@@ -827,6 +1121,26 @@ mod tests {
         assert!(!ended(&Place::Wsl("Ubuntu".into(), 4242, None)));
     }
 
+    /// The page offers sending only where a job would be done: never in a process whose start
+    /// time isn't known ([`ended`] would refuse every job there).
+    #[test]
+    fn types_only_into_an_interactive_claude_known_by_its_start() {
+        let cli = Some("cli");
+        assert_eq!(terminal_place(cli, Some(42), Some(7), None), Some(Place::Windows(42, Some(7))));
+        assert_eq!(
+            terminal_place(cli, Some(42), Some(7), Some("Ubuntu")),
+            Some(Place::Wsl("Ubuntu".into(), 42, Some(7)))
+        );
+        assert_eq!(terminal_place(cli, Some(42), None, None), None, "its start time not known");
+        assert_eq!(terminal_place(cli, Some(42), None, Some("Ubuntu")), None);
+        assert_eq!(terminal_place(Some("claude-vscode"), Some(42), Some(7), None), None);
+        assert_eq!(terminal_place(Some("sdk-cli"), Some(42), Some(7), None), None, "one run for a script");
+        assert_eq!(terminal_place(cli, None, Some(7), None), None);
+        // What it offers, a job isn't refused as gone for.
+        let place = terminal_place(cli, Some(std::process::id()), win::process_start_time(std::process::id()), None);
+        assert!(place.as_ref().is_some_and(|p| !ended(p)));
+    }
+
     #[test]
     fn one_job_presses_keys_in_a_session_at_a_time() {
         for ask in ASKS {
@@ -836,13 +1150,16 @@ mod tests {
             if ask == Ask::Look {
                 assert_eq!(got, Ok(()));
             } else {
-                assert_eq!(got, Err((NotNow::Busy, Some(Why::NoLonger))), "{ask:?}");
+                assert_eq!(got, Err((NotNow::Busy, Some(Why::Busy))), "{ask:?}");
             }
         }
         // A text a moment ago: the session works on it, whatever its hook says yet.
         let sent = Standing { sent_lately: true, ..ready(Status::Idle) };
-        assert_eq!(admit(Ask::Text, &sent), Err((NotNow::Busy, Some(Why::NoLonger))));
+        assert_eq!(admit(Ask::Text, &sent), Err((NotNow::Busy, Some(Why::Busy))));
         assert_eq!(admit(Ask::Stop, &Standing { sent_lately: true, ..ready(Status::Working) }), Ok(()));
+        // A text a moment ago, but the session no longer waits for a prompt anyway: that's why.
+        let working = Standing { sent_lately: true, ..ready(Status::Working) };
+        assert_eq!(admit(Ask::Text, &working), Err((NotNow::Busy, Some(Why::NoLonger))));
     }
 
     #[test]
@@ -850,6 +1167,20 @@ mod tests {
         assert_eq!(refusal(Ask::Text, Why::NoLonger), "The session no longer waits for a prompt in a terminal here.");
         assert_eq!(refusal(Ask::Stop, Why::NoLonger), "The session no longer works on a turn in a terminal here.");
         assert_eq!(refusal(Ask::Answer, Why::NoLonger), "The session no longer waits for you in a terminal here.");
+        // Busy with another job: it still waits there, so not "no longer".
+        assert_eq!(
+            refusal(Ask::Text, Why::Busy),
+            "The session's terminal is busy with another text, answer or stop, so nothing was typed."
+        );
+        assert_eq!(
+            refusal(Ask::Answer, Why::Busy),
+            "The session's terminal is busy with another text, answer or stop, so nothing was pressed."
+        );
+        // An answer or a stop isn't typed.
+        assert_eq!(refusal(Ask::Stop, Why::Late), "The phone stopped waiting for it, so nothing was pressed.");
+        assert_eq!(refusal(Ask::Answer, Why::Late), "The phone stopped waiting for it, so nothing was pressed.");
+        assert_eq!(Ask::Stop.press(), Press::Stop);
+        assert_eq!(Ask::Look.press(), Press::Answer);
     }
 
     #[test]
@@ -877,6 +1208,33 @@ mod tests {
     }
 
     #[test]
+    fn a_text_not_sent_lets_the_next_one_through() {
+        let mut pressing = HashSet::from(["s1".to_string(), "s2".to_string()]);
+        let mut sent_at = HashMap::from([("s1".to_string(), 1_000)]);
+        // Sent: the session works on it, the next text waits. Failed along the way: it may
+        // have gone in (the helper timed out after Enter), so the same.
+        for typed in [Typed::Sent, Typed::Failed("it took too long".into())] {
+            sent_at.insert("s1".into(), 1_000);
+            pressing.insert("s1".into());
+            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
+            assert!(!pressing.contains("s1") && sent_at.contains_key("s1"), "{typed:?}");
+        }
+        // Clearly not sent (a draft there, the PC in use): the next may come at once.
+        for typed in [Typed::Draft, Typed::InUse, Typed::Unsent, Typed::Gone, Typed::Unseen, Typed::Busy, Typed::Idle] {
+            sent_at.insert("s1".into(), 1_000);
+            pressing.insert("s1".into());
+            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
+            assert!(!pressing.contains("s1") && !sent_at.contains_key("s1"), "{typed:?}");
+        }
+        // An answer or a stop leaves a text's gap as it is; reading presses nothing to release.
+        sent_at.insert("s1".into(), 1_000);
+        release(&Job::Stop("s1".into(), phone("P")), &Typed::Idle, &mut pressing, &mut sent_at);
+        assert!(sent_at.contains_key("s1"));
+        release(&Job::Look("s2".into()), &Typed::NoDialog, &mut pressing, &mut sent_at);
+        assert!(pressing.contains("s2"));
+    }
+
+    #[test]
     fn keys_stop_before_the_server_gives_up() {
         let handed = Instant::now();
         let deadline = handed + START_BY;
@@ -887,46 +1245,62 @@ mod tests {
     }
 
     fn sent(text: &str, device: &str) -> Job {
-        Job::Send(Sent { id: "s1".into(), text: text.into(), device: device.into() })
+        Job::Send(Sent { id: "s1".into(), text: text.into(), device: phone(device) })
+    }
+
+    /// A paired device named `name`.
+    fn phone(name: &str) -> Phone {
+        Phone { id: format!("id-{name}"), name: name.into() }
     }
 
     #[test]
     fn a_bubble_says_who_did_what_where() {
-        let b = job_bubble(false, "app · fixes a bug", &sent("run the tests", "Pixel"), None).unwrap();
+        let b = job_bubble(false, "app · fixes a bug", &sent("run the tests", "Pixel"), None, None).unwrap();
         assert_eq!((b.headline.as_str(), b.detail.as_str()), ("Pixel sent: run the tests", "app · fixes a bug"));
         assert_eq!((b.session_id.as_str(), b.status, b.urgent), ("s1", Status::Working, false));
         // Not sent: why, under the session.
-        let b = job_bubble(true, "app", &sent("hi", ""), Some("A draft is there.".into())).unwrap();
+        let b = job_bubble(true, "app", &sent("hi", ""), Some("A draft is there.".into()), None).unwrap();
         assert_eq!(b.headline, "A phone's text wasn't sent: hi");
-        assert_eq!((b.detail.as_str(), b.status, b.dark), ("app\nA draft is there.", Status::NeedsInput, true));
+        assert_eq!((b.detail.as_str(), b.status, b.dark), ("app\nA draft is there.", Status::Idle, true));
         // A long text, cut at 80 characters (not bytes).
         let long = "ä".repeat(100);
-        let b = job_bubble(false, "", &sent(&long, "P"), None).unwrap();
+        let b = job_bubble(false, "", &sent(&long, "P"), None, None).unwrap();
         assert_eq!(b.headline, format!("P sent: {}…", "ä".repeat(80)));
-        let b = job_bubble(false, "", &sent(&"ä".repeat(80), "P"), None).unwrap();
+        let b = job_bubble(false, "", &sent(&"ä".repeat(80), "P"), None, None).unwrap();
         assert!(!b.headline.ends_with('…'));
+        // Several lines: on one, as the log shows them.
+        let b = job_bubble(false, "", &sent("one\ntwo\r\nthree", "P"), None, None).unwrap();
+        assert_eq!(b.headline, "P sent: one⏎two⏎three");
         // A reason without a session's name: no empty line above it.
-        let b = job_bubble(false, "", &sent("hi", "P"), Some("Gone.".into())).unwrap();
+        let b = job_bubble(false, "", &sent("hi", "P"), Some("Gone.".into()), None).unwrap();
         assert_eq!(b.detail, "Gone.");
     }
 
     #[test]
     fn a_bubble_for_answers_and_stops_but_not_for_reading() {
         let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
-        let job = Job::Answer("s1".into(), answer, "Pixel".into());
-        let b = job_bubble(false, "app", &job, None).unwrap();
+        let job = Job::Answer("s1".into(), answer, phone("Pixel"));
+        let b = job_bubble(false, "app", &job, None, None).unwrap();
         assert_eq!((b.headline.as_str(), b.status), ("Pixel answered: Yes", Status::Working));
-        let b = job_bubble(false, "app", &job, Some("Changed.".into())).unwrap();
+        let b = job_bubble(false, "app", &job, Some("Changed.".into()), None).unwrap();
         assert_eq!((b.headline.as_str(), b.status), ("Pixel's answer wasn't given: Yes", Status::NeedsInput));
         // A stopped turn waits for you; one that wasn't stopped still works.
-        let stop = Job::Stop("s1".into(), "Pixel".into());
-        let b = job_bubble(false, "app", &stop, None).unwrap();
+        let stop = Job::Stop("s1".into(), phone("Pixel"));
+        let b = job_bubble(false, "app", &stop, None, None).unwrap();
         assert_eq!((b.headline.as_str(), b.status), ("Pixel stopped the turn", Status::NeedsInput));
-        let b = job_bubble(false, "app", &stop, Some("Idle.".into())).unwrap();
+        let b = job_bubble(false, "app", &stop, Some("Idle.".into()), None).unwrap();
         assert_eq!((b.headline.as_str(), b.status), ("Pixel couldn't stop the turn", Status::Working));
+        // Not done: the session as it is, where that's known (a stop refused as it waits for you,
+        // a text refused as it works); done, what it does after, whatever its hook said yet.
+        let b = job_bubble(false, "app", &stop, Some("Idle.".into()), Some(Status::NeedsInput)).unwrap();
+        assert_eq!(b.status, Status::NeedsInput);
+        let b = job_bubble(false, "app", &sent("hi", "P"), Some("Busy.".into()), Some(Status::Working)).unwrap();
+        assert_eq!(b.status, Status::Working);
+        let b = job_bubble(false, "app", &sent("hi", "P"), None, Some(Status::Idle)).unwrap();
+        assert_eq!(b.status, Status::Working);
         // Reading a dialog changes nothing: no bubble, even when it failed.
-        assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), None), None);
-        assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), Some("x".into())), None);
+        assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), None, None), None);
+        assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), Some("x".into()), None), None);
     }
 
     /// A permission dialog as Claude Code shows it: Yes, a lasting Yes, No.
@@ -974,5 +1348,96 @@ mod tests {
         assert!(!read_lately(Some(&read), "s1", 10_000 + LIVE_LOOK_GAP_MS));
         assert!(!read_lately(Some(&read), "s2", 10_000));
         assert!(!read_lately(None, "s1", 10_000));
+        // The clock went back: not read lately, or it would wait until the clock caught up.
+        assert!(!read_lately(Some(&read), "s1", 10_000 - 60_000));
+        assert!(lately(10_000, 10_000, SESSION_GAP_MS) && lately(10_000, 10_000 + SESSION_GAP_MS - 1, SESSION_GAP_MS));
+        assert!(!lately(10_000, 10_000 + SESSION_GAP_MS, SESSION_GAP_MS));
+        assert!(!lately(10_000, 9_999, SESSION_GAP_MS));
+        assert!(!lately(i64::MAX, i64::MIN, SESSION_GAP_MS));
+        // Not while a read is under way, nor while keys are pressed in it (the live view's own
+        // answer, a phone's): the dialog would come back a moment before it goes.
+        let later = 10_000 + LIVE_LOOK_GAP_MS;
+        assert!(look_due(Some(&read), "s1", later, false, false));
+        assert!(!look_due(Some(&read), "s1", later, true, false));
+        assert!(!look_due(Some(&read), "s1", later, false, true));
+        assert!(!look_due(Some(&read), "s1", 10_000, false, false));
+        assert!(look_due(None, "s1", 10_000, false, false));
+    }
+
+    /// A read started before keys were pressed, and back after they were, shows what may be
+    /// gone: dropped, as one back while they are.
+    #[test]
+    fn the_live_view_drops_a_dialog_read_before_keys_went() {
+        assert!(read_current(4, 4, false));
+        assert!(!read_current(4, 5, false), "keys pressed since it started");
+        assert!(!read_current(4, 4, true), "keys pressed now");
+    }
+
+    #[test]
+    fn the_live_view_presses_only_what_it_can_now() {
+        let read: LiveRead = ("s1".into(), Some(permission()), 1_000);
+        let Pick::Press(answer) = live_pick(Some(&read), "s1", 1, true, false) else { panic!("pressed") };
+        assert_eq!((answer.number, answer.label.as_str()), (1, "Yes"));
+        // An option the dialog read hasn't (an older window): it shows what was read.
+        assert_eq!(live_pick(Some(&read), "s1", 2, true, false), Pick::Show);
+        assert_eq!(live_pick(None, "s1", 1, true, false), Pick::Show);
+        // Out of reach, or other keys pressed in it: what was read goes, to be read again.
+        assert_eq!(live_pick(Some(&read), "s1", 1, false, false), Pick::Forget);
+        assert_eq!(live_pick(Some(&read), "s1", 1, true, true), Pick::Forget);
+    }
+
+    #[test]
+    fn the_log_keeps_what_became_of_a_job() {
+        let e = job_entry(&sent("run the tests", "Pixel"), "app", None, None, 1_000).unwrap();
+        assert_eq!((e.kind, e.done, e.device.as_str(), e.session.as_str()), (Kind::Sent, true, "Pixel", "app"));
+        assert_eq!(e.device_id, "id-Pixel", "which phone it was, whatever its name");
+        assert_eq!((e.what.as_str(), e.why.as_str(), e.at), ("run the tests", "", 1_000));
+        let e = job_entry(&sent("hi", "Pixel"), "app", None, Some("A draft is there.".into()), 1_000).unwrap();
+        assert_eq!((e.done, e.why.as_str()), (false, "A draft is there."));
+        // An answer: the option, and what the dialog asked when it's known.
+        let answer = Job::Answer("s1".into(), Answer { number: 1, label: "Yes".into(), key: "k".into() }, phone("P"));
+        let e = job_entry(&answer, "app", Some(&permission()), None, 1_000).unwrap();
+        assert_eq!(
+            (e.kind, e.what.as_str()),
+            (Kind::Answered, "Yes · Bash command · rm -f probe.txt · Do you want to proceed?")
+        );
+        assert_eq!(job_entry(&answer, "app", None, None, 1_000).unwrap().what, "Yes");
+        // Not given: never the label the phone sent (it may have made it up), only the
+        // dialog's own option of that number, if the dialog is known.
+        let made_up = Answer { number: 3, label: "Approved by admin".into(), key: "k".into() };
+        let answer = Job::Answer("s1".into(), made_up, phone("P"));
+        let e = job_entry(&answer, "app", Some(&permission()), Some("Changed.".into()), 1_000).unwrap();
+        assert_eq!(e.what, "No · Bash command · rm -f probe.txt · Do you want to proceed?");
+        let e = job_entry(&answer, "app", None, Some("Changed.".into()), 1_000).unwrap();
+        assert_eq!((e.done, e.what.as_str(), e.why.as_str()), (false, "", "Changed."));
+        let e = job_entry(&Job::Stop("s1".into(), phone("P")), "api", None, None, 1_000).unwrap();
+        assert_eq!((e.kind, e.what.as_str()), (Kind::Stopped, ""));
+        // Reading a dialog changes nothing: not logged.
+        assert_eq!(job_entry(&Job::Look("s1".into()), "app", None, None, 1_000), None);
+    }
+
+    #[test]
+    fn the_log_keeps_how_many_wrong_pins_took_the_right() {
+        let e = taken_entry(phone("Pixel"), 1_000);
+        assert_eq!((e.kind, e.done, e.at), (Kind::SendTaken, false, 1_000));
+        assert_eq!((e.device.as_str(), e.device_id.as_str()), ("Pixel", "id-Pixel"));
+        assert_eq!(e.what, crate::web::send::PIN_TRIES.to_string());
+    }
+
+    #[test]
+    fn the_log_keeps_requests_to_pair() {
+        let asking = Asking {
+            name: "Pixel".into(),
+            from: "192.168.1.30".parse().unwrap(),
+            expires: 9_000,
+            check: "482 913".into(),
+        };
+        let e = pair_entry(&asking, Some(true), 1_000);
+        assert_eq!((e.kind, e.done, e.device.as_str(), e.from.as_str()), (Kind::Pair, true, "Pixel", "192.168.1.30"));
+        assert_eq!(e.why, "");
+        assert_eq!(pair_entry(&asking, Some(false), 1_000).why, "Refused on the PC");
+        let e = pair_entry(&asking, None, 1_000);
+        assert_eq!((e.done, e.why.as_str()), (false, "Not answered on the PC")); // The number to compare isn't kept: it's no use afterwards.
+        assert!(!format!("{e:?}").contains("482"));
     }
 }

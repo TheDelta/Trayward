@@ -297,7 +297,12 @@ fn paste_into_form() {
             }
         },
         // Their forms have no Paste: there's nothing to take from an address.
-        Form::AwayMinutes | Form::DayBudgets | Form::WebPort | Form::WebPin => {}
+        Form::AwayMinutes
+        | Form::DayBudgets
+        | Form::WebPort
+        | Form::WebPin
+        | Form::WebActivity(_)
+        | Form::WebDevices(_) => {}
     }
 }
 
@@ -365,6 +370,8 @@ fn save_form(mut p: settings::Prefs) {
                 }
             }
         }
+        // Nothing typed there: Enter closes it.
+        Form::WebActivity(_) | Form::WebDevices(_) => dispatch(Event::SettingsForm(None)),
         Form::WebPin => {
             use crate::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
             match Pin::new(&text(Field::WebPin)) {
@@ -819,9 +826,28 @@ Switch on answering from the phone?",
                 );
             }
         }
+        Action::Entry => {}
+        Action::ShowActivity(at) => {
+            dispatch(Event::SettingsForm(Some(settings_window::Form::WebActivity(at))));
+        }
+        Action::ShowDevices(at) => {
+            dispatch(Event::SettingsForm(Some(settings_window::Form::WebDevices(at))));
+        }
+        Action::ClearActivity => {
+            let ask = i18n::t(
+                "Clear the activity log? What phones sent, answered and tried so far is forgotten; it can't be brought back.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                if crate::demo::active() {
+                    message(i18n::t("Demo mode: this would now clear the activity log."), MB_OK | MB_ICONINFORMATION);
+                } else {
+                    dispatch(Event::ClearWebActivity);
+                }
+            }
+        }
         Action::ForgetWeb => {
             let ask = i18n::t(
-                "Forget the web companion? Every paired phone is removed, the certificate and its keys are deleted, and the web companion is switched off. Remove the certificate from phones that installed it.",
+                "Forget the web companion? Every paired phone is removed, the certificate and its keys are deleted, the activity log is cleared, and the web companion is switched off. Remove the certificate from phones that installed it.",
             );
             if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
                 if crate::demo::active() {
@@ -831,6 +857,7 @@ Switch on answering from the phone?",
                     );
                 } else {
                     dispatch(Event::WebCommand(crate::web::companion::Command::Forget));
+                    dispatch(Event::ClearWebActivity);
                     settings::set_web_pin(None);
                     let mut p = after_dialog(p);
                     p.web_companion = false;

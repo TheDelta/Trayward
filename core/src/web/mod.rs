@@ -23,6 +23,7 @@
 //! private networks only, started again when they change) is [`companion`]'s, on a
 //! thread of its own. See docs/how-it-works.md, "The web companion".
 
+pub mod activity;
 pub mod cert;
 pub mod checks;
 pub mod companion;

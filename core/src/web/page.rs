@@ -17,7 +17,7 @@
 
 use super::data::{self, VERSION};
 use super::events::{Hub, Topic};
-use super::router::{Answer, Asset, NotNow, Site};
+use super::router::{Answer, Asset, NotNow, Phone, Site};
 use super::screen::Dialog;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -59,8 +59,8 @@ pub struct Sent {
     pub id: String,
     /// The text, clean ([`super::send::clean`]).
     pub text: String,
-    /// The device's name.
-    pub device: String,
+    /// The device.
+    pub device: Phone,
 }
 
 /// What a phone asks of a session's terminal, for the app to do.
@@ -70,10 +70,10 @@ pub enum Job {
     Send(Sent),
     /// Read the dialog it shows (session `id`).
     Look(String),
-    /// Pick an option of the dialog it shows: session `id`, the answer, the device's name.
-    Answer(String, Answer, String),
-    /// Stop the turn it works on (Esc): session `id`, the device's name.
-    Stop(String, String),
+    /// Pick an option of the dialog it shows: session `id`, the answer, the device.
+    Answer(String, Answer, Phone),
+    /// Stop the turn it works on (Esc): session `id`, the device.
+    Stop(String, Phone),
 }
 
 /// What the app did: the text sent, the dialog read, the answer given.
@@ -306,11 +306,11 @@ impl Site for Page {
     /// Only to a session with a live view that runs in a terminal here (`"terminal"`) and
     /// waits for a prompt (idle or done, as the status said last); the app looks again
     /// before it types. One text at a time: the next waits until this one is typed.
-    fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
+    fn send(&self, id: &str, text: &str, device: &Phone) -> Result<(), NotNow> {
         if !matches!(self.in_terminal(id)?.as_str(), "idle" | "done") {
             return Err(NotNow::Busy);
         }
-        match self.hand_over(Job::Send(Sent { id: id.into(), text: text.into(), device: device.into() }))? {
+        match self.hand_over(Job::Send(Sent { id: id.into(), text: text.into(), device: device.clone() }))? {
             Done::Sent => Ok(()),
             _ => Err(NotNow::Failed),
         }
@@ -334,22 +334,22 @@ impl Site for Page {
 
     /// Only of a session with a live view that runs in a terminal here and works on a turn;
     /// the app looks at its terminal before it presses Esc.
-    fn stop(&self, id: &str, device: &str) -> Result<(), NotNow> {
+    fn stop(&self, id: &str, device: &Phone) -> Result<(), NotNow> {
         if self.in_terminal(id)? != "working" {
             return Err(NotNow::Idle);
         }
-        match self.hand_over(Job::Stop(id.into(), device.into()))? {
+        match self.hand_over(Job::Stop(id.into(), device.clone()))? {
             Done::Stopped => Ok(()),
             _ => Err(NotNow::Failed),
         }
     }
 
     /// As [`Page::choices`]; the app reads the dialog again before it presses the key.
-    fn answer(&self, id: &str, answer: &Answer, device: &str) -> Result<(), NotNow> {
+    fn answer(&self, id: &str, answer: &Answer, device: &Phone) -> Result<(), NotNow> {
         if self.in_terminal(id)? != "needs_you" {
             return Err(NotNow::NoDialog);
         }
-        match self.hand_over(Job::Answer(id.into(), answer.clone(), device.into()))? {
+        match self.hand_over(Job::Answer(id.into(), answer.clone(), device.clone()))? {
             Done::Answered => Ok(()),
             _ => Err(NotNow::Failed),
         }
@@ -613,8 +613,9 @@ mod tests {
         let asks = Session { id: "n".into(), state: crate::sessions::Status::NeedsInput, ..idle.clone() };
         let code = Session { id: "c".into(), terminal: false, ..idle.clone() };
         page.set_status(status(vec![idle, done, busy, asks, code, session("x", false)]), texts());
+        let pixel = Phone { id: "p1".into(), name: "Pixel".into() };
         // Nobody to hand it to yet.
-        assert_eq!(page.send("a", "hi", "Pixel"), Err(NotNow::Elsewhere));
+        assert_eq!(page.send("a", "hi", &pixel), Err(NotNow::Elsewhere));
         let dialog = Dialog { kind: DialogKind::Question, text: vec!["Which?".into()], options: vec![] };
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&got);
@@ -629,32 +630,32 @@ mod tests {
                 Job::Stop(..) => Ok(Done::Stopped),
             }
         }));
-        assert_eq!(page.send("a", "hi", "Pixel"), Ok(()));
-        assert_eq!(page.send("d", "go on", "Pixel"), Ok(()));
+        assert_eq!(page.send("a", "hi", &pixel), Ok(()));
+        assert_eq!(page.send("d", "go on", &pixel), Ok(()));
         // What the app says of the typing comes back.
-        assert_eq!(page.send("a", "draft", "Pixel"), Err(NotNow::Draft));
-        assert_eq!(page.send("w", "hi", "Pixel"), Err(NotNow::Busy));
-        assert_eq!(page.send("n", "hi", "Pixel"), Err(NotNow::Busy));
-        assert_eq!(page.send("c", "hi", "Pixel"), Err(NotNow::Elsewhere));
-        assert_eq!(page.send("x", "hi", "Pixel"), Err(NotNow::Gone), "no live view");
-        assert_eq!(page.send("z", "hi", "Pixel"), Err(NotNow::Gone));
+        assert_eq!(page.send("a", "draft", &pixel), Err(NotNow::Draft));
+        assert_eq!(page.send("w", "hi", &pixel), Err(NotNow::Busy));
+        assert_eq!(page.send("n", "hi", &pixel), Err(NotNow::Busy));
+        assert_eq!(page.send("c", "hi", &pixel), Err(NotNow::Elsewhere));
+        assert_eq!(page.send("x", "hi", &pixel), Err(NotNow::Gone), "no live view");
+        assert_eq!(page.send("z", "hi", &pixel), Err(NotNow::Gone));
         // Dialogs: only of a session that waits for the user.
         let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
         assert_eq!(page.choices("n"), Ok(dialog));
-        assert_eq!(page.answer("n", &answer, "Pixel"), Ok(()));
+        assert_eq!(page.answer("n", &answer, &pixel), Ok(()));
         assert_eq!(page.choices("a"), Err(NotNow::NoDialog));
-        assert_eq!(page.answer("w", &answer, "Pixel"), Err(NotNow::NoDialog));
+        assert_eq!(page.answer("w", &answer, &pixel), Err(NotNow::NoDialog));
         assert_eq!(page.choices("c"), Err(NotNow::Elsewhere));
-        assert_eq!(page.answer("z", &answer, "Pixel"), Err(NotNow::Gone));
+        assert_eq!(page.answer("z", &answer, &pixel), Err(NotNow::Gone));
         // Stopping: only a session that works on a turn.
-        assert_eq!(page.stop("w", "Pixel"), Ok(()));
-        assert_eq!(page.stop("a", "Pixel"), Err(NotNow::Idle));
-        assert_eq!(page.stop("c", "Pixel"), Err(NotNow::Elsewhere));
+        assert_eq!(page.stop("w", &pixel), Ok(()));
+        assert_eq!(page.stop("a", &pixel), Err(NotNow::Idle));
+        assert_eq!(page.stop("c", &pixel), Err(NotNow::Elsewhere));
         assert!(!page.answering());
         page.set_answering(true);
         assert!(page.answering());
         let jobs = got.lock().unwrap().clone();
-        let sent = |id: &str, text: &str| Job::Send(Sent { id: id.into(), text: text.into(), device: "Pixel".into() });
+        let sent = |id: &str, text: &str| Job::Send(Sent { id: id.into(), text: text.into(), device: pixel.clone() });
         assert_eq!(
             jobs,
             [
@@ -662,8 +663,8 @@ mod tests {
                 sent("d", "go on"),
                 sent("a", "draft"),
                 Job::Look("n".into()),
-                Job::Answer("n".into(), answer, "Pixel".into()),
-                Job::Stop("w".into(), "Pixel".into()),
+                Job::Answer("n".into(), answer, pixel.clone()),
+                Job::Stop("w".into(), pixel.clone()),
             ]
         );
     }

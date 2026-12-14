@@ -260,6 +260,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Each phone you paired, and when it was last seen. Remove takes its key back at once; one unseen for 90 days goes by itself.",
     ),
     (
+        "Phone activity",
+        "What phones sent, answered and tried here: wrong PINs, requests to pair. Only on this PC, for 30 days, a text's start only.",
+    ),
+    (
         "Certificate",
         "Trayward's own CA, which your phones install. New certificate: every phone must trust the new one. Forget everything: devices, certificate and keys go.",
     ),

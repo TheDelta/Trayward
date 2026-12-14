@@ -143,6 +143,12 @@ fn focusable(h: &Hit) -> bool {
     !matches!(h.action, Action::Code | Action::Steps)
 }
 
+/// Whether `action` does something now: New code waits while a code is being made, so a
+/// second click doesn't ask again (each code the server makes cancels the one before).
+fn works(action: &Action, shown: &Shown) -> bool {
+    !(*action == Action::NewCode && *shown == Shown::Making)
+}
+
 /// A fingerprint in two lines of 16 bytes, to fit.
 fn two_lines(fingerprint: &str) -> String {
     let bytes: Vec<&str> = fingerprint.split(':').collect();
@@ -182,9 +188,18 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
     }
     let top = PAD + title.height + 14.0;
 
-    // The code, or what shows in its place.
+    // The code, or what shows in its place: without its QR code (too long for one, which
+    // a pairing address never is), why.
+    let no_qr;
+    let shown = match (&v.m.shown, v.qr) {
+        (Shown::Code { .. }, None) => {
+            no_qr = Shown::Failed(t("The QR code can't be made. Try a new code.").to_string());
+            &no_qr
+        }
+        (shown, _) => shown,
+    };
     let (qx, qy) = (PAD, top);
-    let (name, help) = match &v.m.shown {
+    let (name, help) = match shown {
         Shown::Code { left, .. } => {
             (t("QR code for your phone's camera").to_string(), f("Valid for {0}", &[&minutes(*left)]))
         }
@@ -201,13 +216,19 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
     };
     let mut code = Hit::new(qx, qy, QR_ROOM, QR_ROOM, Action::Code, ()).named(name.clone());
     (code.desc.kind, code.desc.help) = (Kind::Info, help.clone());
-    if let Shown::Asking { check, .. } = &v.m.shown {
-        // Screen readers hear the number first.
-        code.desc.help = format!("{check}. {help}");
+    // Under it: how long the code is valid, or how long the phone still waits for an answer.
+    let (under, hurry) = match shown {
+        Shown::Code { left, .. } => (help.clone(), *left < 60),
+        Shown::Asking { left, .. } => (f("Answer within {0}", &[&minutes(*left)]), *left < 30),
+        _ => (String::new(), false),
+    };
+    if let Shown::Asking { check, .. } = shown {
+        // Screen readers hear the number first, and the time left last.
+        code.desc.help = format!("{check}. {help} {under}.");
     }
     hits.push(code);
     if let Some(c) = c {
-        match (&v.m.shown, v.qr) {
+        match (shown, v.qr) {
             (Shown::Code { .. }, Some(qr)) => {
                 let side = qr.draw(c, qx, qy, QR_ROOM, v.scale);
                 let edge = (QR_ROOM - side) / 2.0;
@@ -230,11 +251,11 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
             _ => {
                 c.fill_round_rect(qx, qy, QR_ROOM, QR_ROOM, 8.0, pal.card);
                 let mut y = qy + 70.0;
-                if let Shown::Paired(_) = &v.m.shown {
+                if let Shown::Paired(_) = shown {
                     let mark = g.glyph(CHECK, 34.0)?;
                     c.text(&mark, qx + (QR_ROOM - mark.width) / 2.0, qy + 40.0, pal.done);
                     y = qy + 100.0;
-                } else if !matches!(v.m.shown, Shown::Making | Shown::Allowed(_)) {
+                } else if !matches!(shown, Shown::Making | Shown::Allowed(_)) {
                     let mark = g.glyph(PHONE, 30.0)?;
                     c.text(&mark, qx + (QR_ROOM - mark.width) / 2.0, qy + 40.0, pal.text_dim);
                     y = qy + 96.0;
@@ -242,24 +263,24 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
                 let head = g.wrapped(&name, 14.0, SEMIBOLD, QR_ROOM - 32.0)?;
                 c.text(&head, qx + (QR_ROOM - head.width) / 2.0, y, pal.text);
                 let more = g.wrapped(&help, 12.0, NORMAL, QR_ROOM - 32.0)?;
-                let color = if matches!(v.m.shown, Shown::Failed(_)) { pal.crit } else { pal.text_dim };
+                let color = if matches!(shown, Shown::Failed(_)) { pal.crit } else { pal.text_dim };
                 c.text(&more, qx + (QR_ROOM - more.width) / 2.0, y + head.height + 6.0, color);
             }
         }
     }
-    // Under it: how long it's valid, and New code.
+    // Under it: how long it's valid (or the phone waits), and the buttons.
     let mut y = qy + QR_ROOM + 10.0;
-    if let Shown::Code { left, .. } = &v.m.shown {
-        let valid = g.text(&help, 12.0, NORMAL, None)?;
+    if !under.is_empty() {
+        let valid = g.text(&under, 12.0, NORMAL, None)?;
         if let Some(c) = c {
-            // The last minute in yellow.
-            let color = if *left < 60 { pal.warn } else { pal.text_dim };
+            // The last moments in yellow.
+            let color = if hurry { pal.warn } else { pal.text_dim };
             c.text(&valid, qx + (QR_ROOM - valid.width) / 2.0, y, color);
         }
         y += valid.height;
     }
     // Allow and Deny while a phone asks; Done once one paired; else New code.
-    let buttons: Vec<(Action, &str, bool)> = match &v.m.shown {
+    let buttons: Vec<(Action, &str, bool)> = match shown {
         Shown::Asking { .. } => vec![(Action::Allow, t("Allow"), true), (Action::Deny, t("Deny"), false)],
         Shown::Paired(_) => vec![(Action::Done, t("Done"), true), (Action::NewCode, t("Pair another phone"), false)],
         Shown::Code { .. } | Shown::Making | Shown::Allowed(_) => vec![(Action::NewCode, t("New code"), false)],
@@ -277,13 +298,19 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Vec<Hit>> {
         if !row {
             bx = qx + (QR_ROOM - bw) / 2.0;
         }
-        let over = hovered(&hits);
-        hits.push(Hit::new(bx, by, bw, bh, action, ()).named(label));
+        let on = works(&action, shown);
+        let over = hovered(&hits) && on;
+        let mut hit = Hit::new(bx, by, bw, bh, action, ()).named(label);
+        if !on {
+            // Screen readers hear why it does nothing.
+            hit.desc.help = t("Making a code…").to_string();
+        }
+        hits.push(hit);
         if let Some(c) = c {
             let (face, ink) = if primary {
                 (pal.accent.with_alpha(if over { 0.85 } else { 1.0 }), pal.on_accent)
             } else {
-                (if over { pal.button_hover } else { pal.button }, pal.button_text)
+                (if over { pal.button_hover } else { pal.button }, if on { pal.button_text } else { pal.text_dim })
             };
             c.fill_round_rect(bx, by, bw, bh, 5.0, face);
             if !primary {
@@ -507,6 +534,12 @@ impl PairWindow {
         } else {
             self.qr = None;
         }
+        // A phone starts asking: Allow comes where New code was, so the focus doesn't stay
+        // there (Enter would pair it unseen); Tab moves to Allow and Deny.
+        let asking = |m: Option<&Model>| m.is_some_and(|m| matches!(m.shown, Shown::Asking { .. }));
+        if asking(Some(&model)) && !asking(self.model.as_ref()) {
+            self.focus = None;
+        }
         // Another code: what was copied was the address and fingerprints, which stay.
         self.model = Some(model);
         self.relayout();
@@ -594,6 +627,9 @@ impl PairWindow {
             return self.input(Input::Close);
         }
         let m = self.model.as_ref()?;
+        if !works(&action, &m.shown) {
+            return None;
+        }
         match action {
             Action::Copy(value) => {
                 let text = match value {
@@ -615,7 +651,10 @@ impl PairWindow {
 
     /// Whether the mouse is on something clickable.
     pub fn hovering(&self) -> bool {
-        self.hover.and_then(|i| self.hits.get(i)).is_some_and(focusable)
+        let shown = self.model.as_ref().map(|m| &m.shown);
+        self.hover
+            .and_then(|i| self.hits.get(i))
+            .is_some_and(|h| focusable(h) && shown.is_none_or(|s| works(&h.action, s)))
     }
 
     /// Handles WM_PAINT.
@@ -788,6 +827,7 @@ mod tests {
         let mut w = window(model(asking));
         assert_eq!(w.hits[0].desc.name, "Pixel 9 wants to pair");
         assert!(w.hits[0].desc.help.starts_with("482 913. ") && w.hits[0].desc.help.contains("192.168.1.30"));
+        assert!(w.hits[0].desc.help.ends_with(" Answer within 1:30."), "{}", w.hits[0].desc.help);
         assert!(!w.hits.iter().any(|h| h.action == Action::NewCode));
         let allow = w.hits.iter().position(|h| h.action == Action::Allow && h.desc.name == "Allow").unwrap();
         let deny = w.hits.iter().position(|h| h.action == Action::Deny && h.desc.name == "Deny").unwrap();
@@ -872,6 +912,78 @@ mod tests {
         w.input(Input::Mouse(None));
         assert!(!w.hovering());
         assert!(!w.visible() && !crate::frame::testing::shown(window.0));
+    }
+
+    /// Without its QR code (an address too long for one), the window says so in its place, and
+    /// New code is the main button; laid out and drawn as it's hit, in English and German.
+    #[test]
+    fn says_so_when_the_qr_code_cant_be_made() {
+        for (lang, name, said) in [
+            (Choice::English, "No code", "The QR code can't be made. Try a new code."),
+            (Choice::German, "Kein Code", "Der QR-Code lässt sich nicht erstellen. Versuche einen neuen Code."),
+        ] {
+            i18n::set(lang);
+            let w = window(model(Shown::Code { url: url(), left: 272 }));
+            for pal in [theme::palette(true), theme::palette(false)] {
+                for scale in [1.0f32, 1.5] {
+                    let v = View { qr: None, pal, scale, ..w.view().unwrap() };
+                    let laid = render(None, &v).unwrap();
+                    assert_eq!((laid[0].desc.name.as_str(), laid[0].desc.help.as_str()), (name, said));
+                    assert!(laid.iter().any(|h| h.action == Action::NewCode));
+                    let (pw, ph) = ((WIDTH * scale) as i32, (HEIGHT * scale) as i32);
+                    let mut drawn = None;
+                    let px =
+                        gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
+                    assert!(gfx::testing::drew(&px));
+                    let at = |h: &[Hit]| h.iter().map(|h| (h.action.clone(), h.x, h.y)).collect::<Vec<_>>();
+                    assert_eq!(at(&drawn.unwrap()), at(&laid));
+                    assert!(gfx::take_cut().is_empty());
+                }
+            }
+        }
+        i18n::set(Choice::English);
+    }
+
+    /// A phone starts asking while the keyboard is on New code: the focus goes, so Enter or
+    /// Space doesn't hit Allow, which takes New code's place; Tab goes to Allow then. Its
+    /// countdown keeps the focus where the user put it.
+    #[test]
+    fn a_phone_asking_takes_the_focus_off_new_code() {
+        i18n::set(Choice::English);
+        let mut w = window(model(Shown::Code { url: url(), left: 272 }));
+        w.input(Input::Focus(Step::Next));
+        assert_eq!(w.focus.map(|i| w.hits[i].action.clone()), Some(Action::NewCode));
+        let asking =
+            |left| Shown::Asking { name: "Pixel".into(), from: "192.168.1.30".into(), check: "482 913".into(), left };
+        w.take(model(asking(90)));
+        assert_eq!(w.focus, None);
+        assert_eq!(w.input(Input::Enter), None, "nothing allowed unseen");
+        w.input(Input::Focus(Step::Next));
+        w.input(Input::Focus(Step::Next));
+        assert_eq!(w.focus.map(|i| w.hits[i].action.clone()), Some(Action::Deny));
+        w.take(model(asking(89)));
+        assert_eq!(w.focus.map(|i| w.hits[i].action.clone()), Some(Action::Deny), "kept while it asks");
+    }
+
+    /// While a code is being made, New code does nothing (a second ask would cancel the code
+    /// on its way), and says why; once it's there, it asks again.
+    #[test]
+    fn new_code_waits_while_a_code_is_made() {
+        i18n::set(Choice::English);
+        let mut w = window(model(Shown::Making));
+        let new = w.hits.iter().position(|h| h.action == Action::NewCode).unwrap();
+        assert_eq!(w.hits[new].desc.help, "Making a code…");
+        assert_eq!(w.click_at(new), None);
+        w.input(Input::Focus(Step::Next));
+        assert_eq!(w.focus, Some(new), "still a stop for the keyboard");
+        assert_eq!(w.input(Input::Enter), None);
+        w.hover = Some(new);
+        assert!(!w.hovering(), "no hand");
+        w.take(model(Shown::Code { url: url(), left: 300 }));
+        let new = w.hits.iter().position(|h| h.action == Action::NewCode).unwrap();
+        assert_eq!(w.hits[new].desc.help, "");
+        assert_eq!(w.focus, Some(new));
+        assert_eq!(w.input(Input::Enter), Some(Command::NewCode));
     }
 
     #[test]

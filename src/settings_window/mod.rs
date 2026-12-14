@@ -180,6 +180,19 @@ pub struct Web {
     pub note: Option<String>,
     /// A PIN is set for sending text (its form says whether to change or set one).
     pub pin_set: bool,
+    /// What phones did and tried, the newest first.
+    pub activity: Vec<ActivityRow>,
+}
+
+/// An entry of the web companion's activity log, as the settings list it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityRow {
+    /// Who did what: "Pixel sent: run the tests".
+    pub headline: String,
+    /// When, in which session, why not, how often.
+    pub detail: String,
+    /// Done (green), not done (yellow), a wrong PIN or a right lost (red).
+    pub tone: Tone,
 }
 
 /// A paired device, as the settings list it.
@@ -278,6 +291,12 @@ pub enum Form {
     WebPort,
     /// The PIN phones send before they send text.
     WebPin,
+    /// The web companion's activity log, in place of its page's cards: this page of it (0:
+    /// the newest entries).
+    WebActivity(usize),
+    /// The paired devices from this page of their list on (0: the newest), in their card: the
+    /// window doesn't scroll, and every phone needs its Remove and its right to send.
+    WebDevices(usize),
 }
 
 /// An action that forgets something saved: its button is red.
@@ -291,6 +310,7 @@ fn destructive(action: &Action) -> bool {
             | Action::RemoveAllDevices
             | Action::RenewCertificate
             | Action::ForgetWeb
+            | Action::ClearActivity
     )
 }
 
@@ -423,6 +443,14 @@ pub enum Action {
     RenewCertificate,
     /// Remove every device, the certificate and its keys, and switch off (asks first).
     ForgetWeb,
+    /// Show the web companion's activity log, at this page of it.
+    ShowActivity(usize),
+    /// Show this page of the paired devices' list.
+    ShowDevices(usize),
+    /// Forget the web companion's activity log (asks first).
+    ClearActivity,
+    /// An entry of that log: nothing to click (`Kind::Info`), there for screen readers.
+    Entry,
     /// Switch sending text from phones on (asks first; a PIN first) or off.
     WebSend(bool),
     /// Let a paired device (by its id) send text (asks first), or no longer.
@@ -450,7 +478,8 @@ fn stops(hits: &[Hit], fields: &[(usize, Field)], top: Option<usize>, page: usiz
     for i in 0..=hits.len() {
         out.extend(fields.iter().filter(|(at, _)| *at == i).map(|(_, id)| Stop::Field(*id)));
         let other_page = |h: &Hit| matches!(h.action, Action::Page(p) if p != page);
-        if hits.get(i).is_some_and(|h| !(tab && other_page(h))) {
+        // What only shows something (a log's entry): the keyboard passes it by.
+        if hits.get(i).is_some_and(|h| !(tab && other_page(h)) && h.desc.kind != hits::Kind::Info) {
             out.push(Stop::Hit(i));
         }
     }
@@ -753,8 +782,9 @@ impl SettingsWindow {
         }
     }
 
+    /// The mouse is over something to click (not over what only shows something).
     pub fn hovering(&self) -> bool {
-        self.hover.is_some()
+        self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| h.desc.kind != hits::Kind::Info)
     }
 
     /// What a click at (`x`, `y`) does. A click on a drop-down list opens it;
@@ -1007,6 +1037,15 @@ mod tests {
                     .collect(),
                 note: None,
                 pin_set: true,
+                // More entries than a page of the log lists.
+                activity: crate::web_companion::activity_rows(
+                    &crate::web_companion::demo_activity(1_800_000_000_000),
+                    1_800_000_000_000,
+                )
+                .into_iter()
+                .cycle()
+                .take(23)
+                .collect(),
             },
             extensions: crate::extensions::Snapshot {
                 dir: Some(r"C:\Users\someone\AppData\Local\Trayward\extensions".into()),

@@ -206,6 +206,9 @@ pub enum Unlocked {
     Taken,
     /// It may not send at all ([`Access::Off`] or [`Access::No`]).
     Closed(Access),
+    /// A PIN of this device is being checked already: one at a time, so tries sent at once
+    /// can't get past [`PIN_TRIES`].
+    Checking,
 }
 
 /// Why a device can't send now.
@@ -225,6 +228,8 @@ struct Held {
     last_sent: Option<i64>,
     last_look: Option<i64>,
     last_answer: Option<i64>,
+    /// A PIN of it is being checked ([`Sending::begin_unlock`]).
+    checking: bool,
 }
 
 /// Whether sending is on, the PIN, and each device's unlock (see the module's documentation).
@@ -283,10 +288,40 @@ impl Sending {
     /// Device `id` (with the right: `allowed`) sends `pin`. On [`Unlocked::Taken`] the
     /// caller takes its right away.
     pub fn unlock(&mut self, id: &str, allowed: bool, pin: &str, now: i64) -> Unlocked {
-        let Some(kept) = self.pin.as_ref().filter(|_| allowed) else {
-            return Unlocked::Closed(self.access(id, allowed, now));
+        match self.begin_unlock(id, allowed, now) {
+            Ok(kept) => {
+                let right = kept.matches(pin);
+                self.finish_unlock(id, allowed, &kept, right, now)
+            }
+            Err(unlocked) => unlocked,
+        }
+    }
+
+    /// Device `id` (with the right: `allowed`) sends a PIN: the PIN to compare it with
+    /// ([`Pin::matches`], slow on purpose: outside any lock the server's requests share), then
+    /// [`Sending::finish_unlock`]. One at a time per device.
+    pub fn begin_unlock(&mut self, id: &str, allowed: bool, now: i64) -> Result<Pin, Unlocked> {
+        let Some(kept) = self.pin.clone().filter(|_| allowed) else {
+            return Err(Unlocked::Closed(self.access(id, allowed, now)));
         };
-        let right = kept.matches(pin);
+        let held = self.held.entry(id.to_string()).or_default();
+        if held.checking {
+            return Err(Unlocked::Checking);
+        }
+        held.checking = true;
+        Ok(kept)
+    }
+
+    /// Device `id`'s PIN, compared with `kept` (as [`Sending::begin_unlock`] gave it), was
+    /// `right` or not. Another PIN set meanwhile (or none, or its right gone): it unlocks
+    /// nothing and counts as no try.
+    pub fn finish_unlock(&mut self, id: &str, allowed: bool, kept: &Pin, right: bool, now: i64) -> Unlocked {
+        if let Some(held) = self.held.get_mut(id) {
+            held.checking = false;
+        }
+        if !allowed || !self.has(Some(kept)) {
+            return Unlocked::Closed(self.access(id, allowed, now));
+        }
         let held = self.held.entry(id.to_string()).or_default();
         if right {
             held.wrong = 0;
@@ -469,5 +504,28 @@ mod tests {
         assert_eq!(s.unlock("a", true, "0000", T0), Unlocked::Taken);
         // Another device's count is its own.
         assert!(matches!(s.unlock("b", true, "471100", T0), Unlocked::Open(_)));
+    }
+
+    /// A PIN is compared outside the lock: one at a time per device, and a PIN changed
+    /// meanwhile unlocks nothing.
+    #[test]
+    fn a_pin_is_checked_one_at_a_time() {
+        let mut s = Sending::default();
+        s.configure(Some(Pin::new("471100").unwrap()));
+        let kept = s.begin_unlock("a", true, T0).unwrap();
+        // Tries sent at once can't add up to more than PIN_TRIES.
+        assert_eq!(s.begin_unlock("a", true, T0).err(), Some(Unlocked::Checking));
+        assert!(s.begin_unlock("b", true, T0).is_ok(), "each device its own");
+        assert_eq!(s.finish_unlock("a", true, &kept, false, T0), Unlocked::Wrong(PIN_TRIES - 1));
+        // Done: the next one may come.
+        let kept = s.begin_unlock("a", true, T0).unwrap();
+        s.configure(Some(Pin::new("081500").unwrap()));
+        assert_eq!(s.finish_unlock("a", true, &kept, true, T0), Unlocked::Closed(Access::Pin));
+        assert_eq!(s.wrong("a"), 0, "no try counted");
+        let kept = s.begin_unlock("a", true, T0).unwrap();
+        // Its right taken meanwhile: nothing either.
+        assert_eq!(s.finish_unlock("a", false, &kept, true, T0), Unlocked::Closed(Access::No));
+        assert!(matches!(s.unlock("a", true, "081500", T0), Unlocked::Open(_)));
+        assert_eq!(s.begin_unlock("a", false, T0).err(), Some(Unlocked::Closed(Access::No)));
     }
 }

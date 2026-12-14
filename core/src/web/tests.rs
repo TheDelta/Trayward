@@ -517,7 +517,8 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
     let ok = say("Run the tests");
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     let got = sent.lock().unwrap().clone();
-    let sent = super::page::Sent { id: "s-1".into(), text: "Run the tests".into(), device: "Phone".into() };
+    let device = super::router::Phone { id, name: "Phone".into() };
+    let sent = super::page::Sent { id: "s-1".into(), text: "Run the tests".into(), device };
     assert_eq!(got, [super::page::Job::Send(sent)]);
 
     // Stopped: the page publishes nothing more.

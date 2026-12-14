@@ -27,6 +27,14 @@ pub struct Asset {
     pub body: Cow<'static, [u8]>,
 }
 
+/// The paired device a job is from: its id (the app's log tells phones of the same name
+/// apart by it; never shown) and its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Phone {
+    pub id: String,
+    pub name: String,
+}
+
 /// What the app serves: the page and the answers of the API (JSON). Called on the
 /// server's threads, never the UI thread: answer from what's at hand, quickly.
 pub trait Site: Send + Sync + 'static {
@@ -43,11 +51,11 @@ pub trait Site: Send + Sync + 'static {
     /// The server with `hub` stopped: its hub is closed (another server's may be attached
     /// since, and stays).
     fn detach(&self, _hub: &Arc<Hub>) {}
-    /// The paired device named `device` sends `text` to session `id` (its shape checked,
+    /// The paired device `device` sends `text` to session `id` (its shape checked,
     /// the device allowed, the text [`send::clean`]): the app types it, if the session can
     /// take it now, and says how it went (this waits for the typing, on the request's own
     /// thread, a second or so).
-    fn send(&self, _id: &str, _text: &str, _device: &str) -> Result<(), NotNow> {
+    fn send(&self, _id: &str, _text: &str, _device: &Phone) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
     /// Whether phones may answer dialogs (the user switched it on, with sending).
@@ -59,15 +67,15 @@ pub trait Site: Send + Sync + 'static {
     fn choices(&self, _id: &str) -> Result<Dialog, NotNow> {
         Err(NotNow::Elsewhere)
     }
-    /// The paired device named `device` answers the dialog session `id` shows: the app
+    /// The paired device `device` answers the dialog session `id` shows: the app
     /// presses the option's number key, if the dialog is still the one with `answer.key`
     /// and the option one a phone may pick, and says how it went.
-    fn answer(&self, _id: &str, _answer: &Answer, _device: &str) -> Result<(), NotNow> {
+    fn answer(&self, _id: &str, _answer: &Answer, _device: &Phone) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
-    /// The paired device named `device` stops the turn session `id` works on: the app presses
+    /// The paired device `device` stops the turn session `id` works on: the app presses
     /// Esc in its terminal, if it shows a turn running, and says how it went.
-    fn stop(&self, _id: &str, _device: &str) -> Result<(), NotNow> {
+    fn stop(&self, _id: &str, _device: &Phone) -> Result<(), NotNow> {
         Err(NotNow::Elsewhere)
     }
 }
@@ -250,7 +258,16 @@ struct UnlockRequest {
 /// after the last one its right is gone (`{"error": "taken"}`).
 fn unlock(request: &Request, cx: &Context<'_>, device: &str) -> Response {
     let Some(body) = json_body::<UnlockRequest>(request) else { return Response::error(Status::BadRequest) };
-    let unlocked = lock(cx.pairing).unlock(device, &body.pin, cx.now);
+    // Compared outside the pairing's lock: the PIN's hash takes a while on purpose, and every
+    // request needs that lock.
+    let begun = lock(cx.pairing).begin_unlock(device, cx.now);
+    let unlocked = match begun {
+        Ok(kept) => {
+            let right = kept.matches(&body.pin);
+            lock(cx.pairing).finish_unlock(device, &kept, right, cx.now)
+        }
+        Err(unlocked) => unlocked,
+    };
     pairing::wipe(body.pin.into_bytes());
     match unlocked {
         Unlocked::Open(until) => Response::json(access_json(Access::Open(until), cx).to_string().into_bytes()),
@@ -263,6 +280,12 @@ fn unlock(request: &Request, cx: &Context<'_>, device: &str) -> Response {
         // Its right just went: not the same as never having had it, for the page to say.
         Unlocked::Taken => refused(Status::Forbidden, "taken"),
         Unlocked::Closed(access) => refused(Status::Forbidden, access.key()),
+        // Another PIN of this device is being checked: in a moment.
+        Unlocked::Checking => {
+            let mut response = refused(Status::TooManyRequests, "soon");
+            response.headers.push(("Retry-After", "1".into()));
+            response
+        }
     }
 }
 
@@ -304,7 +327,7 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
     let (name, before) = {
         let mut pairing = lock(cx.pairing);
         match pairing.start_send(device, cx.now) {
-            Ok(before) => (pairing.device(device).map(|d| d.name.clone()).unwrap_or_default(), before),
+            Ok(before) => (phone(&pairing, device), before),
             Err(no) => return closed(no),
         }
     };
@@ -395,7 +418,7 @@ fn stop(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response
             response.headers.push(("Retry-After", secs.to_string()));
             return response;
         }
-        pairing.device(device).map(|d| d.name.clone()).unwrap_or_default()
+        phone(&pairing, device)
     };
     match cx.site.stop(id, &name) {
         Ok(()) => Response::json(serde_json::json!({ "stopped": true }).to_string().into_bytes()),
@@ -452,7 +475,7 @@ fn answer(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Respon
             response.headers.push(("Retry-After", secs.to_string()));
             return response;
         }
-        pairing.device(device).map(|d| d.name.clone()).unwrap_or_default()
+        phone(&pairing, device)
     };
     match cx.site.answer(id, &answer, &name) {
         Ok(()) => Response::json(serde_json::json!({ "answered": true }).to_string().into_bytes()),
@@ -543,6 +566,11 @@ fn refusal(refused: Refused) -> Response {
     }
 }
 
+/// The paired device `id`, as a job names it.
+fn phone(pairing: &Pairing, id: &str) -> Phone {
+    Phone { id: id.to_string(), name: pairing.device(id).map(|d| d.name.clone()).unwrap_or_default() }
+}
+
 fn lock(pairing: &Mutex<Pairing>) -> std::sync::MutexGuard<'_, Pairing> {
     pairing.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -577,10 +605,10 @@ pub(crate) mod testing {
         /// `s-1` takes text (kept in [`SENT`]), `s-busy` is busy, `s-code` runs in VS Code (and
         /// `s-wsl-code` in its WSL window, out of reach),
         /// `s-in-use`, `s-draft`, `s-unseen`, `s-unsent` and `s-failed` say so.
-        fn send(&self, id: &str, text: &str, device: &str) -> Result<(), NotNow> {
+        fn send(&self, id: &str, text: &str, device: &Phone) -> Result<(), NotNow> {
             match id {
                 "s-1" => {
-                    SENT.with(|s| s.borrow_mut().push(format!("{device}: {text}")));
+                    SENT.with(|s| s.borrow_mut().push(format!("{}: {text}", device.name)));
                     Ok(())
                 }
                 "s-busy" => Err(NotNow::Busy),
@@ -596,10 +624,10 @@ pub(crate) mod testing {
         }
 
         /// `s-1` stops (kept in [`SENT`]), `s-idle` works on nothing.
-        fn stop(&self, id: &str, device: &str) -> Result<(), NotNow> {
+        fn stop(&self, id: &str, device: &Phone) -> Result<(), NotNow> {
             match id {
                 "s-1" => {
-                    SENT.with(|s| s.borrow_mut().push(format!("{device}: stop")));
+                    SENT.with(|s| s.borrow_mut().push(format!("{}: stop", device.name)));
                     Ok(())
                 }
                 "s-idle" => Err(NotNow::Idle),
@@ -621,7 +649,7 @@ pub(crate) mod testing {
         }
 
         /// `s-ask` takes an answer to [`dialog`] with one of the options a phone may pick.
-        fn answer(&self, id: &str, answer: &Answer, _device: &str) -> Result<(), NotNow> {
+        fn answer(&self, id: &str, answer: &Answer, _device: &Phone) -> Result<(), NotNow> {
             let shown = dialog();
             let picks = shown.answers().iter().any(|c| c.number == answer.number && c.label == answer.label);
             match id {
@@ -786,6 +814,12 @@ mod tests {
         assert_eq!(said(&send("hi")), (Status::Forbidden, json!({ "error": "pin" })));
         let wrong = post(&f, "/api/unlock", &cookie, r#"{"pin":"0000"}"#);
         assert_eq!(said(&wrong), (Status::Forbidden, json!({ "error": "pin", "left": 4 })));
+        // One of its PINs checked meanwhile (outside the lock): this one waits for it.
+        let kept = f.pairing.lock().unwrap().begin_unlock(&id, NOW).unwrap();
+        let meanwhile = post(&f, "/api/unlock", &cookie, r#"{"pin":"471100"}"#);
+        assert_eq!(said(&meanwhile), (Status::TooManyRequests, json!({ "error": "soon" })));
+        assert!(meanwhile.headers.iter().any(|(n, v)| *n == "Retry-After" && v == "1"));
+        assert_eq!(f.pairing.lock().unwrap().finish_unlock(&id, &kept, false, NOW), Unlocked::Wrong(3));
         let until = NOW + 10 * 60_000;
         let right = post(&f, "/api/unlock", &cookie, r#"{"pin":"471100"}"#);
         assert_eq!(said(&right), (Status::Ok, json!({ "send": "open", "until": until })));

@@ -1,9 +1,9 @@
 //! The web companion's page: where it listens (and its port), pairing a phone, sending
 //! text from the phone (and its PIN), the paired devices, the certificate.
 
-use super::layout::{BUTTON_SPACE, DescStyle, FIELD_H, Layout};
+use super::layout::{BUTTON_SPACE, DescStyle, FIELD_H, Layout, inside};
 use super::status::tone_color;
-use super::{Action, DeviceRow, Field, Form, GAP, Model, NAV_W, PAD, Tone, WIDTH};
+use super::{Action, ActivityRow, DeviceRow, Field, Form, GAP, Model, NAV_W, PAD, Tone, WIDTH};
 use crate::gfx::{NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
 use crate::web::companion::PORTS;
@@ -14,12 +14,20 @@ use windows::core::Result;
 const H: f32 = 56.0;
 /// A paired device's row.
 const ROW_H: f32 = 38.0;
-/// Rows shown at most; the others are counted.
+/// Rows on a page of the list; Older and Newer show the others.
 pub(super) const DEVICE_ROWS: usize = 2;
+/// An entry of the activity log.
+const ACTIVITY_ROW_H: f32 = 34.0;
+/// The activity log's entries on a page of it.
+pub(super) const ACTIVITY_ROWS: usize = 10;
 
 /// Lays out (and draws) the page from `y`, with `form` open.
 pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) -> Result<()> {
     let web = &m.web;
+    // The activity log, in place of the cards.
+    if let Some(Form::WebActivity(at)) = form {
+        return activity(l, &web.activity, at, y);
+    }
     if form == Some(Form::WebPort) {
         y += port_form(l, y, m.prefs.web_port, web.note.as_deref())?;
     } else {
@@ -38,7 +46,11 @@ pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) ->
         send_card(l, y, m.prefs.web_send, web.pin_set)?
     };
     y += answer_card(l, y, m.prefs.web_answer, m.prefs.web_send)?;
-    y = devices(l, &web.devices, m.prefs.web_send, web_companion::listening(&web.state), y)?;
+    let at = match form {
+        Some(Form::WebDevices(at)) => at,
+        _ => 0,
+    };
+    y = devices(l, &web.devices, at, m.prefs.web_send, web_companion::listening(&web.state), y)?;
     certificate(l, m, y)?;
     Ok(())
 }
@@ -170,21 +182,23 @@ fn port_form(l: &mut Layout, y: f32, port: u16, note: Option<&str>) -> Result<f3
     Ok(H + GAP)
 }
 
-/// The paired devices: a heading with its help and Remove all, then a row each (its
-/// name, when it was paired and last seen, Remove; while sending is on, whether it may
-/// send, and Allow or Stop), or that there are none. Where it ends.
-fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y: f32) -> Result<f32> {
+/// The paired devices, page `at` of them (0: the newest): a heading with its help and
+/// Remove all, then a row each (its name, when it was paired and last seen, Remove; while
+/// sending is on, whether it may send, and Allow or Stop), or that there are none; with more
+/// than a page, which of how many it shows, with Newer and Older. Where it ends.
+fn devices(l: &mut Layout, rows: &[DeviceRow], at: usize, sending: bool, listening: bool, y: f32) -> Result<f32> {
     let pal = l.pal;
     let (x, w) = (NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD);
     let top = y;
     // One card: its head (the title, "?", Remove all), a line, then a row per phone.
     let head_h = 36.0;
-    let shown = rows.len().min(DEVICE_ROWS);
-    let more = (rows.len() > DEVICE_ROWS)
-        .then(|| l.g.text(&f("{0} more", &[&(rows.len() - DEVICE_ROWS)]), 11.0, NORMAL, None))
-        .transpose()?;
-    let more_h = more.as_ref().map_or(0.0, |m| m.height + 6.0);
-    let card_h = head_h + shown.max(1) as f32 * ROW_H + more_h + 6.0;
+    let pages = rows.len().div_ceil(DEVICE_ROWS).max(1);
+    let at = at.min(pages - 1);
+    let page: Vec<&DeviceRow> = rows.iter().skip(at * DEVICE_ROWS).take(DEVICE_ROWS).collect();
+    // A page's room stays the same, so Newer and Older don't move under the mouse.
+    let slots = if pages > 1 { DEVICE_ROWS } else { page.len().max(1) };
+    let foot_h = if pages > 1 { 34.0 } else { 0.0 };
+    let card_h = head_h + slots as f32 * ROW_H + foot_h + 6.0;
     if let Some(c) = l.c {
         c.fill_round_rect(x, y, w, card_h, 6.0, pal.card);
         c.line(x + 12.0, y + head_h, x + w - 12.0, y + head_h, 1.0, pal.divider.with_alpha(2.5));
@@ -198,10 +212,12 @@ fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y
     if let Some(tip) = crate::help::tip("Paired devices") {
         l.help_icon(crate::help::url("Paired devices"), tip, 12.0, x + 18.0 + title.width + 6.0, cy)?;
     }
-    // Removing all of them is for more than one.
+    // What phones did and tried; then removing all of them, which is for more than one.
+    let mut right = x + w - 18.0;
     if rows.len() > 1 {
-        l.button(x + w - 18.0, true, cy, "Remove all", false, Action::RemoveAllDevices)?;
+        right -= l.button(right, true, cy, "Remove all", false, Action::RemoveAllDevices)? + BUTTON_SPACE;
     }
+    l.button(right, true, cy, "Activity", false, Action::ShowActivity(0))?;
     let mut y = y + head_h + 3.0;
     if rows.is_empty() {
         let none = l.g.text(t("No phone paired yet."), 12.0, NORMAL, None)?;
@@ -210,7 +226,7 @@ fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y
         }
         y += ROW_H;
     }
-    for row in rows.iter().take(DEVICE_ROWS) {
+    for row in page {
         let mut detail = f("Paired {0} · {1}", &[&row.paired, &row.seen]);
         // While it may send: that (or when it last did) in place of when it was paired.
         if sending && row.may_send {
@@ -249,10 +265,123 @@ fn devices(l: &mut Layout, rows: &[DeviceRow], sending: bool, listening: bool, y
         l.button(x + w - 18.0, true, mid, "Remove", false, Action::RemoveDevice(row.id.clone()))?;
         y += ROW_H;
     }
-    if let (Some(more), Some(c)) = (&more, l.c) {
-        c.text(more, x + 18.0, y + 2.0, pal.text_dim);
+    // Which phones, of how many; Newer and Older.
+    if pages > 1 {
+        let fy = top + card_h - 3.0 - foot_h / 2.0;
+        let first = at * DEVICE_ROWS + 1;
+        let last = (first + DEVICE_ROWS - 1).min(rows.len());
+        let which = l.g.text(&f("{0}–{1} of {2}", &[&first, &last, &rows.len()]), 11.0, NORMAL, None)?;
+        if let Some(c) = l.c {
+            c.text(&which, x + 18.0, fy - which.height / 2.0, pal.text_dim);
+        }
+        l.card = Some((tr("Paired devices"), String::new()));
+        let mut right = x + w - 18.0;
+        if at + 1 < pages {
+            right -= l.button(right, true, fy, "Older", false, Action::ShowDevices(at + 1))? + BUTTON_SPACE;
+        }
+        if at > 0 {
+            l.button(right, true, fy, "Newer", false, Action::ShowDevices(at - 1))?;
+        }
     }
     Ok(top + card_h + GAP)
+}
+
+/// The activity log, page `at` of it (0: the newest): a heading with its help, Clear log and
+/// Back; an entry a row (a dot in its tone, who did what, and when, where, why not, how often;
+/// all of it on hover when it's cut short), or that there's none; then which of how many it
+/// shows, with Newer and Older.
+fn activity(l: &mut Layout, rows: &[ActivityRow], at: usize, y: f32) -> Result<()> {
+    let pal = l.pal;
+    let (x, w) = (NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD);
+    let pages = rows.len().div_ceil(ACTIVITY_ROWS).max(1);
+    let at = at.min(pages - 1);
+    let shown: Vec<&ActivityRow> = rows.iter().skip(at * ACTIVITY_ROWS).take(ACTIVITY_ROWS).collect();
+    let (head_h, foot_h) = (36.0, 36.0);
+    let card_h = head_h + 3.0 + ACTIVITY_ROWS as f32 * ACTIVITY_ROW_H + foot_h;
+    if let Some(c) = l.c {
+        c.fill_round_rect(x, y, w, card_h, 6.0, pal.card);
+        c.line(x + 12.0, y + head_h, x + w - 12.0, y + head_h, 1.0, pal.divider.with_alpha(2.5));
+    }
+    let title = l.g.text(&tr("Phone activity"), 14.0, NORMAL, None)?;
+    let cy = y + head_h / 2.0;
+    if let Some(c) = l.c {
+        c.text(&title, x + 18.0, cy - title.height / 2.0, pal.text);
+    }
+    l.card = Some((tr("Phone activity"), String::new()));
+    if let Some(tip) = crate::help::tip("Phone activity") {
+        l.help_icon(crate::help::url("Phone activity"), tip, 12.0, x + 18.0 + title.width + 6.0, cy)?;
+    }
+    let mut right = x + w - 18.0;
+    right -= l.button(right, true, cy, "Back", false, Action::CancelForm)? + BUTTON_SPACE;
+    if !rows.is_empty() {
+        l.button(right, true, cy, "Clear log", false, Action::ClearActivity)?;
+    }
+    let mut ry = y + head_h + 3.0;
+    if rows.is_empty() {
+        let none = l.g.text(t("Nothing yet: what phones send, answer or try shows here."), 12.0, NORMAL, None)?;
+        if let Some(c) = l.c {
+            c.text(&none, x + 18.0, ry + (ACTIVITY_ROW_H - none.height) / 2.0, pal.text_dim);
+        }
+    }
+    let text_x = x + 34.0;
+    let text_w = w - 34.0 - 18.0;
+    for row in shown {
+        let headline = l.g.text(&row.headline, 12.0, SEMIBOLD, Some(text_w))?;
+        let detail = l.g.text(&row.detail, 11.0, NORMAL, Some(text_w))?;
+        let top = ry + (ACTIVITY_ROW_H - headline.height - detail.height) / 2.0;
+        let color = tone_color(&pal, row.tone);
+        if let Some(c) = l.c {
+            c.fill_round_rect(x + 18.0, top + headline.height / 2.0 - 4.0, 8.0, 8.0, 4.0, color);
+            c.text(&headline, text_x, top, pal.text);
+            c.text(&detail, text_x, top + headline.height, pal.text_dim);
+        }
+        // For screen readers: who did what, then the rest; nothing to click.
+        let desc = crate::hits::Desc {
+            name: row.headline.clone(),
+            help: row.detail.clone(),
+            kind: crate::hits::Kind::Info,
+            ..Default::default()
+        };
+        l.push(x + 12.0, ry, w - 24.0, ACTIVITY_ROW_H, Action::Entry, desc);
+        // Cut short: all of it on hover, as a card's description.
+        let cut = l.g.text(&row.headline, 12.0, SEMIBOLD, None)?.width > text_w + 0.5
+            || l.g.text(&row.detail, 11.0, NORMAL, None)?.width > text_w + 0.5;
+        if cut {
+            let area = (text_x, top, text_w, headline.height + detail.height);
+            l.tips.push(area);
+            if l.mouse.is_some_and(|m| inside(area, m)) {
+                l.desc_tip = Some((
+                    area,
+                    format!(
+                        "{}
+{}",
+                        row.headline, row.detail
+                    ),
+                    pal.text,
+                ));
+            }
+        }
+        ry += ACTIVITY_ROW_H;
+    }
+    // Which entries, of how many; Newer and Older.
+    let fy = y + card_h - foot_h / 2.0;
+    if !rows.is_empty() {
+        let first = at * ACTIVITY_ROWS + 1;
+        let last = (first + ACTIVITY_ROWS - 1).min(rows.len());
+        let which = l.g.text(&f("{0}–{1} of {2}", &[&first, &last, &rows.len()]), 11.0, NORMAL, None)?;
+        if let Some(c) = l.c {
+            c.text(&which, x + 18.0, fy - which.height / 2.0, pal.text_dim);
+        }
+    }
+    l.card = Some((tr("Phone activity"), String::new()));
+    let mut right = x + w - 18.0;
+    if at + 1 < pages {
+        right -= l.button(right, true, fy, "Older", false, Action::ShowActivity(at + 1))? + BUTTON_SPACE;
+    }
+    if at > 0 {
+        l.button(right, true, fy, "Newer", false, Action::ShowActivity(at - 1))?;
+    }
+    Ok(())
 }
 
 /// The certificate's card: the CA's fingerprint and until when it's valid, then New
@@ -326,7 +455,7 @@ mod tests {
         d.hits.iter().any(|h| h.action == *action)
     }
 
-    /// Up to two devices, each with Remove (red, named by the device); more are counted;
+    /// Up to two devices, each with Remove (red, named by the device); more on further pages;
     /// Remove all only for more than one.
     #[test]
     fn lists_the_paired_devices() {
@@ -338,6 +467,7 @@ mod tests {
                 let removes: Vec<_> = d.hits.iter().filter(|h| matches!(h.action, Action::RemoveDevice(_))).collect();
                 assert_eq!(removes.len(), n.min(DEVICE_ROWS), "{n}");
                 assert_eq!(has(&d, &Action::RemoveAllDevices), n > 1, "for more than one");
+                assert_eq!(has(&d, &Action::ShowDevices(1)), n > DEVICE_ROWS, "Older for more than a page");
                 assert!(removes.iter().all(|h| destructive(&h.action)));
                 if lang == Choice::English && n > 0 {
                     let first = &removes[0].desc;
@@ -345,6 +475,54 @@ mod tests {
                     assert_eq!(first.help, "Paired 12 Nov · seen 4m ago");
                 }
             }
+        }
+        i18n::set(Choice::English);
+    }
+
+    /// More phones than a page: Older and Newer reach every one, each with its Remove and,
+    /// while sending is on, its right to send; which of how many shows. The keyboard and
+    /// screen readers reach the buttons; the page fits, whatever it shows.
+    #[test]
+    fn every_paired_device_can_be_reached() {
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let prefs = crate::settings::Prefs { web_send: true, ..model().prefs };
+            let m = Model { prefs, web: Web { devices: rows(5), ..model().web }, ..model() };
+            let mut reached = Vec::new();
+            for at in 0..3 {
+                let d = draw(&m, Some(Form::WebDevices(at)));
+                for h in &d.hits {
+                    if let Action::RemoveDevice(id) = &h.action {
+                        reached.push(id.clone());
+                        assert!(has(&d, &Action::MaySend(id.clone(), id != "d0")), "{id}: its right");
+                    }
+                }
+                assert_eq!(has(&d, &Action::ShowDevices(at + 1)), at < 2, "Older on {at}");
+                assert_eq!(has(&d, &Action::ShowDevices(at.wrapping_sub(1))), at > 0, "Newer on {at}");
+                let tab = super::super::stops(&d.hits, &[], None, page::WEB, true);
+                for action in [Action::ShowDevices(at + 1), Action::ShowDevices(at.wrapping_sub(1))] {
+                    if let Some(i) = d.hits.iter().position(|h| h.action == action) {
+                        assert!(tab.contains(&super::super::Stop::Hit(i)), "{action:?} takes the focus");
+                        assert!(!d.hits[i].desc.name.is_empty());
+                        assert_eq!(d.hits[i].desc.kind, Kind::Button);
+                    }
+                }
+                // The rest of the page as without paging.
+                assert!(has(&d, &Action::PairPhone) && has(&d, &Action::RenewCertificate));
+            }
+            assert_eq!(reached, ["d0", "d1", "d2", "d3", "d4"]);
+            // A page past the last (phones removed meanwhile) shows the last.
+            let d = draw(&m, Some(Form::WebDevices(9)));
+            assert!(has(&d, &Action::RemoveDevice("d4".into())) && !has(&d, &Action::ShowDevices(3)));
+            if lang == Choice::English {
+                let older = d.hits.iter().find(|h| h.action == Action::ShowDevices(1)).unwrap();
+                assert_eq!(older.desc.name, "Newer (Paired devices)");
+            }
+            // The same layout for a page of one: Older and Newer stay where they were.
+            let at = |d: &Drawn, a: &Action| d.hits.iter().find(|h| h.action == *a).map(|h| h.y);
+            let one = draw(&m, Some(Form::WebDevices(2)));
+            let two = draw(&m, Some(Form::WebDevices(1)));
+            assert_eq!(at(&one, &Action::ShowDevices(1)), at(&two, &Action::ShowDevices(0)));
         }
         i18n::set(Choice::English);
     }
@@ -419,7 +597,7 @@ mod tests {
     fn the_page_fits_the_window() {
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
-            for form in [None, Some(Form::WebPin), Some(Form::WebPort)] {
+            for form in [None, Some(Form::WebPin), Some(Form::WebPort), Some(Form::WebDevices(1))] {
                 let prefs = crate::settings::Prefs { web_send: true, web_answer: true, ..model().prefs };
                 let state = crate::web_companion::demo_state(47832);
                 let web = Web { devices: rows(DEVICE_ROWS + 2), pin_set: true, state, ..model().web };
@@ -490,5 +668,87 @@ mod tests {
         // The certificate's buttons are red, Remove-like.
         assert!(destructive(&Action::RenewCertificate) && destructive(&Action::ForgetWeb));
         assert!(!destructive(&Action::PairPhone));
+    }
+
+    /// Paired devices has Activity, which opens the log in place of the cards.
+    #[test]
+    fn the_activity_log_opens_from_the_devices() {
+        for n in [0, 1, 3] {
+            let d = draw(&with(Web { devices: rows(n), ..model().web }), None);
+            assert!(has(&d, &Action::ShowActivity(0)), "{n}");
+        }
+        assert!(destructive(&Action::ClearActivity));
+    }
+
+    /// The log, ten entries a page: Back and Clear log at its top, Newer and Older below, as
+    /// far as there are more; none: no Clear log, no pages. It fits the window.
+    #[test]
+    fn the_activity_log_shows_a_page_at_a_time() {
+        let entries = model().web.activity;
+        assert_eq!(entries.len(), 23);
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let m = model();
+            let d = draw(&m, Some(Form::WebActivity(0)));
+            assert!(has(&d, &Action::CancelForm) && has(&d, &Action::ClearActivity));
+            assert!(
+                has(&d, &Action::ShowActivity(1))
+                    && !d.hits.iter().any(|h| h.action == Action::ShowActivity(usize::MAX))
+            );
+            // Nothing of the page's cards.
+            assert!(!has(&d, &Action::PairPhone) && !has(&d, &Action::ShowActivity(0)));
+            let d = draw(&m, Some(Form::WebActivity(1)));
+            assert!(has(&d, &Action::ShowActivity(0)) && has(&d, &Action::ShowActivity(2)));
+            // The last page; one past it shows the last.
+            for at in [2, 9] {
+                let d = draw(&m, Some(Form::WebActivity(at)));
+                assert!(has(&d, &Action::ShowActivity(1)) && !has(&d, &Action::ShowActivity(3)), "{at}");
+            }
+            let empty = with(Web { activity: Vec::new(), ..model().web });
+            let d = draw(&empty, Some(Form::WebActivity(0)));
+            assert!(has(&d, &Action::CancelForm));
+            assert!(
+                !has(&d, &Action::ClearActivity) && !d.hits.iter().any(|h| matches!(h.action, Action::ShowActivity(_)))
+            );
+        }
+        i18n::set(Choice::English);
+    }
+
+    /// Screen readers read each entry, its headline and then the rest; the keyboard passes
+    /// them by, and the mouse shows no hand over them.
+    #[test]
+    fn screen_readers_read_the_entries() {
+        let m = model();
+        let d = draw(&m, Some(Form::WebActivity(0)));
+        let entries: Vec<_> = d.hits.iter().filter(|h| h.action == Action::Entry).collect();
+        assert_eq!(entries.len(), ACTIVITY_ROWS);
+        let first = &m.web.activity[0];
+        assert_eq!(
+            (entries[0].desc.name.as_str(), entries[0].desc.help.as_str()),
+            (first.headline.as_str(), first.detail.as_str())
+        );
+        assert!(entries.iter().all(|h| h.desc.kind == Kind::Info));
+        let tab = super::super::stops(&d.hits, &[], None, page::WEB, true);
+        assert!(tab.iter().all(|s| !matches!(s, super::super::Stop::Hit(i) if d.hits[*i].action == Action::Entry)));
+    }
+
+    /// An entry too long for its row is cut short, and shows all of itself on hover.
+    #[test]
+    fn a_long_entry_shows_in_full_on_hover() {
+        let long = ActivityRow {
+            headline: format!("Pixel sent: {}", "word ".repeat(16)),
+            detail: "now".into(),
+            tone: Tone::Good,
+        };
+        let m = with(Web { activity: vec![long], ..model().web });
+        let laid = render(None, &m, page::WEB, None, Some(Form::WebActivity(0)), None, None).unwrap();
+        let _ = gfx::take_cut();
+        assert_eq!(laid.tips.len(), 1);
+        let (x, y, w, h) = laid.tips[0];
+        let hovered =
+            render(None, &m, page::WEB, None, Some(Form::WebActivity(0)), None, Some((x + w / 2.0, y + h / 2.0)))
+                .unwrap();
+        let _ = gfx::take_cut();
+        assert_eq!(hovered.tips.len(), 1);
     }
 }

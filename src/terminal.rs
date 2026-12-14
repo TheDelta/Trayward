@@ -1193,20 +1193,40 @@ pub fn stop_at(target: &Target) -> Typed {
     }
 }
 
-/// Why a text wasn't sent, for the user (none: it was).
-pub fn typed_why(typed: &Typed) -> Option<String> {
+/// What keys were pressed for, so [`typed_why`] says what wasn't done in its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// A text typed and sent.
+    Text,
+    /// A dialog's option picked.
+    Answer,
+    /// A turn stopped (Esc).
+    Stop,
+}
+
+/// Why a text wasn't sent, a dialog not answered or a turn not stopped (`press`), for the
+/// user (none: it was).
+pub fn typed_why(press: Press, typed: &Typed) -> Option<String> {
     let t = |text| Some(crate::i18n::t(text).to_string());
+    let text = press == Press::Text;
     match typed {
         Typed::Sent => None,
         Typed::Gone => t("The terminal of this session is gone: the session has ended."),
-        Typed::InUse => t("The PC was in use a moment ago, so nothing was typed."),
-        Typed::Draft => t("The session's input line holds a text already, so nothing was typed."),
-        Typed::Unseen => t(
+        Typed::InUse if text => t("The PC was in use a moment ago, so nothing was typed."),
+        Typed::InUse => t("The PC was in use a moment ago, so nothing was pressed."),
+        Typed::Draft if text => t("The session's input line holds a text already, so nothing was typed."),
+        Typed::Draft => t("The session's input line holds a text, so nothing was pressed."),
+        Typed::Unseen if text => t(
             "Claude Code's input line wasn't showing in the session's terminal (a question or menu in its place?), so nothing was typed.",
         ),
-        Typed::Unsent => {
-            t("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.")
-        }
+        Typed::Unseen => t("The session's terminal couldn't be read, so nothing was pressed."),
+        Typed::Unsent => match press {
+            Press::Text => {
+                t("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.")
+            }
+            Press::Answer => t("The option's key was pressed, but the dialog is still there."),
+            Press::Stop => t("Esc was pressed, but the turn still runs."),
+        },
         Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
         Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
         Typed::Idle => t("The session showed no turn running, so nothing was pressed."),
@@ -2799,7 +2819,9 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             Typed::Failed("Access is denied.".into()),
         ] {
             assert_eq!(Typed::parse(&format!("{}\r\n", typed.line())), typed);
-            assert_eq!(typed_why(&typed).is_none(), typed == Typed::Sent);
+            for press in [Press::Text, Press::Answer, Press::Stop] {
+                assert_eq!(typed_why(press, &typed).is_none(), typed == Typed::Sent);
+            }
         }
         // Nothing written: it ended with its console.
         assert_eq!(Typed::parse(""), Typed::Gone);
@@ -2812,6 +2834,27 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         };
         assert_eq!(helper_said(&out(true)).map(|said| Typed::parse(&said)), Ok(Typed::Gone));
         assert!(matches!(helper_said(&out(false)), Err(Typed::Failed(why)) if why.contains("too long")));
+    }
+
+    /// An answer or a stop isn't told of as text typed.
+    #[test]
+    fn says_why_in_words_of_what_was_pressed() {
+        let why = |press, typed: Typed| typed_why(press, &typed).unwrap_or_default();
+        assert_eq!(
+            why(Press::Text, Typed::Unsent),
+            "Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there."
+        );
+        assert_eq!(why(Press::Answer, Typed::Unsent), "The option's key was pressed, but the dialog is still there.");
+        assert_eq!(why(Press::Stop, Typed::Unsent), "Esc was pressed, but the turn still runs.");
+        assert_eq!(why(Press::Stop, Typed::Draft), "The session's input line holds a text, so nothing was pressed.");
+        assert_eq!(why(Press::Stop, Typed::Unseen), "The session's terminal couldn't be read, so nothing was pressed.");
+        assert_eq!(why(Press::Answer, Typed::InUse), "The PC was in use a moment ago, so nothing was pressed.");
+        assert_eq!(why(Press::Text, Typed::InUse), "The PC was in use a moment ago, so nothing was typed.");
+        for press in [Press::Answer, Press::Stop] {
+            for typed in [Typed::InUse, Typed::Draft, Typed::Unseen, Typed::Unsent] {
+                assert!(!why(press, typed.clone()).contains("typed"), "{press:?} {typed:?}");
+            }
+        }
     }
 
     #[test]

@@ -819,8 +819,8 @@ it.
 ## Web companion page
 
 The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone,
-sending text from the phone, the paired devices and the certificate. It's in the list while the web
-companion is on.
+sending text from the phone, the paired devices, what phones did here (the activity log) and the
+certificate. It's in the list while the web companion is on.
 
 **What a paired phone shows**, at the address below, in its browser:
 
@@ -1044,7 +1044,8 @@ runs with your permissions on this PC, so it's fenced in like sending:
 Each phone you paired: its name, when it was paired and when it was last seen. **Remove** (red,
 asks first) takes its key back at once: it can't open the page any more, and a page it has open
 stops getting news. **Remove all**, at the list's top while there's more than one, does it for
-every one. The list shows two; more are counted below them. While
+every one. The list shows two at a time, the newest first: **Older** and **Newer** below them
+show the others, each with its buttons. While
 [sending from the phone](#send-from-the-phone-experimental) is on, **Allow sending** (asks first) or
 **Stop sending** says whether a phone may send text (**Allow sending** only while the web companion
 listens), and its row says when it last did. A phone not seen for 90 days is removed by
@@ -1054,6 +1055,34 @@ keeps only a hash of each phone's key, never the key.
 A paired phone's browser sends its key to this PC's address on every port, not only Trayward's:
 don't open other HTTPS services on this PC's address (another program's web page) from a paired
 phone.
+
+**Activity**, at the list's top, opens [Phone activity](#phone-activity).
+
+### Phone activity
+
+What phones did and tried on this PC, the newest first, ten to a page (**Newer**, **Older**): each
+text sent, dialog answered and turn stopped (green when it went through; yellow when it didn't, and
+why), each wrong PIN and a phone's right to send lost after five of them (red), and each request
+to pair, with the address it came from, and whether you allowed it (green) or refused it or didn't
+answer (yellow). An answer says the option and what the dialog asked (one that wasn't given, the
+dialog's own option, never what the phone sent); the same thing again within an hour is one entry,
+counted, and so are a phone's failures one after another, one entry per kind with the newest's
+details, so a phone can't push the rest out. **Back** returns to the page; **Clear log** (red, asks
+first) forgets all of it.
+
+What it keeps:
+
+- **Only on this PC**, in Trayward's state file: never on a phone's page (a stolen phone can't read
+  what others sent), and never sent anywhere (no MQTT, no push).
+- **A text's start only**, its first 80 characters, as the notification shows it: a text can hold
+  a password. (Claude Code keeps the whole text in its transcript anyway.)
+- **For 30 days**, and the last 200 entries at most; older ones go by themselves. Removing a phone
+  keeps its entries: after a lost phone, they're what you look at.
+- **As it was:** invisible characters that would reorder or hide part of a text show as their code
+  (`⟨U+202E⟩`), line breaks as `⏎`.
+
+It's a record for you, not proof: a program that runs as you could change the state file, as it
+could change anything else of yours.
 
 ### Certificate
 
@@ -1072,7 +1101,7 @@ itself: install the new one on your phones.
 - **New certificate** (red, asks first) makes a new CA: every phone has to install the new one
   (and should remove the old one). Paired phones stay paired.
 - **Forget everything** (red, asks first) removes every paired phone, the certificates and their
-  keys, and switches the web companion off. Remove the certificate from phones that installed it
+  keys, clears the [activity log](#phone-activity), and switches the web companion off. Remove the certificate from phones that installed it
   (Android: Settings → Security → Encryption & credentials → User credentials; iPhone: Settings →
   General → VPN & Device Management).
 

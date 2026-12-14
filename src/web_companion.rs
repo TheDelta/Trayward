@@ -6,7 +6,8 @@
 
 use crate::i18n::{f, t};
 use crate::pair_window::{self, Shown};
-use crate::settings_window::{DeviceRow, Status, Tone};
+use crate::settings_window::{ActivityRow, DeviceRow, Status, Tone};
+use crate::web::activity::{Activity, Entry, Kind};
 use crate::web::cert::fingerprint_text;
 use crate::web::companion::{CertInfo, Code, Failure, Phase, Report, State, base_url, pair_url};
 use crate::web::pairing::{Asking, Device};
@@ -48,13 +49,83 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
         .into_iter()
         .map(|d| DeviceRow {
             id: d.id.clone(),
-            name: if d.name.is_empty() { t("A phone").to_string() } else { d.name.clone() },
+            name: phone(&d.name),
             paired: trayward_core::os::local_date(d.paired_at / 1000),
             seen: seen((now_ms - d.last_seen.max(d.paired_at)) / 1000),
             may_send: d.may_send,
             sent: (d.last_sent > 0).then(|| sent((now_ms - d.last_sent).max(0) / 1000)),
         })
         .collect()
+}
+
+/// The activity log as the settings list it, the newest first: who did what (a headline in
+/// the words of the PC's bubbles), and when, in which session, why not, how often; in its tone.
+pub fn activity_rows(log: &Activity, now_ms: i64) -> Vec<ActivityRow> {
+    log.newest().map(|e| activity_row(e, now_ms)).collect()
+}
+
+fn activity_row(e: &Entry, now_ms: i64) -> ActivityRow {
+    let device = phone(&e.device);
+    let headline = match (e.kind, e.done) {
+        (Kind::Sent, true) => f("{0} sent: {1}", &[&device, &e.what]),
+        (Kind::Sent, false) => f("{0}'s text wasn't sent: {1}", &[&device, &e.what]),
+        (Kind::Answered, true) => f("{0} answered: {1}", &[&device, &e.what]),
+        (Kind::Answered, false) => f("{0}'s answer wasn't given: {1}", &[&device, &e.what]),
+        (Kind::Stopped, true) => f("{0} stopped the turn", &[&device]),
+        (Kind::Stopped, false) => f("{0} couldn't stop the turn", &[&device]),
+        (Kind::WrongPin, _) => match e.what.parse::<u32>() {
+            Ok(1) => f("{0} sent a wrong PIN: 1 try left", &[&device]),
+            Ok(left) => f("{0} sent a wrong PIN: {1} tries left", &[&device, &left]),
+            Err(_) => f("{0} sent a wrong PIN", &[&device]),
+        },
+        // How many wrong PINs it took then, if logged; else today's number.
+        (Kind::SendTaken, _) => {
+            let tries = e.what.parse::<u32>().unwrap_or(crate::web::send::PIN_TRIES);
+            f("{0} may no longer send text: {1} wrong PINs", &[&device, &tries])
+        }
+        (Kind::Pair, true) => f("{0} asked to pair: allowed on the PC", &[&device]),
+        (Kind::Pair, false) => f("{0} asked to pair and wasn't", &[&device]),
+        (Kind::Other, _) => f("{0}: something a newer version of Trayward logged", &[&device]),
+    };
+    let when =
+        format!("{} {}", trayward_core::os::local_date(e.at / 1000), trayward_core::os::local_time(e.at / 1000, false));
+    let mut parts = vec![when];
+    // A minute old at most; one from the future (the clock was set back) has its time.
+    if (0..60_000).contains(&(now_ms - e.at)) {
+        parts[0] = t("just now").to_string();
+    }
+    if !e.session.is_empty() {
+        parts.push(e.session.clone());
+    }
+    if !e.from.is_empty() {
+        parts.push(f("from {0}", &[&e.from]));
+    }
+    if !e.why.is_empty() {
+        parts.push(e.why.clone());
+    }
+    if e.count > 1 {
+        // The same day: its time; since another day: with its date.
+        let (first, at) = (e.first / 1000, e.at / 1000);
+        let date = trayward_core::os::local_date(first);
+        let since = if date == trayward_core::os::local_date(at) {
+            trayward_core::os::local_time(first, false)
+        } else {
+            format!("{date} {}", trayward_core::os::local_time(first, false))
+        };
+        parts.push(f("{0} times since {1}", &[&e.count, &since]));
+    }
+    let tone = match (e.kind, e.done) {
+        (Kind::WrongPin | Kind::SendTaken, _) => Tone::Bad,
+        (Kind::Other, _) => Tone::Info,
+        (_, true) => Tone::Good,
+        (_, false) => Tone::Warn,
+    };
+    ActivityRow { headline, detail: parts.join(" · "), tone }
+}
+
+/// A device's name, or "A phone" when it gave none.
+fn phone(name: &str) -> String {
+    if name.is_empty() { t("A phone").to_string() } else { name.to_string() }
 }
 
 /// When a device was last seen, `secs` ago: "seen just now", "seen 4m ago".
@@ -78,9 +149,16 @@ pub fn cert_line(cert: Option<&CertInfo>) -> Option<(String, String)> {
             (Some(first), Some(last)) => format!("{first}…{last}"),
             _ => full.clone(),
         };
-        let year = crate::timefmt::rfc3339(c.ca_not_after).get(..4).unwrap_or_default().to_string();
-        (short, format!("{} {year}", trayward_core::os::local_date(c.ca_not_after)))
+        (short, local_date_with_year(c.ca_not_after))
     })
+}
+
+/// The local date of `unix` with its year: the year of the same local day (near New Year,
+/// UTC's can be another).
+fn local_date_with_year(unix: i64) -> String {
+    let local = unix + crate::timefmt::utc_offset(unix);
+    let year = crate::timefmt::rfc3339(local).get(..4).unwrap_or_default().to_string();
+    format!("{} {year}", trayward_core::os::local_date(unix))
 }
 
 /// Where pairing stands while the pairing window is open.
@@ -136,16 +214,16 @@ pub fn pair_model(
         }
         Pairing::Ready(_) => Shown::Expired,
         Pairing::Asking(_, asking) if asking.expires > now_ms => Shown::Asking {
-            name: asking.name.clone(),
+            name: phone(&asking.name),
             from: asking.from.to_string(),
             check: asking.check.clone(),
             left: (asking.expires - now_ms + 999) / 1000,
         },
-        Pairing::Allowed { name, until } if *until > now_ms => Shown::Allowed(name.clone()),
+        Pairing::Allowed { name, until } if *until > now_ms => Shown::Allowed(phone(name)),
         Pairing::Asking(..) | Pairing::Allowed { .. } | Pairing::RanOut => Shown::Expired,
         Pairing::Denied => Shown::Denied,
         Pairing::Failed(why) => Shown::Failed(why.clone()),
-        Pairing::Paired(name) => Shown::Paired(name.clone()),
+        Pairing::Paired(name) => Shown::Paired(phone(name)),
     };
     // The code's own certificate, else what's known.
     let cert = match pairing {
@@ -168,7 +246,7 @@ pub fn pair_model(
 
 /// The name of a device in `devices` that isn't in `known` (it just paired), if any.
 pub fn newly_paired(known: &[String], devices: &[Device]) -> Option<String> {
-    devices.iter().find(|d| !known.contains(&d.id)).map(|d| d.name.clone())
+    devices.iter().find(|d| !known.contains(&d.id)).map(|d| phone(&d.name))
 }
 
 /// Where pairing stands after the companion's `report`, from `pairing` (`None`: the
@@ -178,11 +256,13 @@ pub fn newly_paired(known: &[String], devices: &[Device]) -> Option<String> {
 /// - It stopped listening while a code was asked for or shown, or a phone asked: the code
 ///   is no good.
 /// - A phone that sent the code asks to pair: the user is asked; no longer asking (run out)
-///   before the user answered: over.
+///   before the user answered, or the answer came too late for it: over.
 /// - A device that wasn't there before, while a code is shown or a phone was allowed: it
 ///   paired with it.
-/// - A code (or why there's none) while one was asked for; one that comes after the
-///   window closed is dropped.
+/// - A code (or why there's none) while one was asked for, or in place of the one shown: the
+///   server answers the app's asks in order, each new code cancelling the one before, so the
+///   last reply is the code that's valid (asked twice, the first one shown was cancelled
+///   already). One that comes after the window closed is dropped.
 pub fn after(pairing: Option<Pairing>, report: &Report, known: &[String]) -> (Option<Pairing>, bool) {
     let stopped = || Pairing::Failed(t("The web companion isn't listening").to_string());
     match (pairing, report) {
@@ -194,16 +274,26 @@ pub fn after(pairing: Option<Pairing>, report: &Report, known: &[String]) -> (Op
             (Some(Pairing::Asking(code, asking.clone())), false)
         }
         (Some(Pairing::Asking(..)), Report::Asking(None)) => (Some(Pairing::RanOut), false),
+        // Answered too late: the phone had stopped asking, so the answer changed nothing.
+        (Some(Pairing::Allowed { .. } | Pairing::Denied), Report::Answered { counted: false, .. }) => {
+            (Some(Pairing::RanOut), false)
+        }
         (Some(pairing @ (Pairing::Ready(_) | Pairing::Allowed { .. })), Report::Devices(devices)) => {
             match newly_paired(known, devices) {
                 Some(name) => (Some(Pairing::Paired(name)), true),
                 None => (Some(pairing), false),
             }
         }
-        (Some(Pairing::Making), Report::Code(Ok(code))) => (Some(Pairing::Ready(code.clone())), false),
+        (Some(Pairing::Making | Pairing::Ready(_)), Report::Code(Ok(code))) => {
+            (Some(Pairing::Ready(code.clone())), false)
+        }
         // The core's "not listening", in words of the app's; the system's reasons as they are.
-        (Some(Pairing::Making), Report::Code(Err(why))) if why == "not listening" => (Some(stopped()), false),
-        (Some(Pairing::Making), Report::Code(Err(why))) => (Some(Pairing::Failed(why.clone())), false),
+        (Some(Pairing::Making | Pairing::Ready(_)), Report::Code(Err(why))) if why == "not listening" => {
+            (Some(stopped()), false)
+        }
+        (Some(Pairing::Making | Pairing::Ready(_)), Report::Code(Err(why))) => {
+            (Some(Pairing::Failed(why.clone())), false)
+        }
         (pairing, _) => (pairing, false),
     }
 }
@@ -258,6 +348,38 @@ pub fn demo_devices(now_ms: i64) -> Vec<Device> {
         ..Device::default()
     };
     vec![phone("d1", "Pixel 9", 12 * day, 4 * 60_000), phone("d2", "iPad", 40 * day, 3 * day)]
+}
+
+/// The demo's made-up activity log: a few texts, an answer, a stop, a wrong PIN, a request
+/// to pair.
+pub fn demo_activity(now_ms: i64) -> Activity {
+    let min = 60_000;
+    let entry = |kind, ago: i64, done: bool| Entry { done, device: "Pixel 9".into(), ..Entry::new(kind, now_ms - ago) };
+    let mut log = Activity::default();
+    for e in [
+        Entry { device: "iPad".into(), from: "192.168.1.31".into(), ..entry(Kind::Pair, 3 * 24 * 60 * min, true) },
+        Entry { what: "2".into(), ..entry(Kind::WrongPin, 26 * 60 * min, false) },
+        Entry {
+            session: "web-shop".into(),
+            what: "run the tests and fix what fails".into(),
+            ..entry(Kind::Sent, 95 * min, true)
+        },
+        Entry {
+            session: "web-shop".into(),
+            what: "Yes · Bash command · npm test".into(),
+            ..entry(Kind::Answered, 80 * min, true)
+        },
+        Entry {
+            session: "api".into(),
+            what: "also update the changelog".into(),
+            why: t("The session was working on a turn, so nothing was typed.").into(),
+            ..entry(Kind::Sent, 40 * min, false)
+        },
+        Entry { session: "api".into(), ..entry(Kind::Stopped, 12 * min, true) },
+    ] {
+        log.add(e, now_ms);
+    }
+    log
 }
 
 /// A made-up pairing code for the demo's QR code: it pairs nothing.
@@ -400,6 +522,32 @@ mod tests {
         assert_eq!(newly_paired(&["d1".into(), "d2".into()], &devices), None);
     }
 
+    /// A phone that gave itself no name is "A phone" in the pairing window, as in the lists:
+    /// asking, allowed, paired; in English and German.
+    #[test]
+    fn a_phone_without_a_name_is_a_phone() {
+        let code = test_code(NOW);
+        let asking = Asking {
+            name: String::new(),
+            from: "192.168.1.30".parse().unwrap(),
+            expires: NOW + 60_000,
+            check: "1".into(),
+        };
+        let nameless = Device { id: "new".into(), ..Device::default() };
+        for (lang, a_phone) in [(Choice::English, "A phone"), (Choice::German, "Ein Handy")] {
+            i18n::set(lang);
+            let shown = |p: &Pairing| pair_model(true, p, None, "", NOW).shown;
+            let asked = Pairing::Asking(code.clone(), asking.clone());
+            assert!(matches!(shown(&asked), Shown::Asking { name, .. } if name == a_phone));
+            let allowed = answered(asked, true, NOW);
+            assert_eq!(shown(&allowed), Shown::Allowed(a_phone.into()));
+            let paired = newly_paired(&[], std::slice::from_ref(&nameless));
+            assert_eq!(paired.as_deref(), Some(a_phone));
+            assert_eq!(shown(&Pairing::Paired(String::new())), Shown::Paired(a_phone.into()));
+        }
+        i18n::set(Choice::English);
+    }
+
     /// What the companion reports moves pairing on: a code comes, a phone pairs, the
     /// companion stops listening; nothing while the window is closed.
     #[test]
@@ -420,6 +568,23 @@ mod tests {
         );
         // A code for a window that closed: dropped.
         assert_eq!(after(None, &Report::Code(Ok(code.clone())), &known), (None, false));
+        // Asked twice (New code twice, or the window closed and opened again before the first
+        // came): the server cancelled the first code making the second, so the second replaces it.
+        let second = Code {
+            url: crate::web::companion::Wiped::new("https://192.168.1.20:47832/#pair=y".into()),
+            ..code.clone()
+        };
+        let (first, _) = after(Some(Pairing::Making), &Report::Code(Ok(code.clone())), &known);
+        assert_eq!(
+            after(first.clone(), &Report::Code(Ok(second.clone())), &known),
+            (Some(Pairing::Ready(second)), false)
+        );
+        let failed = after(first.clone(), &Report::Code(Err("no random numbers".into())), &known);
+        assert_eq!(failed, (Some(Pairing::Failed("no random numbers".into())), false), "the first is cancelled too");
+        // A phone asks, is allowed, paired: a late code changes none of it.
+        for state in [Pairing::Denied, Pairing::Paired("Pixel".into()), Pairing::RanOut] {
+            assert_eq!(after(Some(state.clone()), &Report::Code(Ok(code.clone())), &known).0, Some(state));
+        }
         // A phone pairs: its name, and the code is cancelled; a device list without a new one: nothing.
         let devices = demo_devices(NOW);
         assert_eq!(
@@ -469,6 +634,12 @@ mod tests {
         assert_eq!(answered(got.clone().unwrap(), false, NOW), Pairing::Denied);
         assert_eq!(pair_model(true, &Pairing::Denied, None, "", NOW).shown, Shown::Denied);
         assert_eq!(answered(Pairing::Making, true, NOW), Pairing::Making, "none asks");
+        // The answer came too late (the request had run out): over, whatever it was.
+        let late = |allow| Report::Answered { allow, counted: false };
+        assert_eq!(after(Some(allowed.clone()), &late(true), &known).0, Some(Pairing::RanOut));
+        assert_eq!(after(Some(Pairing::Denied), &late(false), &known).0, Some(Pairing::RanOut));
+        let counted = Report::Answered { allow: true, counted: true };
+        assert_eq!(after(Some(allowed.clone()), &counted, &known).0, Some(allowed.clone()));
         // Allowed, its answer and the new device come: paired.
         let (got, cancel) = after(Some(allowed.clone()), &Report::Asking(None), &known);
         assert_eq!((got, cancel), (Some(allowed.clone()), false));
@@ -494,8 +665,101 @@ mod tests {
         let full = fingerprint_text(&s.cert.unwrap().ca_sha256);
         let (first, last) = (full.get(..11).unwrap(), full.get(84..).unwrap());
         assert_eq!(fingerprint, format!("{first}…{last}"));
-        let year = crate::timefmt::rfc3339(s.cert.unwrap().ca_not_after).get(..4).unwrap().to_string();
-        assert!(until.ends_with(&year), "{until}");
+        assert_eq!(until, local_date_with_year(s.cert.unwrap().ca_not_after));
         assert_eq!(cert_line(None), None);
+    }
+
+    /// The year is the local day's, also when UTC is in another year already (or still).
+    #[test]
+    fn a_date_near_new_year_has_its_local_year() {
+        // 2026-12-31T23:30:00Z and 2027-01-01T00:30:00Z: one of them is another year locally
+        // east or west of UTC.
+        for unix in [1_798_759_800, 1_798_763_400] {
+            let local = unix + crate::timefmt::utc_offset(unix);
+            let year = if local < 1_798_761_600 { "2026" } else { "2027" };
+            let shown = local_date_with_year(unix);
+            assert!(shown.ends_with(&format!(" {year}")), "{shown}");
+            assert_eq!(shown, format!("{} {year}", trayward_core::os::local_date(unix)));
+        }
+    }
+
+    /// The log as the settings list it: the newest first, in the bubbles' words, its tone; when,
+    /// where, from where, why not, how often.
+    #[test]
+    fn lists_the_activity_newest_first() {
+        let now = 1_800_000_000_000;
+        let rows = activity_rows(&demo_activity(now), now);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].headline, "Pixel 9 stopped the turn");
+        assert_eq!(rows[0].tone, Tone::Good);
+        assert!(rows[0].detail.ends_with(" · api"), "{}", rows[0].detail);
+        let refused = &rows[1];
+        assert_eq!(refused.headline, "Pixel 9's text wasn't sent: also update the changelog");
+        assert_eq!(refused.tone, Tone::Warn);
+        assert!(refused.detail.ends_with("The session was working on a turn, so nothing was typed."));
+        assert!(rows[2].headline.starts_with("Pixel 9 answered: Yes · Bash command"));
+        let wrong = &rows[4];
+        assert_eq!((wrong.headline.as_str(), wrong.tone), ("Pixel 9 sent a wrong PIN: 2 tries left", Tone::Bad));
+        let paired = &rows[5];
+        assert_eq!(paired.headline, "iPad asked to pair: allowed on the PC");
+        assert!(paired.detail.ends_with(" · from 192.168.1.31"), "{}", paired.detail);
+        // A minute old at most: just now. Repeats: how often, since when.
+        let mut log = Activity::default();
+        let pin = |at| Entry { device: String::new(), what: "x".into(), ..Entry::new(Kind::WrongPin, at) };
+        log.add(pin(now - 600_000), now);
+        log.add(pin(now - 30_000), now);
+        let row = &activity_rows(&log, now)[0];
+        assert_eq!(row.headline, "A phone sent a wrong PIN");
+        // The same day: the time alone, no weekday.
+        let since = trayward_core::os::local_time((now - 600_000) / 1000, false);
+        assert_eq!(row.detail, format!("just now · 2 times since {since}"));
+        // From the future (the clock was set back): its date and time, not "just now".
+        let ahead = activity_row(&pin(now + 3_600_000), now);
+        assert!(!ahead.detail.starts_with("just now"), "{}", ahead.detail);
+        let when = trayward_core::os::local_time((now + 3_600_000) / 1000, false);
+        assert!(ahead.detail.ends_with(&when), "{}", ahead.detail);
+        // Since another day: with its date.
+        let first = now - 48 * 3_600_000;
+        let row = activity_row(&Entry { count: 9, first, ..pin(now) }, now);
+        let date = trayward_core::os::local_date(first / 1000);
+        assert!(row.detail.contains(&format!("9 times since {date} ")), "{}", row.detail);
+        // Not paired; a kind a newer version logged; lost the right.
+        for (kind, done, headline, tone) in [
+            (Kind::Pair, false, "P asked to pair and wasn't", Tone::Warn),
+            (Kind::Other, false, "P: something a newer version of Trayward logged", Tone::Info),
+            (Kind::SendTaken, false, "P may no longer send text: 5 wrong PINs", Tone::Bad),
+            (Kind::WrongPin, false, "P sent a wrong PIN", Tone::Bad),
+            (Kind::Stopped, false, "P couldn't stop the turn", Tone::Warn),
+            (Kind::Answered, false, "P's answer wasn't given: No", Tone::Warn),
+            (Kind::Sent, true, "P sent: No", Tone::Good),
+        ] {
+            let e = Entry { done, device: "P".into(), what: "No".into(), ..Entry::new(kind, now) };
+            let row = activity_row(&e, now);
+            assert_eq!((row.headline.as_str(), row.tone), (headline, tone), "{kind:?}");
+        }
+        // One try left: singular. Lost the right after the number of tries logged with it.
+        for (kind, what, headline) in [
+            (Kind::WrongPin, "1", "P sent a wrong PIN: 1 try left"),
+            (Kind::WrongPin, "0", "P sent a wrong PIN: 0 tries left"),
+            (Kind::SendTaken, "3", "P may no longer send text: 3 wrong PINs"),
+            (Kind::SendTaken, "", "P may no longer send text: 5 wrong PINs"),
+        ] {
+            let e = Entry { device: "P".into(), what: what.into(), ..Entry::new(kind, now) };
+            assert_eq!(activity_row(&e, now).headline, headline, "{kind:?} {what:?}");
+        }
+    }
+
+    #[test]
+    fn lists_the_activity_in_german() {
+        crate::i18n::set(crate::i18n::Choice::German);
+        let now = 1_800_000_000_000;
+        let rows = activity_rows(&demo_activity(now), now);
+        assert_eq!(rows[0].headline, "Pixel 9 hat den Durchgang gestoppt", "the bubble's own words");
+        assert_eq!(rows[4].headline, "Pixel 9 sandte eine falsche PIN: noch 2 Versuche");
+        let pin = |what: &str| Entry { device: "P".into(), what: what.into(), ..Entry::new(Kind::WrongPin, now) };
+        assert_eq!(activity_row(&pin("1"), now).headline, "P sandte eine falsche PIN: noch 1 Versuch");
+        let taken = Entry { device: "P".into(), what: "3".into(), ..Entry::new(Kind::SendTaken, now) };
+        assert_eq!(activity_row(&taken, now).headline, "P darf keinen Text mehr senden: 3 falsche PINs");
+        crate::i18n::set(crate::i18n::Choice::English);
     }
 }
