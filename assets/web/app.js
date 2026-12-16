@@ -39,4 +39,5 @@ const page = new Page({
   notify: (title, options) =>
     navigator.serviceWorker?.ready.then((r) => r.showNotification(title, options)),
 });
-page.start();
+// Not awaited: each part of the page catches its own failures (offline, a refused request).
+void page.start();
