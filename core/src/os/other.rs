@@ -32,6 +32,33 @@ pub fn started_by(_pid: u32, _unix_secs: i64) -> bool {
     true
 }
 
+/// When the process started, in unix seconds: unknown here.
+pub fn process_started(_pid: u32) -> Option<i64> {
+    None
+}
+
+/// The titles of a process's windows: none known here (nor on Linux, where a
+/// Wayland desktop doesn't tell one program another's windows).
+pub fn window_titles(_pid: u32) -> Vec<String> {
+    Vec::new()
+}
+
+/// A system library loaded at run time (see `os::sqlite`): none here.
+pub mod library {
+    /// Never loaded here.
+    pub struct Library;
+
+    impl Library {
+        pub fn load(_name: &str) -> Option<Library> {
+            None
+        }
+
+        pub fn symbol(&self, _name: &str) -> Option<*const ()> {
+            None
+        }
+    }
+}
+
 /// The executable of a running process: unknown here.
 pub fn process_image(_pid: u32) -> Option<PathBuf> {
     None

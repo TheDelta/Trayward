@@ -1,5 +1,5 @@
-//! What Trayward asks of the operating system: processes, running other
-//! programs, local time, the display language, changes in a folder, HTTPS and TLS (as a client
+//! What Trayward asks of the operating system: processes and their windows' titles, running other
+//! programs, reading an SQLite database (`sqlite.rs`), local time, the display language, changes in a folder, HTTPS and TLS (as a client
 //! and a server), certificates and keys, listening on a port, randomness and hashing. The logic in
 //! this crate goes through here and never calls a system API itself, so
 //! another system only needs its own module next to `windows`.
@@ -29,11 +29,16 @@ mod platform;
 #[path = "other.rs"]
 mod platform;
 
+pub mod sqlite;
+
 pub use platform::crypto::{random, sha256};
 use platform::current_path;
+#[cfg(windows)]
+pub use platform::windows_of;
 pub use platform::{
     DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_image,
-    process_start_time, process_table, secret, started_by, system_language_is_german, tls, trim_heap, utc_offset,
+    process_start_time, process_started, process_table, secret, started_by, system_language_is_german, tls, trim_heap,
+    utc_offset, window_titles,
 };
 
 /// A process in [`process_table`].
@@ -93,6 +98,24 @@ fn data_dir_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) 
     // A relative path in it is no setting (the XDG Base Directory specification).
     let xdg = set("XDG_DATA_HOME").filter(|d| d.is_absolute());
     Some(xdg.or_else(|| Some(set("HOME")?.join(".local").join("share")))?.join("trayward"))
+}
+
+/// Where programs keep the user's settings: `%APPDATA%` on Windows; elsewhere
+/// `$XDG_CONFIG_HOME`, which is `~/.config` unless set otherwise. VS Code's are in its
+/// `Code` folder there.
+pub fn config_home() -> Option<PathBuf> {
+    config_home_in(cfg!(windows), |name| std::env::var_os(name))
+}
+
+/// [`config_home`] on Windows (`windows`) or elsewhere, with the environment `var` gives.
+fn config_home_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if windows {
+        return set("APPDATA");
+    }
+    // A relative path in it is no setting (the XDG Base Directory specification).
+    let xdg = set("XDG_CONFIG_HOME").filter(|d| d.is_absolute());
+    xdg.or_else(|| Some(set("HOME")?.join(".config")))
 }
 
 /// The PC's name on the network, in lower case, if it has one.
@@ -420,6 +443,24 @@ mod tests {
         let relative = env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "data")]);
         assert_eq!(data_dir_in(false, relative), Some(PathBuf::from("/home/u/.local/share/trayward")));
         assert_eq!(data_dir_in(false, env(&[])), None);
+    }
+
+    #[test]
+    fn finds_the_settings_folder_on_each_system() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(k, _)| *k == name).map(|(_, v)| std::ffi::OsString::from(v))
+        };
+        let windows = config_home_in(true, env(&[("APPDATA", "C:/Users/u/AppData/Roaming")]));
+        assert_eq!(windows, Some(PathBuf::from("C:/Users/u/AppData/Roaming")));
+        assert_eq!(config_home_in(true, env(&[("APPDATA", "")])), None);
+        let home = env(&[("HOME", "/home/u")]);
+        assert_eq!(config_home_in(false, home), Some(PathBuf::from("/home/u/.config")));
+        const CONFIG: &str = if cfg!(windows) { "C:/config" } else { "/config" };
+        let xdg = env(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", CONFIG)]);
+        assert_eq!(config_home_in(false, xdg), Some(PathBuf::from(CONFIG)));
+        let relative = env(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "config")]);
+        assert_eq!(config_home_in(false, relative), Some(PathBuf::from("/home/u/.config")));
+        assert_eq!(config_home_in(false, env(&[])), None);
     }
 
     #[test]

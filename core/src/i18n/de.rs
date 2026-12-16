@@ -74,4 +74,7 @@ pub const DE: Table = &[
     ("Jan", "Jan"), ("Feb", "Feb"), ("Mar", "Mär"), ("Apr", "Apr"), ("May", "Mai"), ("Jun", "Jun"),
     ("Jul", "Jul"), ("Aug", "Aug"), ("Sep", "Sep"), ("Oct", "Okt"), ("Nov", "Nov"), ("Dec", "Dez"),
     ("Sun", "So"), ("Mon", "Mo"), ("Tue", "Di"), ("Wed", "Mi"), ("Thu", "Do"), ("Fri", "Fr"), ("Sat", "Sa"),
+    // From vscode.rs:
+    ("The session's folder is part of a multi-root workspace, which can't be switched to.", "Der Ordner der Sitzung gehört zu einem Arbeitsbereich mit mehreren Stammordnern; dorthin kann Trayward nicht wechseln."),
+    ("No open VS Code window has this session's folder. Was the window closed?", "Kein offenes VS-Code-Fenster hat den Ordner dieser Sitzung. Wurde das Fenster geschlossen?"),
 ];

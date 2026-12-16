@@ -114,9 +114,86 @@ pub fn process_alive(pid: u32, started: Option<u64>) -> bool {
 /// seconds of slack). A file that names a pid (a lock) was written by that
 /// process only if so: Windows reuses pids. Unknown counts as yes.
 pub fn started_by(pid: u32, unix_secs: i64) -> bool {
+    process_started(pid).is_none_or(|s| s <= unix_secs + 5)
+}
+
+/// When the process `pid` started, in unix seconds.
+pub fn process_started(pid: u32) -> Option<i64> {
     // FILETIME ticks (100 ns since 1601) to unix seconds.
-    let started = process_start_time(pid).map(|t| (t / 10_000_000) as i64 - 11_644_473_600);
-    started.is_none_or(|s| s <= unix_secs + 5)
+    process_start_time(pid).map(|t| (t / 10_000_000) as i64 - 11_644_473_600)
+}
+
+/// The titles of the visible top-level windows of process `pid`.
+pub fn window_titles(pid: u32) -> Vec<String> {
+    windows_of(pid).into_iter().map(|(_, title)| title).collect()
+}
+
+/// The visible top-level windows of process `pid` that have a title: handle and title.
+pub fn windows_of(pid: u32) -> Vec<(isize, String)> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    struct Find {
+        pid: u32,
+        titles: Vec<(isize, String)>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lp` points to the `Find` below, alive for the whole EnumWindows call.
+        let find = unsafe { &mut *(lp.0 as *mut Find) };
+        let mut owner = 0u32;
+        let mut buf = [0u16; 512];
+        // SAFETY: plain queries with valid out-pointers; the title comes from
+        // the window's cached caption, without sending it a message.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == find.pid && IsWindowVisible(hwnd).as_bool() {
+                let len = GetWindowTextW(hwnd, &mut buf);
+                if len > 0 {
+                    let title = buf.get(..usize::try_from(len).unwrap_or(0)).unwrap_or_default();
+                    find.titles.push((hwnd.0 as isize, String::from_utf16_lossy(title)));
+                }
+            }
+        }
+        true.into()
+    }
+    let mut find = Find { pid, titles: Vec::new() };
+    // SAFETY: the callback only uses `find` during this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut find as *mut Find as isize)) };
+    find.titles
+}
+
+/// A system library loaded at run time (see `os::sqlite`), from the Windows folder only.
+pub mod library {
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::{HSTRING, PCSTR};
+
+    /// A loaded library, unloaded when dropped.
+    pub struct Library(HMODULE);
+
+    impl Library {
+        /// Loads `name` (`winsqlite3.dll`) from System32, never from the exe's folder.
+        pub fn load(name: &str) -> Option<Library> {
+            // SAFETY: loads a system DLL from System32 only.
+            unsafe { LoadLibraryExW(&HSTRING::from(name), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok().map(Library)
+        }
+
+        /// The address of the function `name`; the caller gives it its documented type.
+        pub fn symbol(&self, name: &str) -> Option<*const ()> {
+            let name = std::ffi::CString::new(name).ok()?;
+            // SAFETY: the library is loaded and `name` ends in a nul.
+            let f = unsafe { GetProcAddress(self.0, PCSTR(name.as_ptr().cast())) }?;
+            Some(f as *const ())
+        }
+    }
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            // SAFETY: we loaded it, and nothing of it is used after the drop.
+            let _ = unsafe { FreeLibrary(self.0) };
+        }
+    }
 }
 
 /// Full path of a running process's executable.

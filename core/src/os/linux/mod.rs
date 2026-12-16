@@ -15,7 +15,41 @@ pub mod tls;
 #[path = "../other.rs"]
 mod fallback;
 
-pub use fallback::{cert, crypto, net, secret};
+pub use fallback::{cert, crypto, net, secret, window_titles};
+
+/// A system library loaded at run time (see `os::sqlite`), by its versioned name
+/// (`libsqlite3.so.0`) from the system's library folders.
+pub mod library {
+    /// A loaded library, unloaded when dropped.
+    pub struct Library(std::ptr::NonNull<std::ffi::c_void>);
+
+    impl Library {
+        pub fn load(name: &str) -> Option<Library> {
+            let name = std::ffi::CString::new(name).ok()?;
+            // SAFETY: `name` ends in a nul. Loading runs the library's initialisers, so only
+            // a system library is loaded, by a name without a slash: the dynamic linker looks
+            // for it in LD_LIBRARY_PATH (the user's own), the exe's RUNPATH (Trayward's build
+            // sets none), then the system's library cache and folders, which only root writes.
+            let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            std::ptr::NonNull::new(handle).map(Library)
+        }
+
+        /// The address of the function `name`; the caller gives it its documented type.
+        pub fn symbol(&self, name: &str) -> Option<*const ()> {
+            let name = std::ffi::CString::new(name).ok()?;
+            // SAFETY: the library is loaded and `name` ends in a nul.
+            let f = unsafe { libc::dlsym(self.0.as_ptr(), name.as_ptr()) };
+            (!f.is_null()).then_some(f as *const ())
+        }
+    }
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            // SAFETY: we loaded it, and nothing of it is used after the drop.
+            unsafe { libc::dlclose(self.0.as_ptr()) };
+        }
+    }
+}
 
 /// PATH as it is now: Linux has no place it's kept apart from the processes, so only
 /// the one Trayward started with is known.
@@ -91,10 +125,13 @@ fn ticks_per_second() -> u64 {
 /// slack). A file that names a pid (a lock) was written by that process only if so:
 /// Linux reuses pids. Unknown counts as yes.
 pub fn started_by(pid: u32, unix_secs: i64) -> bool {
-    let started = process_start_time(pid)
-        .zip(boot_time())
-        .map(|(ticks, boot)| boot.saturating_add(i64::try_from(ticks / ticks_per_second()).unwrap_or(i64::MAX)));
-    started.is_none_or(|s| s <= unix_secs.saturating_add(5))
+    process_started(pid).is_none_or(|s| s <= unix_secs.saturating_add(5))
+}
+
+/// When the process `pid` started, in unix seconds.
+pub fn process_started(pid: u32) -> Option<i64> {
+    let (ticks, boot) = process_start_time(pid).zip(boot_time())?;
+    Some(boot.saturating_add(i64::try_from(ticks / ticks_per_second()).unwrap_or(i64::MAX)))
 }
 
 /// Full path of a running process's executable: only the user's own processes say.

@@ -1271,9 +1271,7 @@ Vom Handy antworten einschalten?"),
     ("its screen couldn't be read after the key", "sein Bildschirm ließ sich nach der Taste nicht lesen"),
     ("it would take too long to type, so nothing was typed", "das Tippen würde zu lange dauern, deshalb wurde nichts getippt"),
     ("Enter for a line break sent the text before it as a prompt, so the rest wasn't typed", "Enter für einen Zeilenumbruch hat den Text davor als Prompt gesendet, deshalb wurde der Rest nicht getippt"),
-    // From vscode.rs:
-    ("The session's folder is part of a multi-root workspace, which can't be switched to.", "Der Ordner der Sitzung gehört zu einem Arbeitsbereich mit mehreren Stammordnern; dorthin kann Trayward nicht wechseln."),
-    ("No open VS Code window has this session's folder. Was the window closed?", "Kein offenes VS-Code-Fenster hat den Ordner dieser Sitzung. Wurde das Fenster geschlossen?"),
+    // From vscode_switch.rs:
     ("Couldn't start VS Code: {0}", "VS Code ließ sich nicht starten: {0}"),
     ("Unexpected session id.", "Unerwartete Sitzungs-ID."),
     ("Can't find VS Code's exe.", "Die Programmdatei von VS Code wurde nicht gefunden."),

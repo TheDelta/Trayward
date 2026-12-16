@@ -27,7 +27,7 @@ use crate::tip;
 use crate::usage::{self, FetchError, Usage};
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{forecast, settings, sound, store, theme, timefmt, tracking, uia, vscode};
+use crate::{forecast, settings, sound, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -1741,7 +1741,7 @@ impl App {
             return;
         }
         let Some(s) = self.sessions.get(id) else { return };
-        let target = s.in_vscode().then(|| vscode::Target {
+        let target = s.in_vscode().then(|| vscode_switch::Target {
             session_id: s.id.clone(),
             cwd: s.cwd.clone(),
             ide_pid: s.ide_pid,
@@ -1769,7 +1769,7 @@ impl App {
                 Err::<(), String>(i18n::t("Demo mode: this would now open the session in VS Code.").into()),
             ),
             Some(t) => {
-                std::thread::spawn(move || post_boxed(ctl, POSTED_SWITCHED, vscode::switch_to(&dir, &t)));
+                std::thread::spawn(move || post_boxed(ctl, POSTED_SWITCHED, vscode_switch::switch_to(&dir, &t)));
             }
             None => match terminal {
                 Some(_) if crate::demo::active() => post_boxed(
