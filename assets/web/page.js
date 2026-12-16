@@ -808,7 +808,7 @@ export class Page {
   /** Back on the screen: the sound woken; while offline, tried again at once. */
   visible() {
     if (!this.d.hidden) this.wakeAudio();
-    if (!this.d.hidden && !this.stream && this.timer !== null) this.reload();
+    if (!this.d.hidden && !this.stream && this.timer !== null) void this.reload();
   }
 
   /** Shows what the address asks for. */
@@ -933,7 +933,7 @@ export class Page {
     });
     again.addEventListener("click", () => {
       this.attempt = 0;
-      this.reload();
+      void this.reload();
     });
     // Modal while it shows: what's below can't be reached; the head says it for readers too.
     const cover = h(
@@ -1459,7 +1459,7 @@ export class Page {
       // Waiting on something else than when it was read: read from the start.
       if (this.looked !== null) this.stopLooking();
       this.looked = key;
-      this.loadChoices();
+      void this.loadChoices();
     }
     if (this.shownKey === (this.dialog?.key ?? null)) return;
     this.shownKey = this.dialog?.key ?? null;
