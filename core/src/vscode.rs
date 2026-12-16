@@ -1,63 +1,58 @@
-//! VS Code windows: which one a session belongs to, its name, and bringing a
-//! session's tab to the front.
+//! VS Code windows, as far as reading goes: which one a session belongs to and
+//! its name. Bringing a session's tab to the front is the app's (on Windows,
+//! `src/vscode_switch.rs`).
 //!
-//! 1. Claude Code's VS Code extension writes a lock file per window to
-//!    `~/.claude/ide/*.lock` listing its workspace folders (for WSL windows,
-//!    in the distribution's `~/.claude`). The folder that contains the
-//!    session's working directory tells us the window.
-//! 2. Starting VS Code's exe with that folder (or, for WSL, its
-//!    `vscode-remote://wsl+<distro>/…` URI) makes VS Code focus the window that
-//!    already has it open.
-//! 3. `<scheme>://anthropic.claude-code/open?session=<id>` then makes the
-//!    extension reveal that session's tab in the focused window.
+//! Claude Code's VS Code extension writes a lock file per window to
+//! `~/.claude/ide/*.lock` listing its workspace folders (for WSL windows, in the
+//! distribution's `~/.claude`). The folder that contains the session's working
+//! directory tells the window. Its name is what VS Code's `window.title` makes of
+//! that folder, or the folder's own name.
 //!
-//! The URI goes to whichever VS Code window is active, and the extension opens
-//! a second copy of a session it doesn't have, so step 3 only runs once the
-//! right window is known to be in front.
+//! Paths compare as the system does: on Windows without regard to case and with
+//! `\` and `/` alike; elsewhere exactly, but for a trailing `/`.
 
-use crate::{registry, win};
+use crate::os;
 use serde::Deserialize;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
-};
 
+/// One VS Code window, as Claude Code's extension describes it in its lock file.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeLock {
-    pid: u32,
+    /// VS Code's process (on Windows its main one; in WSL the server's, inside Linux).
+    pub pid: u32,
     #[serde(default)]
-    workspace_folders: Vec<String>,
+    pub workspace_folders: Vec<String>,
 }
 
-/// What to switch to, copied from the session.
-#[derive(Clone, Debug)]
-pub struct Target {
-    pub session_id: String,
-    pub cwd: String,
-    /// VS Code's main process, if a hook reported it.
-    pub ide_pid: Option<u32>,
-    /// WSL distribution, or `None` for Windows.
-    pub distro: Option<String>,
-}
+/// VS Code's product folders under [`os::config_home`]: the stable and the Insiders build.
+const PRODUCTS: [&str; 2] = ["Code", "Code - Insiders"];
+
+/// VS Code's main program, by the name the process list has for it.
+#[cfg(windows)]
+const PROGRAMS: [&str; 2] = ["Code.exe", "Code - Insiders.exe"];
+#[cfg(not(windows))]
+const PROGRAMS: [&str; 2] = ["code", "code-insiders"];
 
 fn normalize(p: &str) -> String {
-    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    if cfg!(windows) {
+        p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    } else {
+        p.replace('\\', "/").trim_end_matches('/').to_string()
+    }
 }
 
 /// Whether `dir` is `folder` or inside it.
 fn contains(folder: &str, dir: &str) -> bool {
     let (f, d) = (normalize(folder), normalize(dir));
-    !f.is_empty() && (d == f || d.strip_prefix(&f).is_some_and(|rest| rest.starts_with('\\')))
+    let separator = if cfg!(windows) { '\\' } else { '/' };
+    !f.is_empty() && (d == f || d.strip_prefix(&f).is_some_and(|rest| rest.starts_with(separator)))
 }
 
 /// The window (by its lock) and folder holding `cwd`: the deepest matching
 /// workspace folder wins. With `single_only`, multi-root windows are skipped
 /// (VS Code only focuses a window by folder when that folder is all it has).
-fn find_folder<'a>(locks: &'a [IdeLock], cwd: &str, single_only: bool) -> Result<(&'a IdeLock, &'a str), String> {
+pub fn find_folder<'a>(locks: &'a [IdeLock], cwd: &str, single_only: bool) -> Result<(&'a IdeLock, &'a str), String> {
     let mut best: Option<(&IdeLock, &str)> = None;
     let mut multi_root = false;
     for lock in locks {
@@ -83,8 +78,8 @@ fn find_folder<'a>(locks: &'a [IdeLock], cwd: &str, single_only: bool) -> Result
     })
 }
 
-/// IDE lock files in `config_dir`. On Windows, locks of VS Code processes
-/// that exited are skipped; WSL lock pids can't be checked from here.
+/// IDE lock files in `config_dir`. With `check_alive`, locks of VS Code processes
+/// that exited are skipped (WSL lock pids can't be checked from Windows).
 pub fn read_locks(config_dir: &Path, check_alive: bool) -> Vec<IdeLock> {
     let Ok(entries) = std::fs::read_dir(config_dir.join("ide")) else { return Vec::new() };
     entries
@@ -96,7 +91,7 @@ pub fn read_locks(config_dir: &Path, check_alive: bool) -> Vec<IdeLock> {
             let written = e.metadata().and_then(|m| m.modified()).ok();
             let written =
                 written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-            let alive = win::process_alive(lock.pid, None) && written.is_none_or(|w| win::started_by(lock.pid, w));
+            let alive = os::process_alive(lock.pid, None) && written.is_none_or(|w| os::started_by(lock.pid, w));
             (!check_alive || alive).then_some(lock)
         })
         .collect()
@@ -108,7 +103,7 @@ pub fn workspace_folder(locks: &[IdeLock], cwd: &str) -> Option<String> {
 }
 
 /// Whether any lock names a folder holding `cwd`.
-fn locked(locks: &[IdeLock], cwd: &str) -> bool {
+pub fn locked(locks: &[IdeLock], cwd: &str) -> bool {
     locks.iter().any(|l| l.workspace_folders.iter().any(|f| contains(f, cwd)))
 }
 
@@ -134,14 +129,14 @@ fn folder_by_title(cwd: &str, titles: &[String], open: &[String], name_of: impl 
     None
 }
 
-/// The folders of VS Code's windows (Windows paths), as VS Code records them
-/// in its `storage.json` to restore them. It keeps the record while it runs,
-/// so a window just closed may still be in it: the window's title confirms it.
+/// The folders of VS Code's windows on this PC, as VS Code records them in its
+/// `storage.json` to restore them. It keeps the record while it runs, so a window
+/// just closed may still be in it: the window's title confirms it.
 fn window_folders() -> Vec<String> {
-    let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) else { return Vec::new() };
+    let Some(config) = os::config_home() else { return Vec::new() };
     let mut folders = Vec::new();
-    for product in ["Code", "Code - Insiders"] {
-        let file = appdata.join(product).join(r"User\globalStorage\storage.json");
+    for product in PRODUCTS {
+        let file = config.join(product).join("User").join("globalStorage").join("storage.json");
         let Ok(v) = std::fs::read(&file).map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default())
         else {
             continue;
@@ -154,7 +149,8 @@ fn window_folders() -> Vec<String> {
     folders
 }
 
-/// `file:///c%3A/dev/app` → `c:\dev\app`; `None` for other URIs (remote windows).
+/// A `file://` URI's path: `file:///c%3A/dev/app` → `c:\dev\app` on Windows,
+/// `file:///home/u/app` → `/home/u/app` elsewhere; `None` for other URIs (remote windows).
 fn file_uri_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file:///")?;
     let bytes = rest.as_bytes();
@@ -174,18 +170,24 @@ fn file_uri_path(uri: &str) -> Option<String> {
             }
         }
     }
-    Some(String::from_utf8(out).ok()?.replace('/', "\\"))
+    let path = String::from_utf8(out).ok()?;
+    Some(if cfg!(windows) { path.replace('/', "\\") } else { format!("/{path}") })
 }
 
-/// The folder of the open VS Code window holding `cwd` on Windows, found by
-/// the window titles of VS Code's main process `pid`.
+/// The folder of the open VS Code window holding `cwd` on this PC, found by the
+/// window titles of VS Code's main process `pid` (none where the system doesn't
+/// tell them, see [`os::window_titles`]).
 pub fn folder_by_window(pid: u32, cwd: &str, user_template: Option<&str>) -> Option<String> {
-    folder_by_title(cwd, &win::window_titles(pid), &window_folders(), |d| window_name(d, user_template))
+    let titles = os::window_titles(pid);
+    if titles.is_empty() {
+        return None;
+    }
+    folder_by_title(cwd, &titles, &window_folders(), |d| window_name(d, user_template))
 }
 
-/// The folder of the open VS Code window holding `cwd` on Windows, from its
-/// lock or, without one, from the window titles.
-pub fn windows_folder(locks: &[IdeLock], cwd: &str, user_template: Option<&str>) -> Option<String> {
+/// The folder of the open VS Code window holding `cwd` on this PC (not in WSL),
+/// from its lock or, without one, from the window titles.
+pub fn local_folder(locks: &[IdeLock], cwd: &str, user_template: Option<&str>) -> Option<String> {
     if locked(locks, cwd) {
         return workspace_folder(locks, cwd);
     }
@@ -246,130 +248,44 @@ fn title_prefix(template: &str, root: &str) -> Option<String> {
 
 /// VS Code's user-level `window.title`, if set.
 pub fn user_window_title() -> Option<String> {
-    let appdata = std::env::var_os("APPDATA")?;
-    let text = std::fs::read_to_string(PathBuf::from(appdata).join(r"Code\User\settings.json")).ok()?;
-    setting_string(&text, "window.title")
+    let file = os::config_home()?.join("Code").join("User").join("settings.json");
+    setting_string(&std::fs::read_to_string(file).ok()?, "window.title")
 }
 
-/// What VS Code calls the window of `folder` (a Windows path to it): the fixed
-/// part of its `window.title`, or the folder name.
+/// What VS Code calls the window of `folder` (a path to it this PC can read): the
+/// fixed part of its `window.title`, or the folder name.
 pub fn window_name(folder: &Path, user_template: Option<&str>) -> String {
     let root = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let workspace = std::fs::read_to_string(folder.join(r".vscode\settings.json"))
+    let workspace = std::fs::read_to_string(folder.join(".vscode").join("settings.json"))
         .ok()
         .and_then(|t| setting_string(&t, "window.title"));
     workspace.as_deref().or(user_template).and_then(|t| title_prefix(t, &root)).unwrap_or(root)
 }
 
-// ---------- switching ----------
+// ---------- VS Code's processes ----------
 
-/// The URI scheme of this VS Code build (`vscode`, `vscode-insiders`, `cursor`…),
-/// read from its `product.json`.
-fn url_scheme(exe: &Path) -> String {
-    url_protocol(exe).unwrap_or_else(|| "vscode".into())
-}
-
-/// The `urlProtocol` in the `product.json` next to `exe`: only VS Code and
-/// the editors built on it have one.
-fn url_protocol(exe: &Path) -> Option<String> {
-    let dir = exe.parent().unwrap_or(Path::new("."));
-    let mut candidates = vec![dir.join("resources\\app\\product.json")];
-    // Newer builds keep resources in a per-version subfolder.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        candidates.extend(entries.flatten().map(|e| e.path().join("resources\\app\\product.json")));
-    }
-    candidates
-        .iter()
-        .filter_map(|p| std::fs::read(p).ok())
-        .filter_map(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .find_map(|v| v["urlProtocol"].as_str().map(str::to_string))
-}
-
-/// The exe of the process `pid`, if it is VS Code (or an editor built on it).
-/// The pid comes from a lock file or a hook and may be another program's by
-/// now: nothing else is ever started with a session's folder.
-fn vscode_exe(pid: u32) -> Result<PathBuf, String> {
-    win::process_image(pid)
-        .filter(|exe| url_protocol(exe).is_some())
-        .ok_or_else(|| crate::i18n::t("Can't find VS Code's exe.").to_string())
-}
-
-fn valid_session_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-}
-
-/// `vscode-remote://wsl+<distro><folder>`, percent-encoding what URIs don't allow.
-fn wsl_folder_uri(distro: &str, folder: &str) -> String {
-    let encode = |s: &str, keep_slash: bool| -> String {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-                b'/' if keep_slash => "/".into(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    };
-    format!("vscode-remote://wsl+{}{}", encode(distro, false), encode(folder, true))
-}
-
-/// VS Code's main process on Windows: a `Code.exe`-like process whose parent
-/// isn't the same program.
-fn main_process(table: &std::collections::HashMap<u32, win::ProcEntry>, exe_name: &str) -> Option<u32> {
+/// VS Code's main process among the processes `table`: one named `program` whose
+/// parent isn't the same program.
+pub fn main_process(table: &std::collections::HashMap<u32, os::ProcEntry>, program: &str) -> Option<u32> {
     table
         .iter()
-        .filter(|(_, e)| e.exe.eq_ignore_ascii_case(exe_name))
-        .find(|(_, e)| table.get(&e.parent).is_none_or(|p| !p.exe.eq_ignore_ascii_case(exe_name)))
+        .filter(|(_, e)| e.exe.eq_ignore_ascii_case(program))
+        .find(|(_, e)| table.get(&e.parent).is_none_or(|p| !p.exe.eq_ignore_ascii_case(program)))
         .map(|(pid, _)| *pid)
 }
 
-/// The running VS Code's main process.
-fn main_pid() -> Option<u32> {
-    let table = win::process_table();
-    main_process(&table, "Code.exe").or_else(|| main_process(&table, "Code - Insiders.exe"))
+/// The running VS Code's main process on this PC.
+pub fn main_pid() -> Option<u32> {
+    let table = os::process_table();
+    PROGRAMS.iter().find_map(|program| main_process(&table, program))
 }
 
-/// Path of the running VS Code's exe.
+/// Path of the running VS Code's program.
 pub fn running_exe() -> Option<PathBuf> {
-    win::process_image(main_pid()?)
+    os::process_image(main_pid()?)
 }
 
-/// Starts VS Code's exe like a second instance: it hands the arguments to the
-/// running VS Code and exits. Environment variables that would redirect it
-/// (e.g. when this app was started from a VS Code terminal) are cleared.
-fn launch(exe: &Path, args: &[&str]) -> Result<Child, String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(exe);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    for (key, _) in std::env::vars_os() {
-        let k = key.to_string_lossy().to_uppercase();
-        if k.starts_with("VSCODE_") || k.starts_with("ELECTRON_") {
-            cmd.env_remove(&key);
-        }
-    }
-    cmd.spawn().map_err(|e| crate::i18n::f("Couldn't start VS Code: {0}", &[&e]))
-}
-
-fn wait(mut child: Child, timeout: Duration) {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-}
-
-fn foreground_pid() -> u32 {
-    let mut pid = 0u32;
-    // SAFETY: plain queries with a valid out-pointer.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    }
-    pid
-}
+// ---------- window titles ----------
 
 /// Whether a VS Code window title belongs to the window named `name` (the
 /// start of a custom `window.title`, or the folder in VS Code's default
@@ -410,65 +326,6 @@ pub fn seen_in<'a>(title: &str, unseen: &[Unseen<'a>]) -> Vec<&'a str> {
     }
 }
 
-/// Switches to the session. Blocking; run it off the UI thread.
-/// `config_dir` is Claude Code's config folder on Windows.
-pub fn switch_to(config_dir: &Path, target: &Target) -> Result<(), String> {
-    if !valid_session_id(&target.session_id) {
-        return Err(crate::i18n::t("Unexpected session id.").into());
-    }
-    let (main_pid, exe, folder_arg): (u32, PathBuf, Vec<String>) = match &target.distro {
-        None => {
-            let locks: Vec<IdeLock> = read_locks(config_dir, true)
-                .into_iter()
-                .filter(|l| target.ide_pid.is_none_or(|p| p == l.pid))
-                .collect();
-            let (pid, folder) = if locked(&locks, &target.cwd) {
-                let (lock, folder) = find_folder(&locks, &target.cwd, true)?;
-                (lock.pid, folder.to_string())
-            } else {
-                // No lock: find the window by its title.
-                let missing = find_folder(&locks, &target.cwd, true).err().unwrap_or_default();
-                let pid = target.ide_pid.filter(|p| vscode_exe(*p).is_ok()).or_else(main_pid).ok_or(missing.clone())?;
-                let folder = folder_by_window(pid, &target.cwd, user_window_title().as_deref()).ok_or(missing)?;
-                (pid, folder)
-            };
-            (pid, vscode_exe(pid)?, vec![folder])
-        }
-        Some(distro) => {
-            let locks: Vec<IdeLock> =
-                registry::wsl_sources(distro).iter().flat_map(|s| read_locks(&s.config_dir, false)).collect();
-            let (_, folder) = find_folder(&locks, &target.cwd, true)?;
-            // WSL locks name the VS Code server inside Linux; the window belongs to VS Code on Windows.
-            let table = win::process_table();
-            let pid = main_process(&table, "Code.exe")
-                .or_else(|| main_process(&table, "Code - Insiders.exe"))
-                .ok_or(crate::i18n::t("VS Code isn't running."))?;
-            (pid, vscode_exe(pid)?, vec!["--folder-uri".into(), wsl_folder_uri(distro, folder)])
-        }
-    };
-
-    // We were just clicked, so we may hand the foreground on to VS Code.
-    // SAFETY: plain call; failure only means VS Code may flash instead.
-    let _ = unsafe { AllowSetForegroundWindow(main_pid) };
-    let args: Vec<&str> = folder_arg.iter().map(String::as_str).collect();
-    wait(launch(&exe, &args)?, Duration::from_secs(10));
-
-    // Wait until a VS Code window is in front and give VS Code a moment to
-    // register which window is active before handing it the URI.
-    let start = Instant::now();
-    while foreground_pid() != main_pid {
-        if start.elapsed() > Duration::from_secs(3) {
-            return Err(crate::i18n::t("VS Code didn't come to the front.").into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(350));
-
-    let url = format!("{}://anthropic.claude-code/open?session={}", url_scheme(&exe), target.session_id);
-    wait(launch(&exe, &["--open-url", "--", &url])?, Duration::from_secs(10));
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,13 +359,22 @@ mod tests {
     #[test]
     fn picks_deepest_single_folder_window() {
         let locks =
-            [lock(1, &["c:\\dev"]), lock(2, &["C:/dev/tools/my-app/"]), lock(3, &["c:\\dev\\tools\\my-app-old"])];
+            [lock(1, &["c:\\dev"]), lock(2, &["c:/dev/tools/my-app/"]), lock(3, &["c:\\dev\\tools\\my-app-old"])];
         let (l, f) = find_folder(&locks, "c:\\dev\\tools\\my-app\\src", true).unwrap();
-        assert_eq!((l.pid, f), (2, "C:/dev/tools/my-app/"));
+        assert_eq!((l.pid, f), (2, "c:/dev/tools/my-app/"));
         let (l, _) = find_folder(&locks, "c:\\dev\\other", true).unwrap();
         assert_eq!(l.pid, 1);
         let linux = [lock(4, &["/home/user/dev/infrastructure"])];
         assert!(find_folder(&linux, "/home/user/dev/infrastructure/terraform", true).is_ok());
+    }
+
+    /// Windows' paths don't care about case; Linux's do.
+    #[test]
+    fn compares_paths_as_the_system_does() {
+        assert_eq!(contains("C:/Dev/App", "c:\\dev\\app\\src"), cfg!(windows));
+        assert_eq!(contains("/home/u/App", "/home/u/app"), cfg!(windows));
+        assert!(contains("/home/u/app/", "/home/u/app"));
+        assert!(!contains("", "/home"));
     }
 
     #[test]
@@ -525,11 +391,13 @@ mod tests {
     fn tells_whether_a_lock_names_the_folder() {
         let locks = [lock(1, &["c:\\dev\\app"]), lock(2, &["c:\\a", "c:\\b"])];
         assert!(locked(&locks, "c:\\dev\\app\\src"));
-        assert!(locked(&locks, "C:/b"));
+        assert!(locked(&locks, "c:/b"));
         assert!(!locked(&locks, "c:\\dev\\application"));
         assert!(!locked(&[], "c:\\dev\\app"));
     }
 
+    /// Windows' paths: on Linux, `c:\dev` is one file name.
+    #[cfg(windows)]
     #[test]
     fn finds_the_folder_by_window_title_without_a_lock() {
         let folder_name = |d: &Path| d.file_name().unwrap().to_string_lossy().into_owned();
@@ -556,13 +424,29 @@ mod tests {
         assert_eq!(find(r"c:\dev\tools", &file, &folder_name), None);
     }
 
+    #[test]
+    fn finds_the_folder_by_window_title_on_linux_paths() {
+        let folder_name = |d: &Path| d.file_name().unwrap().to_string_lossy().into_owned();
+        let open = vec!["main.rs - my-app - Visual Studio Code".to_string()];
+        let folders = vec!["/home/u/my-app".to_string()];
+        let found = folder_by_title("/home/u/my-app/src", &open, &folders, folder_name);
+        assert_eq!(found.as_deref(), Some("/home/u/my-app"));
+        assert_eq!(folder_by_title("/home/u/other", &open, &folders, folder_name), None);
+    }
+
     // cspell:ignore Cber Bubuntu
     #[test]
     fn reads_folders_of_file_uris() {
-        assert_eq!(file_uri_path("file:///c%3A/dev/my%20app").as_deref(), Some(r"c:\dev\my app"));
-        assert_eq!(file_uri_path("file:///c%3A/Users/u/%C3%BCber").as_deref(), Some(r"c:\Users\u\über"));
+        if cfg!(windows) {
+            assert_eq!(file_uri_path("file:///c%3A/dev/my%20app").as_deref(), Some(r"c:\dev\my app"));
+            assert_eq!(file_uri_path("file:///c%3A/Users/u/%C3%BCber").as_deref(), Some(r"c:\Users\u\über"));
+            assert_eq!(file_uri_path("file:///c%3A/bad%"), Some(r"c:\bad%".to_string()));
+        } else {
+            assert_eq!(file_uri_path("file:///home/u/my%20app").as_deref(), Some("/home/u/my app"));
+            assert_eq!(file_uri_path("file:///home/u/%C3%BCber").as_deref(), Some("/home/u/über"));
+            assert_eq!(file_uri_path("file:///bad%"), Some("/bad%".to_string()));
+        }
         assert_eq!(file_uri_path("vscode-remote://wsl%2Bubuntu/home/u"), None);
-        assert_eq!(file_uri_path("file:///c%3A/bad%"), Some(r"c:\bad%".to_string()));
     }
 
     #[test]
@@ -586,18 +470,6 @@ mod tests {
         assert_eq!(title_prefix("Fixed name", "x").as_deref(), Some("Fixed name"));
     }
 
-    #[test]
-    fn builds_wsl_uris() {
-        assert_eq!(wsl_folder_uri("Ubuntu", "/home/user/my dev"), "vscode-remote://wsl+Ubuntu/home/user/my%20dev");
-    }
-
-    #[test]
-    fn validates_session_ids() {
-        assert!(valid_session_id("f8c204e9-e61a-4ee6-8037-3c078f9b9953"));
-        assert!(!valid_session_id(""));
-        assert!(!valid_session_id("abc&prompt=rm"));
-    }
-
     /// A folder of its own in the temp folder, removed when dropped.
     struct TempDir(PathBuf);
 
@@ -616,7 +488,7 @@ mod tests {
         }
     }
 
-    /// A pid no process has (Windows' pids are multiples of 4).
+    /// A pid no process has (Windows' pids are multiples of 4; Linux's stay far below).
     const NO_PROCESS: u32 = u32::MAX - 2;
 
     #[test]
@@ -643,7 +515,7 @@ mod tests {
         assert_eq!(pids(&alive), [me, me]);
         assert!(alive.iter().any(|l| l.workspace_folders.is_empty()));
         // A lock names the folder: its window's folder, from the lock.
-        assert_eq!(windows_folder(&alive, r"c:\dev\app\src", None).as_deref(), Some(r"c:\dev\app"));
+        assert_eq!(local_folder(&alive, r"c:\dev\app\src", None).as_deref(), Some(r"c:\dev\app"));
         // No lock folder at all.
         assert!(read_locks(&config.0.join("nowhere"), false).is_empty());
     }
@@ -659,7 +531,7 @@ mod tests {
         assert_eq!(window_name(&folder, Some("${activeEditorShort}")), "my-app");
         // The workspace's own setting wins.
         std::fs::write(
-            folder.join(r".vscode\settings.json"),
+            folder.join(".vscode").join("settings.json"),
             r#"{ "window.title": "🚀 Shop | ${activeEditorShort}", }"#,
         )
         .unwrap();
@@ -669,31 +541,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_url_scheme_of_an_editor() {
-        let dir = TempDir::new("product");
-        let exe = dir.0.join("Code.exe");
-        // None: VS Code's own.
-        assert_eq!(url_protocol(&exe), None);
-        assert_eq!(url_scheme(&exe), "vscode");
-        // Newer builds keep it in a folder per version.
-        let versioned = dir.0.join(r"1a2b3c\resources\app");
-        std::fs::create_dir_all(&versioned).unwrap();
-        std::fs::write(versioned.join("product.json"), r#"{"nameShort":"Code","urlProtocol":"vscode-insiders"}"#)
-            .unwrap();
-        assert_eq!(url_scheme(&exe), "vscode-insiders");
-        let direct = dir.0.join(r"resources\app");
-        std::fs::create_dir_all(&direct).unwrap();
-        std::fs::write(direct.join("product.json"), r#"{"urlProtocol":"cursor"}"#).unwrap();
-        assert_eq!(url_scheme(&exe), "cursor");
-        // This test isn't VS Code; a process that isn't there neither.
-        assert!(vscode_exe(std::process::id()).is_err());
-        assert!(vscode_exe(NO_PROCESS).is_err());
-    }
-
-    #[test]
     fn finds_the_main_process_of_vs_code() {
-        let entry = |parent, exe: &str| win::ProcEntry { parent, exe: exe.into() };
-        let table: std::collections::HashMap<u32, win::ProcEntry> = [
+        let entry = |parent, exe: &str| os::ProcEntry { parent, exe: exe.into() };
+        let table: std::collections::HashMap<u32, os::ProcEntry> = [
             (1, entry(0, "explorer.exe")),
             (7, entry(1, "Code.exe")),
             (8, entry(7, "Code.exe")),
@@ -708,14 +558,6 @@ mod tests {
         // A parent that's gone: it's the main one.
         let orphan = [(9, entry(5, "Code.exe"))].into_iter().collect();
         assert_eq!(main_process(&orphan, "Code.exe"), Some(9));
-    }
-
-    #[test]
-    fn switches_only_to_a_session_id() {
-        let target = Target { session_id: "x&y".into(), cwd: r"c:\dev".into(), ide_pid: None, distro: None };
-        assert!(switch_to(Path::new("nowhere"), &target).unwrap_err().contains("session id"));
-        // The window in front belongs to some process (none in a session without a desktop).
-        let _ = foreground_pid();
         // A VS Code that runs is found by its processes (only looked up).
         assert!(running_exe().is_none_or(|exe| exe.is_absolute()));
     }

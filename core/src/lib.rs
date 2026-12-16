@@ -1,12 +1,14 @@
 //! Trayward's logic, without the UI: what the AI coding agents' files and APIs
 //! say (Claude Code, Codex CLI, GitHub Copilot), session states, limits and
 //! their forecasts, alerts, statistics, kept state, MQTT, push, the update
-//! check, the user's own extensions and the web companion's server. Everything it needs from the system goes through [`os`], so the same
+//! check, the user's own extensions, the web companion's server, and the thread that
+//! reads the sessions' files (`collector`). Everything it needs from the system goes through [`os`], so the same
 //! logic can serve an app on another system. The Windows app (the root crate)
 //! adds the taskbar widget, the windows and the settings.
 
 pub mod alerts;
 pub mod codex;
+pub mod collector;
 pub mod copilot;
 pub mod demo;
 pub mod extensions;
@@ -36,4 +38,6 @@ pub mod tracking;
 pub mod transcripts;
 pub mod update;
 pub mod usage;
+pub mod vscode;
+pub mod vscode_state;
 pub mod web;

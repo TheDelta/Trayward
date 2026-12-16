@@ -1,13 +1,12 @@
 //! Background thread that gathers everything about sessions that means
 //! reading files (some of them over the slow WSL share): the session lists of
-//! Windows and of running WSL distributions, transcripts, and the names of
-//! VS Code windows. The UI thread asks for a pass and gets a [`Snapshot`].
+//! this PC and of running WSL distributions, transcripts, and the names of
+//! VS Code windows. The app asks for a pass ([`Request`]) and gets a [`Snapshot`].
 
 use crate::registry::{self, Source};
 use crate::sessions::Listed;
 use crate::transcripts::{Scanner, Stats};
 use crate::vscode;
-use crate::win::{SendHwnd, post_boxed};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -117,7 +116,7 @@ impl Collector {
         }
     }
 
-    /// Claude Code's config folders for Windows or a distribution. A
+    /// Claude Code's config folders on this PC or in a distribution. A
     /// distribution can have two: root's and a user's. None of a distribution
     /// this pass doesn't read.
     fn configs_for(&self, distro: Option<&str>) -> Vec<PathBuf> {
@@ -170,7 +169,7 @@ impl Collector {
         let locks: Vec<vscode::IdeLock> =
             self.configs_for(distro).iter().flat_map(|c| vscode::read_locks(c, distro.is_none())).collect();
         let folder = match distro {
-            None => vscode::windows_folder(&locks, cwd, user_template),
+            None => vscode::local_folder(&locks, cwd, user_template),
             Some(_) => vscode::workspace_folder(&locks, cwd),
         };
         let name = folder.map(|f| {
@@ -231,7 +230,7 @@ impl Collector {
             return Some((None, Check::Missing(Missing::Agent)));
         };
         let check = Check::Ready { running: agent.pid.is_some(), cached: agent.cached };
-        // Commits in Windows repositories are signed by this agent; WSL has its own.
+        // Commits in this PC's repositories are signed by this agent; WSL has its own.
         let last_commit = known
             .iter()
             .filter(|k| k.distro.is_none() && !k.cwd.is_empty())
@@ -240,11 +239,7 @@ impl Collector {
         let reading = GpgReading {
             cached: agent.cached,
             agent: agent.pid,
-            // FILETIME ticks (100 ns since 1601) to unix seconds.
-            agent_started: agent
-                .pid
-                .and_then(crate::win::process_start_time)
-                .map(|t| (t / 10_000_000) as i64 - 11_644_473_600),
+            agent_started: agent.pid.and_then(crate::os::process_started),
             default_ttl: setup.default_ttl,
             max_ttl: setup.max_ttl,
             last_commit,
@@ -298,7 +293,7 @@ impl Collector {
         self.read(req, vscode_exe, archived)
     }
 
-    /// Reads the session lists, transcripts and window names: Windows', and those
+    /// Reads the session lists, transcripts and window names: this PC's, and those
     /// of the distributions this pass may read (`wsl_now`).
     fn read(
         &mut self,
@@ -308,7 +303,7 @@ impl Collector {
     ) -> Snapshot {
         let known = &req.known;
         let windows = Source { distro: None, config_dir: self.config_dir.clone() };
-        let listed_at_ms = crate::win::now_ms();
+        let listed_at_ms = crate::os::now_ms();
         let mut listed = registry::list(&windows).unwrap_or_default();
         let mut scanned: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
@@ -408,9 +403,8 @@ pub struct Request {
     pub gpg: bool,
 }
 
-/// Starts the collector. Each request triggers a pass whose [`Snapshot`] is
-/// posted to `ctl` as message `msg`.
-pub fn spawn(config_dir: &Path, ctl: SendHwnd, msg: u32) -> Sender<Request> {
+/// Starts the collector. Each request triggers a pass whose [`Snapshot`] goes to `send`.
+pub fn spawn(config_dir: &Path, send: impl Fn(Snapshot) + Send + 'static) -> Sender<Request> {
     let (tx, rx) = channel::<Request>();
     let mut c = Collector::new(config_dir);
     std::thread::spawn(move || {
@@ -420,8 +414,7 @@ pub fn spawn(config_dir: &Path, ctl: SendHwnd, msg: u32) -> Sender<Request> {
                 let force = req.force || newer.force;
                 req = Request { force, ..newer };
             }
-            let snapshot = c.pass(&req);
-            post_boxed(ctl, msg, snapshot);
+            send(c.pass(&req));
         }
     });
     tx
@@ -523,7 +516,7 @@ mod tests {
         std::fs::create_dir_all(config.join("ide")).unwrap();
         std::fs::create_dir_all(&app).unwrap();
         let lock = serde_json::json!({ "pid": std::process::id(), "workspaceFolders": [app.display().to_string()] });
-        std::fs::write(config.join(r"ide\1.lock"), lock.to_string()).unwrap();
+        std::fs::write(config.join("ide").join("1.lock"), lock.to_string()).unwrap();
         let mut c = Collector::new(&config);
         let cwd = app.join("src").display().to_string();
         assert_eq!(c.window_name(None, &cwd, None).as_deref(), Some("my-app"));
@@ -554,6 +547,8 @@ mod tests {
         assert!(c.gpg_found.is_none());
         assert!(c.gpg(false, &[]).is_none());
     }
+
+    /// WSL on this PC (Windows): passes every two seconds for a
     /// minute and a half, and prints which run and which were read. To see that a
     /// stopped one stays stopped: `cargo test wsl_on_this_pc -- --ignored --nocapture`,
     /// and `wsl --terminate <distribution>` while it runs.
