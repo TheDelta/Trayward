@@ -21,7 +21,7 @@ export const SCOPES = [
 export default {
   extends: ["@commitlint/config-conventional"],
   rules: {
-    "header-max-length": [2, "always", 100], // Dependabot's titles are long
+    "header-max-length": [2, "always", 120], // Dependabot's titles are long ("… group across 1 directory")
     "scope-enum": [2, "always", SCOPES],
   },
   // Dependabot's own titles: it writes "Bump" or "bump" as it reads the history,
