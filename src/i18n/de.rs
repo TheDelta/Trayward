@@ -49,17 +49,17 @@ Vom Handy senden einschalten?"),
     ("On · allowed phones answer a session's dialogs", "An · erlaubte Handys beantworten Dialoge einer Sitzung"),
     ("On · works while sending is on", "An · wirkt, während Senden an ist"),
     ("Off · a session's dialogs are answered here", "Aus · Dialoge einer Sitzung werden hier beantwortet"),
-    ("Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question. It works while sending from the phone is on, with the same PIN.
+    ("Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question, or type an answer of your own. It works while sending from the phone is on, with the same PIN.
 
-An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. Questions with several parts or with options to tick, and answers to type, stay at the PC.
+An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. An answer of your own is one line, typed into the question's field and sent only once it shows there whole.
 
 Trayward presses the option's number only when nobody used this PC for 10 seconds and the same dialog still shows. Every answer shows a notification here.
 
 Like sending, it's early and experimental, with the same risks: use it only on a network you trust and that's secured.
 
-Switch on answering from the phone?", "Vom Handy antworten (experimentell) lässt die Handys, die Text senden dürfen, auch einen Dialog beantworten, den eine Sitzung zeigt, während sie auf dich wartet: einen Befehl oder eine Änderung einmal erlauben oder ablehnen, oder eine Option ihrer Frage wählen. Es wirkt, während Vom Handy senden an ist, mit derselben PIN.
+Switch on answering from the phone?", "Vom Handy antworten (experimentell) lässt die Handys, die Text senden dürfen, auch einen Dialog beantworten, den eine Sitzung zeigt, während sie auf dich wartet: einen Befehl oder eine Änderung einmal erlauben oder ablehnen, eine Option ihrer Frage wählen oder eine eigene Antwort tippen. Es wirkt, während Vom Handy senden an ist, mit derselben PIN.
 
-Ein erlaubter Befehl läuft mit deinen Rechten auf diesem PC. Das Handy zeigt den Dialog so, wie ihn das Terminal zeigt, und nur seine einmaligen Optionen: nie eine, die etwas dauerhaft erlaubt oder den Modus wechselt. Fragen mit mehreren Teilen oder mit Optionen zum Ankreuzen und Antworten zum Tippen bleiben am PC.
+Ein erlaubter Befehl läuft mit deinen Rechten auf diesem PC. Das Handy zeigt den Dialog so, wie ihn das Terminal zeigt, und nur seine einmaligen Optionen: nie eine, die etwas dauerhaft erlaubt oder den Modus wechselt. Eine eigene Antwort ist eine Zeile, getippt ins Feld der Frage und erst gesendet, wenn sie dort ganz steht.
 
 Trayward drückt die Zahl der Option nur, wenn 10 Sekunden niemand diesen PC benutzt hat und noch derselbe Dialog zu sehen ist. Jede Antwort zeigt hier eine Benachrichtigung.
 
@@ -1156,9 +1156,13 @@ Vom Handy antworten einschalten?"),
     ("The session showed no turn running, so nothing was pressed.", "Die Sitzung zeigte keinen laufenden Durchgang, deshalb wurde nichts gedrückt."),
     ("Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.", "Senden und Antworten von hier gehen nur für Claude Code in einem Terminal: Windows Terminal, ein Konsolenfenster oder das von VS Code, auch für WSL; im WSL-Fenster von VS Code nur in tmux. Nicht für die Claude-Code-Erweiterung von VS Code, Codex oder Copilot."),
     ("Reading the dialog on the PC…", "Der Dialog wird auf dem PC gelesen …"),
-    ("Nothing to answer from here: answer it on the PC (questions with several parts or options to tick, or answers to type).", "Von hier gibt es nichts zu beantworten: Antworte am PC (Fragen mit mehreren Teilen oder Optionen zum Ankreuzen, oder Antworten zum Tippen)."),
+    ("Nothing to answer from here: answer it on the PC.", "Von hier gibt es nichts zu beantworten: Antworte am PC."),
     ("Answering on the PC…", "Wird auf dem PC beantwortet …"),
     ("Answered: {0}.", "Beantwortet: {0}."),
+    ("Answer", "Antworten"),
+    ("Collapse", "Einklappen"),
+    ("Expand", "Ausklappen"),
+    ("The PIN you set on the PC (Settings → Web companion) lets this phone send and answer.", "Die PIN, die du am PC festgelegt hast (Einstellungen → Web-Begleiter), lässt dieses Handy senden und antworten."),
     ("Permission: the session wants to do this", "Berechtigung: Die Sitzung möchte das tun"),
     ("The session asks you (a question, not a permission)", "Die Sitzung fragt dich (eine Frage, keine Berechtigung)"),
     ("The dialog on the PC changed: here's the one it shows now.", "Der Dialog auf dem PC hat sich geändert: Hier ist der, den er jetzt zeigt."),

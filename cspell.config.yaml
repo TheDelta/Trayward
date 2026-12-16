@@ -51,6 +51,7 @@ words:
   - bidi
   - bitbucket
   - bitfield
+  - bspace
   - bstr
   - bufs
   - Cascadia
@@ -140,6 +141,7 @@ words:
   - keyinfo
   - labelledby
   - libfuzzer
+  - libuv
   - linux
   - lpfn
   - lpstr

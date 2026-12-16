@@ -19,9 +19,9 @@
 pub enum Line {
     /// Nothing: a text can be typed.
     Empty,
-    /// A text: a draft, or the hint Claude Code shows in an empty line before a session's
-    /// first prompt (`Try "…"`), which can't be told from a draft (the cursor may sit at a
-    /// draft's start too), so it counts as one.
+    /// A text: a draft, or what Claude Code shows faint in an empty line (the prompt it suggests
+    /// after a turn, the hint before a session's first prompt, `Try "…"`), which a console's
+    /// screen doesn't tell from a draft: the first key typed does (`terminal.rs`).
     Holds(String),
     /// No input line found (a menu or dialog in its place, or a terminal that shows
     /// something else).
@@ -80,7 +80,25 @@ pub fn input_line(rows: &[String]) -> Line {
     let more = rows.get(top + 2..bottom).unwrap_or_default();
     let text: Vec<&str> =
         std::iter::once(rest).chain(more.iter().map(|r| inside(r))).map(str::trim).filter(|t| !t.is_empty()).collect();
-    if text.is_empty() { Line::Empty } else { Line::Holds(text.join(" ")) }
+    let text = text.join(" ");
+    let text = without_ide_note(&text);
+    if text.is_empty() { Line::Empty } else { Line::Holds(text.to_string()) }
+}
+
+/// What Claude Code shows of the editor it's connected to (VS Code), at the start of its input
+/// line: `[⧉ In notes.md]`, `[⧉ Selected 3 lines from notes.md]`. Claude Code puts it there itself
+/// and sends it with the prompt as context; no one typed it, so it's no draft: what follows it is
+/// the line. The note ends at the first `]` followed by a space or the end (a file's name may
+/// hold one).
+fn without_ide_note(text: &str) -> &str {
+    let Some(note) = text.strip_prefix("[⧉") else { return text };
+    let end = note.char_indices().find(|&(at, c)| {
+        c == ']' && note.get(at + 1..).is_some_and(|after| after.is_empty() || after.starts_with(' '))
+    });
+    match end.and_then(|(at, _)| note.get(at + 1..)) {
+        Some(after) => after.trim(),
+        None => text,
+    }
 }
 
 /// What Claude Code's footer (below its input line) says while a turn runs, and Esc stops it.
@@ -145,22 +163,41 @@ fn wide(c: char) -> bool {
 // number key picks its option at once. [`dialog`] reads it, so a phone can be shown it and
 // answer with one of the options a phone may pick ([`Dialog::answers`]); the answer is
 // pressed only while the same dialog shows ([`Dialog::key`]).
+//
+// A question has more (as Claude Code 2.1 shows it): its last option is a field to type an
+// answer of one's own into (`Type something else`, reached with ↓, which a text then
+// replaces: [`field`]); one that takes several options ticks them with their number keys
+// (`[ ]`, `[✔]`) and ends with `Submit`, not numbered (reached with ↓, [`cursor`]); several
+// questions at once show as tabs (`Ask  Color ✔  Size  Submit`), one question each, a number
+// key going on to the next, and last the answers given with `1. Submit answers`.
 
 /// A dialog Claude Code shows while a session waits for the user.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dialog {
     /// A permission or a question.
     pub kind: DialogKind,
     /// What it shows above its options, row by row (the command, the file, the question).
     pub text: Vec<String>,
-    /// Its options, numbered from 1.
+    /// Its options, numbered from 1; a question that ticks several ends with [`SUBMIT`] (0).
     pub options: Vec<Choice>,
+    /// Several questions at once: their tabs (from its first row), the last `Submit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<Tab>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// One of the tabs of several questions at once: what it says, and whether it's answered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tab {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DialogKind {
     /// A tool may run: Yes, its lasting variants, No.
+    #[default]
     Permission,
     /// The session asks the user to pick (with "Type something" added, and in some versions
     /// "Chat about this").
@@ -168,18 +205,54 @@ pub enum DialogKind {
 }
 
 /// One of a dialog's options: its number (the key that picks it) and what it says.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     pub number: u32,
     pub label: String,
+    /// A question's field for an answer of one's own, while it's empty: answered with a text,
+    /// typed into it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
 }
+
+impl Choice {
+    pub fn new(number: u32, label: &str) -> Choice {
+        Choice { number, label: label.to_string(), typed: false }
+    }
+}
+
+/// The number a question that ticks several options gives its `Submit` (which has none: it's
+/// reached with ↓ and pressed with Enter); one of several questions at once says `Next` there,
+/// and goes on to the next.
+pub const SUBMIT: u32 = 0;
+/// What `Submit` says; the last of a question's tabs too.
+const SUBMIT_LABEL: &str = "Submit";
+/// What the row says in its place in one of several questions.
+const NEXT_LABEL: &str = "Next";
+/// The boxes of the options to tick: not ticked, ticked (✔ as Claude Code 2.1 draws it, ✓ too).
+const BOXES: [&str; 3] = ["[ ] ", "[✔] ", "[✓] "];
 
 /// The row a dialog ends with: what its keys do (in lower case: Claude Code writes it either
 /// way, `Esc to cancel · Tab to amend`, `↑/↓ to navigate · enter to select · esc to cancel`).
 const DIALOG_END: &str = "esc to cancel";
-/// The options Claude Code adds to a question: they need typing, not a pick. The first always,
-/// the second only in some versions.
+/// The options Claude Code adds to a question: the field for an answer of one's own (typed
+/// into, not picked), and in some versions one that leaves the question to chat (never offered).
 const QUESTION_EXTRAS: [&str; 2] = ["Type something", "Chat about this"];
+
+/// An option's label without its box (`[ ] `, `[✔] `): what it says.
+fn unboxed(label: &str) -> &str {
+    BOXES.iter().find_map(|b| label.strip_prefix(b)).unwrap_or(label)
+}
+
+/// The column of a row's first character but the cursor (`❯`) and spaces.
+fn column(row: &str) -> Option<usize> {
+    row.chars().position(|c| !c.is_whitespace() && c != '❯')
+}
+
+/// Whether a row has the cursor (`❯`) at its start.
+fn has_cursor(row: &str) -> bool {
+    row.trim_start().starts_with('❯')
+}
 
 /// A row that's an option: `❯ 1. Yes`, `  2. No`; its number and label.
 fn option(row: &str) -> Option<Choice> {
@@ -189,13 +262,13 @@ fn option(row: &str) -> Option<Choice> {
 /// A row that's an option, and the column its number is in (an option's other rows, and a
 /// label wrapped onto them, are indented further).
 fn option_at(row: &str) -> Option<(Choice, usize)> {
-    let column = row.chars().position(|c| !c.is_whitespace() && c != '❯')?;
+    let column = column(row)?;
     let rest = row.trim_start();
     let rest = rest.strip_prefix('❯').unwrap_or(rest).trim_start();
     let (number, label) = rest.split_once(". ")?;
     let number = number.parse::<u32>().ok().filter(|n| (1..=9).contains(n) && number.len() == 1)?;
     let label = label.trim();
-    (!label.is_empty()).then(|| (Choice { number, label: label.to_string() }, column))
+    (!label.is_empty()).then(|| (Choice::new(number, label), column))
 }
 
 /// A row that looks like a rule, wherever it starts: inside a dialog, something drawn to look
@@ -205,29 +278,110 @@ fn rule_like(row: &str) -> bool {
     row.chars().count() >= RULE_MIN && row.chars().all(|c| c == '─')
 }
 
-/// The dialog on the screen, if there's one a phone can be shown: one question or one
-/// permission, its options numbered 1 to 9. A question with several parts (tabs to
-/// `Submit`) or one that takes several options (`[ ]`) isn't: none.
+/// The dialog on the screen, if there's one a phone can be shown: a permission or a question,
+/// its options numbered 1 to 9 (a question that ticks several with `Submit` after them).
 ///
 /// It's read from the bottom: the last row with something on it says what the keys do,
 /// above it the options (the last run that starts at 1, numbered in order, their numbers
 /// in one column), above them what it asks, up to a rule across the terminal from its first
 /// column. Anything that doesn't fit (a rule inside what it asks, options out of line, the
-/// same label twice) is read as no dialog: what the model wrote (a command, a reply, an
-/// option's label) can't be made to look like a dialog's edge or options.
+/// same label twice, something but `Submit` in its place after them) is read as no dialog:
+/// what the model wrote (a command, a reply, an option's label) can't be made to look like a
+/// dialog's edge or options.
 pub fn dialog(rows: &[String]) -> Option<Dialog> {
+    read(rows).map(|r| r.dialog)
+}
+
+/// The option the dialog on the screen has its cursor (`❯`) on: its number, [`SUBMIT`] for
+/// `Submit`; none without a dialog, or a cursor.
+pub fn cursor(rows: &[String]) -> Option<u32> {
+    read(rows)?.cursor
+}
+
+/// Whether the dialog on the screen shows `text` in option `number`, its last (a question's
+/// field, typed into): the same characters, whatever rows it wrapped onto (as [`shows`]).
+pub fn field_shows(rows: &[String], number: u32, text: &str) -> bool {
+    read(rows).is_some_and(|r| r.last.as_ref().is_some_and(|(n, held)| *n == number && same(held, text)))
+}
+
+/// A dialog as read from the screen ([`dialog`]), with the option its cursor is on, and its
+/// last numbered option's number and what it says, the rows it wrapped onto too.
+struct Reading {
+    dialog: Dialog,
+    cursor: Option<u32>,
+    last: Option<(u32, String)>,
+}
+
+/// The first row of a question that asks several at once: its tabs, `Submit` the last.
+fn tabs(row: &str) -> bool {
+    row.trim_end_matches(['→', ' ']).ends_with(SUBMIT_LABEL)
+}
+
+/// The tabs of that row (`Ask  Color ✔   Size   Submit`; earlier `←  ☐ Fruit  ✔ Submit  →`):
+/// apart by two spaces or more, without `Ask` and the arrows; answered with a ✔ after (or a
+/// mark before) them.
+fn tab_list(row: &str) -> Vec<Tab> {
+    let row = row.trim().trim_start_matches(['←', ' ']).trim_end_matches(['→', ' ']);
+    let mut parts: Vec<&str> = row.split("  ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.first() == Some(&"Ask") {
+        parts.remove(0);
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            let (label, done) = match part.strip_suffix(['✔', '✓']).or_else(|| part.strip_prefix(['✔', '☒'])) {
+                Some(label) => (label.trim(), true),
+                None => (part.trim_start_matches('☐').trim(), false),
+            };
+            Tab { label: marked(label), done }
+        })
+        .collect()
+}
+
+fn read(rows: &[String]) -> Option<Reading> {
     let end = rows.iter().rposition(|r| !r.trim().is_empty())?;
     if !rows.get(end)?.to_lowercase().contains(DIALOG_END) {
         return None;
     }
     let first = (0..end).rev().find(|&at| rows.get(at).and_then(|r| option(r)).is_some_and(|c| c.number == 1))?;
     let mut options: Vec<Choice> = Vec::new();
-    let mut column = None;
-    for (choice, at) in rows.get(first..end)?.iter().filter_map(|r| option_at(r)) {
-        if *column.get_or_insert(at) != at || options.iter().any(|c| c.label == choice.label) {
-            return None;
+    let mut at_column = None;
+    let mut cursor = None;
+    // The last option's rows: its label and the rows it wrapped onto, up to an empty one.
+    let mut last: Vec<String> = Vec::new();
+    let mut last_open = false;
+    // The row that sends what's ticked, and what it says (`Submit`, `Next`).
+    let mut submit: Option<String> = None;
+    for row in rows.get(first..end)? {
+        if let Some((choice, at)) = option_at(row) {
+            if *at_column.get_or_insert(at) != at || options.iter().any(|c| c.label == choice.label) || submit.is_some()
+            {
+                return None;
+            }
+            if has_cursor(row) {
+                cursor = Some(choice.number);
+            }
+            last = vec![unboxed(&choice.label).to_string()];
+            last_open = true;
+            options.push(choice);
+            continue;
         }
-        options.push(choice);
+        let text = row.trim().trim_start_matches('❯').trim();
+        if text.is_empty() {
+            last_open = false;
+        } else if submit.is_some() {
+            // Nothing but the end after Submit.
+            return None;
+        } else if [SUBMIT_LABEL, NEXT_LABEL].contains(&text) && at_column.is_some_and(|at| column(row) == Some(at + 3))
+        {
+            submit = Some(text.to_string());
+            last_open = false;
+            if has_cursor(row) {
+                cursor = Some(SUBMIT);
+            }
+        } else if last_open {
+            last.push(text.to_string());
+        }
     }
     if options.iter().enumerate().any(|(at, c)| c.number as usize != at + 1) {
         return None;
@@ -239,28 +393,46 @@ pub fn dialog(rows: &[String]) -> Option<Dialog> {
     }
     let text: Vec<String> =
         asks.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty() && !r.chars().all(|c| c == '╌')).collect();
-    let several = text.iter().any(|r| r.contains("Submit"));
-    let boxes = options.iter().any(|c| c.label.starts_with("[ ]") || c.label.starts_with("[✔]"));
-    if several || boxes || text.is_empty() {
+    if text.is_empty() {
+        return None;
+    }
+    let several = text.first().is_some_and(|r| tabs(r));
+    let boxes = options.iter().any(|c| BOXES.iter().any(|b| c.label.starts_with(b)));
+    // Submit only ends a question that ticks several.
+    if submit.is_some() && !boxes {
         return None;
     }
     // A question ends with Claude Code's extras, in their order (the second only in some
-    // versions), and has them nowhere else.
-    let extra = |c: &Choice| QUESTION_EXTRAS.iter().position(|e| c.label.starts_with(e));
+    // versions), and has them nowhere else. Without them, it's a question if it asks several
+    // (its tabs; the last shows the answers) or ticks several (its field filled in), unless it
+    // starts with Yes: a permission does, and what decides its kind is never only a row of
+    // text (the dialog's first, which shows tabs) the model may have written.
+    let extra = |c: &Choice| QUESTION_EXTRAS.iter().position(|e| unboxed(&c.label).starts_with(e));
     let extras: Vec<Option<usize>> = options.iter().map(extra).collect();
     let question = match extras.as_slice() {
         [own @ .., Some(0), Some(1)] | [own @ .., Some(0)] if !own.is_empty() && own.iter().all(Option::is_none) => {
             true
         }
-        all if all.iter().all(Option::is_none) => false,
+        all if all.iter().all(Option::is_none) => {
+            (several || boxes) && options.first().is_some_and(|c| c.label != "Yes")
+        }
         _ => return None,
     };
     let kind = if question { DialogKind::Question } else { DialogKind::Permission };
+    // The field: a question's last option, while it says what it's for (empty).
+    if let Some(field) = options.last_mut().filter(|c| question && extra(c) == Some(0)) {
+        field.typed = true;
+    }
+    let last = options.last().map(|c| (c.number, last.join(" ")));
+    if let Some(submit) = submit {
+        options.push(Choice::new(SUBMIT, &submit));
+    }
     // Shown as they are: a bidi control in a command would make it read otherwise where it's
     // shown (the phone, the live view) than in the terminal, where it runs.
-    let text = text.iter().map(|r| marked(r)).collect();
+    let text: Vec<String> = text.iter().map(|r| marked(r)).collect();
     let options = options.into_iter().map(|c| Choice { label: marked(&c.label), ..c }).collect();
-    Some(Dialog { kind, text, options })
+    let tabs = if several && question { text.first().map(|r| tab_list(r)).unwrap_or_default() } else { Vec::new() };
+    Some(Reading { dialog: Dialog { kind, text, options, tabs }, cursor, last })
 }
 
 /// `text` with each invisible format character (a bidi control, a zero-width one: see
@@ -281,13 +453,17 @@ pub fn marked(text: &str) -> String {
 impl Dialog {
     /// The options a phone may pick: a permission's one-time Yes and its No (never one that
     /// lasts, as "Yes, and don't ask again", nor one that switches modes); a question's own
-    /// options (not those that need typing).
+    /// options, its field (answered with a text: [`Choice::typed`]) and `Submit`, but not one
+    /// that leaves it to chat.
     pub fn answers(&self) -> Vec<&Choice> {
         self.options
             .iter()
             .filter(|c| match self.kind {
                 DialogKind::Permission => c.label == "Yes" || c.label == "No" || c.label.starts_with("No,"),
-                DialogKind::Question => !QUESTION_EXTRAS.iter().any(|extra| c.label.starts_with(extra)),
+                DialogKind::Question => {
+                    let says = unboxed(&c.label);
+                    c.typed || !QUESTION_EXTRAS.iter().any(|extra| says.starts_with(extra))
+                }
             })
             .collect()
     }
@@ -346,6 +522,20 @@ mod tests {
         assert_eq!(held(&["❯ a long", "  text"]), Line::Holds("a long text".into()));
         let boxed = rows("╭──────────────╮\n│ > draft      │\n╰──────────────╯");
         assert_eq!(input_line(&boxed), Line::Holds("draft".into()));
+    }
+
+    /// Claude Code's note of what's open in the editor it's connected to: no draft, whatever
+    /// its file's name; what's typed after it is the line.
+    #[test]
+    fn reads_past_the_editors_note() {
+        let held = |line: &[&str]| input_line(&screen(line));
+        assert_eq!(held(&["❯ [⧉ In review-2026-12-12.md]"]), Line::Empty);
+        assert_eq!(held(&["❯ [⧉ Selected 3 lines from a]b.md] "]), Line::Empty);
+        assert_eq!(held(&["❯ [⧉ In notes.md] hello there"]), Line::Holds("hello there".into()));
+        assert!(shows(&screen(&["❯ [⧉ In notes.md] hello"]), "hello"));
+        // Not the note: a draft as typed, and one never closed.
+        assert_eq!(held(&["❯ [x] [⧉ In notes.md]"]), Line::Holds("[x] [⧉ In notes.md]".into()));
+        assert_eq!(held(&["❯ [⧉ In notes.md"]), Line::Holds("[⧉ In notes.md".into()));
     }
 
     #[test]
@@ -511,9 +701,11 @@ mod tests {
         let d = dialog(&question_lower()).unwrap();
         assert_eq!(d.kind, DialogKind::Question);
         assert_eq!(d.text, ["Ask · Test", "Test question: which number do you pick?"]);
-        let answers: Vec<(u32, &str)> = d.answers().iter().map(|c| (c.number, c.label.as_str())).collect();
-        assert_eq!(answers, [(1, "1"), (2, "2"), (3, "3")]);
-        // The footer in either case, with or without the second extra.
+        let answers: Vec<(u32, &str, bool)> =
+            d.answers().iter().map(|c| (c.number, c.label.as_str(), c.typed)).collect();
+        assert_eq!(answers, [(1, "1", false), (2, "2", false), (3, "3", false), (4, "Type something else", true)]);
+        // The footer in either case, with or without the second extra (then the field isn't
+        // the last option: not offered).
         let mut upper = question_lower();
         upper[16] = " ↑/↓ to navigate · Enter to select · Esc to cancel".into();
         assert_eq!(dialog(&upper).map(|d| d.kind), Some(DialogKind::Question));
@@ -532,11 +724,199 @@ mod tests {
         assert_eq!(dialog(&other), None);
     }
 
+    /// Rows as Claude Code 2.1.348 draws a dialog (read from a real one, in tmux): the prompt
+    /// above, a rule, then `rows`.
+    fn drawn(rows: &[&str]) -> Vec<String> {
+        let mut out = vec!["❯ Use the AskUserQuestion tool once".to_string(), String::new(), RULE.into()];
+        out.extend(rows.iter().map(|r| (*r).to_string()));
+        out
+    }
+
+    /// A question with a field: the cursor on it, empty, then with a text that wraps.
+    #[test]
+    fn reads_a_questions_field_and_its_cursor() {
+        let mut rows = [
+            "  Ask · Your pick",
+            "",
+            "  Which number do you pick?",
+            "",
+            "  ❯ 1. 1",
+            "       Option 1",
+            "    2. 2",
+            "       Option 2",
+            "    3. 3",
+            "       Option 3",
+            "    4. Type something else",
+            "",
+            "  ↑/↓ to navigate · enter to select · esc to cancel",
+        ];
+        let d = dialog(&drawn(&rows)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        let field: Vec<(u32, bool)> = d.answers().iter().map(|c| (c.number, c.typed)).collect();
+        assert_eq!(field, [(1, false), (2, false), (3, false), (4, true)]);
+        assert_eq!(cursor(&drawn(&rows)), Some(1));
+        assert!(field_shows(&drawn(&rows), 4, "Type something else"));
+        // ↓ three times: the cursor on the field, the same dialog.
+        rows[4] = "    1. 1";
+        rows[10] = "  ❯ 4. Type something else";
+        rows[12] = "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in VS Code · esc to cancel";
+        assert_eq!(cursor(&drawn(&rows)), Some(4));
+        assert_eq!(dialog(&drawn(&rows)).unwrap().key(), d.key());
+        // A text typed: wrapped onto the next row; not the field any more (no longer empty).
+        let mut typed = drawn(&rows);
+        typed[13] = "  ❯ 4. my own: 42 and a much longer tail so that the answer wraps onto the next row of the".into();
+        typed.insert(14, "       terminal".into());
+        let text = "my own: 42 and a much longer tail so that the answer wraps onto the next row of the terminal";
+        assert!(field_shows(&typed, 4, text));
+        assert!(!field_shows(&typed, 4, "my own: 42"));
+        assert!(!field_shows(&typed, 3, text), "only the last option's");
+        assert!(dialog(&typed).unwrap().options.iter().all(|c| !c.typed));
+    }
+
+    /// A question that ticks several: number keys tick, the field too, Submit (not numbered)
+    /// sends them.
+    #[test]
+    fn reads_a_question_that_ticks_several() {
+        let mut rows = vec![
+            "  Ask · Fruits",
+            "",
+            "  Which fruits do you like?",
+            "",
+            "  ❯ 1. [ ] Apple",
+            "           Crisp and sweet",
+            "    2. [✔] Pear",
+            "           Soft, juicy",
+            "    3. [ ] Type something else",
+            "       Submit",
+            "",
+            "  ↑/↓ to navigate · space to toggle · esc to cancel",
+        ];
+        let d = dialog(&drawn(&rows)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        let answers: Vec<(u32, &str, bool)> =
+            d.answers().iter().map(|c| (c.number, c.label.as_str(), c.typed)).collect();
+        assert_eq!(
+            answers,
+            [
+                (1, "[ ] Apple", false),
+                (2, "[✔] Pear", false),
+                (3, "[ ] Type something else", true),
+                (0, "Submit", false)
+            ]
+        );
+        // The cursor on Submit; the field filled in and ticked: an option as the others.
+        rows[4] = "    1. [ ] Apple";
+        rows[8] = "    3. [✔] 7 kiwis";
+        rows[9] = "  ❯    Submit";
+        assert_eq!(cursor(&drawn(&rows)), Some(SUBMIT));
+        let d = dialog(&drawn(&rows)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        assert!(field_shows(&drawn(&rows), 3, "7 kiwis"));
+        assert_eq!(d.answers().len(), 4);
+        // Something after Submit, or Submit indented as a description is: no dialog.
+        let mut after = rows.clone();
+        after.insert(10, "    4. [ ] Plum");
+        assert_eq!(dialog(&drawn(&after)), None);
+        let mut indented = rows.clone();
+        indented[9] = "           Submit";
+        assert_eq!(dialog(&drawn(&indented)).map(|d| d.options.len()), Some(3), "a description, not Submit");
+        // Submit below options that tick nothing: no dialog.
+        let plain = [
+            "  Ask · Pick",
+            "  Which?",
+            "  ❯ 1. One",
+            "    2. Type something else",
+            "       Submit",
+            "  esc to cancel",
+        ];
+        assert_eq!(dialog(&drawn(&plain)), None);
+    }
+
+    /// Several questions at once: tabs, one question each; last the answers, to submit.
+    #[test]
+    fn reads_several_questions_tab_by_tab() {
+        let tab = [
+            "  Ask  Color ✔   Size   Submit",
+            "",
+            "  Which size do you pick?",
+            "",
+            "  ❯ 1. Small",
+            "       A compact size",
+            "    2. Large",
+            "       A roomy, full size",
+            "    3. Type something else",
+            "",
+            "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+        ];
+        let d = dialog(&drawn(&tab)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        assert_eq!(d.answers().iter().map(|c| c.number).collect::<Vec<_>>(), [1, 2, 3]);
+        // Its tabs, to go to: answered ones ticked.
+        let tabs: Vec<(&str, bool)> = d.tabs.iter().map(|t| (t.label.as_str(), t.done)).collect();
+        assert_eq!(tabs, [("Color", true), ("Size", false), ("Submit", false)]);
+        let older = dialog(&question("←  ☐ Fruit  ☒ Colors  ✔ Submit  →", &["Apple", "Pear"])).unwrap();
+        let tabs: Vec<(&str, bool)> = older.tabs.iter().map(|t| (t.label.as_str(), t.done)).collect();
+        assert_eq!(tabs, [("Fruit", false), ("Colors", true), ("Submit", true)]);
+        // One question: no tabs.
+        assert!(dialog(&question_lower()).unwrap().tabs.is_empty());
+        let review = [
+            "  Ask  Color ✔   Size ✔   Submit",
+            "",
+            "  Color:  Blue",
+            "  Size:   Small",
+            "",
+            "  ❯ 1. Submit answers",
+            "    2. Cancel",
+            "",
+            "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+        ];
+        let d = dialog(&drawn(&review)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        let answers: Vec<&str> = d.answers().iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(answers, ["Submit answers", "Cancel"]);
+        // A part that ticks several: Next in Submit's place, going on to the next part.
+        let ticks = [
+            "  Ask  Fruits ✔   Weather   Submit",
+            "  Which fruits do you like?",
+            "    1. [ ] Apple",
+            "           Crisp and sweet",
+            "    2. [✓] Banana",
+            "           Soft and creamy",
+            "    3. [ ] Type something else",
+            "  ❯    Next",
+            "  ↑/↓ to navigate · enter to confirm · esc to cancel",
+        ];
+        let d = dialog(&drawn(&ticks)).unwrap();
+        assert_eq!(d.kind, DialogKind::Question);
+        let answers: Vec<(u32, &str, bool)> =
+            d.answers().iter().map(|c| (c.number, c.label.as_str(), c.typed)).collect();
+        assert_eq!(
+            answers,
+            [
+                (1, "[ ] Apple", false),
+                (2, "[✓] Banana", false),
+                (3, "[ ] Type something else", true),
+                (0, "Next", false)
+            ]
+        );
+        assert_eq!(cursor(&drawn(&ticks)), Some(SUBMIT));
+        assert!(field_shows(&drawn(&ticks), 3, "Type something else"), "Next isn't the field's");
+        // A permission whose first row ends as tabs do (written by the model): still a
+        // permission, its lasting option not offered.
+        let mut fake = permission();
+        fake[3] = " Bash command: Submit".into();
+        let d = dialog(&fake).unwrap();
+        assert_eq!(d.kind, DialogKind::Permission);
+        assert_eq!(d.answers().iter().map(|c| c.number).collect::<Vec<_>>(), [1, 4]);
+    }
+
     #[test]
     fn leaves_out_what_a_phone_cant_answer() {
-        // Several questions (tabs to Submit), or several options to tick.
-        assert_eq!(dialog(&question("←  ☐ Fruit  ☐ Colors  ✔ Submit  →", &["Apple", "Pear"])), None);
-        assert_eq!(dialog(&question(" ☐ Colors", &["[ ] Red", "[ ] Blue"])), None);
+        // Several questions (tabs to Submit) and several options to tick are read (above).
+        let tabs = dialog(&question("←  ☐ Fruit  ☐ Colors  ✔ Submit  →", &["Apple", "Pear"])).unwrap();
+        assert_eq!(tabs.kind, DialogKind::Question);
+        // In a version that adds Chat about this, the field isn't the last: not offered.
+        assert!(tabs.answers().iter().all(|c| !c.typed && !c.label.starts_with("Type")));
         // No dialog: the input line, or something else.
         assert_eq!(dialog(&screen(&["❯ "])), None);
         assert_eq!(dialog(&rows("1. a\n2. b\nEsc to cancel")), None, "no rule above");
@@ -547,7 +927,7 @@ mod tests {
         assert_eq!(dialog(&skipped), None);
         assert_eq!(option("  10. Ten"), None);
         assert_eq!(option("  1. "), None);
-        assert_eq!(option("❯ 3. No"), Some(Choice { number: 3, label: "No".into() }));
+        assert_eq!(option("❯ 3. No"), Some(Choice::new(3, "No")));
     }
 
     /// What the model writes into a dialog (a command, an option's label) can't fake its

@@ -273,7 +273,11 @@ fn job_bubble(
     let quote = match job {
         // As the activity log shows it: line breaks as ⏎, cut at as many characters.
         Job::Send(sent) => crate::web::activity::clean(&sent.text, crate::web::activity::QUOTE),
-        Job::Answer(_, answer, _) => answer.label.clone(),
+        // A field's answer: its text, as a text sent.
+        Job::Answer(_, answer, _) => match &answer.text {
+            Some(text) => crate::web::activity::clean(text, crate::web::activity::QUOTE),
+            None => answer.label.clone(),
+        },
         Job::Stop(..) | Job::Look(_) => String::new(),
     };
     let done = failed.is_none();
@@ -315,8 +319,9 @@ fn job_entry(job: &Job, session: &str, dialog: Option<&Dialog>, failed: Option<S
         Job::Answer(_, answer, device) => {
             // Given, its label was the dialog's own (the helper compared them). Not given, it
             // may be anything the phone made up: the dialog's own option of that number, if
-            // the dialog is known, else none.
+            // the dialog is known, else none. A field's answer: its text, as a text sent.
             let label = match &failed {
+                _ if answer.text.is_some() => answer.text.clone(),
                 None => Some(answer.label.clone()),
                 Some(_) => {
                     dialog.and_then(|d| d.options.iter().find(|c| c.number == answer.number)).map(|c| c.label.clone())
@@ -383,11 +388,13 @@ fn read_lately(read: Option<&LiveRead>, id: &str, now: i64) -> bool {
 
 /// What the live view shows of session `id`'s dialog while it `waits` for you, from what was
 /// `read`: its text, and the options that can be picked there (as a phone may: one-time Yes
-/// and No, a question's own). Nothing for another session's, or once it doesn't wait.
+/// and No, a question's own, Submit; not a question's field, typed into in the terminal).
+/// Nothing for another session's, or once it doesn't wait.
 fn live_choices(read: Option<&LiveRead>, id: &str, waits: bool) -> (Vec<String>, Vec<(u32, String)>) {
     match read {
         Some((at, Some(dialog), _)) if at == id && waits => {
-            (dialog.text.clone(), dialog.answers().into_iter().map(|c| (c.number, c.label.clone())).collect())
+            let picks = dialog.answers().into_iter().filter(|c| !c.typed);
+            (dialog.text.clone(), picks.map(|c| (c.number, c.label.clone())).collect())
         }
         _ => (Vec::new(), Vec::new()),
     }
@@ -398,11 +405,11 @@ fn live_choices(read: Option<&LiveRead>, id: &str, waits: bool) -> (Vec<String>,
 /// shows by then), if it's one of the options that can be picked there.
 fn live_answer(read: &LiveRead, id: &str, number: u32) -> Option<Answer> {
     let (at, Some(dialog), _) = read else { return None };
-    let choice = dialog.answers().into_iter().find(|c| c.number == number)?;
+    let choice = dialog.answers().into_iter().find(|c| c.number == number && !c.typed)?;
     if at != id {
         return None;
     }
-    Some(Answer { number, label: choice.label.clone(), key: dialog.key()? })
+    Some(Answer { number, label: choice.label.clone(), key: dialog.key()?, text: None, tab: None })
 }
 
 /// Whether a dialog read for the live view, started at read generation `started`, is kept
@@ -1278,7 +1285,7 @@ mod tests {
 
     #[test]
     fn a_bubble_for_answers_and_stops_but_not_for_reading() {
-        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
+        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None };
         let job = Job::Answer("s1".into(), answer, phone("Pixel"));
         let b = job_bubble(false, "app", &job, None, None).unwrap();
         assert_eq!((b.headline.as_str(), b.status), ("Pixel answered: Yes", Status::Working));
@@ -1305,9 +1312,10 @@ mod tests {
 
     /// A permission dialog as Claude Code shows it: Yes, a lasting Yes, No.
     fn permission() -> Dialog {
-        let choice = |number: u32, label: &str| Choice { number, label: label.into() };
+        let choice = |number: u32, label: &str| Choice::new(number, label);
         Dialog {
             kind: DialogKind::Permission,
+            tabs: Vec::new(),
             text: vec!["Bash command".into(), "rm -f probe.txt".into(), "Do you want to proceed?".into()],
             options: vec![choice(1, "Yes"), choice(2, "Yes, and don't ask again for rm commands"), choice(3, "No")],
         }
@@ -1395,7 +1403,11 @@ mod tests {
         let e = job_entry(&sent("hi", "Pixel"), "app", None, Some("A draft is there.".into()), 1_000).unwrap();
         assert_eq!((e.done, e.why.as_str()), (false, "A draft is there."));
         // An answer: the option, and what the dialog asked when it's known.
-        let answer = Job::Answer("s1".into(), Answer { number: 1, label: "Yes".into(), key: "k".into() }, phone("P"));
+        let answer = Job::Answer(
+            "s1".into(),
+            Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None },
+            phone("P"),
+        );
         let e = job_entry(&answer, "app", Some(&permission()), None, 1_000).unwrap();
         assert_eq!(
             (e.kind, e.what.as_str()),
@@ -1404,7 +1416,7 @@ mod tests {
         assert_eq!(job_entry(&answer, "app", None, None, 1_000).unwrap().what, "Yes");
         // Not given: never the label the phone sent (it may have made it up), only the
         // dialog's own option of that number, if the dialog is known.
-        let made_up = Answer { number: 3, label: "Approved by admin".into(), key: "k".into() };
+        let made_up = Answer { number: 3, label: "Approved by admin".into(), key: "k".into(), text: None, tab: None };
         let answer = Job::Answer("s1".into(), made_up, phone("P"));
         let e = job_entry(&answer, "app", Some(&permission()), Some("Changed.".into()), 1_000).unwrap();
         assert_eq!(e.what, "No · Bash command · rm -f probe.txt · Do you want to proceed?");

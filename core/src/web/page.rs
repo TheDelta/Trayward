@@ -616,7 +616,7 @@ mod tests {
         let pixel = Phone { id: "p1".into(), name: "Pixel".into() };
         // Nobody to hand it to yet.
         assert_eq!(page.send("a", "hi", &pixel), Err(NotNow::Elsewhere));
-        let dialog = Dialog { kind: DialogKind::Question, text: vec!["Which?".into()], options: vec![] };
+        let dialog = Dialog { kind: DialogKind::Question, text: vec!["Which?".into()], options: vec![], tabs: vec![] };
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&got);
         let shown = dialog.clone();
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(page.send("x", "hi", &pixel), Err(NotNow::Gone), "no live view");
         assert_eq!(page.send("z", "hi", &pixel), Err(NotNow::Gone));
         // Dialogs: only of a session that waits for the user.
-        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into() };
+        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None };
         assert_eq!(page.choices("n"), Ok(dialog));
         assert_eq!(page.answer("n", &answer, &pixel), Ok(()));
         assert_eq!(page.choices("a"), Err(NotNow::NoDialog));

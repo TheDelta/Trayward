@@ -62,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 115] = [
+    let pairs: [(&str, &str); 119] = [
         // The banner, the status.
         (
             "experimental",
@@ -168,6 +168,8 @@ pub fn texts() -> Value {
         ("nothing", t("Nothing written yet.")),
         ("new_below", t("New below")),
         ("to_top", t("To the top")),
+        ("fold", t("Collapse")),
+        ("unfold", t("Expand")),
         ("to_end", t("To the end")),
         ("ended", t("This session isn't listed any more.")),
         ("code", t("Code")),
@@ -199,6 +201,7 @@ pub fn texts() -> Value {
         ),
         ("send_unsent", t("Typed, but not sent: it waits in the input line on the PC.")),
         ("send_pin_again", t("The PIN again, please: it's asked every 10 minutes.")),
+        ("send_pin_how", t("The PIN you set on the PC (Settings → Web companion) lets this phone send and answer.")),
         ("send_pin_wrong", t("Wrong PIN: {0} tries left.")),
         ("send_pin_wrong_one", t("Wrong PIN: 1 try left.")),
         ("send_taken", t("Too many wrong PINs: allow this phone again on your PC.")),
@@ -236,14 +239,10 @@ pub fn texts() -> Value {
         ("send_stopped", t("Stopped: the session waits for you now.")),
         ("send_idle", t("It doesn't work on anything to stop.")),
         ("answer_looking", t("Reading the dialog on the PC…")),
-        (
-            "answer_none",
-            t(
-                "Nothing to answer from here: answer it on the PC (questions with several parts or options to tick, or answers to type).",
-            ),
-        ),
+        ("answer_none", t("Nothing to answer from here: answer it on the PC.")),
         ("answer_pressing", t("Answering on the PC…")),
         ("answer_given", t("Answered: {0}.")),
+        ("answer_type", t("Answer")),
         ("answer_changed", t("The dialog on the PC changed: here's the one it shows now.")),
         ("answer_permission", t("Permission: the session wants to do this")),
         ("answer_question", t("The session asks you (a question, not a permission)")),

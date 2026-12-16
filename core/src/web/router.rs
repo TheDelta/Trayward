@@ -11,7 +11,7 @@ use super::checks::{self, Kind, Origins};
 use super::events::{Hub, Topic};
 use super::http::{Method, Request, Response, Status};
 use super::pairing::{self, Auth, Pairing, Refused};
-use super::screen::{Choice, Dialog};
+use super::screen::{Choice, Dialog, SUBMIT};
 use super::send::{self, Access, BadText, Closed, Unlocked};
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -315,14 +315,7 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
     }
     let text = match send::clean(&body.text) {
         Ok(text) => text,
-        Err(bad) => {
-            let why = match bad {
-                BadText::Empty => "empty",
-                BadText::Long => "long",
-                BadText::Command => "command",
-            };
-            return refused(Status::BadRequest, why);
-        }
+        Err(bad) => return bad_text(bad),
     };
     let (name, before) = {
         let mut pairing = lock(cx.pairing);
@@ -348,12 +341,20 @@ fn send_text(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Res
 }
 
 /// What a phone answers a dialog with (`POST /api/live/<id>/answer`): the option's number and
-/// label, and the dialog's key, all as `GET …/choices` gave them.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+/// label, and the dialog's key, all as `GET …/choices` gave them; for a question's field
+/// (`typed`), the text typed into it (one line, as a text sent is: [`send::clean`]); or a tab
+/// to go to, of several questions at once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct Answer {
     pub number: u32,
     pub label: String,
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Not an option: to tab `tab` of several questions at once (counted from 0, as
+    /// `GET …/choices` gave them; `label` its label), as ← and → go there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u32>,
 }
 
 /// The longest option label a phone is offered and may answer with, in characters (a row of a
@@ -361,14 +362,25 @@ pub struct Answer {
 pub const LABEL_MAX: usize = 300;
 
 impl Answer {
-    /// Its shape: a number key (1 to 9), a label of [`LABEL_MAX`] characters at most, a key of
-    /// 64 hex digits.
+    /// Its shape: a number key (1 to 9, or [`SUBMIT`]), a label of [`LABEL_MAX`] characters at
+    /// most, a key of 64 hex digits.
     fn ok(&self) -> bool {
-        (1..=9).contains(&self.number)
+        (SUBMIT..=9).contains(&self.number)
             && (1..=LABEL_MAX).contains(&self.label.chars().count())
             && self.key.len() == 64
             && self.key.bytes().all(|b| b.is_ascii_hexdigit())
     }
+}
+
+/// The refusal of a text that can't be sent (or typed into a field): `empty`, `long`,
+/// `command` (400).
+fn bad_text(bad: BadText) -> Response {
+    let why = match bad {
+        BadText::Empty => "empty",
+        BadText::Long => "long",
+        BadText::Command => "command",
+    };
+    refused(Status::BadRequest, why)
 }
 
 /// Whether device `device` may answer dialogs now: its right to send and the PIN (the gap
@@ -428,7 +440,8 @@ fn stop(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response
 
 /// `GET /api/live/<id>/choices`: the dialog session `id` shows, as `{"kind": "permission" |
 /// "question", "text": [rows], "options": [{"number", "label"}], "key"}`, with only the
-/// options a phone may pick ([`Dialog::answers`]); else why not, as `send_text`'s, and
+/// options a phone may pick ([`Dialog::answers`]: a question's field with `"typed": true`,
+/// `Submit` with the number 0); else why not, as `send_text`'s, and
 /// `none` (409) when it shows none a phone can answer, `answer_off` (403) while answering
 /// is off.
 fn choices(cx: &Context<'_>, device: &str, id: &str) -> Response {
@@ -444,7 +457,13 @@ fn choices(cx: &Context<'_>, device: &str, id: &str) -> Response {
         Ok(dialog) => {
             let Some(key) = dialog.key() else { return not_now(NotNow::Failed) };
             let options = offered(&dialog);
-            let json = serde_json::json!({ "kind": dialog.kind, "text": dialog.text, "options": options, "key": key });
+            let json = serde_json::json!({
+                "kind": dialog.kind,
+                "text": dialog.text,
+                "options": options,
+                "tabs": dialog.tabs,
+                "key": key,
+            });
             Response::json(json.to_string().into_bytes())
         }
         Err(why) => not_now(why),
@@ -462,9 +481,17 @@ fn offered(dialog: &Dialog) -> Vec<&Choice> {
 /// (409) when the dialog on the screen isn't that one any more (or that option isn't one a
 /// phone may pick).
 fn answer(request: &Request, cx: &Context<'_>, device: &str, id: &str) -> Response {
-    let Some(answer) = json_body::<Answer>(request).filter(Answer::ok) else {
+    let Some(mut answer) = json_body::<Answer>(request).filter(Answer::ok) else {
         return Response::error(Status::BadRequest);
     };
+    // A field's text: one line (Enter sends it), as a text sent is.
+    if let Some(text) = answer.text.take() {
+        match send::clean(&text) {
+            Ok(text) if !text.contains('\n') => answer.text = Some(text),
+            Ok(_) => return bad_text(BadText::Long),
+            Err(bad) => return bad_text(bad),
+        }
+    }
     if let Err(refusal) = may_answer(cx, device) {
         return refusal;
     }
@@ -663,9 +690,10 @@ pub(crate) mod testing {
 
     /// A permission dialog: Yes, a lasting Yes, No.
     pub fn dialog() -> Dialog {
-        let option = |number: u32, label: &str| super::Choice { number, label: label.into() };
+        let option = |number: u32, label: &str| super::Choice::new(number, label);
         Dialog {
             kind: crate::web::screen::DialogKind::Permission,
+            tabs: Vec::new(),
             text: vec!["Bash command".into(), "rm -f probe.txt".into()],
             options: vec![option(1, "Yes"), option(2, "Yes, and don't ask again"), option(3, "No")],
         }
@@ -1101,12 +1129,23 @@ mod tests {
         f.now.set(f.now.get() + 1_000);
         assert_eq!(said(&answer("s-1", 1, "Yes", &key)), (Status::Conflict, json!({ "error": "none" })));
         for (number, label, k) in
-            [(0, "Yes", key.as_str()), (10, "Yes", key.as_str()), (1, "", key.as_str()), (1, "Yes", "abc")]
+            [(11, "Yes", key.as_str()), (10, "Yes", key.as_str()), (1, "", key.as_str()), (1, "Yes", "abc")]
         {
             assert_eq!(answer("s-ask", number, label, k).status, Status::BadRequest, "{number} {label} {k}");
         }
         assert_eq!(post(&f, "/api/live/s-ask/answer", &cookie, "{}").status, Status::BadRequest);
         assert_eq!(post(&f, "/api/live/a b/answer", &cookie, "{}").status, Status::NotFound);
+        // A field's text: one line, as a text sent is.
+        let typed = |text: &str| {
+            let body = json!({ "number": 1, "label": "Yes", "key": key, "text": text }).to_string();
+            post(&f, "/api/live/s-ask/answer", &cookie, &body)
+        };
+        for (text, why) in [("one\ntwo", "long"), ("/clear", "command"), ("  ", "empty")] {
+            assert_eq!(said(&typed(text)), (Status::BadRequest, json!({ "error": why })), "{text}");
+        }
+        f.now.set(f.now.get() + 1_000);
+        assert_eq!(said(&typed("my own")), (Status::Ok, json!({ "answered": true })));
+        f.now.set(f.now.get() + 1_000);
         // Answering off: the right to send stays, answers don't go.
         super::testing::ANSWERING.with(|a| a.set(false));
         assert_eq!(said(&get("/api/me")).1["answer"], json!(null));
@@ -1119,11 +1158,12 @@ mod tests {
     #[test]
     fn offers_only_options_it_takes_back() {
         use crate::web::screen::DialogKind;
-        let choice = |number: u32, label: String| Choice { number, label };
+        let choice = |number: u32, label: String| Choice::new(number, &label);
         // Each invisible character as 8: `⟨U+202E⟩`.
         let marks = |n: usize| crate::web::screen::marked(&"\u{202E}".repeat(n));
         let dialog = Dialog {
             kind: DialogKind::Question,
+            tabs: Vec::new(),
             text: vec!["Which?".into()],
             options: vec![
                 choice(1, "a".repeat(LABEL_MAX)),
@@ -1136,8 +1176,12 @@ mod tests {
         assert_eq!(numbers, [1, 3]);
         let key = "0".repeat(64);
         for c in offered(&dialog) {
-            assert!(Answer { number: c.number, label: c.label.clone(), key: key.clone() }.ok(), "{}", c.number);
+            assert!(
+                Answer { number: c.number, label: c.label.clone(), key: key.clone(), text: None, tab: None }.ok(),
+                "{}",
+                c.number
+            );
         }
-        assert!(!Answer { number: 2, label: "b".repeat(LABEL_MAX + 1), key }.ok());
+        assert!(!Answer { number: 2, label: "b".repeat(LABEL_MAX + 1), key, text: None, tab: None }.ok());
     }
 }

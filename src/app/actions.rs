@@ -767,9 +767,9 @@ Switch on sending from the phone?",
         }
         Action::WebAnswer(true) => {
             let ask = i18n::t(
-                "Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question. It works while sending from the phone is on, with the same PIN.
+                "Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question, or type an answer of your own. It works while sending from the phone is on, with the same PIN.
 
-An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. Questions with several parts or with options to tick, and answers to type, stay at the PC.
+An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. An answer of your own is one line, typed into the question's field and sent only once it shows there whole.
 
 Trayward presses the option's number only when nobody used this PC for 10 seconds and the same dialog still shows. Every answer shows a notification here.
 

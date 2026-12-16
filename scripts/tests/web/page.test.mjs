@@ -259,10 +259,17 @@ test("the status shows limits and sessions as the flyout does", () => {
     tags(node, "h2").map((n) => n.textContent),
     ["Limits", "Sessions"],
   );
+  // Each agent's heading: its name, its plan, and when it was read at the right.
   assert.deepEqual(
-    tags(node, "h3").map((n) => n.textContent),
-    ["Claude CodeMax", "CodexChatGPT Plus", "CopilotPro"],
+    tags(node, "h3").map((n) =>
+      n.children
+        .slice(0, 2)
+        .map((c) => c.textContent)
+        .join(" "),
+    ),
+    ["Claude Code Max", "Codex ChatGPT Plus", "Copilot Pro"],
   );
+  assert.match(tags(node, "h3")[0].children[2].textContent, /^Updated /);
   // Bars: their width through the CSSOM, their level as a class, their share for screen readers.
   const fills = findAll(node, (n) => /^fill /.test(n.className));
   assert.deepEqual(
@@ -289,19 +296,21 @@ test("the status shows limits and sessions as the flyout does", () => {
   );
   assert.equal(buttons[0].getAttribute("aria-label"), "Live view of Checkout flow redesign");
   const parts = (row, cls) => findAll(row, (n) => n.className === cls).map((n) => n.textContent);
+  // Its title and state on a line, its project (and agent) as tags below.
   assert.deepEqual(
-    [parts(buttons[0], "sr"), parts(buttons[0], "title"), parts(buttons[0], "meta")],
+    [parts(buttons[0], "sr"), parts(buttons[0], "title"), parts(buttons[0], "tag")],
     [["Needs you: "], ["Checkout flow redesign"], ["shop"]],
   );
   assert.match(buttons[0].textContent, /Needs you · 2m · 2 agents/);
   assert.match(buttons[0].textContent, /Waiting for you: Claude needs your permission to use Bash/);
   assert.match(buttons[0].textContent, /Wait for the pipeline/);
-  assert.equal(findAll(node, (n) => n.className === "state urgent").length, 1);
+  // Its state in its colour; one that needs you urgently stands out.
+  assert.equal(findAll(node, (n) => n.className === "state state-needs_you urgent").length, 1);
   const rows = tags(node, "li");
-  assert.match(rows[3].textContent, /tools · Codex/);
+  assert.deepEqual(parts(rows[3], "tag"), ["tools", "Codex"]);
   assert.deepEqual(
-    [parts(rows[4], "sr"), parts(rows[4], "meta"), parts(rows[4], "state")],
-    [["Idle: "], ["site · Copilot"], ["5h"]],
+    [parts(rows[4], "sr"), parts(rows[4], "tag"), parts(rows[4], "state state-idle")],
+    [["Idle: "], ["site", "Copilot"], ["5h"]],
   );
   assert.match(text, /1 hidden in the flyout/);
 });

@@ -50,6 +50,22 @@ const LOOK_NOT_AGAIN = new Set([
 ]);
 /** When the dialog is read again after an answer (ms): the PC takes a reading a second. */
 const ANSWERED_LOOK_MS = 1500;
+/** The number `GET …/choices` gives `Submit`, which ends a question that ticks several. */
+const SUBMIT = 0;
+
+/** An option's label as the phone shows it: a box to tick as ☐ or ☑ (the terminal's `[ ]`,
+ * `[✔]`). */
+export function shownLabel(label) {
+  const text = String(label);
+  for (const [box, shown] of [
+    ["[ ] ", "☐ "],
+    ["[✔] ", "☑ "],
+    ["[✓] ", "☑ "],
+  ]) {
+    if (text.startsWith(box)) return shown + text.slice(box.length);
+  }
+  return text;
+}
 /** The brands, as they're written: not translated. */
 export const PROVIDERS = { claude: "Claude Code", codex: "Codex", copilot: "Copilot" };
 
@@ -187,6 +203,7 @@ const ATTRIBUTES = new Set([
   "aria-hidden",
   "aria-live",
   "aria-expanded",
+  "aria-busy",
 ]);
 
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
@@ -387,28 +404,42 @@ function groupNode(d, status, g, now, texts) {
   const at = g.provider === "claude" ? status.updated_at : g.at;
   return h(d, "div", { class: "group" }, [
     h(d, "h3", {}, [
-      PROVIDERS[g.provider] ?? String(g.provider ?? ""),
+      h(d, "span", { text: PROVIDERS[g.provider] ?? String(g.provider ?? "") }),
       g.plan ? h(d, "span", { class: "plan", text: g.plan }) : null,
+      typeof at === "number"
+        ? h(d, "span", { class: "updated", text: tr(texts, "updated", clock(at, lang)) })
+        : null,
     ]),
     ...(Array.isArray(g.rows) ? g.rows : []).map((r) => limitNode(d, r, now, lang, texts)),
-    typeof at === "number"
-      ? h(d, "p", { class: "updated", text: tr(texts, "updated", clock(at, lang)) })
-      : null,
   ]);
 }
 
+/** A session as the flyout shows it: its title and, on the right, its state in its colour;
+ * below, its project and agent as tags and its details; then what it waits for or watches. */
 function sessionNode(d, s, now, texts) {
   const waiting = s.waiting ? `${tr(texts, "waiting")}: ${s.waiting}` : tr(texts, "waiting");
-  const meta = [s.project, s.provider === "claude" ? null : PROVIDERS[s.provider]];
+  const state = STATES.has(s.state) ? s.state : "idle";
+  const tags = [s.project, s.provider === "claude" ? null : PROVIDERS[s.provider]]
+    .filter(Boolean)
+    .map((tag) => h(d, "span", { class: "tag", text: tag }));
   const body = [
     ...stateDot(d, s.state, texts),
     h(d, "span", { class: "body" }, [
-      h(d, "span", { class: "title", text: s.title ?? "" }),
-      h(d, "span", { class: "meta", text: meta.filter(Boolean).join(" · ") }),
-      h(d, "span", { class: s.urgent ? "state urgent" : "state", text: stateLine(s, now, texts) }),
+      h(d, "span", { class: "line" }, [
+        h(d, "span", { class: "title", text: s.title ?? "" }),
+        h(d, "span", {
+          class: `state state-${state}${s.urgent ? " urgent" : ""}`,
+          text: stateLine(s, now, texts),
+        }),
+      ]),
+      tags.length || s.details
+        ? h(d, "span", { class: "line meta" }, [
+            ...tags,
+            s.details ? h(d, "span", { class: "details", text: s.details }) : null,
+          ])
+        : null,
       s.state === "needs_you" ? h(d, "span", { class: "waiting", text: waiting }) : null,
       s.watching ? h(d, "span", { class: "watching", text: s.watching }) : null,
-      s.details ? h(d, "span", { class: "details", text: s.details }) : null,
     ]),
   ];
   const row =
@@ -597,11 +628,15 @@ export class Page {
     this.opened = new Set();
     this.newBelow = false;
     this.dismissed = false;
+    /** The sheet at the bottom folded in, to its head. */
+    this.folded = false;
     /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
     this.me = { send: "off" };
     this.sendNote = null;
-    /** A text (or an answer) is on its way: the PC types it. */
+    /** A text (or an answer, the PIN, a stop) is on its way: the PC types it. The button
+     * pressed for it, which spins meanwhile. */
     this.sending = false;
+    this.pressing = null;
     /** A dialog that couldn't be read is read again a while later: the tries since it was
      * read last, and the timer of the next. */
     this.lookTries = 0;
@@ -1057,7 +1092,8 @@ export class Page {
     if (this.live?.id === id && this.el("feed")) {
       // The same view again (back online): it stays as it is, with what's typed, unfolded,
       // scrolled to and focused in it; only its data is new.
-      this.newBelow = this.el("new-below")?.hidden === false;
+      // (and what came below meanwhile still stands out).
+      this.newBelow = this.el("jump")?.className === "jump new";
     } else {
       this.live = null;
       this.entries = new Map();
@@ -1099,7 +1135,68 @@ export class Page {
     // The dialog first: what it changes (a note that went with it) shows in the rows.
     this.answerBox();
     if (shown) this.composeRows(send);
+    this.lockInput();
+    // The fold, while the box shows something: in, only the sheet's head stays.
+    const fold = this.el("fold");
+    if (fold) {
+      fold.hidden = !shown;
+      fold.textContent = this.folded ? "▲" : "▼";
+      fold.setAttribute("aria-expanded", this.folded ? "false" : "true");
+      fold.setAttribute("aria-label", this.t(this.folded ? "unfold" : "fold"));
+    }
+    this.barClass();
     this.fitBar();
+  }
+
+  /** While something goes to the PC (a text, the PIN, an answer, a stop) nothing else can be
+   * typed or pressed, and the button pressed spins; otherwise a button that sends what's typed
+   * is enabled only with something typed. */
+  lockInput() {
+    const busy = this.sending;
+    const typed = (input) => Boolean(input && String(input.value).trim());
+    const set = (button, off) => {
+      if (!button) return;
+      button.disabled = busy || off;
+      const spins = busy && button === this.pressing;
+      const classes = String(button.className)
+        .split(" ")
+        .filter((c) => c && c !== "busy");
+      button.className = [...classes, ...(spins ? ["busy"] : [])].join(" ");
+      button.setAttribute("aria-busy", spins ? "true" : "false");
+    };
+    const text = this.el("send-text");
+    const pin = this.el("send-pin");
+    for (const input of [text, pin]) if (input) input.disabled = busy;
+    set(this.el("send-button"), !typed(text));
+    set(this.el("stop-button"), false);
+    // A PIN may begin or end with a space: any character counts.
+    set(this.el("unlock-button"), !(pin && String(pin.value)));
+    for (const option of this.el("answer-options")?.children ?? []) {
+      if (option.tagName.toLowerCase() !== "form") {
+        set(option, false);
+        continue;
+      }
+      const [input, go] = option.children;
+      input.disabled = busy;
+      set(go, !typed(input));
+    }
+  }
+
+  /** Starts sending something to the PC with `button` (it spins meanwhile); false when
+   * something else is on its way already. */
+  press(button, note) {
+    if (this.sending) return false;
+    this.sending = true;
+    this.pressing = button ?? null;
+    this.sendNote = note;
+    this.compose();
+    return true;
+  }
+
+  /** What was sent is done (whatever came of it): input open again. */
+  released() {
+    this.sending = false;
+    this.pressing = null;
   }
 
   /** The rows of the box (see `compose`). */
@@ -1111,13 +1208,13 @@ export class Page {
     const open = send === "open" && here;
     const takes = TAKES_TEXT.has(state);
     this.el("send-form").hidden = !open || !takes;
-    this.el("send-button").disabled = this.sending;
     this.el("stop-row").hidden = !open || state !== "working";
-    this.el("stop-button").disabled = this.sending;
     this.el("pin-form").hidden = send !== "pin" || !here;
     let note = this.sendNote;
     if (!here) note = ["send_not_here"];
     if (!note && send === "no") note = ["send_no"];
+    // The PIN asked for: what it is, until there's something else to say.
+    if (!note && send === "pin") note = ["send_pin_how"];
     if (!note && open) {
       // What each does, until there's something else to say (a dialog this phone may
       // answer says it itself).
@@ -1136,8 +1233,14 @@ export class Page {
     const section = this.el("live-section");
     const high = bar?.offsetHeight;
     if (section?.style && typeof high === "number" && high > 0) {
-      section.style.paddingBottom = `${Math.ceil(high) + 16}px`;
+      const padding = `${Math.ceil(high) + 16}px`;
+      if (section.style.paddingBottom === padding) return;
+      // A view at its end stays there as the sheet grows or shrinks (a dialog came up):
+      // else the end moves away from it, and it would no longer follow what comes.
+      const follow = this.atEnd();
+      section.style.paddingBottom = padding;
       section.style.setProperty("--bar-height", `${Math.ceil(high)}px`);
+      if (follow) this.toEnd();
     }
   }
 
@@ -1181,27 +1284,88 @@ export class Page {
     }
     if (this.shownKey === (this.dialog?.key ?? null)) return;
     this.shownKey = this.dialog?.key ?? null;
+    // A dialog that comes up unfolds the sheet: it waits for an answer.
+    if (this.dialog) this.folded = false;
     const d = this.d;
     // What it is, from the PC's reading: a question the session asks can't pass for a permission.
     const permission = this.dialog?.kind === "permission";
     this.el("answer-kind").textContent = this.t(
       permission ? "answer_permission" : "answer_question",
     );
-    const rows = (this.dialog?.text ?? []).map((row) => h(d, "p", { text: String(row) }));
-    const text = this.el("answer-text");
-    text.replaceChildren(...rows);
-    // A long one scrolls in its box, from its start: what it runs is at the top.
-    text.scrollTop = 0;
-    const options = (this.dialog?.options ?? []).map((o) => {
+    // Several questions at once: their tabs as buttons (the row that shows them isn't text).
+    const tabs = Array.isArray(this.dialog?.tabs) ? this.dialog.tabs : [];
+    const tabButtons = tabs.map((tab, at) => {
+      const label = String(tab.label);
       const button = h(d, "button", {
         type: "button",
-        class: permission && o.label === "Yes" ? "primary" : "",
-        text: `${Number(o.number)}. ${String(o.label)}`,
+        class: tab.done === true ? "tab done" : "tab",
+        text: tab.done === true ? `${label} ✓` : label,
       });
-      button.addEventListener("click", () => this.answer(o));
+      button.addEventListener("click", () =>
+        this.answer({ number: SUBMIT, label }, { tab: at }, button),
+      );
       return button;
     });
-    this.el("answer-options").replaceChildren(...options);
+    this.el("answer-tabs").replaceChildren(...tabButtons);
+    this.el("answer-tabs").hidden = !tabs.length;
+    const lines = (this.dialog?.text ?? []).slice(tabs.length ? 1 : 0).map(String);
+    // A question's own header (`Ask · Layout`): a small line above what it asks, which reads
+    // as text; a permission's command as the terminal shows it.
+    const header = !permission && lines[0]?.startsWith("Ask · ") ? lines.shift().slice(6) : null;
+    const text = this.el("answer-text");
+    text.className = permission ? "answer-text" : "answer-text prose";
+    text.replaceChildren(
+      ...(header ? [h(d, "p", { class: "answer-header", text: header })] : []),
+      ...lines.map((row) => h(d, "p", { text: row })),
+    );
+    // A long one scrolls in its box, from its start: what it runs is at the top.
+    text.scrollTop = 0;
+    // A permission's Yes and No side by side; a question's options one below the other, as
+    // the terminal lists them (a box ticked or not), its field and Submit (or Next) last.
+    const options = (this.dialog?.options ?? []).map((o) => {
+      if (o.typed === true) return this.answerField(o);
+      const submit = Number(o.number) === SUBMIT;
+      const button = h(d, "button", {
+        type: "button",
+        class: submit || (permission && o.label === "Yes") ? "primary" : "",
+        text: shownLabel(o.label),
+      });
+      button.addEventListener("click", () => this.answer(o, {}, button));
+      return button;
+    });
+    const list = this.el("answer-options");
+    list.className = permission ? "answer-options" : "answer-options list";
+    list.replaceChildren(...options);
+  }
+
+  /** A question's field (`option`, "Type something else"): a line of text and Answer, which
+   * the PC types into the field and sends with Enter. */
+  answerField(option) {
+    const d = this.d;
+    const label = shownLabel(option.label);
+    const input = h(d, "input", {
+      type: "text",
+      maxlength: "1000",
+      autocomplete: "off",
+      enterkeyhint: "send",
+      placeholder: label,
+      "aria-label": label,
+    });
+    const go = h(d, "button", {
+      type: "submit",
+      class: "primary",
+      disabled: true,
+      text: this.t("answer_type"),
+    });
+    const form = h(d, "form", { class: "send-row answer-field" }, [input, go]);
+    // Answer only with something typed.
+    input.addEventListener("input", () => this.lockInput());
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const text = String(input.value).trim();
+      return text ? this.answer(option, { text }, go) : null;
+    });
+    return form;
   }
 
   /** Reads the dialog the session shows (`GET …/choices`); says why when it can't. */
@@ -1278,24 +1442,26 @@ export class Page {
     this.lookTries = 0;
   }
 
-  /** Answers the dialog with `option` (as `choices` gave it); says how it went. */
-  async answer(option) {
+  /** Answers the dialog with `option` (as `choices` gave it), and `text` for a question's
+   * field, or goes to its `tab`, from `button` (it spins meanwhile); says how it went. */
+  async answer(option, { text, tab } = {}, button = null) {
     const id = this.live?.id;
     const key = this.dialog?.key;
-    if (!sessionIdOk(id) || !key || this.sending) return;
-    this.sending = true;
-    this.sendNote = ["answer_pressing"];
-    this.compose();
+    if (!sessionIdOk(id) || !key || !this.press(button, ["answer_pressing"])) return;
     const body = { number: option.number, label: option.label, key };
+    if (typeof text === "string") body.text = text;
+    if (typeof tab === "number") body.tab = tab;
     const r = await this.post(`/api/live/${id}/answer`, body);
     const said = r ? await r.json().catch(() => null) : null;
-    this.sending = false;
+    this.released();
     if (this.live?.id !== id) {
       this.sendNote = null;
       return this.compose();
     }
     if (r?.ok) {
-      this.sendNote = ["answer_given", String(option.label)];
+      // Gone to a tab: nothing to say, the tab shows.
+      const given = typeof text === "string" ? text : shownLabel(option.label);
+      this.sendNote = typeof tab === "number" ? null : ["answer_given", given];
       this.dialog = null;
       // It may ask again at once (a second prompt, the next of its questions) without the page
       // seeing it work in between: read again in a moment, while it still waits.
@@ -1341,14 +1507,12 @@ export class Page {
     ev.preventDefault();
     const input = this.el("send-text");
     const id = this.live?.id;
-    if (!String(input.value).trim() || !sessionIdOk(id) || this.sending) return;
+    if (!String(input.value).trim() || !sessionIdOk(id)) return;
     // The PC types it and says how it went: a second or so.
-    this.sending = true;
-    this.sendNote = ["send_typing"];
-    this.compose();
+    if (!this.press(this.el("send-button"), ["send_typing"])) return;
     const r = await this.post(`/api/live/${id}/send`, { text: String(input.value) });
     const said = r ? await r.json().catch(() => null) : null;
-    this.sending = false;
+    this.released();
     // Another session's view by now: what became of the text isn't this one's to say.
     if (this.live?.id !== id) {
       this.sendNote = null;
@@ -1367,13 +1531,10 @@ export class Page {
   /** Stops the turn the session works on (Esc in its terminal); says how it went. */
   async stopTurn() {
     const id = this.live?.id;
-    if (!sessionIdOk(id) || this.sending) return;
-    this.sending = true;
-    this.sendNote = ["send_stopping"];
-    this.compose();
+    if (!sessionIdOk(id) || !this.press(this.el("stop-button"), ["send_stopping"])) return;
     const r = await this.post(`/api/live/${id}/stop`, {});
     const said = r ? await r.json().catch(() => null) : null;
-    this.sending = false;
+    this.released();
     if (this.live?.id !== id) {
       this.sendNote = null;
       return this.compose();
@@ -1399,10 +1560,11 @@ export class Page {
     ev.preventDefault();
     const input = this.el("send-pin");
     const pin = String(input.value);
-    if (!pin) return;
+    if (!pin || !this.press(this.el("unlock-button"), null)) return;
     const r = await this.post("/api/unlock", { pin });
     input.value = "";
     const said = r ? await r.json().catch(() => null) : null;
+    this.released();
     this.sendNote = null;
     if (r?.ok && said?.send === "open") this.me = said;
     else if (said?.error === "pin") {
@@ -1454,8 +1616,8 @@ export class Page {
       this.toEnd();
     } else if (this.lastSeq() > before) {
       this.newBelow = true;
-      this.el("new-below").hidden = false;
     }
+    this.placeJump();
   }
 
   lastSeq() {
@@ -1472,39 +1634,49 @@ export class Page {
     this.shownKey = null;
     this.stopLooking();
     const heading = h(d, "h2", { id: "live-title", tabindex: "-1" });
-    const more = h(d, "button", {
-      type: "button",
-      id: "new-below",
-      class: "new-below",
-      hidden: true,
-      text: `↓ ${this.t("new_below")}`,
-    });
-    more.addEventListener("click", () => this.toEnd());
-    // At the bottom: the state again (where the view follows what comes) and the ways up and
-    // down; screen readers have the state above, so its copy here is hidden from them.
+    // At the bottom, a sheet: its head the state again (where the view follows what comes;
+    // screen readers have it above, so this copy is hidden from them), the one way to jump
+    // that fits where the view is (`placeJump`), and a fold for what's below it: sending,
+    // the PIN, the dialog the session shows.
+    const jump = h(d, "button", { type: "button", id: "jump", class: "jump", hidden: true });
+    jump.addEventListener("click", () => this.toEnd());
+    // Up to the top: at the head's right, once the view is a screen or more down.
     const top = h(d, "button", {
       type: "button",
+      id: "to-top",
       class: "jump",
+      hidden: true,
       "aria-label": this.t("to_top"),
       text: "↑",
     });
-    top.addEventListener("click", () => this.env.window.scrollTo(0, 0));
-    const end = h(d, "button", {
-      type: "button",
-      class: "jump",
-      "aria-label": this.t("to_end"),
-      text: "↓",
+    top.addEventListener("click", () => {
+      this.env.window.scrollTo(0, 0);
+      this.placeJump();
     });
-    end.addEventListener("click", () => this.toEnd());
+    const fold = h(d, "button", {
+      type: "button",
+      id: "fold",
+      class: "fold",
+      hidden: true,
+      "aria-expanded": "true",
+      "aria-label": this.t("fold"),
+      text: "▼",
+    });
+    fold.addEventListener("click", () => {
+      this.folded = !this.folded;
+      this.compose();
+    });
     const bar = h(d, "div", { id: "live-bar", class: "live-bar" }, [
+      h(d, "div", { class: "bar-head" }, [
+        h(d, "p", { id: "live-bar-state", class: "state", "aria-hidden": "true" }),
+        jump,
+        fold,
+      ]),
       this.composeBox(),
-      h(d, "p", { id: "live-bar-state", class: "state", "aria-hidden": "true" }),
-      top,
-      end,
     ]);
     this.main().replaceChildren(
       h(d, "section", { id: "live-section", class: "live", "aria-labelledby": "live-title" }, [
-        h(d, "div", { class: "live-top" }, [this.backButton(), heading]),
+        h(d, "div", { class: "live-top" }, [this.backButton(), heading, top]),
         h(d, "p", { id: "live-meta", class: "meta" }),
         h(d, "p", { id: "live-state", class: "state" }),
         h(d, "div", {
@@ -1516,7 +1688,6 @@ export class Page {
         h(d, "p", { id: "earlier", class: "note", hidden: true, text: this.t("earlier") }),
         h(d, "ol", { id: "feed", class: "feed" }),
         h(d, "p", { id: "feed-note", class: "note", hidden: true }),
-        more,
         bar,
       ]),
     );
@@ -1529,7 +1700,7 @@ export class Page {
     // Several lines: Enter starts a new one, Send sends.
     const text = h(d, "textarea", {
       id: "send-text",
-      rows: "2",
+      rows: "3",
       maxlength: "1000",
       autocomplete: "off",
       enterkeyhint: "enter",
@@ -1544,6 +1715,7 @@ export class Page {
       id: "send-button",
       type: "submit",
       class: "primary",
+      disabled: true,
       text: this.t("send"),
     });
     const sendForm = h(d, "form", { id: "send-form", class: "send-row" }, [text, send]);
@@ -1565,7 +1737,15 @@ export class Page {
       placeholder: this.t("pin"),
       "aria-label": this.t("pin"),
     });
-    const unlock = h(d, "button", { type: "submit", text: this.t("unlock") });
+    // Unlock only with something typed (`lockInput`).
+    pin.addEventListener("input", () => this.lockInput());
+    const unlock = h(d, "button", {
+      id: "unlock-button",
+      type: "submit",
+      class: "primary",
+      disabled: true,
+      text: this.t("unlock"),
+    });
     const pinForm = h(d, "form", { id: "pin-form", class: "send-row", hidden: true }, [
       pin,
       unlock,
@@ -1575,6 +1755,7 @@ export class Page {
     // A dialog the session shows, and its options as buttons, while this phone may answer.
     const answer = h(d, "div", { id: "answer", class: "answer", hidden: true }, [
       h(d, "p", { id: "answer-kind", class: "answer-kind" }),
+      h(d, "div", { id: "answer-tabs", class: "answer-tabs", hidden: true }),
       h(d, "div", { id: "answer-text", class: "answer-text" }),
       h(d, "div", { id: "answer-options", class: "answer-options" }),
     ]);
@@ -1598,8 +1779,8 @@ export class Page {
     ];
     this.el("live-state").replaceChildren(...line);
     // The bar's copy, and its look while the session works (a line that runs).
-    const state = STATES.has(live.state) ? live.state : "idle";
-    this.el("live-bar").className = `live-bar state-${state}`;
+    this.barState = STATES.has(live.state) ? live.state : "idle";
+    this.barClass();
     this.el("live-bar-state").replaceChildren(
       ...stateDot(this.d, live.state, this.texts),
       stateLine(live, this.now(), this.texts),
@@ -1632,7 +1813,7 @@ export class Page {
   toEnd() {
     this.env.window.scrollTo(0, this.d.scrollingElement.scrollHeight);
     this.newBelow = false;
-    this.el("new-below").hidden = true;
+    this.placeJump();
   }
 
   atEnd() {
@@ -1640,10 +1821,32 @@ export class Page {
   }
 
   scrolled() {
-    if (this.newBelow && this.atEnd()) {
-      this.newBelow = false;
-      this.el("new-below").hidden = true;
-    }
+    if (this.newBelow && this.atEnd()) this.newBelow = false;
+    this.placeJump();
+  }
+
+  /** The ways to jump, as the view is: away from the end, down to it at the bottom
+   * (standing out when something new came below); a screen or more down, up to the top at the
+   * head's right. */
+  placeJump() {
+    const jump = this.el("jump");
+    if (!jump) return;
+    const view = this.d.scrollingElement;
+    const screen = this.env.window.innerHeight || Number(view?.clientHeight);
+    jump.hidden = this.atEnd();
+    jump.textContent = "↓";
+    jump.className = this.newBelow ? "jump new" : "jump";
+    jump.setAttribute("aria-label", this.t(this.newBelow ? "new_below" : "to_end"));
+    const top = this.el("to-top");
+    if (top) top.hidden = !(Number(view?.scrollTop) >= screen);
+  }
+
+  /** The sheet's class: the session's state (a line that runs while it works), folded. */
+  barClass() {
+    const bar = this.el("live-bar");
+    if (!bar) return;
+    const folded = this.folded && !this.el("fold")?.hidden ? " folded" : "";
+    bar.className = `live-bar state-${this.barState ?? "idle"}${folded}`;
   }
 
   // ----- pairing -----

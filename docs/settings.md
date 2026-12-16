@@ -956,8 +956,11 @@ permissions skipped, without asking you), so it's fenced in:
 - **Only into an empty input line:** Trayward reads what the terminal shows. It types only when
   the terminal shows Claude Code's input line, empty (it reads the terminal's text, so windows in
   front of it, a minimized terminal or another desktop don't matter): with your draft there, or a menu, a dialog or a
-  search in its place, nothing is typed. A new session's hint (`Try "…"`) counts as a draft too, so
-  a session takes text only once it had its first prompt. It presses Enter only when the line then shows the text
+  search in its place, nothing is typed. The prompt Claude Code suggests after a turn (shown faint)
+  isn't a draft: the text replaces it. Nor is the note of the file open in VS Code at the line's
+  start (`[⧉ In notes.md]`, when Claude Code is connected to it): the text goes after it, and Claude
+  Code sends that file along as context, as when you type on the PC. To tell the two apart, Trayward types the text's first
+  character and looks; a draft gets it back out with Backspace, as it was. It presses Enter only when the line then shows the text
   whole and the PC still wasn't used; otherwise the text waits in the input line, unsent, and both
   the phone and the PC say so.
 - **You see it:** every text a phone sends shows a notification here, with the phone's name, the
@@ -1030,12 +1033,15 @@ runs with your permissions on this PC, so it's fenced in like sending:
   shows the dialog as the terminal shows it (the command, the file, the question) and its options
   as buttons. Trayward reads it from the terminal of a session that runs in one on this PC.
 - **Only one-time options:** of a permission, **Yes** and **No**, never one that allows something
-  for good ("Yes, and don't ask again…") or switches modes; of a question, its own options. A
-  question with several parts or with options to tick, and an answer to type, stay at the PC: the
-  phone says so.
+  for good ("Yes, and don't ask again…") or switches modes; of a question, its own options and an
+  answer of your own (**Type something else**: a line of text, typed into the question's field).
+  A question with several parts goes one part at a time (tap a part's name to go back or ahead),
+  then **Submit answers**; one with options
+  to tick ticks one at a time, then **Submit** (**Next** in a question with several parts).
 - **Only that dialog:** Trayward presses the option's number only when nobody used the keyboard or
   mouse for 10 seconds and the terminal still shows the same dialog with that option. Another
-  dialog by then: the phone shows that one instead.
+  dialog by then: the phone shows that one instead. An answer of your own is typed into the field
+  and sent with Enter only once the field shows it whole.
 - **You see it:** every answer shows a notification here, with the phone's name, the option and the
   session, or why it wasn't given.
 

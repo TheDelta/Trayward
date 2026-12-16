@@ -541,20 +541,42 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.ok(h.d.getElementById("feed-note").hidden);
   assert.equal(h.d.getElementById("feed").children.length, 6);
   assert.equal(h.scrolls.length, 1, "it starts at the end");
-  // The bar at the bottom: the state again (hidden from screen readers), Top and End.
+  // The sheet at the bottom: the state again (hidden from screen readers), and the one way
+  // to jump that fits: none at the end of a view no longer than the screen.
   const bar = h.d.getElementById("live-bar");
   assert.equal(bar.className, "live-bar state-needs_you");
   const barState = h.d.getElementById("live-bar-state");
   assert.equal(barState.getAttribute("aria-hidden"), "true");
   assert.equal(barState.textContent, h.d.getElementById("live-state").textContent);
-  const [toTop, toEnd] = tags(bar, "button").filter((b) => b.className === "jump");
-  assert.deepEqual(
-    [toTop.getAttribute("aria-label"), toEnd.getAttribute("aria-label")],
-    ["To the top", "To the end"],
-  );
-  toTop.click();
-  toEnd.click();
-  assert.deepEqual(h.scrolls.splice(1), [0, 800]);
+  const jump = h.d.getElementById("jump");
+  const top = h.d.getElementById("to-top");
+  assert.ok(jump.hidden && top.hidden);
+  // A screen or more down, at its end: up to the top, at the head's right.
+  h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
+  h.fire("scroll");
+  assert.deepEqual([jump.hidden, top.hidden], [true, false]);
+  assert.equal(top.getAttribute("aria-label"), "To the top");
+  top.click();
+  // Away from the end: down to it, at the bottom.
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  h.fire("scroll");
+  assert.deepEqual([jump.hidden, jump.textContent, jump.className], [false, "↓", "jump"]);
+  assert.equal(jump.getAttribute("aria-label"), "To the end");
+  assert.ok(top.hidden);
+  jump.click();
+  assert.deepEqual(h.scrolls.splice(1), [0, 3000]);
+  // The sheet growing (a dialog came up) keeps a view at its end there; one scrolled up stays.
+  const section = h.d.getElementById("live-section");
+  h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
+  bar.offsetHeight = 300;
+  h.p.fitBar();
+  assert.equal(section.style.paddingBottom, "316px");
+  assert.deepEqual(h.scrolls.splice(1), [3000]);
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  bar.offsetHeight = 100;
+  h.p.fitBar();
+  h.p.fitBar();
+  assert.deepEqual(h.scrolls.splice(1), []);
   // Scrolled up: a new entry doesn't move it, New below shows; entries that didn't change keep their nodes.
   const first = h.d.getElementById("feed").children[0];
   // Nor are they taken out and put back (a selection or the focus in one would go): only
@@ -584,13 +606,14 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   );
   assert.ok(h.d.getElementById("waiting").hidden);
   assert.equal(bar.className, "live-bar state-working", "working: the bar runs");
-  const below = h.d.getElementById("new-below");
-  assert.ok(!below.hidden);
+  // Something new below: the way down stands out, and says so.
+  const below = () => jump.className === "jump new";
+  assert.ok(below() && jump.getAttribute("aria-label") === "New below");
   assert.equal(h.scrolls.length, 1);
-  // Scrolling down to it hides it; so does tapping it.
+  // Scrolling down to it: no more; so does tapping it.
   h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
   h.fire("scroll");
-  assert.ok(below.hidden);
+  assert.ok(!below());
   h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
   more.entries.push({
     kind: "call",
@@ -602,11 +625,11 @@ test("a session's live view: its feed, following the end, New below, back", asyn
     at: LIVE.now,
   });
   es.send(more);
-  assert.ok(!below.hidden);
+  assert.ok(below());
   h.fire("scroll");
-  assert.ok(!below.hidden, "not at the end yet");
-  below.click();
-  assert.ok(below.hidden);
+  assert.ok(below(), "not at the end yet");
+  jump.click();
+  assert.ok(!below());
   assert.deepEqual(h.scrolls.slice(-1), [3000]);
   // At the end: it follows.
   h.d.scrollingElement = { scrollTop: 2200, clientHeight: 800, scrollHeight: 3000 };
@@ -692,7 +715,7 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   // New below above it, however high it is (the text box, a dialog): never over its controls.
   assert.equal(el("live-section").style["--bar-height"], "120px");
   const css = readFileSync(join(root, "assets", "web", "app.css"), "utf8");
-  assert.match(css, /\.new-below \{[^}]*bottom: calc\(var\(--bar-height,/);
+  assert.match(css, /\.live-bar \{[^}]*position: fixed;/);
   assert.match(note(), /^To send text from here, allow this phone on your PC/);
   // A session that doesn't take text (VS Code's extension, WSL): the box says so.
   h.streams.at(-1).send({ ...live, terminal: false });
@@ -703,13 +726,30 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   me = { send: "pin" };
   await h.p.loadMe();
   assert.ok(el("send-form").hidden && !el("pin-form").hidden);
+  assert.match(note(), /^The PIN you set on the PC/, "what the PIN is");
   assert.equal(el("send-pin").getAttribute("type"), "password");
   assert.equal(el("send-pin").getAttribute("autocomplete"), "current-password");
   await submit(h, "pin-form");
   assert.ok(!h.fetched.some(([url]) => url === "/api/unlock"), "nothing typed: nothing sent");
+  // Unlock only with something typed.
+  assert.ok(el("unlock-button").disabled);
   el("send-pin").value = "0000";
-  await submit(h, "pin-form");
+  el("send-pin").dispatch("input");
+  assert.ok(!el("unlock-button").disabled);
+  // While the PC checks it: the field and Unlock wait, Unlock spins.
+  let checked;
+  replies.push(new Promise((done) => (checked = done)));
+  const checking = submit(h, "pin-form");
+  await new Promise((r) => setImmediate(r));
+  assert.ok(el("send-pin").disabled && el("unlock-button").disabled);
+  assert.equal(el("unlock-button").className, "primary busy");
+  assert.equal(el("unlock-button").getAttribute("aria-busy"), "true");
+  checked(answer(403, { error: "pin", left: 3 }));
+  await checking;
+  assert.ok(!el("send-pin").disabled && el("unlock-button").className === "primary");
+  assert.equal(el("unlock-button").getAttribute("aria-busy"), "false");
   assert.equal(el("send-pin").value, "", "never kept");
+  assert.ok(el("unlock-button").disabled, "emptied: nothing to unlock with");
   assert.equal(note(), "Wrong PIN: 3 tries left.");
   // The last try: one.
   replies.push(answer(403, { error: "pin", left: 1 }));
@@ -737,7 +777,9 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   const sending = submit(h, "send-form");
   await new Promise((r) => setImmediate(r));
   assert.equal(note(), "Typing on the PC…");
-  assert.ok(el("send-button").disabled);
+  // Nothing else can be typed or pressed meanwhile; Send spins.
+  assert.ok(el("send-button").disabled && text.disabled);
+  assert.equal(el("send-button").className, "primary busy");
   await submit(h, "send-form");
   assert.deepEqual(sent, ["Run the tests"], "not twice while it's on its way");
   typed(answer(200, { sent: true }));
@@ -757,16 +799,19 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   replies.push(answer(200, { sent: true }));
   const again = submit(h, "send-form");
   await again;
-  assert.ok(!el("send-button").disabled);
+  // Sent: the box empty, Send waits for a new text.
+  assert.ok(!text.disabled && el("send-button").disabled);
+  assert.equal(el("send-button").className, "primary");
   const [, options] = h.fetched.findLast(([url]) => url === "/api/live/demo-1/send");
   assert.equal(options.method, "POST");
   assert.equal(options.headers["Content-Type"], "application/json");
   assert.equal(text.value, "");
   assert.equal(note(), "Sent: it shows here once the session takes it.");
-  // Typing again: the note goes, what sending does is back.
+  // Typing again: the note goes, what sending does is back, and so is Send.
   text.value = "a";
   text.dispatch("input");
   assert.equal(note(), how);
+  assert.ok(!el("send-button").disabled);
   // Refused: each says why; the text stays to send again.
   for (const [reply, said] of [
     [answer(429, { error: "soon" }, { "Retry-After": "4" }), "Wait 4s, then send again."],
@@ -937,7 +982,7 @@ test("a live view back online stays as it was: what's typed, unfolded, scrolled 
   const more = structuredClone(live);
   more.entries.push({ kind: "reply", doc: { blocks: [] }, seq: 7, at: LIVE.now });
   h.streams.at(-1).send(more);
-  assert.ok(!el("new-below").hidden);
+  assert.equal(el("jump").className, "jump new");
   const scrolled = h.scrolls.length;
   // The connection refused, then back.
   const stream = h.streams.at(-1);
@@ -955,8 +1000,8 @@ test("a live view back online stays as it was: what's typed, unfolded, scrolled 
   assert.ok(h.p.opened.has(5));
   assert.equal(el("send-note").textContent, "Sent: it shows here once the session takes it.");
   assert.equal(h.scrolls.length, scrolled, "not moved");
-  assert.ok(!el("new-below").hidden);
-  assert.ok(h.p.newBelow, "scrolling to it still hides it");
+  assert.equal(el("jump").className, "jump new", "what's new below still stands out");
+  assert.ok(h.p.newBelow);
   // Another session's view, or this one after the status: made anew.
   h.location.hash = "";
   await Promise.all(h.fire("hashchange"));
@@ -1288,7 +1333,7 @@ test("a phone that may answer sees the session's dialog and picks an option", as
   );
   assert.deepEqual(
     buttons().map((b) => b.textContent),
-    ["1. Yes", "3. No"],
+    ["Yes", "No"],
   );
   assert.equal(el("answer-kind").textContent, "Permission: the session wants to do this");
   assert.equal(buttons()[0].className, "primary");
@@ -1362,6 +1407,173 @@ test("a phone that may answer sees the session's dialog and picks an option", as
   assert.match(note(), /^Can't reach your PC/);
 });
 
+test("a question's field takes a line of text, and Submit sends what's ticked", async () => {
+  const question = {
+    kind: "question",
+    text: ["Ask · Fruits", "Which fruits do you like?"],
+    options: [
+      { number: 1, label: "[ ] Apple" },
+      { number: 2, label: "[ ] Type something else", typed: true },
+      { number: 0, label: "Submit" },
+    ],
+    key: "d".repeat(64),
+  };
+  const answers = [];
+  const replies = [];
+  const live = { ...structuredClone(LIVE), state: "needs_you", terminal: true };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": () => answer(200, { send: "open", until: 1, answer: true }),
+      "/api/live/demo-1/choices": () => answer(200, question),
+      "/api/live/demo-1/answer": (o) => {
+        answers.push(JSON.parse(o.body));
+        return replies.shift() ?? answer(200, { answered: true });
+      },
+    },
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+  await h.p.start();
+  await flush();
+  const el = (id) => h.d.getElementById(id);
+  const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
+  const options = () => el("answer-options").children;
+  // An option, the field (a line of text and Answer), Submit without a number.
+  assert.deepEqual(
+    options().map((n) => n.tagName.toLowerCase()),
+    ["button", "form", "button"],
+  );
+  assert.equal(options()[0].textContent, "☐ Apple");
+  assert.deepEqual([options()[2].textContent, options()[2].className], ["Submit", "primary"]);
+  const [input, go] = options()[1].children;
+  assert.equal(input.getAttribute("placeholder"), "☐ Type something else");
+  assert.equal(go.textContent, "Answer");
+  // Answer only with something typed.
+  assert.ok(go.disabled);
+  input.value = "x";
+  input.dispatch("input");
+  assert.ok(!go.disabled);
+  input.value = " ";
+  input.dispatch("input");
+  assert.ok(go.disabled);
+  // Nothing typed: nothing sent.
+  const ev = () => ({ defaultPrevented: false });
+  await Promise.all(options()[1].dispatch("submit", ev()));
+  assert.equal(answers.length, 0);
+  // Typed: its text goes with the option.
+  input.value = "  7 kiwis ";
+  await Promise.all(options()[1].dispatch("submit", ev()));
+  await flush();
+  assert.deepEqual(answers.at(-1), {
+    number: 2,
+    label: "[ ] Type something else",
+    key: question.key,
+    text: "7 kiwis",
+  });
+  assert.equal(note(), "Answered: 7 kiwis.");
+  // The dialog read again (the next time it waits): refused as a text is.
+  const again = async () => {
+    h.streams.at(-1).send({ ...live, state: "working" });
+    h.streams.at(-1).send(live);
+    await flush();
+  };
+  await again();
+  replies.push(answer(400, { error: "command" }));
+  options()[1].children[0].value = "/clear";
+  await Promise.all(options()[1].dispatch("submit", ev()));
+  await flush();
+  assert.match(note(), /^Start with a letter/);
+  // Submit: no text.
+  await Promise.all(options()[2].click());
+  await flush();
+  assert.deepEqual(answers.at(-1), { number: 0, label: "Submit", key: question.key });
+});
+
+test("several questions at once: any tab gone to; the sheet folds, and unfolds for a new dialog", async () => {
+  const tabs = {
+    kind: "question",
+    text: ["Ask  Fruits ✔   Weather   Submit", "What is the weather like?"],
+    options: [
+      { number: 1, label: "Sun" },
+      { number: 2, label: "Rain" },
+    ],
+    tabs: [{ label: "Fruits", done: true }, { label: "Weather" }, { label: "Submit" }],
+    key: "e".repeat(64),
+  };
+  const single = {
+    kind: "question",
+    text: ["Ask · Layout", "Which layout?"],
+    options: [{ number: 1, label: "One column" }],
+    key: "f".repeat(64),
+  };
+  const answers = [];
+  let shown = tabs;
+  const live = { ...structuredClone(LIVE), state: "needs_you", terminal: true };
+  const h = harness({
+    hash: "#live/demo-1",
+    answers: {
+      ...paired(),
+      "/api/live/demo-1": answer(200, live),
+      "/api/me": () => answer(200, { send: "open", until: 1, answer: true }),
+      "/api/live/demo-1/choices": () => answer(200, shown),
+      "/api/live/demo-1/answer": (o) => {
+        answers.push(JSON.parse(o.body));
+        return answer(200, { answered: true });
+      },
+    },
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+  await h.p.start();
+  await flush();
+  const el = (id) => h.d.getElementById(id);
+  const note = () => (el("send-note").hidden ? "" : el("send-note").textContent);
+  // Its tabs as buttons, one answered ticked; the row that shows them isn't text.
+  const chips = el("answer-tabs").children;
+  assert.ok(!el("answer-tabs").hidden);
+  assert.deepEqual(
+    chips.map((b) => [b.textContent, b.className]),
+    [
+      ["Fruits ✓", "tab done"],
+      ["Weather", "tab"],
+      ["Submit", "tab"],
+    ],
+  );
+  assert.deepEqual(
+    el("answer-text").children.map((p) => p.textContent),
+    ["What is the weather like?"],
+  );
+  // Back to the first: the tab, nothing said of it (it shows).
+  await Promise.all(chips[0].click());
+  await flush();
+  assert.deepEqual(answers.at(-1), { number: 0, label: "Fruits", key: tabs.key, tab: 0 });
+  assert.equal(note(), "");
+  // The sheet folds to its head, and back.
+  h.streams.at(-1).send({ ...live, state: "working" });
+  const fold = el("fold");
+  assert.ok(!fold.hidden);
+  assert.deepEqual([fold.textContent, fold.getAttribute("aria-expanded")], ["▼", "true"]);
+  fold.click();
+  assert.match(el("live-bar").className, / folded$/);
+  assert.deepEqual([fold.textContent, fold.getAttribute("aria-label")], ["▲", "Expand"]);
+  // A dialog that comes up unfolds it: a question's header a small line, its text as text.
+  shown = single;
+  h.streams.at(-1).send(live);
+  await flush();
+  assert.doesNotMatch(el("live-bar").className, /folded/);
+  assert.equal(el("answer-text").className, "answer-text prose");
+  assert.deepEqual(
+    el("answer-text").children.map((p) => [p.className, p.textContent]),
+    [
+      ["answer-header", "Layout"],
+      ["", "Which layout?"],
+    ],
+  );
+  assert.ok(el("answer-tabs").hidden);
+  assert.equal(el("answer-options").className, "answer-options list");
+});
+
 /** A live view of a session that waits for the user, on a phone that may answer; the
  * dialog's readings answer from `replies` first. */
 async function asking(replies) {
@@ -1411,7 +1623,7 @@ test("a dialog that couldn't be read is read again a while later, a few times", 
   assert.equal(soon.looks.length, 2);
   assert.deepEqual(
     soon.buttons().map((b) => b.textContent),
-    ["1. Yes", "3. No"],
+    ["Yes", "No"],
   );
   assert.equal(soon.note(), "");
   // Offline, or none shown yet: it says so, and reads again 1, 2, 4, 8, 16 s later; then no more.
@@ -1462,7 +1674,7 @@ test("back to a session's live view while its dialog is up: the dialog is read a
   assert.ok(!h.el("answer").hidden);
   assert.deepEqual(
     h.buttons().map((b) => b.textContent),
-    ["1. Yes", "3. No"],
+    ["Yes", "No"],
   );
   assert.equal(h.el("answer-text").children.length, 2);
 });
@@ -1493,7 +1705,7 @@ test("after an answer, the next dialog shows while the session still waits", asy
   replies.push(answer(200, next("d", "Allow")));
   await reread();
   assert.equal(h.looks.length, 2);
-  assert.deepEqual(labels(), ["1. Allow"]);
+  assert.deepEqual(labels(), ["Allow"]);
   assert.equal(h.note(), "");
   // Nothing to answer by then: "Answered" stays, and it's read again a while later.
   await Promise.all(h.buttons()[0].click());
@@ -1510,7 +1722,7 @@ test("after an answer, the next dialog shows while the session still waits", asy
   send({ ...h.live, waiting_call: 99 });
   await h.flush();
   assert.equal(h.looks.length, 5);
-  assert.deepEqual(labels(), ["1. Go"]);
+  assert.deepEqual(labels(), ["Go"]);
   assert.equal(h.p.lookTries, 0);
   assert.equal(h.waits(1000), 0, "the old one's reading again went with it");
   send({ ...h.live, waiting_call: 99 });
@@ -1520,7 +1732,7 @@ test("after an answer, the next dialog shows while the session still waits", asy
   replies.push(answer(200, next("f", "Sure")));
   send({ ...h.live, waiting_call: 99, waiting: "Claude needs your permission to use Edit" });
   await h.flush();
-  assert.deepEqual(labels(), ["1. Sure"]);
+  assert.deepEqual(labels(), ["Sure"]);
   // Working by the time it would read again: it doesn't.
   await Promise.all(h.buttons()[0].click());
   const later = h.timers[h.p.lookTimer - 1];

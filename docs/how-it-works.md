@@ -1147,10 +1147,15 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   - **Only into an empty input line** (`web/screen.rs`): it reads the console's visible rows
     (`CONOUT$`, `ReadConsoleOutputCharacterW`) and finds Claude Code's input line: the last two
     rules across the screen (`────`, or an older Claude Code's box) with the prompt sign (`❯`, `>`)
-    right below the first. Text there is a draft (`draft`), and so is the hint Claude Code shows
-    in the empty line of a session that hasn't had a prompt yet (`Try "…"`): it can't be told from
-    a draft (the cursor sits at a draft's start too, after Home), so such a session takes no text
-    until it had one. No such line (a menu, a dialog, a search in its place, another program) is
+    right below the first. Text there may be a draft, or what Claude Code shows in an empty line,
+    faint: the prompt it suggests after a turn, the hint of a session that hasn't had a prompt yet
+    (`Try "…"`). The note of the editor Claude Code is connected to, at the line's start
+    (`[⧉ In notes.md]`, `[⧉ Selected 3 lines from notes.md]`), is its own and goes with the prompt as
+    context: no draft, read past (it ends at a `]` followed by a space or the line's end). A console's screen doesn't tell faint text (its attributes are the same) and the
+    cursor sits at a draft's start too (after Home), so the first character of the text is typed
+    and looked at: a suggestion or a hint goes whole, the line shows that character alone, and the
+    rest is typed; a draft gets it where its cursor is, and Backspace takes it back (`draft`; the
+    draft as it was, else `unsent`). No such line (a menu, a dialog, a search in its place, another program) is
     `unseen`; a screen that can't be read is `failed`, with the reason. Either way nothing is
     typed: anything not recognised counts as not empty. Nor is a text that wouldn't end in the
     helper's time (10 seconds from its start, a second to spare): stopped then, it would wait half
@@ -1241,9 +1246,19 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   app read it (`terminal::look_into`, the helper's `look`; `web/screen.rs`'s `dialog`) only for a
   session in a terminal here that waits for the user (`needs_you`), and answers its rows, the options
   a phone may pick (`Dialog::answers`: of a permission only `Yes` and `No…`, never a lasting
-  "always allow" or a mode switch; of a question its own options, not "Type something" or "Chat
-  about this") and a key (a SHA-256 of what it shows). A question with several parts (tabs to
-  `Submit`) or options to tick (`[ ]`) is `none` (409). What the model wrote shows inside a
+  "always allow" or a mode switch; of a question its own options, its field for an answer of one's
+  own, `Type something else`, its last option, as `"typed": true` while it's empty, and `Submit`
+  as the number 0, never "Chat about this", which some versions add) and a key (a SHA-256 of what
+  it shows). A question with several parts shows as tabs (`Ask  Color ✔  Size  Submit`), one
+  question each, read and answered one at a time, a number going on to the next, the last with
+  the answers given and `1. Submit answers`. Its tabs come as `"tabs"` (`{"label", "done"}`), and
+  `{"tab": n}` with the tab's label goes to one: the cursor to the first option (on a field's
+  text the arrows would move in it), ← as many times as there are tabs (they stop at the first;
+  which one shows isn't read, only a terminal's colour says), then → n times. One with options to tick (`[ ]`, `[✔]`) ticks one per
+  answer, and its `Submit`, not numbered, sends them (`Next` in one of several questions, which goes on to the next). The phone reads the dialog again after each
+  answer. Its kind is a question only with Claude Code's extras last, or, without them, with tabs
+  or boxes and a first option that isn't `Yes` (a permission's is): never by a row the model may
+  have written alone. What the model wrote shows inside a
   dialog (a command, a file, an option's label), always indented, so it can't fake what's read:
   a rule counts only from the terminal's first column and across its width, a rule-like row
   inside what a dialog asks makes it no dialog, the options' numbers must stand in one column
@@ -1255,10 +1270,17 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   DirectWrite would reorder a command by them, the terminal doesn't, so a command would read
   otherwise than it runs. The phone heads a permission and a question differently (a question an
   agent words like a permission says it's a question).
-  `POST /api/live/<session>/answer` (`{"number", "label", "key"}`) has the helper's `answer` read
-  the screen again and press the number only when nobody used the PC for 10 seconds, the dialog
-  has the same key and the option is one a phone may pick with that label (else `changed`, 409);
-  the dialog still there after 1.5 seconds (looked at every 250 ms) is `unsent`. Without the
+  `POST /api/live/<session>/answer` (`{"number", "label", "key"}`, and `"text"` for the field)
+  has the helper's `answer` read the screen again and press the number only when nobody used the
+  PC for 10 seconds, the dialog has the same key and the option is one a phone may pick with that
+  label (else `changed`, 409), a text going only with the field; the dialog the same after 1.5
+  seconds (looked at every 250 ms), its cursor where it was, is `unsent`. In a question the cursor
+  goes to the option first, with ↓ or ↑ and looked at (`terminal::move_to`): on the field a digit is
+  typed into it, on `Submit` it does nothing. `Submit` is ↓ to it and Enter. The field is ↓ to it,
+  the text typed in (one line, as a text sent is: `send::clean`; in parts, as a prompt), and Enter
+  only once the field shows it whole, wrapped or not (`screen::field_shows`), the rest of the
+  dialog is as it was and the PC wasn't used; else it waits there (`unsent`). Claude Code takes the
+  arrows from a console as their keys, from tmux as `send-keys Up`/`Down`. Without the
   switch, both are `answer_off` (403), and `GET /api/me` says `"answer": true` while it's on.
   Every answer shows a bubble; reading one doesn't. One job that presses keys runs at a time per
   session (a text, an answer, a stop, from any phone or the live view): another meanwhile is

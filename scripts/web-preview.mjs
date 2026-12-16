@@ -1,5 +1,6 @@
 // The web companion's page with made-up data, to look at in a desktop browser (with its
-// phone emulator): `npm run web-preview [-- --port 47833] [-- --unpaired]`.
+// phone emulator): `npm run web-preview [-- --port 47833] [-- --unpaired]
+// [-- --dialog permission|question|ticks|tabs]`.
 //
 // A preview for developing the page, never part of the app: plain HTTP on 127.0.0.1 only
 // (Trayward itself serves HTTPS to paired phones), the page's files from assets/web as they
@@ -60,14 +61,16 @@ export function shift(value, delta) {
   );
 }
 
-/** The preview's state: the fixture moved to `now` (unix seconds). */
-export function preview(fixture, now, paired = true) {
+/** The preview's state: the fixture moved to `now` (unix seconds), the session that needs you
+ * showing the dialog `dialog` (one of `DIALOGS`). */
+export function preview(fixture, now, paired = true, dialog = "permission") {
   const delta = now - fixture.status.now;
   return {
     status: shift(fixture.status, delta),
     live: shift(fixture.live, delta),
     paired,
     step: 0,
+    dialog: DIALOGS[dialog] ? dialog : "permission",
   };
 }
 
@@ -159,22 +162,59 @@ export function answer(state, method, path, body = "") {
   if (asked) {
     if (state.send !== "open") return json(403, { error: "pin" });
     const waits = state.live[asked]?.state === "needs_you";
-    return waits ? json(200, DIALOG) : json(409, { error: "none" });
+    return waits ? json(200, DIALOGS[state.dialog]) : json(409, { error: "none" });
   }
   const [, id, events] = path.match(/^\/api\/live\/([\w-]{1,64})(\/events)?$/) ?? [];
   if (!id || !state.live[id]) return json(404, null);
   return events ? { status: 200, stream: id } : json(200, state.live[id]);
 }
 
-/** The dialog a session that needs you shows in the preview, as `GET …/choices` gives it. */
-const DIALOG = {
-  kind: "permission",
-  text: ["Bash command", "npm test", "Run the tests", "Do you want to proceed?"],
-  options: [
-    { number: 1, label: "Yes" },
-    { number: 3, label: "No" },
-  ],
-  key: "a".repeat(64),
+/** The dialogs a session that needs you shows in the preview (`--dialog <name>`), as
+ * `GET …/choices` gives them: a permission, a question (with its field), one that ticks
+ * several, and one of several questions at once. */
+export const DIALOGS = {
+  permission: {
+    kind: "permission",
+    text: ["Bash command", "npm test", "Run the tests", "Do you want to proceed?"],
+    options: [
+      { number: 1, label: "Yes" },
+      { number: 3, label: "No" },
+    ],
+    key: "a".repeat(64),
+  },
+  question: {
+    kind: "question",
+    text: ["Ask · Layout", "Which layout should the checkout page use?"],
+    options: [
+      { number: 1, label: "One column" },
+      { number: 2, label: "Two columns, the summary on the right" },
+      { number: 3, label: "Type something else", typed: true },
+    ],
+    key: "b".repeat(64),
+  },
+  ticks: {
+    kind: "question",
+    text: ["Ask · Checks", "Which checks should run before the release?"],
+    options: [
+      { number: 1, label: "[✔] Unit tests" },
+      { number: 2, label: "[ ] End-to-end tests" },
+      { number: 3, label: "[✔] Lint" },
+      { number: 4, label: "[ ] Type something else", typed: true },
+      { number: 0, label: "Submit" },
+    ],
+    key: "c".repeat(64),
+  },
+  tabs: {
+    kind: "question",
+    text: ["Ask  Fruits ✔   Weather   Submit", "What is the weather like?"],
+    options: [
+      { number: 1, label: "Sun" },
+      { number: 2, label: "Rain" },
+      { number: 3, label: "Type something else", typed: true },
+    ],
+    tabs: [{ label: "Fruits", done: true }, { label: "Weather" }, { label: "Submit" }],
+    key: "d".repeat(64),
+  },
 };
 
 /** The preview's sending: the PIN (`1234`) and texts, as Trayward's server checks them; and
@@ -191,18 +231,23 @@ function send(state, path, body, json) {
   if (path === "/api/unlock") {
     if (asked?.pin !== "1234") return json(403, { error: "pin", left: 4 });
     state.send = "open";
-    return json(200, { send: "open", until: 0 });
+    // As Trayward's server says it (`GET /api/me` too): answering is on.
+    return json(200, { send: "open", until: 0, answer: true });
   }
   const [, answered] = path.match(/^\/api\/live\/([\w-]{1,64})\/answer$/) ?? [];
   if (answered) {
     if (state.send !== "open") return json(403, { error: "pin" });
     const live = state.live[answered];
     if (live?.state !== "needs_you") return json(409, { error: "none" });
-    const option = DIALOG.options.find((o) => o.number === asked?.number);
-    if (asked?.key !== DIALOG.key || option?.label !== asked?.label) {
+    const dialog = DIALOGS[state.dialog];
+    const option = dialog.options.find((o) => o.number === asked?.number);
+    const tab = dialog.tabs?.[asked?.tab];
+    if (asked?.key !== dialog.key || (tab ?? option)?.label !== asked?.label) {
       return json(409, { error: "changed" });
     }
-    state.live[answered] = { ...live, state: "working" };
+    // A tab gone to, an option ticked: the session still waits; else it works on the answer.
+    const ticks = !tab && String(option.label).startsWith("[");
+    if (!tab && !ticks) state.live[answered] = { ...live, state: "working" };
     return json(200, { answered: true });
   }
   const [, stopped] = path.match(/^\/api\/live\/([\w-]{1,64})\/stop$/) ?? [];
@@ -282,7 +327,14 @@ function main() {
   const fixture = JSON.parse(
     readFileSync(join(root, "scripts", "web-preview", "fixture.json"), "utf8"),
   );
-  const state = preview(fixture, Math.floor(Date.now() / 1000), !args.includes("--unpaired"));
+  const asks = args.indexOf("--dialog");
+  const dialog = asks >= 0 ? args[asks + 1] : "permission";
+  const state = preview(
+    fixture,
+    Math.floor(Date.now() / 1000),
+    !args.includes("--unpaired"),
+    dialog,
+  );
   const color = (style, text) =>
     process.stdout.isTTY && !process.env.NO_COLOR ? styleText(style, text) : text;
   const base = `http://127.0.0.1:${port}`;

@@ -97,7 +97,7 @@ test("sends a session text after the PIN, as Trayward would", () => {
   ]);
   assert.deepEqual(said(a("POST", "/api/unlock", '{"pin":"1234"}')), [
     200,
-    { send: "open", until: 0 },
+    { send: "open", until: 0, answer: true },
   ]);
   assert.deepEqual(said(a("GET", "/api/me")), [200, { send: "open", until: 0, answer: true }]);
   assert.deepEqual(said(send(" ")), [400, { error: "empty" }]);
