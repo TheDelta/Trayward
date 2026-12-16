@@ -93,7 +93,9 @@ pub fn agent_lines(data: &[u8]) {
     let _ = crate::registry::linux_start_time(&text);
     // What an agent wrote, as a reply that goes to Gotify as Markdown (cut to a room the first byte says).
     let room = usize::from(data.first().copied().unwrap_or(0)) * 4;
-    let _ = crate::markdown::tail(&text, room);
+    // Whatever the reply, what goes out loads nothing: no image, no HTML.
+    let safe = crate::markdown::tail(&text, room);
+    assert!(!crate::markdown::loads(&safe), "{safe:?} loads something");
     let _ = crate::markdown::cut(&text, room);
     let _ = crate::push::tail(&text, room, char::len_utf8);
     let _ = crate::markdown::escape_line(&text);
