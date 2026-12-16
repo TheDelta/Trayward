@@ -52,7 +52,7 @@ RULES = {
     "scope-case": "The scope is lowercase: `fix(flyout):`.",
     "subject-full-stop": "No full stop at the end.",
     "subject-case": "Start the text after the colon in lowercase.",
-    "header-max-length": "It's longer than 100 characters.",
+    "header-max-length": "It's longer than 120 characters.",
 }
 
 
