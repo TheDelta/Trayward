@@ -87,6 +87,7 @@ pub const DE: Table = &[
     ("Trayward can reach your phone.", "Trayward erreicht dein Handy."),
     ("The agent's last reply comes here.", "Hier steht die letzte Antwort des Agenten."),
     ("No http:// or https:// address on the clipboard", "Keine http://- oder https://-Adresse in der Zwischenablage"),
+    ("Type the password again: the broker is another one", "Gib das Passwort noch einmal ein: Es ist ein anderer Broker"),
     ("Trayward {0} is out", "Trayward {0} ist da"),
     ("Click for what's new and the download", "Klick für Neuigkeiten und den Download"),
     ("The demo doesn't check", "Die Demo prüft nicht"),

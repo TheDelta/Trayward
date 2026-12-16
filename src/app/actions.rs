@@ -289,11 +289,22 @@ fn save_form(mut p: settings::Prefs) {
     };
     match form {
         Form::Broker { tls } => {
-            let typed = text(Field::MqttPassword);
-            // Left empty, the saved password stays.
-            let password = if typed.is_empty() { settings::mqtt_password() } else { Some(typed) };
+            let typed = Some(text(Field::MqttPassword)).filter(|t| !t.is_empty());
             let (host, port, user) = (text(Field::MqttHost), text(Field::MqttPort), text(Field::MqttUser));
-            match crate::mqtt::Broker::new(tls, &host, &port, &user, password.as_deref()) {
+            let mut made = crate::mqtt::Broker::new(tls, &host, &port, &user, typed.as_deref());
+            // No password typed (nor in an address typed into the host's field): the saved one
+            // stays, for the same broker only. It never goes to another.
+            let old = p.mqtt_broker.as_deref().and_then(|b| crate::mqtt::parse(b).ok());
+            let keeps = made.as_ref().is_ok_and(|n| n.user.is_some() && n.password.is_none());
+            if let (Ok(new), Some(saved)) = (&mut made, settings::mqtt_password().filter(|_| keeps)) {
+                if !old.is_some_and(|o| crate::mqtt::same_broker(&o, new)) {
+                    let why = i18n::t("Type the password again: the broker is another one");
+                    dispatch(Event::MqttNote(Some(why.into())));
+                    return;
+                }
+                new.password = Some(saved);
+            }
+            match made {
                 Ok(b) => {
                     settings::set_mqtt_password(b.password.as_deref());
                     p.mqtt_broker = Some(b.shown());
