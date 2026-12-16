@@ -295,10 +295,8 @@ fn save_form(mut p: settings::Prefs) {
             // No password typed (nor in an address typed into the host's field): the saved one
             // stays, for the same broker only. It never goes to another.
             let old = p.mqtt_broker.as_deref().and_then(|b| crate::mqtt::parse(b).ok());
-            if let (Ok(new), Some(saved)) = (&mut made, settings::mqtt_password())
-                && new.user.is_some()
-                && new.password.is_none()
-            {
+            let keeps = made.as_ref().is_ok_and(|n| n.user.is_some() && n.password.is_none());
+            if let (Ok(new), Some(saved)) = (&mut made, settings::mqtt_password().filter(|_| keeps)) {
                 if !old.is_some_and(|o| crate::mqtt::same_broker(&o, new)) {
                     let why = i18n::t("Type the password again: the broker is another one");
                     dispatch(Event::MqttNote(Some(why.into())));
