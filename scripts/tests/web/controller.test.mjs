@@ -249,7 +249,7 @@ test("texts that come later with a status say the banner, the alerts and the con
   assert.match(banner.textContent, /^Experimental: /);
   assert.equal(bell.textContent, "🔔 Alerts on");
   assert.equal(h.d.getElementById("notify").textContent, "Allow notifications");
-  assert.equal(connection.textContent, "Offline: trying again in 1s");
+  assert.equal(connection.textContent, "Connected", "the status came");
   // The same texts again (with every status): nothing made anew.
   const shown = banner.children[0];
   h.streams.at(-1).send(STATUS);
@@ -519,6 +519,8 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.equal(h.location.hash, "#live/demo-1");
   main(h.d).dispatch("click");
   assert.equal(h.location.hash, "#live/demo-1", "elsewhere: nothing");
+  // Everything: each entry on its own (the chat has its own test).
+  h.p.chat = false;
   await h.fire("hashchange")[0];
   assert.ok(h.streams[0].closed);
   assert.equal(h.streams.at(-1).url, "/api/live/demo-1/events");
@@ -672,6 +674,162 @@ async function submit(h, id) {
   await Promise.all(h.d.getElementById(id).dispatch("submit", ev));
 }
 
+test("the PIN shows as dots in a plain field: no password manager keeps it, no keyboard learns it", async () => {
+  const h = harness({ hash: "#live/demo-1", answers: paired() });
+  h.env.window.CSS = {
+    supports: (property, value) => `${property}:${value}` === "-webkit-text-security:disc",
+  };
+  await h.p.start();
+  const pin = h.d.getElementById("send-pin");
+  assert.deepEqual(
+    ["type", "autocomplete", "autocapitalize", "autocorrect", "spellcheck"].map((a) =>
+      pin.getAttribute(a),
+    ),
+    ["text", "off", "off", "off", "false"],
+  );
+  assert.equal(pin.className, "secret");
+  const css = readFileSync(join(root, "assets", "web", "app.css"), "utf8");
+  assert.match(css, /input\.secret \{\s*-webkit-text-security: disc;/);
+});
+
+test("as a chat, the calls between two messages are one line that opens them; work turns", async () => {
+  const h = harness({ hash: "#live/demo-1", answers: paired() });
+  await h.p.start();
+  const feed = () => h.d.getElementById("feed").children;
+  const looks = () => feed().map((n) => n.className);
+  const views = h.d.getElementById("view-switch").children;
+  assert.deepEqual(
+    views.map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    [
+      ["Chat", "true"],
+      ["Everything", "false"],
+    ],
+  );
+  // The call the session waits on stays on its own.
+  assert.deepEqual(looks(), [
+    "entry prompt",
+    "entry steps failed",
+    "entry reply",
+    "entry prompt",
+    "entry call call-waiting",
+  ]);
+  assert.equal(feed()[1].textContent, "⋯2 tool calls1 failed›");
+  // Opened: its calls below it, the focus on it still; closed again.
+  const line = () => feed()[1].children[0];
+  assert.equal(line().getAttribute("aria-expanded"), "false");
+  line().click();
+  assert.deepEqual(looks().slice(1, 4), [
+    "entry steps failed open",
+    "entry call call-ok",
+    "entry call call-error long",
+  ]);
+  assert.equal(line().getAttribute("aria-expanded"), "true");
+  assert.equal(h.d.activeElement, line());
+  line().click();
+  assert.equal(feed().length, 5);
+  // Working: the last run turns, with the call it runs; with no call yet, it says so alone.
+  const es = h.streams.at(-1);
+  const more = structuredClone(LIVE);
+  more.state = "working";
+  es.send(more);
+  assert.equal(looks().at(-1), "entry steps working");
+  assert.equal(feed().at(-1).textContent, "Working…Bash git push · 1 tool call›");
+  more.entries[5].result = "ok";
+  es.send(more);
+  assert.equal(feed().at(-1).textContent, "Working…1 tool call›");
+  more.entries.push({ kind: "reply", doc: { blocks: [] }, seq: 7, at: LIVE.now });
+  es.send(more);
+  assert.deepEqual(looks().slice(-2), ["entry reply", "entry steps working"]);
+  assert.equal(feed().at(-1).textContent, "Working…");
+  assert.equal(feed().at(-1).children[0].tagName, "DIV", "nothing to open");
+  // A run of one call; the same again keeps its line.
+  more.state = "idle";
+  more.entries.push({ kind: "call", tool: "Read", summary: "a", result: "ok", seq: 8 });
+  es.send(more);
+  const one = feed().at(-1);
+  assert.equal(one.textContent, "⋯1 tool call›");
+  es.send(structuredClone(more));
+  assert.equal(feed().at(-1), one);
+  // Everything: each entry on its own; Chat again.
+  views[1].click();
+  assert.equal(feed().length, 8);
+  assert.deepEqual(
+    views.map((b) => b.getAttribute("aria-pressed")),
+    ["false", "true"],
+  );
+  views[1].click();
+  h.d.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 3000 };
+  views[0].click();
+  assert.equal(feed().length, 7);
+});
+
+test("while the connection is down a moment, a cover says so; offline, it counts down", async () => {
+  const h = harness({ answers: paired() });
+  let at = STATUS.now * 1000 + 5000;
+  h.env.now = () => at;
+  await h.p.start();
+  const connection = h.d.getElementById("connection");
+  assert.equal(connection.className, "connection conn-connected");
+  assert.equal(h.d.getElementById("cover"), null, "made only once needed");
+  // Dropped: connecting, and only after a moment the cover.
+  const es = h.streams[0];
+  es.emit("error");
+  assert.equal(connection.className, "connection conn-connecting");
+  assert.equal(h.d.getElementById("cover"), null);
+  h.run(700);
+  const cover = h.d.getElementById("cover");
+  assert.ok(!cover.hidden);
+  assert.equal(cover.className, "cover conn-connecting");
+  assert.equal(cover.getAttribute("aria-modal"), "true");
+  assert.equal(h.d.getElementById("cover-text").textContent, "Connecting…");
+  assert.ok(h.d.getElementById("cover-again").hidden);
+  assert.equal(h.d.body.className, "covered", "nothing scrolls behind it");
+  // Connecting on and on: a way to load it again (the browser may take long to come back).
+  at += 7500;
+  h.run(7500);
+  const again = h.d.getElementById("cover-again");
+  assert.deepEqual(
+    [again.hidden, again.textContent, again.className],
+    [false, "Stuck? Load it again", ""],
+  );
+  // Refused: offline, the seconds to the next try going down, Try again.
+  es.readyState = 2;
+  es.emit("error");
+  assert.equal(cover.className, "cover conn-offline");
+  assert.equal(h.d.getElementById("cover-text").textContent, "Offline: trying again in 1s");
+  assert.deepEqual(
+    [again.hidden, again.textContent, again.className],
+    [false, "Try again", "primary"],
+  );
+  assert.equal(h.d.body.className, "offline covered");
+  at += 1000;
+  h.run(500);
+  assert.equal(h.d.getElementById("cover-text").textContent, "Offline: trying again in 0s");
+  assert.equal(connection.textContent, "Offline: trying again in 0s");
+  // Try again: back, and the cover goes.
+  again.click();
+  await new Promise((r) => setImmediate(r));
+  h.streams.at(-1).emit("open");
+  assert.ok(cover.hidden);
+  assert.equal(connection.className, "connection conn-connected");
+  assert.equal(h.d.body.className, "");
+  // Stuck again: loaded anew from the cover, and back.
+  h.streams.at(-1).emit("error");
+  h.run(700);
+  at += 7500;
+  h.run(7500);
+  const streams = h.streams.length;
+  again.click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.streams.length, streams + 1, "a new stream");
+  assert.ok(cover.hidden);
+  // Back by itself at once: no cover at all.
+  h.streams.at(-1).emit("error");
+  h.streams.at(-1).emit("open");
+  assert.ok(cover.hidden);
+  assert.ok(h.timers.filter((t) => t.ms === 700).every((t) => t.done));
+});
+
 test("a phone the PC allows sends a session text, after the PIN", async () => {
   let me = { send: "off" };
   const sent = [];
@@ -722,13 +880,15 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   assert.ok(!el("compose").hidden && el("send-form").hidden && el("pin-form").hidden);
   assert.match(note(), /^Sending and answering from here work only for Claude Code in a terminal/);
   h.streams.at(-1).send(live);
-  // Allowed: the PIN first, in a field the password manager may fill.
+  // Allowed: the PIN first, in a field nothing on the phone keeps (a browser that can't show
+  // dots otherwise: a password field, never filled).
   me = { send: "pin" };
   await h.p.loadMe();
   assert.ok(el("send-form").hidden && !el("pin-form").hidden);
   assert.match(note(), /^The PIN you set on the PC/, "what the PIN is");
   assert.equal(el("send-pin").getAttribute("type"), "password");
-  assert.equal(el("send-pin").getAttribute("autocomplete"), "current-password");
+  assert.equal(el("send-pin").getAttribute("autocomplete"), "off");
+  assert.equal(el("pin-form").getAttribute("autocomplete"), "off");
   await submit(h, "pin-form");
   assert.ok(!h.fetched.some(([url]) => url === "/api/unlock"), "nothing typed: nothing sent");
   // Unlock only with something typed.
@@ -762,7 +922,7 @@ test("a phone the PC allows sends a session text, after the PIN", async () => {
   assert.equal(h.d.activeElement, el("send-text"));
   // What sending does, and when it doesn't.
   const how =
-    "Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.";
+    "Typed into the session on the PC, then Enter. Nothing is typed while someone is using the PC or the session's input line already holds text.";
   assert.equal(note(), how);
   // A text: sent, the box emptied, a note it went.
   const text = el("send-text");

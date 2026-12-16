@@ -62,7 +62,7 @@ pub fn texts() -> Value {
         trayward_core::i18n::Lang::De => "de",
         trayward_core::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 119] = [
+    let pairs: [(&str, &str); 127] = [
         // The banner, the status.
         (
             "experimental",
@@ -99,6 +99,7 @@ pub fn texts() -> Value {
         ("connecting", t("Connecting…")),
         ("connected", t("Connected")),
         ("offline", t("Offline: trying again in {0}")),
+        ("stuck", t("Stuck? Load it again")),
         ("retry", t("Try again")),
         ("not_paired", t("This phone isn't paired")),
         (
@@ -162,6 +163,13 @@ pub fn texts() -> Value {
         ("show_it_all", t("Show it all")),
         ("show_less", t("Show less")),
         ("running", t("Running…")),
+        ("view_label", t("What the view shows")),
+        ("view_chat", t("Chat")),
+        ("view_all", t("Everything")),
+        ("calls", t("{0} tool calls")),
+        ("call_one", t("1 tool call")),
+        ("calls_failed", t("{0} failed")),
+        ("working_now", t("Working…")),
         ("earlier", t("Earlier entries are left out.")),
         ("looking", t("Reading the transcript…")),
         ("missing", t("No transcript yet: it starts with the session's first prompt.")),
@@ -186,7 +194,7 @@ pub fn texts() -> Value {
         (
             "send_how",
             t(
-                "Typed into the session's terminal on the PC, then Enter: not while someone uses the PC, or while text waits in its input line.",
+                "Typed into the session on the PC, then Enter. Nothing is typed while someone is using the PC or the session's input line already holds text.",
             ),
         ),
         ("send_typing", t("Typing on the PC…")),
@@ -425,7 +433,7 @@ mod tests {
             .filter(|(k, v)| de["text"][k.as_str()] == **v)
             .map(|(k, _)| k)
             .collect();
-        assert_eq!(same, ["limits", "iphone", "ipad", "claude", "code", "link", "pin"]);
+        assert_eq!(same, ["limits", "iphone", "ipad", "claude", "view_chat", "code", "link", "pin"]);
         assert!(i18n::take_untranslated().is_empty());
         i18n::set(Choice::English);
     }

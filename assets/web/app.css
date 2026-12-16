@@ -79,6 +79,11 @@ body.offline main {
   opacity: 0.6;
 }
 
+/* Under the cover the page stays still: no scrolling behind it. */
+body.covered {
+  overflow: hidden;
+}
+
 h1 {
   font-size: 1.15rem;
   margin: 0;
@@ -216,9 +221,109 @@ button:disabled {
   display: none;
 }
 
-body.offline .connection {
+/* The connection in its state's colour, with a dot: green connected, blue connecting (it
+   breathes), red offline. */
+.connection::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: currentcolor;
+  vertical-align: 0.05rem;
+}
+
+.connection:empty::before {
+  display: none;
+}
+
+.connection.conn-connected {
+  color: var(--done);
+}
+
+.connection.conn-connecting {
+  color: var(--working);
+}
+
+.connection.conn-connecting::before {
+  animation: breathing 1.6s ease-in-out infinite;
+}
+
+.connection.conn-offline {
   color: var(--crit);
   font-weight: 600;
+}
+
+/* While the connection is down: a cover over the whole page, the throbber and how it stands
+   in the middle (offline, Try again below). What's below stays as it was, dimmed. */
+.cover {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  /* A swipe on it moves nothing (iOS scrolls the page below despite its overflow). */
+  touch-action: none;
+  overscroll-behavior: contain;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(3px);
+  animation: cover-in 0.2s ease-out;
+}
+
+.cover[hidden] {
+  display: none;
+}
+
+.cover-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  max-width: 20rem;
+  text-align: center;
+}
+
+.cover .throbber {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 3px solid var(--working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.cover.conn-offline .throbber {
+  border-color: var(--crit);
+  border-right-color: transparent;
+  animation-duration: 2.4s;
+}
+
+.cover-text {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--working);
+}
+
+.cover.conn-offline .cover-text {
+  color: var(--crit);
+}
+
+.cover button {
+  min-width: 9rem;
+}
+
+.cover button[hidden] {
+  display: none;
+}
+
+@keyframes cover-in {
+  from {
+    opacity: 0;
+  }
 }
 
 main:focus {
@@ -393,17 +498,24 @@ button.session::after {
   white-space: nowrap;
 }
 
-.state.state-working {
+.state.state-working,
+.said.state-working {
   color: var(--working);
 }
 
 .state.state-needs_you,
+.said.state-needs_you,
 .state.urgent {
   color: var(--needs-you);
 }
 
-.state.state-done {
+.state.state-done,
+.said.state-done {
   color: var(--done);
+}
+
+.said.state-needs_you {
+  font-weight: 600;
 }
 
 .state.urgent {
@@ -549,6 +661,120 @@ button.session::after {
   font-family: var(--mono);
   font-size: 0.85rem;
   white-space: pre-wrap;
+}
+
+/* The state, and Chat or Everything at its right. */
+.live-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.view-switch {
+  display: inline-flex;
+  margin-left: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.view-switch button {
+  min-height: 2.25rem;
+  padding: 0.2rem 0.8rem;
+  border: 0;
+  border-radius: 0;
+  background: var(--card);
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.view-switch button + button {
+  border-left: 1px solid var(--line);
+}
+
+.view-switch button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* As a chat: the calls between two messages one quiet line, no card; opened, the calls below
+   it. While the session works, the last one turns. */
+.entry.steps {
+  margin: 0.2rem 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.steps-line {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--dim);
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+button.steps-line:hover {
+  background: var(--card);
+}
+
+.steps-line .mark {
+  width: 1rem;
+  text-align: center;
+}
+
+.steps-main {
+  flex: none;
+}
+
+.steps-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.steps.failed .steps-detail {
+  font-family: inherit;
+  color: var(--crit);
+}
+
+.steps-line .chevron {
+  margin-left: auto;
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+
+.steps.open .chevron {
+  transform: rotate(90deg);
+}
+
+.steps.working .steps-main {
+  color: var(--working);
+  font-weight: 600;
+}
+
+.steps-line .throbber {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
 }
 
 /* A long call, folded: three lines of its command, three of its result; "Show it all" opens it. */
@@ -697,6 +923,11 @@ button.session::after {
 .send-row input:disabled,
 .send-row textarea:disabled {
   opacity: 0.6;
+}
+
+/* The PIN: dots, without being a password field a password manager would keep. */
+input.secret {
+  -webkit-text-security: disc;
 }
 
 .send-row button {
@@ -970,12 +1201,17 @@ button.stop.busy::after {
 
 @media (prefers-reduced-motion: reduce) {
   .dot.state-working,
+  .connection.conn-connecting::before,
+  .cover,
   .live-bar.state-working::before {
     animation: none;
   }
 
   /* Turning slowly: still says it's under way. */
-  button.busy::after {
+  button.busy::after,
+  .cover .throbber,
+  .cover.conn-offline .throbber,
+  .steps-line .throbber {
     animation-duration: 3s;
   }
 
@@ -1158,6 +1394,32 @@ hr {
   button.stop.busy::after {
     border-color: ButtonText;
     border-right-color: transparent;
+  }
+
+  .cover {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+
+  .view-switch button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .cover .throbber,
+  .cover.conn-offline .throbber,
+  .steps-line .throbber {
+    border-color: CanvasText;
+    border-right-color: transparent;
+  }
+
+  .cover-text,
+  .cover.conn-offline .cover-text,
+  .connection.conn-connected,
+  .connection.conn-connecting,
+  .connection.conn-offline {
+    color: CanvasText;
   }
 
   .fill,

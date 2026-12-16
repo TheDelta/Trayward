@@ -1109,8 +1109,10 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   PIN, or a new PIN, starts it anew. The PIN has 6 characters at least and is kept as a salted hash (SHA-256, 10,000 rounds),
   never as itself. A PIN is compared outside the lock every request needs, one per device at a
   time (another sent meanwhile: `soon`, 429), so tries sent at once still get five. Browsers offer fingerprints and passkeys (WebAuthn) only to a site with a domain
-  name, never to an address (and Chrome refuses `.local` names), so it's a PIN; the phone's password
-  manager may fill it behind its own fingerprint. `GET /api/me` says where the device stands:
+  name, never to an address (and Chrome refuses `.local` names), so it's a PIN, and one the phone
+  keeps nowhere: its field is a text field shown as dots (`-webkit-text-security`), not a password
+  field a password manager would offer to keep, with autocomplete, autocorrect and spellcheck off
+  so the keyboard doesn't learn it (a browser without the dots gets a password field, never filled). `GET /api/me` says where the device stands:
   `{"send": "off" | "no" | "pin" | "open"}` (with `until` while open). A text (`POST
 /api/live/<session>/send`, `{"text": …}`) is made plain lines (`send::clean`: 20 at most, runs of
   spaces as one space, no control or invisible characters, no backslash at a line's end, which
@@ -1146,9 +1148,12 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
     (`GetLastInputInfo`), it types nothing (`in_use`). The text would go in with what's typed there.
   - **Only into an empty input line** (`web/screen.rs`): it reads the console's visible rows
     (`CONOUT$`, `ReadConsoleOutputCharacterW`) and finds Claude Code's input line: the last two
-    rules across the screen (`────`, or an older Claude Code's box) with the prompt sign (`❯`, `>`)
-    right below the first. Text there may be a draft, or what Claude Code shows in an empty line,
-    faint: the prompt it suggests after a turn, the hint of a session that hasn't had a prompt yet
+    rules across the screen (`────`, or an older Claude Code's box; the first, and only the first,
+    may end in the session's name, `──── Game ─`) with the prompt sign (`❯`, `>`) right below the
+    first, and no more than a footer below the second (6 rows; the panel of background work Claude
+    Code shows right under its `↓ to manage` hint, `● main`, `◯ general-purpose …`, doesn't count,
+    nor does what it says tell a turn runs). Text there may be a draft, or what Claude Code shows in
+    an empty line, faint: the prompt it suggests after a turn, the hint of a session that hasn't had a prompt yet
     (`Try "…"`). The note of the editor Claude Code is connected to, at the line's start
     (`[⧉ In notes.md]`, `[⧉ Selected 3 lines from notes.md]`), is its own and goes with the prompt as
     context: no draft, read past (it ends at a `]` followed by a space or the line's end). A console's screen doesn't tell faint text (its attributes are the same) and the
@@ -1545,7 +1550,7 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   it above) with Top and End; while the session works a line runs along its top and the state's dot
   breathes (both still with `prefers-reduced-motion`). While this phone may send text (`GET /api/me`, asked when
   a live view opens) and the session runs in a terminal (`"terminal": true`), the bar has a box
-  above it: the PIN first when it's due (a password field, so the password manager may keep it), then
+  above it: the PIN first when it's due (shown as dots, kept nowhere on the phone), then
   a text and **Send**, which waits while the session works or needs the PC; a refusal says why
   (`{"error": …}`), and one about the PIN or the phone's right changes the box. Light or dark follows the phone, high contrast its colours (`forced-colors`).
 - **Tested** in Node (`scripts/tests/web/`, `node --test`, no packages) with a fake document that

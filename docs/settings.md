@@ -830,16 +830,24 @@ certificate. It's in the list while the web companion is on.
   ("Claude needs your permission to use Bash"), its agents and background work.
 - **A Claude Code session's live view**, when you tap it: your prompts and the agent's replies,
   formatted (headings, lists, code that scrolls sideways, tables), its tool calls with ✓, ✗ or
-  waiting, and a banner while it waits for you. It stays at the end as entries come, unless you
+  waiting, and a banner while it waits for you. **Chat** (where it starts) shows only your
+  prompts and the agent's replies: the tool calls between two of them are one line ("3 tool
+  calls", with how many failed) that opens them, and while the session works the last line turns
+  and names the call it runs; a call the session waits on stays on its own. **Everything** shows
+  each call. It stays at the end as entries come, unless you
   scrolled up (then **New below** takes you there). A bar at the bottom shows the session's state
   again, with a line running along it while the session works, and **↑** and **↓** to jump to the
   top or the end. Needs [Session details](#session-details) and
   the [Live view](#live-view) extension on: a phone shows no more than the PC.
   A session's transcript is read for it only while a phone has its live view open.
 
-It updates by itself within a second or so. "Offline" at the top means the phone lost the PC (the
-PC sleeps, the phone changed networks): it tries again by itself, sooner when you come back to the
-page. The page follows the phone's light or dark mode and its high-contrast setting, and speaks
+It updates by itself within a second or so. The connection shows at the top in its colour: green
+connected, blue connecting, red offline. When it stays down for more than a moment, a cover over the
+page says so ("Offline" means the phone lost the PC: the PC sleeps, the phone changed networks): it
+tries again by itself, sooner when you come back to the page or tap **Try again**, and what you
+typed stays. Nothing behind the cover scrolls meanwhile. Still connecting after several seconds,
+it offers **Stuck? Load it again**: the view and its connection loaded anew, quicker than waiting
+for the browser. The page follows the phone's light or dark mode and its high-contrast setting, and speaks
 Trayward's language. A banner at the top says it's experimental (**Dismiss** hides it until the
 page is opened again). Nothing on it changes anything on the PC (unless you switch on
 [sending from the phone](#send-from-the-phone-experimental)), and it opens nothing an agent wrote:
@@ -939,10 +947,10 @@ permissions skipped, without asking you), so it's fenced in:
 - **A PIN:** **PIN** sets it (6 characters or more; a new one replaces the old, and every phone asks
   for it again). Switching on without one asks for it first. The phone asks for it, then may send
   for 10 minutes; 5 wrong PINs in a row take its right away (restarting Trayward doesn't start the count anew), and the PC says so. Trayward keeps only
-  a salted hash of it, encrypted for your Windows account. Your phone's password manager may keep it
-  and fill it after your fingerprint (Chrome: "Use screen lock before filling passwords"). A
-  fingerprint can't stand in for the PIN directly: browsers offer it only to sites with a domain
-  name, and the page has an address.
+  a salted hash of it, encrypted for your Windows account. The phone keeps it nowhere: its field
+  shows dots but isn't a password field, so no password manager offers to save or fill it, and the
+  keyboard doesn't learn it. A fingerprint can't stand in for the PIN: browsers offer one only to
+  sites with a domain name, and the page has an address.
 - **Plain text only:** up to 20 lines (typed as Claude Code takes a line break: a backslash, then
   Enter), at most 1,000 characters, no keys but Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
   Claude Code's commands (`!` runs a shell command without the model, `/`, `#`, `&`, `?`). One text

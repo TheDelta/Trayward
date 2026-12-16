@@ -10,9 +10,11 @@
 //! only then is Enter pressed. Anything not recognised counts as not empty: a Claude Code
 //! that draws its line differently refuses texts rather than typing them somewhere else.
 //!
-//! Claude Code draws its input line between two rules across the terminal (`────`), the
-//! prompt sign (`❯`, earlier `>`) first, and wraps a long text onto indented rows below it.
-//! Earlier versions drew a box around it (`╭─╮`, `│ > … │`, `╰─╯`); both are read.
+//! Claude Code draws its input line between two rules across the terminal (`────`; the top
+//! one ends in the session's name when it has one: `──── Game ─`), the prompt sign (`❯`,
+//! earlier `>`) first, and wraps a long text onto indented rows below it. Earlier versions
+//! drew a box around it (`╭─╮`, `│ > … │`, `╰─╯`); both are read. Below it the footer, and
+//! while background work runs, a panel of it (`● main`, `◯ general-purpose …`).
 
 /// What the input line holds, as read from the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,29 +35,80 @@ const PROMPTS: [char; 2] = ['❯', '>'];
 /// A rule is at least this many `─`: shorter ones are text (a table, a quote).
 const RULE_MIN: usize = 10;
 
-/// A row that's only a rule: `────`, or a box's top or bottom (`╭──╮`, `╰──╯`), from the
-/// terminal's first column. One that's indented is text: what a session shows of a command
-/// or a reply is indented, and its author (the model) could draw a rule there to fake a
-/// line's or a dialog's edge.
-fn rule(row: &str) -> bool {
+/// A row that's an edge Claude Code draws: a rule (`────`, or a box's top or bottom, `╭──╮`,
+/// `╰──╯`) from the terminal's first column. Its name, if it ends in one (`──── Game ─`, the
+/// top edge of the input line of a session with a name), else `""`. One that's indented is
+/// text: what a session shows of a command or a reply is indented, and its author (the model)
+/// could draw a rule there to fake a line's or a dialog's edge.
+fn edge(row: &str) -> Option<&str> {
     if row.starts_with(char::is_whitespace) {
-        return false;
+        return None;
     }
-    let row = row.trim_end().trim_start_matches(['╭', '╰']).trim_end_matches(['╮', '╯']);
-    row.chars().count() >= RULE_MIN && row.chars().all(|c| c == '─')
+    rule_shape(row.trim_end().trim_start_matches(['╭', '╰']).trim_end_matches(['╮', '╯']))
 }
 
-/// Whether row `at` of `rows` is a rule across the whole terminal (as wide as its widest
-/// row, give or take a column): the edges Claude Code draws are, a rule in text isn't.
-fn across(rows: &[String], at: usize) -> bool {
-    let width = |r: &String| r.trim_end().chars().count();
-    let widest = rows.iter().map(width).max().unwrap_or(0);
-    rows.get(at).is_some_and(|r| rule(r) && width(r) + 1 >= widest)
+/// A plain rule, no name in it: the edges but the input line's top.
+fn rule(row: &str) -> bool {
+    edge(row) == Some("")
+}
+
+/// `row` as a rule: at least [`RULE_MIN`] `─`, and nothing else but, near its end, a name
+/// between spaces with `─` after it (`──── Game Development ─`). The name, or `""`.
+fn rule_shape(row: &str) -> Option<&str> {
+    let name = row.trim_start_matches('─');
+    if row.chars().count() - name.chars().count() < RULE_MIN {
+        return None;
+    }
+    if name.is_empty() {
+        return Some("");
+    }
+    let rest = name.strip_prefix(' ')?;
+    let inner = rest.trim_end_matches('─');
+    let named = inner.strip_suffix(' ').filter(|n| inner.len() < rest.len() && !n.trim().is_empty());
+    named.map(str::trim)
+}
+
+/// Whether row `at` of `rows` is an edge across the whole terminal (as wide as its widest
+/// row, give or take a column): the edges Claude Code draws are, a rule in text isn't. Only
+/// `named` may it end in a name, whose characters beyond ASCII count as two columns: some
+/// (CJK, emoji) take two, and tmux gives them once (a console may give them once per cell,
+/// and then they only count more).
+fn across(rows: &[String], at: usize, named: bool) -> bool {
+    let widest = rows.iter().map(|r| r.trim_end().chars().count()).max().unwrap_or(0);
+    rows.get(at).and_then(|r| Some((r, edge(r)?))).is_some_and(|(r, name)| {
+        let columns = r.trim_end().chars().count() + name.chars().filter(|c| !c.is_ascii()).count();
+        (named || name.is_empty()) && columns + 1 >= widest
+    })
 }
 
 /// How many rows with something on them Claude Code shows below its input line at most
-/// (its footer: the mode, hints, a status line).
+/// (its footer: the mode, hints, a status line), not counting its panel of background work.
 pub const FOOTER_MAX: usize = 6;
+
+/// The footer's hint that background work runs, after which its panel follows.
+const MANAGE: &str = "↓ to manage";
+
+/// The rows below the input line that are its footer: those with something on them, without
+/// the panel of background work Claude Code shows right below the hint that it runs (`↓ to
+/// manage`, the last row that has it): a row each, `● main`, `◯ general-purpose  waiting on 1
+/// shell · …`, one run of them. What they say (an agent's description) is the model's, not
+/// Claude Code's footer.
+fn footer(below: &[String]) -> Vec<&String> {
+    let item = |row: &str| {
+        let rest = row.strip_prefix("  ").and_then(|r| r.strip_prefix(['●', '◯', '◉', '◎']));
+        rest.is_some_and(|r| r.starts_with(' ') && !r.trim().is_empty())
+    };
+    let hint = below.iter().rposition(|r| r.split('·').any(|part| part.trim() == MANAGE));
+    let mut panel = hint.map_or(0..0, |h| h + 1..h + 1);
+    for row in below.get(panel.end..).unwrap_or_default() {
+        if !row.trim().is_empty() && !item(row) {
+            break;
+        }
+        panel.end += 1;
+    }
+    let rows = below.iter().enumerate().filter(|(at, r)| !r.trim().is_empty() && !panel.contains(at));
+    rows.map(|(_, r)| r).collect()
+}
 
 /// A row inside the box, without its sides (`│`).
 fn inside(row: &str) -> &str {
@@ -69,10 +122,10 @@ fn inside(row: &str) -> &str {
 /// The line is the last pair of rules across the terminal and what's between them, starting
 /// with the prompt sign, with no more than its footer below it.
 pub fn input_line(rows: &[String]) -> Line {
-    let mut rules = (0..rows.len()).rev().filter(|&at| across(rows, at));
-    let (Some(bottom), Some(top)) = (rules.next(), rules.next()) else { return Line::Unseen };
-    let below = rows.get(bottom + 1..).unwrap_or_default();
-    if below.iter().filter(|r| !r.trim().is_empty()).count() > FOOTER_MAX {
+    // Its bottom a plain rule, its top one that may end in the session's name.
+    let Some(bottom) = (0..rows.len()).rev().find(|&at| across(rows, at, false)) else { return Line::Unseen };
+    let Some(top) = (0..bottom).rev().find(|&at| across(rows, at, true)) else { return Line::Unseen };
+    if footer(rows.get(bottom + 1..).unwrap_or_default()).len() > FOOTER_MAX {
         return Line::Unseen;
     }
     let Some(first) = rows.get(top + 1).filter(|_| top + 1 < bottom) else { return Line::Unseen };
@@ -110,11 +163,11 @@ pub fn working(rows: &[String]) -> bool {
     if input_line(rows) == Line::Unseen || dialog(rows).is_some() {
         return false;
     }
-    let bottom = (0..rows.len()).rev().find(|&at| across(rows, at));
-    let footer = bottom.and_then(|at| rows.get(at + 1..)).unwrap_or_default();
+    let bottom = (0..rows.len()).rev().find(|&at| across(rows, at, false));
+    let below = bottom.and_then(|at| rows.get(at + 1..)).unwrap_or_default();
     // As one of Claude Code's own `·`-separated parts, not inside other text (a status line
-    // of the user's can show what a session says).
-    footer.iter().any(|r| r.split('·').any(|part| part.trim().eq_ignore_ascii_case(INTERRUPT)))
+    // of the user's can show what a session says), nor in its panel of background work.
+    footer(below).iter().any(|r| r.split('·').any(|part| part.trim().eq_ignore_ascii_case(INTERRUPT)))
 }
 
 /// Whether the input line holds `text`, as typed: the same characters, whatever the rows
@@ -274,8 +327,7 @@ fn option_at(row: &str) -> Option<(Choice, usize)> {
 /// A row that looks like a rule, wherever it starts: inside a dialog, something drawn to look
 /// like its edge.
 fn rule_like(row: &str) -> bool {
-    let row = row.trim();
-    row.chars().count() >= RULE_MIN && row.chars().all(|c| c == '─')
+    rule_shape(row.trim()).is_some()
 }
 
 /// The dialog on the screen, if there's one a phone can be shown: a permission or a question,
@@ -388,7 +440,7 @@ fn read(rows: &[String]) -> Option<Reading> {
     }
     let top = (0..first).rev().find(|&at| rows.get(at).is_some_and(|r| rule(r)))?;
     let asks = rows.get(top + 1..first)?;
-    if !across(rows, top) || asks.iter().any(|r| rule_like(r)) {
+    if !across(rows, top, false) || asks.iter().any(|r| rule_like(r)) {
         return None;
     }
     let text: Vec<String> =
@@ -536,6 +588,67 @@ mod tests {
         // Not the note: a draft as typed, and one never closed.
         assert_eq!(held(&["❯ [x] [⧉ In notes.md]"]), Line::Holds("[x] [⧉ In notes.md]".into()));
         assert_eq!(held(&["❯ [⧉ In notes.md"]), Line::Holds("[⧉ In notes.md".into()));
+    }
+
+    /// As Claude Code 2.1 shows a session with a name and background work (read from a real
+    /// one): the name at the end of the top rule; a status line, the mode, and a panel of what
+    /// runs in the background below.
+    #[test]
+    fn reads_a_named_line_with_background_work() {
+        let named = |line: &str, panel: &[&str]| {
+            let mut out = vec!["✻ Baked for 7s · 1 shell still running".to_string(), String::new()];
+            out.push(format!("{} Game Development ─", "─".repeat(81)));
+            out.extend([line.to_string(), RULE.into()]);
+            out.extend(["  Opus 5.5 | Ctx: 65.5k".to_string(), "  Session: s1".into(), "  $1.00".into()]);
+            out.push("  ⏵⏵ auto mode on · 1 shell · ⧉ 3 · ↓ to manage".into());
+            out.push(String::new());
+            out.extend(panel.iter().map(|r| (*r).to_string()));
+            out
+        };
+        let panel = ["  ● main", "  ◯ general-purpose  waiting on 1 shell · Settings · since Tuesday 7:10 PM"];
+        assert_eq!(input_line(&named("❯ ", &panel)), Line::Empty);
+        assert_eq!(input_line(&named("❯ draft", &panel)), Line::Holds("draft".into()));
+        let many: Vec<String> = (0..12).map(|n| format!("  ◯ Explore  agent {n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(input_line(&named("❯ ", &many)), Line::Empty);
+        // Anything else below the panel counts as footer; so does a panel without the hint.
+        let other: Vec<&str> = many.iter().copied().chain(["  a", "  b", "  c"]).collect();
+        assert_eq!(input_line(&named("❯ ", &other)), Line::Unseen);
+        // Only one run right below the hint: items further down, after other rows, count.
+        let split: Vec<&str> = panel.iter().copied().chain(["  x"]).chain(many.iter().copied()).collect();
+        assert_eq!(input_line(&named("❯ ", &split)), Line::Unseen);
+        // An agent's description is no footer: it doesn't say a turn runs.
+        let said = ["  ◯ general-purpose  waiting · esc to interrupt · since 7:10 PM"];
+        assert!(!working(&named("❯ ", &said)));
+        let mut busy = named("❯ ", &said);
+        busy.insert(busy.len() - 3, "  esc to interrupt".into());
+        assert!(working(&busy));
+        // A name in wide characters: tmux gives each once, two columns wide.
+        let mut wide_name = named("❯ ", &panel);
+        wide_name[2] = format!("{} 游戏开发 ─", "─".repeat(90));
+        assert_eq!(input_line(&wide_name), Line::Empty);
+        let mut no_hint = screen(&["❯ "]);
+        no_hint.extend((0..=FOOTER_MAX).map(|n| format!("  ◯ agent {n}")));
+        assert_eq!(input_line(&no_hint), Line::Unseen);
+        // A name needs its spaces and an end of `─`; one that's indented is text.
+        assert_eq!(edge(&format!("{} a b ─", "─".repeat(20))), Some("a b"));
+        assert_eq!(edge(&format!("╭{} a ─╮", "─".repeat(20))), Some("a"));
+        assert!(!rule(&format!("{} a ─", "─".repeat(20))), "a plain rule has no name");
+        for no in [" a", " a ", "a ─", " ─", "  ─", " a─"] {
+            assert_eq!(edge(&format!("{}{no}", "─".repeat(20))), None, "{no:?}");
+        }
+        assert_eq!(edge(&format!("─── a {}", "─".repeat(20))), None);
+        assert_eq!(edge(&format!("  {} a ─", "─".repeat(20))), None);
+        assert!(rule_like(&format!("  {} a ─", "─".repeat(20))));
+        // Only the top edge has a name: a named rule below the line is no bottom edge.
+        let mut named_bottom = named("❯ ", &panel);
+        let at = named_bottom.iter().rposition(|r| r == RULE).unwrap();
+        named_bottom[at] = format!("{} x ─", "─".repeat(96));
+        assert_eq!(input_line(&named_bottom), Line::Unseen);
+        // Emoji are two columns wide too, beyond what `wide` knows.
+        let mut emoji = named("❯ ", &panel);
+        emoji[2] = format!("{} 🚀🚀☕✨ Launch ─", "─".repeat(82));
+        assert_eq!(input_line(&emoji), Line::Empty);
     }
 
     #[test]

@@ -23,7 +23,8 @@ test("starts the page with the browser's document, fetch and timers", async () =
     await import("../../../assets/web/app.js");
     await new Promise((r) => setTimeout(r, 0));
     assert.deepEqual(fetched, ["/text.json", "/api/status"]);
-    assert.deepEqual(timers, [30000]);
+    // The clock's tick, and the cover should the first load take a while.
+    assert.deepEqual(timers, [30000, 700]);
     assert.equal(d.getElementById("main").children[0].children[0].textContent, "not_paired");
   } finally {
     delete globalThis.document;

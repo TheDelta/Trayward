@@ -38,6 +38,14 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
 - **Sending and answering from the phone for Codex and Copilot sessions**, once they have a live
   view.
+- **A passkey in place of the PIN** (the phone's fingerprint or face, WebAuthn): browsers allow one
+  only on a domain name, never on an address, so it needs a host name for the PC first (a DNS name
+  the user sets, and the certificate for it; Chrome refuses `.local` names).
+- **An image from the phone** into a session's prompt: an upload (size and type checked, kept in
+  Trayward's own folder and deleted after) whose path is typed as Claude Code takes an image's path,
+  WSL's path in WSL. A new way in from the network: a switch of its own on the PC (off by default,
+  as answering has), with what it allows and its limits said there (types, size, where the file
+  goes and when it's deleted), and the PIN, like a text.
 - **The web companion, more:** notifications on the phone while the page is closed (Web Push needs a service worker and a push
   service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
   only what changed in a live view instead of the whole feed.

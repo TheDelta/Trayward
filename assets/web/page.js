@@ -52,6 +52,14 @@ const LOOK_NOT_AGAIN = new Set([
 const ANSWERED_LOOK_MS = 1500;
 /** The number `GET …/choices` gives `Submit`, which ends a question that ticks several. */
 const SUBMIT = 0;
+/** How long the connection may be down before a cover hides the page (ms): a stream that comes
+ * back by itself at once (the phone woke up) doesn't flash it. */
+export const COVER_AFTER_MS = 700;
+/** How often the cover's countdown to the next try goes on (ms). */
+const COUNTDOWN_MS = 500;
+/** How long the cover says "Connecting…" before it offers to load the view anew (ms): a stream
+ * the browser brings back by itself can take longer than loading it again. */
+export const STUCK_MS = 7500;
 
 /** An option's label as the phone shows it: a box to tick as ☐ or ☑ (the terminal's `[ ]`,
  * `[✔]`). */
@@ -196,6 +204,9 @@ const ATTRIBUTES = new Set([
   "rows",
   "maxlength",
   "autocomplete",
+  "autocapitalize",
+  "autocorrect",
+  "spellcheck",
   "enterkeyhint",
   "placeholder",
   "aria-label",
@@ -204,6 +215,8 @@ const ATTRIBUTES = new Set([
   "aria-live",
   "aria-expanded",
   "aria-busy",
+  "aria-modal",
+  "aria-pressed",
 ]);
 
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
@@ -552,6 +565,32 @@ export function renderEntry(d, entry, live, texts, opened = new Set()) {
   ]);
 }
 
+/** A live view's entries as a chat: the prompts and replies, and between them the calls as
+ * runs (`{key, calls, working}`, keyed by their first call's number). A call the session waits
+ * on stays on its own; while the session works, the last run is there even with no call yet:
+ * it says the session works. */
+export function chatRuns(entries, live) {
+  const out = [];
+  let calls = [];
+  const flush = (last) => {
+    const working = last && live?.state === "working";
+    if (calls.length || working) {
+      out.push({ key: calls.length ? String(calls[0].seq) : "now", calls, working });
+    }
+    calls = [];
+  };
+  for (const e of entries) {
+    if (e?.kind === "call" && !waitsOn(live, e)) {
+      calls.push(e);
+    } else {
+      flush(false);
+      out.push({ entry: e });
+    }
+  }
+  flush(true);
+  return out;
+}
+
 /** What the waiting banner says while the session needs you: the notification, and the
  * call it waits on. Empty otherwise. */
 export function waitingText(live, texts) {
@@ -613,6 +652,14 @@ export class Page {
      * stands (`setConnection`'s arguments): said again in texts that come later. */
     this.ready = false;
     this.connection = null;
+    /** While offline, when the next try comes (the phone's clock, ms); the timers of the cover
+     * that comes up when the connection stays down, and of its countdown. */
+    this.retryAt = 0;
+    this.coverTimer = null;
+    this.countTimer = null;
+    /** When the cover came up (the phone's clock, ms), and the timer that offers to load anew. */
+    this.coveredAt = 0;
+    this.stuckTimer = null;
     this.view = null;
     this.stream = null;
     /** The status's stream beside a live view's (for the alerts). */
@@ -626,6 +673,11 @@ export class Page {
     this.live = null;
     this.entries = new Map();
     this.opened = new Set();
+    /** The live view as a chat (prompts and replies; the calls between them one line each),
+     * the runs of calls opened in it (by their key) and their lines as made. */
+    this.chat = true;
+    this.openSteps = new Set();
+    this.steps = new Map();
     this.newBelow = false;
     this.dismissed = false;
     /** The sheet at the bottom folded in, to its head. */
@@ -724,7 +776,7 @@ export class Page {
   retranslate() {
     this.banner();
     if (this.el("alerts")?.hidden === false) this.showAlerts();
-    if (this.connection) this.setConnection(...this.connection);
+    if (this.connection) this.showConnection();
   }
 
   /** The experimental banner, until it's dismissed (for this visit). */
@@ -780,13 +832,131 @@ export class Page {
   }
 
   setConnection(state, wait = 0) {
+    if (state === "offline" && wait) this.retryAt = this.env.now() + wait;
     this.connection = [state, wait];
+    this.showConnection();
+    this.cover();
+    this.bodyClass();
+  }
+
+  /** The page's look as the connection stands: dimmed offline; under the cover, still (it
+   * doesn't scroll behind it). */
+  bodyClass() {
+    const offline = this.connection?.[0] === "offline";
+    const covered = this.el("cover")?.hidden === false;
+    this.d.body.className = [offline ? "offline" : "", covered ? "covered" : ""]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  /** How the connection stands, in the head (its dot in the state's colour) and on the cover. */
+  showConnection() {
+    const [state] = this.connection ?? ["connecting"];
+    const secs = Math.max(0, Math.ceil((this.retryAt - this.env.now()) / 1000));
     const text =
       state === "offline"
-        ? this.t("offline", `${Math.round(wait / 1000)}s`)
+        ? this.t("offline", `${secs}s`)
         : this.t(state === "connected" ? "connected" : "connecting");
-    this.setText("connection", text);
-    this.d.body.className = state === "offline" ? "offline" : "";
+    const head = this.setText("connection", text);
+    if (head) head.className = `connection conn-${state}`;
+    const cover = this.el("cover");
+    if (cover && !cover.hidden) {
+      cover.className = `cover conn-${state}`;
+      this.setText("cover-text", text);
+      // Offline: Try again at once. Connecting for a while: the same, as a way out of a stream
+      // the browser is slow to bring back.
+      const stuck = this.env.now() - this.coveredAt >= STUCK_MS;
+      const again = this.el("cover-again");
+      again.hidden = state !== "offline" && !stuck;
+      again.className = state === "offline" ? "primary" : "";
+      this.setText("cover-again", this.t(state === "offline" ? "retry" : "stuck"));
+    }
+  }
+
+  /** The cover over the whole page while the connection is down: a throbber, how it stands
+   * and, offline, Try again. It comes up only once the connection stayed down a moment, and
+   * goes the moment it's back; what's typed stays below it. */
+  cover() {
+    const [state] = this.connection ?? ["connected"];
+    if (state === "connected") {
+      this.env.clearTimeout(this.coverTimer);
+      this.env.clearTimeout(this.countTimer);
+      this.env.clearTimeout(this.stuckTimer);
+      this.coverTimer = null;
+      this.countTimer = null;
+      this.stuckTimer = null;
+      const cover = this.el("cover");
+      if (cover) cover.hidden = true;
+      return;
+    }
+    if (this.el("cover")?.hidden === false) return this.countdown();
+    if (this.coverTimer !== null) return;
+    this.coverTimer = this.env.setTimeout(() => {
+      this.coverTimer = null;
+      if (this.connection?.[0] === "connected") return;
+      this.coverBox().hidden = false;
+      this.coveredAt = this.env.now();
+      this.stuckTimer = this.env.setTimeout(() => {
+        this.stuckTimer = null;
+        this.showConnection();
+      }, STUCK_MS);
+      this.showConnection();
+      this.bodyClass();
+      this.countdown();
+    }, COVER_AFTER_MS);
+  }
+
+  /** While offline under the cover, the seconds to the next try go down. */
+  countdown() {
+    this.env.clearTimeout(this.countTimer);
+    this.countTimer = null;
+    if (this.connection?.[0] !== "offline") return;
+    this.countTimer = this.env.setTimeout(() => {
+      this.countTimer = null;
+      if (this.connection?.[0] !== "offline" || this.el("cover")?.hidden !== false) return;
+      this.showConnection();
+      this.countdown();
+    }, COUNTDOWN_MS);
+  }
+
+  /** The cover, made the first time it's needed. */
+  coverBox() {
+    const had = this.el("cover");
+    if (had) return had;
+    const d = this.d;
+    const again = h(d, "button", {
+      type: "button",
+      id: "cover-again",
+      class: "primary",
+      hidden: true,
+      text: this.t("retry"),
+    });
+    again.addEventListener("click", () => {
+      this.attempt = 0;
+      this.reload();
+    });
+    // Modal while it shows: what's below can't be reached; the head says it for readers too.
+    const cover = h(
+      d,
+      "div",
+      {
+        id: "cover",
+        class: "cover",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": "cover-text",
+        hidden: true,
+      },
+      [
+        h(d, "div", { class: "cover-box" }, [
+          h(d, "span", { class: "throbber", "aria-hidden": "true" }),
+          h(d, "p", { id: "cover-text", class: "cover-text" }),
+          again,
+        ]),
+      ],
+    );
+    d.body.append(cover);
+    return cover;
   }
 
   /** Something went wrong with the connection: tried again a while later. */
@@ -869,6 +1039,8 @@ export class Page {
    * view was asked for meanwhile: that one isn't this answer's to replace. */
   async getJson(url) {
     const nav = this.nav;
+    // The first load: connecting, until it's there (a slow one gets the cover).
+    if (!this.connection) this.setConnection("connecting");
     let r;
     try {
       r = await this.env.fetch(url, { cache: "no-store", credentials: "same-origin" });
@@ -891,7 +1063,12 @@ export class Page {
     }
     if (r.status === 404) return { missing: true };
     try {
-      if (r.ok) return { json: await r.json() };
+      if (r.ok) {
+        const json = await r.json();
+        // Reached: no cover over what just came, whatever its stream does next.
+        if (nav === this.nav) this.setConnection("connected");
+        return { json };
+      }
     } catch {
       // Cut off: as offline.
     }
@@ -1098,6 +1275,8 @@ export class Page {
       this.live = null;
       this.entries = new Map();
       this.opened = new Set();
+      this.openSteps = new Set();
+      this.steps = new Map();
       this.sendNote = null;
     }
     this.onLive(got.json);
@@ -1678,7 +1857,10 @@ export class Page {
       h(d, "section", { id: "live-section", class: "live", "aria-labelledby": "live-title" }, [
         h(d, "div", { class: "live-top" }, [this.backButton(), heading, top]),
         h(d, "p", { id: "live-meta", class: "meta" }),
-        h(d, "p", { id: "live-state", class: "state" }),
+        h(d, "div", { class: "live-line" }, [
+          h(d, "p", { id: "live-state", class: "state" }),
+          this.viewSwitch(),
+        ]),
         h(d, "div", {
           id: "waiting",
           class: "waiting-banner",
@@ -1692,6 +1874,95 @@ export class Page {
       ]),
     );
     heading.focus();
+  }
+
+  /** Chat or Everything: what the live view shows. */
+  viewSwitch() {
+    const d = this.d;
+    const buttons = [
+      ["chat", "view_chat"],
+      ["all", "view_all"],
+    ].map(([view, text]) => {
+      const b = h(d, "button", {
+        type: "button",
+        data: { view },
+        text: this.t(text),
+        "aria-pressed": String((view === "chat") === this.chat),
+      });
+      b.addEventListener("click", () => this.setView(view === "chat"));
+      return b;
+    });
+    return h(
+      d,
+      "div",
+      {
+        id: "view-switch",
+        class: "view-switch",
+        role: "group",
+        "aria-label": this.t("view_label"),
+      },
+      buttons,
+    );
+  }
+
+  /** Shows the live view as a chat or with everything; a view at its end stays there. */
+  setView(chat) {
+    if (this.chat === chat) return;
+    const follow = this.atEnd();
+    this.chat = chat;
+    this.liveFeed();
+    if (follow) this.toEnd();
+    else this.placeJump();
+  }
+
+  /** A run of calls in the chat as one line: how many (and how many failed), a button that
+   * opens them; the last one while the session works, with a throbber and the call it runs. */
+  stepsNode(item, open) {
+    const d = this.d;
+    const { calls, working, key } = item;
+    const failed = calls.filter((c) => c.result === "error").length;
+    const last = calls.at(-1);
+    const running = working && last && last.result !== "ok" && last.result !== "error";
+    const doing = running ? [last.tool, last.summary].filter(Boolean).join(" ") : "";
+    const count = calls.length === 1 ? this.t("call_one") : this.t("calls", calls.length);
+    const sig = JSON.stringify([calls.length, failed, doing, working, open, this.texts.lang]);
+    const was = this.steps.get(key);
+    if (was?.sig === sig) return was.node;
+    const detail = working
+      ? [doing, calls.length ? count : ""].filter(Boolean).join(" · ")
+      : failed
+        ? this.t("calls_failed", failed)
+        : "";
+    const parts = [
+      working
+        ? h(d, "span", { class: "throbber", "aria-hidden": "true" })
+        : h(d, "span", { class: "mark", "aria-hidden": "true", text: "⋯" }),
+      h(d, "span", { class: "steps-main", text: working ? this.t("working_now") : count }),
+      detail ? h(d, "span", { class: "steps-detail", text: detail }) : null,
+      calls.length ? h(d, "span", { class: "chevron", "aria-hidden": "true", text: "›" }) : null,
+    ];
+    let line;
+    if (calls.length) {
+      line = h(
+        d,
+        "button",
+        { type: "button", class: "steps-line", "aria-expanded": String(open) },
+        parts,
+      );
+      line.addEventListener("click", () => {
+        if (this.openSteps.has(key)) this.openSteps.delete(key);
+        else this.openSteps.add(key);
+        this.liveFeed();
+        this.placeJump();
+        this.steps.get(key)?.node.children[0]?.focus();
+      });
+    } else {
+      line = h(d, "div", { class: "steps-line" }, parts);
+    }
+    const look = `entry steps${working ? " working" : ""}${failed ? " failed" : ""}${open ? " open" : ""}`;
+    const node = h(d, "li", { class: look }, [line]);
+    this.steps.set(key, { sig, node });
+    return node;
   }
 
   /** The box to send a text (and the PIN), hidden until `compose` shows it. */
@@ -1729,11 +2000,18 @@ export class Page {
     stop.addEventListener("click", () => this.stopTurn());
     const stopRow = h(d, "div", { id: "stop-row", class: "send-row", hidden: true }, [stop]);
     sendForm.addEventListener("submit", (ev) => this.sendText(ev));
-    // A password field, so the phone's password manager may keep the PIN (behind its fingerprint).
+    // The PIN is kept nowhere on the phone: no password field (a password manager would offer to
+    // keep it), its characters shown as dots by the stylesheet instead, and nothing the keyboard
+    // learns from. Only where a browser can't show dots, a password field, still never filled.
+    const dots = this.env.window.CSS?.supports?.("-webkit-text-security", "disc") === true;
     const pin = h(d, "input", {
       id: "send-pin",
-      type: "password",
-      autocomplete: "current-password",
+      type: dots ? "text" : "password",
+      class: dots ? "secret" : null,
+      autocomplete: "off",
+      autocapitalize: "off",
+      autocorrect: "off",
+      spellcheck: "false",
       placeholder: this.t("pin"),
       "aria-label": this.t("pin"),
     });
@@ -1746,10 +2024,12 @@ export class Page {
       disabled: true,
       text: this.t("unlock"),
     });
-    const pinForm = h(d, "form", { id: "pin-form", class: "send-row", hidden: true }, [
-      pin,
-      unlock,
-    ]);
+    const pinForm = h(
+      d,
+      "form",
+      { id: "pin-form", class: "send-row", autocomplete: "off", hidden: true },
+      [pin, unlock],
+    );
     pinForm.addEventListener("submit", (ev) => this.unlock(ev));
     const note = h(d, "p", { id: "send-note", class: "send-note", role: "status", hidden: true });
     // A dialog the session shows, and its options as buttons, while this phone may answer.
@@ -1773,37 +2053,49 @@ export class Page {
     this.setText("live-title", live.title ?? "");
     this.d.title = `${live.title ?? ""} · Trayward`;
     this.setText("live-meta", live.project ?? "");
-    const line = [
-      ...stateDot(this.d, live.state, this.texts),
-      stateLine(live, this.now(), this.texts),
-    ];
-    this.el("live-state").replaceChildren(...line);
-    // The bar's copy, and its look while the session works (a line that runs).
+    // The state in its colour, as the list and the flyout show it.
     this.barState = STATES.has(live.state) ? live.state : "idle";
-    this.barClass();
-    this.el("live-bar-state").replaceChildren(
+    const line = () => [
       ...stateDot(this.d, live.state, this.texts),
-      stateLine(live, this.now(), this.texts),
-    );
+      h(this.d, "span", {
+        class: `said state-${this.barState}`,
+        text: stateLine(live, this.now(), this.texts),
+      }),
+    ];
+    this.el("live-state").replaceChildren(...line());
+    // The bar's copy, and its look while the session works (a line that runs).
+    this.barClass();
+    this.el("live-bar-state").replaceChildren(...line());
     this.setText("waiting", waitingText(live, this.texts)).hidden = live.state !== "needs_you";
     this.compose();
   }
 
-  /** The entries, each made once: one that didn't change keeps its node. */
+  /** The entries, each made once: one that didn't change keeps its node. As a chat, the
+   * calls between two messages are one line that opens them (`stepsNode`). */
   liveFeed() {
     const live = this.live;
     const entries = Array.isArray(live.entries) ? live.entries : [];
     const kept = new Map();
-    const nodes = entries.map((e) => {
+    const node = (e) => {
       const waits = waitsOn(live, e);
       const was = this.entries.get(e.seq);
       const same = was?.waits === waits && sameJson(was.entry, e);
-      const node = same ? was.node : renderEntry(this.d, e, live, this.texts, this.opened);
-      kept.set(e.seq, { entry: e, waits, node });
-      return node;
-    });
+      const made = same ? was.node : renderEntry(this.d, e, live, this.texts, this.opened);
+      kept.set(e.seq, { entry: e, waits, node: made });
+      return made;
+    };
+    const nodes = this.chat
+      ? chatRuns(entries, live).flatMap((item) => {
+          if (item.entry) return [node(item.entry)];
+          const open = this.openSteps.has(item.key);
+          return [this.stepsNode(item, open), ...(open ? item.calls.map(node) : [])];
+        })
+      : entries.map(node);
     this.entries = kept;
     placeChildren(this.el("feed"), nodes);
+    for (const b of this.el("view-switch")?.children ?? []) {
+      b.setAttribute("aria-pressed", String((b.dataset.view === "chat") === this.chat));
+    }
     this.el("earlier").hidden = !live.earlier;
     const empty = entries.length ? null : "nothing";
     const note = { looking: "looking", missing: "missing" }[live.found] ?? empty;
