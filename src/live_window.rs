@@ -63,6 +63,9 @@ const CROSS: char = '\u{E711}';
 const OPEN: char = '\u{E8A7}';
 const DOWN: char = '\u{E74B}';
 
+/// A dialog option's button in the banner.
+const CHOICE_H: f32 = 28.0;
+
 /// Timer that animates scrolling.
 pub const SCROLL_TIMER: usize = 1;
 
@@ -79,6 +82,13 @@ pub struct Model {
     pub status_text: String,
     /// What its Notification hook said while it waits ("Claude needs your permission to use Bash").
     pub notice: Option<String>,
+    /// What the dialog its terminal shows while it waits asks, row by row, as the terminal
+    /// shows it (the command, the file, the question): drawn above its options.
+    pub asks: Vec<String>,
+    /// The options of the dialog its terminal shows while it waits, that can be picked here
+    /// (number and label; a permission's one-time Yes and No, a question's own options);
+    /// none when there's no such dialog, or it's not read (yet).
+    pub choices: Vec<(u32, String)>,
 }
 
 /// What the window asks the app to do.
@@ -90,6 +100,8 @@ pub enum Command {
     Open(String),
     /// The window was closed: stop reading the transcript.
     Closed,
+    /// Pick option `number` of the dialog session `id` shows (as [`Model::choices`] had it).
+    Answer(String, u32),
 }
 
 /// What the window procedure tells the window.
@@ -129,6 +141,8 @@ enum Action {
     Entry(u64),
     /// The banner of a session that waits: read, nothing to click.
     Banner,
+    /// An option of the dialog it shows (by its number).
+    Answer(u32),
 }
 
 /// Tagged with whether it scrolls with the list.
@@ -202,13 +216,13 @@ fn entry_name(e: &Entry, waits: bool, doc: Option<&Doc>) -> String {
             let mut name = if summary.is_empty() {
                 f("Tool call {0}", &[tool])
             } else {
-                f("Tool call {0}: {1}", &[tool, summary])
+                f("Tool call {0}: {1}", &[tool, &live::summary_line(summary)])
             };
             name.push_str(". ");
             name.push_str(&call_state(result.as_ref(), waits));
             if let Some(d) = result.as_ref().filter(|d| !d.text.is_empty()) {
                 name.push_str(": ");
-                name.push_str(&d.text);
+                name.push_str(&live::result_preview(&d.text));
             }
             name
         }
@@ -223,7 +237,7 @@ fn banner_lines(v: &View) -> Option<(String, Option<String>)> {
     let wants = v.m.notice.clone().unwrap_or_else(|| t("Waiting for you").to_string());
     let call = live::waiting_call(&v.feed.entries).and_then(|e| match &e.what {
         What::Call { tool, summary, .. } if summary.is_empty() => Some(tool.clone()),
-        What::Call { tool, summary, .. } => Some(format!("{tool}: {summary}")),
+        What::Call { tool, summary, .. } => Some(format!("{tool}: {}", live::summary_line(summary))),
         _ => None,
     });
     Some((wants, call))
@@ -268,14 +282,50 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         let tw = (w - 2.0 * PAD - 2.0 * INSET - 14.0).max(60.0);
         let first = g.wrapped(&wants, 13.0, SEMIBOLD, tw)?;
         let second = call.as_deref().map(|c| g.wrapped(c, 12.0, NORMAL, tw)).transpose()?;
-        let bh = 10.0 + first.height + second.as_ref().map_or(0.0, |s| 4.0 + s.height) + 10.0;
+        // The dialog's options, as buttons in a row below (as many as fit).
+        let options: Vec<(u32, String, crate::gfx::Text)> =
+            v.m.choices
+                .iter()
+                .map(|(n, label)| {
+                    let name = format!("{n}. {label}");
+                    g.text(&name, 12.0, NORMAL, Some(tw)).map(|t| (*n, name, t))
+                })
+                .collect::<Result<_>>()?;
+        // What the dialog asks, as the terminal shows it: what a click approves.
+        let asked = (!options.is_empty() && !v.m.asks.is_empty())
+            .then(|| g.wrapped(&v.m.asks.join("\n"), 12.0, NORMAL, tw))
+            .transpose()?;
+        let asked_h = asked.as_ref().map_or(0.0, |a| 8.0 + a.height);
+        let row_h = if options.is_empty() { 0.0 } else { 8.0 + CHOICE_H };
+        let bh = 10.0 + first.height + second.as_ref().map_or(0.0, |s| 4.0 + s.height) + asked_h + row_h + 10.0;
         let name = match &call {
             Some(call) => format!("{wants}. {call}"),
             None => wants.clone(),
         };
+        let name = if asked.is_some() { format!("{name}. {}", v.m.asks.join(" ")) } else { name };
         let mut hit = Hit::new(PAD, y, w - 2.0 * PAD, bh, Action::Banner, false).named(name);
         hit.desc.kind = Kind::Info;
         hits.push(hit);
+        let tx = PAD + INSET + 14.0;
+        let by = y + bh - 10.0 - CHOICE_H;
+        if let (Some(c), Some(a)) = (c, &asked) {
+            c.text(a, tx, by - 8.0 - a.height, pal.text_dim);
+        }
+        let mut bx = tx;
+        for (number, name, label) in &options {
+            let bw = 12.0 + label.width + 12.0;
+            if bx + bw > w - PAD - INSET {
+                break;
+            }
+            let over = hovered(&hits);
+            hits.push(Hit::new(bx, by, bw, CHOICE_H, Action::Answer(*number), false).named(name.clone()));
+            if let Some(c) = c {
+                c.fill_round_rect(bx, by, bw, CHOICE_H, 6.0, if over { pal.card_hover } else { pal.card });
+                c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, CHOICE_H - 1.0, 6.0, 1.0, pal.divider);
+                c.text(label, bx + 12.0, by + (CHOICE_H - label.height) / 2.0, pal.text);
+            }
+            bx += bw + 8.0;
+        }
         if let Some(c) = c {
             c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.needs_input.with_alpha(0.16));
             c.fill_round_rect(PAD, y, 4.0, bh, 2.0, pal.needs_input);
@@ -360,11 +410,14 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             What::Call { tool, summary, result } => {
                 let name = g.text(tool, 12.5, SEMIBOLD, Some(text_w - 18.0))?;
                 let about_w = (text_w - 18.0 - name.width - 8.0).max(40.0);
-                let about = (!summary.is_empty()).then(|| g.wrapped(summary, 12.0, NORMAL, about_w)).transpose()?;
+                // In short: one line of what it's about, the first lines of its result (Copy
+                // takes them whole).
+                let summary = live::summary_line(summary);
+                let about = (!summary.is_empty()).then(|| g.wrapped(&summary, 12.0, NORMAL, about_w)).transpose()?;
                 let line1 = about.as_ref().map_or(name.height, |a| a.height.max(name.height));
                 let state = call_state(result.as_ref(), waits);
                 let out = match result.as_ref().filter(|d| !d.text.is_empty()) {
-                    Some(d) => format!("{state} · {}", d.text),
+                    Some(d) => format!("{state} · {}", live::result_preview(&d.text)),
                     None => state,
                 };
                 let out = g.wrapped(&out, 11.5, NORMAL, text_w - 18.0)?;
@@ -786,6 +839,7 @@ impl LiveWindow {
                 self.scroll_by(1e9);
                 None
             }
+            Action::Answer(number) => self.model.as_ref().map(|m| Command::Answer(m.id.clone(), number)),
             Action::Entry(_) | Action::Banner => None,
         }
     }
@@ -935,6 +989,8 @@ mod tests {
             status,
             status_text: "Needs you · 3m".into(),
             notice: notice.map(str::to_string),
+            asks: Vec::new(),
+            choices: Vec::new(),
         }
     }
 
@@ -1110,6 +1166,32 @@ mod tests {
         assert!(w.view().unwrap().tip.is_none());
         w.input(Input::Mouse(None));
         assert!(!crate::frame::testing::shown(window.0));
+    }
+
+    /// The options of the dialog the session's terminal shows, read by the app: buttons in
+    /// the banner, each picking its number.
+    #[test]
+    fn the_banner_offers_the_dialogs_options() {
+        i18n::set(i18n::Choice::English);
+        let choices = vec![(1, "Yes".to_string()), (4, "No".to_string())];
+        let asks = vec!["Bash command".to_string(), "rm -f probe.txt".to_string()];
+        let mut w = window(Model { asks, choices, ..model(Status::NeedsInput, None) }, feed(3));
+        // What a click approves, read out with the banner.
+        let banner = w.layout.hits.iter().find(|h| h.action == Action::Banner).unwrap();
+        assert!(banner.desc.name.ends_with("Bash command rm -f probe.txt"), "{}", banner.desc.name);
+        let picks: Vec<(usize, String)> = w
+            .layout
+            .hits
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| matches!(h.action, Action::Answer(_)))
+            .map(|(i, h)| (i, h.desc.name.clone()))
+            .collect();
+        assert_eq!(picks.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["1. Yes", "4. No"]);
+        assert_eq!(w.click_at(picks[1].0), Some(Command::Answer("s1".into(), 4)));
+        // None read: no buttons, the banner as before.
+        let w = window(model(Status::NeedsInput, None), feed(3));
+        assert!(!has(&w, |a| matches!(a, Action::Answer(_))));
     }
 
     /// The banner says what the session wants and the call it waits on; without the

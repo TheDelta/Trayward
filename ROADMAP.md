@@ -10,6 +10,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Next
 
+- **The web companion on real phones:** pairing from the QR code, installing the CA certificate
+  and the page on Android (Chrome) and iOS (Safari): the certificate steps as the phones' settings
+  name them today, how the page looks at their sizes, and how the event streams fare when the phone
+  sleeps or changes networks.
 - **Drop the katex override** in `package.json` (`katex@<0.18.2`) once markdownlint brings
   katex 0.18.2 or newer itself: it comes through `micromark-extension-math`, which still asks for
   katex `^0.16.0`, and 0.16 has no fixed release.
@@ -31,8 +35,20 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   to report them: today it doesn't. Only when resets are there, never as a button that's always
   shown.
 - **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
-- **Live view:** a subagent's own steps under its call (its transcript is a file of its own), and
-  answering a permission prompt from the window (Claude Code offers no way in from outside).
+- **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
+- **Sending and answering from the phone for Codex and Copilot sessions**, once they have a live
+  view.
+- **A passkey in place of the PIN** (the phone's fingerprint or face, WebAuthn): browsers allow one
+  only on a domain name, never on an address, so it needs a host name for the PC first (a DNS name
+  the user sets, and the certificate for it; Chrome refuses `.local` names).
+- **An image from the phone** into a session's prompt: an upload (size and type checked, kept in
+  Trayward's own folder and deleted after) whose path is typed as Claude Code takes an image's path,
+  WSL's path in WSL. A new way in from the network: a switch of its own on the PC (off by default,
+  as answering has), with what it allows and its limits said there (types, size, where the file
+  goes and when it's deleted), and the PIN, like a text.
+- **The web companion, more:** notifications on the phone while the page is closed (Web Push needs a service worker and a push
+  service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
+  only what changed in a live view instead of the whole feed.
 - **Clippy's `indexing_slicing`:** text is no longer cut by position (`string_slice` is on) and no
   list is cut by a range. About 100 places still take a list's item by its number (the week's seven
   days, the logo's path numbers, a click's place among the clickable areas); each was read and

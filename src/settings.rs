@@ -379,6 +379,16 @@ pub fn set_mqtt_password(password: Option<&str>) {
     write_secret("MqttPassword", password);
 }
 
+/// The PIN phones send before they may send text to sessions: its salted hash
+/// (`send::Pin::to_text`, never the PIN), kept encrypted like the password.
+pub fn web_pin() -> Option<crate::web::send::Pin> {
+    read_secret("WebPin").and_then(|text| crate::web::send::Pin::from_text(&text))
+}
+
+pub fn set_web_pin(pin: Option<&crate::web::send::Pin>) {
+    write_secret("WebPin", pin.map(crate::web::send::Pin::to_text).as_deref());
+}
+
 /// Away mode's push setup, kept encrypted like the password: tokens and a
 /// webhook's address are secrets. As JSON (`push::Config::stored`); an address
 /// saved by an earlier version, encrypted or as plain text, is taken over.
@@ -598,6 +608,18 @@ pub struct Prefs {
     pub extensions_on: Vec<String>,
     /// The live view of a session (`live_window.rs`): off by default. Needs `transcripts`.
     pub live_view: bool,
+    /// The web companion (`web_companion.rs`, `trayward_core::web`): experimental, off by
+    /// default; switched on only after a warning.
+    pub web_companion: bool,
+    /// Its port ([`trayward_core::web::companion::PORTS`]).
+    pub web_port: u16,
+    /// Phones may send text to sessions (`trayward_core::web::send`): experimental, off by
+    /// default; on only with a PIN ([`web_pin`]).
+    pub web_send: bool,
+    /// Phones that may send text may also answer a session's dialogs (a permission, a
+    /// question; `trayward_core::web::screen`): experimental, off by default; works only
+    /// while [`Prefs::web_send`] is on.
+    pub web_answer: bool,
     /// The system monitor in the widget (`sysmon`): which values, and graphs.
     pub monitor: Monitor,
 }
@@ -815,6 +837,10 @@ impl Prefs {
             own_extensions: false,
             extensions_on: Vec::new(),
             live_view: false,
+            web_companion: false,
+            web_port: crate::web::server::PORT,
+            web_send: false,
+            web_answer: false,
             monitor: Monitor {
                 on: false,
                 cpu: false,
@@ -908,6 +934,16 @@ pub fn prefs() -> Prefs {
             .unwrap_or_default(),
         // Off unless switched on.
         live_view: read_dword("LiveView") == Some(1),
+        // Off unless switched on: the one server Trayward runs.
+        web_companion: read_dword("WebCompanion") == Some(1),
+        web_port: read_dword("WebPort")
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| crate::web::companion::PORTS.contains(p))
+            .unwrap_or(crate::web::server::PORT),
+        // Off unless switched on, and only with a PIN.
+        web_send: read_dword("WebSend") == Some(1),
+        // Off unless switched on, and only with sending.
+        web_answer: read_dword("WebAnswer") == Some(1),
         // Off unless switched on: an extra next to what Trayward is about.
         monitor: Monitor {
             // Before the switch existed, the values alone decided.
@@ -1014,6 +1050,10 @@ pub fn set_prefs(p: &Prefs) {
     // Ids have no commas (`extensions::parse`).
     write_string("ExtensionsOn", &p.extensions_on.join(","));
     write_dword("LiveView", u32::from(p.live_view));
+    write_dword("WebCompanion", u32::from(p.web_companion));
+    write_dword("WebPort", u32::from(p.web_port));
+    write_dword("WebSend", u32::from(p.web_send));
+    write_dword("WebAnswer", u32::from(p.web_answer));
     write_dword(
         "Language",
         match p.language {
@@ -1108,7 +1148,8 @@ mod tests {
     fn defaults_keep_to_themselves() {
         let p = Prefs::defaults();
         assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.copilot_limit);
-        assert!(!p.live_view);
+        assert!(!p.live_view && !p.web_companion);
+        assert_eq!(p.web_port, 47832);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());
         // Pushes carry no reply until that's switched on.
         assert!(!p.away_reply);

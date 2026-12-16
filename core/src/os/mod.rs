@@ -1,11 +1,13 @@
 //! What Trayward asks of the operating system: processes, running other
-//! programs, local time, the display language, changes in a folder, HTTPS and TLS. The logic in
+//! programs, local time, the display language, changes in a folder, HTTPS and TLS (as a client
+//! and a server), certificates and keys, listening on a port, randomness and hashing. The logic in
 //! this crate goes through here and never calls a system API itself, so
 //! another system only needs its own module next to `windows`.
 //!
 //! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform today.
 //! - `other.rs`: any other system, for now with plain fallbacks (UTC time, no
-//!   process details, no HTTPS), so this crate builds and its tests run there.
+//!   process details, no HTTPS, TLS or certificates), so this crate builds and its tests
+//!   run there.
 //!
 //! What is the same everywhere (the clock, running a program, finding one on
 //! PATH) is in this file.
@@ -20,10 +22,11 @@ mod platform;
 #[path = "other.rs"]
 mod platform;
 
+pub use platform::crypto::{random, sha256};
 use platform::current_path;
 pub use platform::{
-    DirWatch, background_thread, http, local_date, local_time, process_alive, process_image, process_start_time,
-    process_table, secret, started_by, system_language_is_german, tls, trim_heap, utc_offset,
+    DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_image,
+    process_start_time, process_table, secret, started_by, system_language_is_german, tls, trim_heap, utc_offset,
 };
 
 /// A process in [`process_table`].
@@ -31,6 +34,38 @@ pub struct ProcEntry {
     pub parent: u32,
     /// Executable file name, e.g. `claude.exe`.
     pub exe: String,
+}
+
+/// One of the PC's own addresses, as its network adapters have it (see `net::addresses`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalAddress {
+    pub ip: std::net::IpAddr,
+    /// What the network it's on is to the system: private (home, work), a domain's, public.
+    pub network: NetworkKind,
+    /// An IPv6 address made up for privacy: it changes every day or so.
+    pub temporary: bool,
+    /// In use: not deprecated, not still being checked or found twice on the network.
+    pub preferred: bool,
+}
+
+/// What a network is to the system (Windows asks when a network is new whether the PC
+/// may be found there: private if so, public if not). Its firewall lets a program be
+/// reached on private and domain networks only once the user allowed it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkKind {
+    Private,
+    /// A company's network, where the PC signed in to the domain.
+    Domain,
+    Public,
+    /// The system doesn't say (no network list, an adapter it doesn't know).
+    Unknown,
+}
+
+/// The PC's name on the network, in lower case, if it has one.
+pub fn host_name() -> Option<String> {
+    let name = std::env::var(if cfg!(windows) { "COMPUTERNAME" } else { "HOSTNAME" }).ok()?;
+    let name = name.trim().to_ascii_lowercase();
+    (!name.is_empty()).then_some(name)
 }
 
 /// What an HTTPS request got back (see [`http`]).
@@ -212,10 +247,21 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     })
 }
 
+/// Bytes as lowercase hex digits, two to a byte (a hash, a random name).
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().flat_map(|b| [b >> 4, b & 15]).filter_map(|d| char::from_digit(u32::from(d), 16)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn writes_bytes_as_hex() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(hex(&[]), "");
+    }
     use std::time::{Duration, Instant};
 
     /// The Cargo that builds the tests: a harmless program that is surely there.

@@ -566,14 +566,29 @@ read, by `core/src/live.rs`:
 | Prompt    | A `user` line that is a prompt of the user's own (as for the last prompt: no task notifications, other sessions' messages or summaries)                                                                                                                                                                                |
 | Reply     | The `text` blocks of an `assistant` line; blocks of the same message, written as lines of their own, join one entry                                                                                                                                                                                                    |
 | Tool call | A `tool_use` block: the tool and a one-line summary from its input (the command for Bash and PowerShell, `file_path` for Read, Edit and Write, the pattern for Grep and Glob, the address for WebFetch, the query for WebSearch, the description for Agent, the question for AskUserQuestion; nothing for other tools) |
-| Result    | The `tool_result` with the call's id: an error or not (`is_error`), and its first two non-empty lines                                                                                                                                                                                                                  |
+| Result    | The `tool_result` with the call's id: an error or not (`is_error`), and its first 20 non-empty lines                                                                                                                                                                                                                   |
 
 Thinking, Claude Code's own notes (model `<synthetic>`), subagents' lines (`isSidechain`) and every
 other kind of line are left out. A line written again (Claude Code does that) counts once, by the id
 of its call, its message and text, or its prompt line; a line more than 10 minutes older than the
 newest one read is such a repeat from before where reading started. A line still being written waits
-for its end. Every text is cut at a character, never inside one: an entry to 1,000 characters, a
-call's summary to one line of 300, each result line to 200. The feed keeps the last 300 entries.
+for its end. Every text is cut at a character, never inside one, and only where it's long: a prompt
+or a reply to 20,000 characters (nearly every one stays whole, so what the agent wrote can be read in
+full), a call's summary (its whole command, with its lines) to 4,000, its result to its first 20
+lines of 500 characters each. The feed keeps the last 300 entries, and fewer when their texts
+together pass 1 MB (the oldest go first): it's sent whole to a phone each time it changes. The PC's
+window shows a call in short (one line of its summary, two of its result; Copy takes it whole), the
+phone folds a long one to three lines with **Show it all**.
+
+**Answering from the window:** while the session waits for you and runs in a terminal (an
+interactive Claude Code, on Windows or in WSL), the app reads the dialog its terminal shows as the web
+companion does (`terminal::look_into`, `web/screen.rs`'s `dialog`; again every 3 seconds, since
+another dialog may have come) and the banner shows what it asks, as the terminal shows it, and the
+options a phone may pick too, as buttons. A click
+has the helper press the option's number (`answer-here`: the same checks as a phone's answer, the
+same dialog by its key and the option with its label, but not held back while the PC is in use,
+since the click came from there); the dialog is read again after, and a bubble says so only if it
+wasn't answered. It needs neither the web companion nor sending from the phone.
 
 **Reading:** while the window is open, a thread of its own reads that one transcript (found as for
 the session details; a WSL session's in its distribution): first its last 8 MB (the first line there,
@@ -946,6 +961,605 @@ attribute), a "Needs you" binary sensor and a "Session" event entity. Entities o
 versions, whose keys didn't name a provider (`weekly`, `plan`, …), are removed. Only names and states
 go out: workspace names, no prompts, replies, titles or paths.
 
+## The web companion
+
+Experimental and off by default: a small page on the local network, so a phone can see what the
+flyout shows and a session's live view. This part is the server in the core (`core/src/web/`); the
+app starts it with the addresses, the page's files and the answers (`router::Site`), and stops it.
+It's the one server Trayward runs, so it's built to take as little as it can:
+
+- **HTTPS only.** The port never speaks plain HTTP (a plain request gets no answer, the connection
+  closes). TLS 1.3 only, through Windows' SChannel (`os::tls::ServerStream`): its cipher suites are
+  all AEAD with forward secrecy, where 1.2 would take the system's default suites, CBC ones among
+  them. The phones' browsers all speak it (Chrome on Android, Safari since iOS 12.2); a client that
+  speaks 1.2 at most gets no connection.
+- **A certificate authority of its own** (`web/cert.rs`; keys, signatures and the store are
+  `os::cert`'s): two certificates, each with an ECDSA P-256 key made by Windows' key storage
+  provider (CNG) with the user's profile, never exportable, kept in a certificate store of the
+  user's own (`Trayward`, not "Personal", never the trusted roots). The DER is built in plain Rust
+  and signed through CNG (`NCryptSignHash`; its `r` and `s` made into DER as X.509 wants them).
+  - **The CA**, "Trayward local CA" (with its key's id as the unit, so a phone that still has an
+    earlier one tells them apart): valid 2 years; `CA:true` with path length 0 and key usage
+    `keyCertSign, cRLSign`, both critical; a subject key id. This is what a phone installs
+    (`/certificate.crt`, served to anyone: it's no secret), and its SHA-256 fingerprint is the one
+    Trayward shows for the user to compare when installing it. It stays the same until it's
+    renewed.
+  - **It vouches only for addresses on local networks:** name constraints (critical, RFC 5280
+    4.2.1.10) permit IP addresses in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and fc00::/7
+    (`web::ranges::LOCAL_RANGES`: the private IPv4 ranges and IPv6's unique local addresses, where the
+    server listens) and one host name, `invalid` (RFC 6761: nobody can own it), so no real host
+    name. Why: the CA's key can't be exported, but any program running as the user can sign with it
+    through CNG, as Trayward does. Without the constraints, malware on the PC could make a
+    certificate for any website, and every phone that installed the CA would trust it. With them, a
+    certificate it signs for anything else (a website, a public address, even `localhost`) is
+    refused by the browser's own check, which honours the constraints of a CA the user installed
+    (Chrome's, Firefox's and Apple's; a test checks Windows' with a forged one), so even someone
+    using its key can't impersonate websites. They hold no name of the PC's own, so a new PC name
+    or network needs no new CA. The rest still holds: only the user's own phones should install it
+    (and remove it when the web companion is switched off), since a program with the key could still
+    pose as another device on the local network. **It vouches only for TLS servers:** its
+    extended key usage is `serverAuth` alone (not critical), which Apple, Windows and Firefox hold
+    what it signs to, so a certificate made with its key can't sign mail (S/MIME, whose names the
+    constraints leave open), code, or a login. A CA made before the constraints or that usage (an
+    earlier build) is replaced by a new one when it's loaded (`cert::constrained`), as when it runs
+    out.
+  - **The server's**, "Trayward web companion": signed by the CA (its authority key id the CA's);
+    `CA:false` and key usage `digitalSignature`, both critical; `serverAuth`; it names the PC's
+    addresses the server listens on that are on those networks (`cert::names`), and nothing else:
+    no host name, no loopback address, which the constraints would refuse. With none (only global
+    or other addresses), no certificate is made and the web companion says it couldn't be. Valid
+    397 days at most (what Apple and the browsers take from public CAs; a CA the user installed
+    isn't held to it, but nothing is lost) and never past the CA.
+  - **Made again by itself** (`get_or_create`, on every start): the server's certificate when it
+    runs out within 30 days, doesn't name all of the PC's current local addresses, or isn't the
+    CA's: a new key, signed by the same CA, so a phone that installed the CA keeps trusting it
+    without doing anything. The CA when it runs out within 30 days (after ~2 years), was made to
+    last longer than 2 years or hasn't the name constraints and the usage (both: made by an
+    earlier version). Its own span tells, not how long it has left: a clock set back doesn't take
+    a CA the phones trust. What's replaced is removed with its key.
+  - **Renew** (`renew`) makes a new CA and server certificate: every phone has to install the new
+    CA (or warns), and the fingerprint changes. Renewed while it doesn't listen, the server's
+    certificate names the addresses the last one did (with none, nothing is changed). **Delete**
+    removes both, their keys and the store.
+  - **What the handshake sends:** the server's certificate alone. SChannel adds a chain only from
+    the system's stores, and the CA is in Trayward's own, so a phone that hasn't installed the CA
+    warns, and its warning shows the server's certificate (its fingerprint, `server_sha256`,
+    changes when it's made again). The way through: accept the warning once, download
+    `/certificate.crt` and install it, comparing its fingerprint with the CA's that Trayward
+    shows (that comparison is what makes it safe: a CA swapped on the way has another one). A
+    browser that trusts the CA needs nothing else: the CA is its trust anchor.
+  - No `Strict-Transport-Security`: with HSTS, a renewed CA would lock the browser out with no way
+    past the warning.
+- **Strict HTTP/1.1** (`web/http.rs`): `GET` and `POST` only (405 for others), an absolute path
+  decoded once (no `.` or `..` segments, no control characters or backslashes, no broken escapes:
+  400), request line and headers at most 8 KB (414 or 431), at most 50 headers (431), no folded
+  headers, a single `Host`, `Content-Length`, `Cookie`, `Origin`; no `Transfer-Encoding`; a body
+  only for `POST`, at most 1 KB (413). A refused request is answered and the connection closes.
+  Every answer has a fixed `Content-Security-Policy` (only its own scripts, styles, images and
+  connections, no `data:` images; no plugins, no frames; no base or form elsewhere; Trusted Types,
+  so an HTML or script sink given a plain string throws), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, one Trusted Types policy only (`trusted-types trayward-sw`:
+  `app.js` hands the browser the service worker's address through it, and it lets nothing else
+  through), a `Permissions-Policy` that turns off what the page never uses
+  (camera, microphone, location, payment, USB and other devices, screen capture, passkeys, wake
+  lock), and `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` of `same-origin` (no
+  other site's window shares its process or reads its answers); API answers `Cache-Control:
+no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignore it for an
+  address, and with a certificate of its own it would lock the page out after a renewal.
+- **Where a request is from** (`web/checks.rs`), before it's routed: `Host` must be one of the
+  server's own names or addresses with its port (421 otherwise: a page of another site pointed at
+  this PC by DNS sends its own name); a `POST` must come with the server's own `Origin`; and
+  `Sec-Fetch-Site`, when sent, must be `same-origin` (for the page itself also `none`, opened
+  directly, or anything for a top-level navigation, `Sec-Fetch-Mode: navigate` and
+  `Sec-Fetch-Dest: document`: a camera app hands the QR code's address to the browser as if from
+  another site; the page holds nothing, and it can't be framed). 403 otherwise.
+- **Pairing** (`web/pairing.rs`): Trayward shows a QR code with a one-time code (128 random bits
+  from the system, `os::random`; valid 5 minutes, one at a time, for one device; wrong tries count
+  towards the lockouts below, but don't end it, so nobody else on the network can). The phone sends it (`POST /pair`, JSON `{"code", "name"}`): the code is used up, and the
+  phone gets a ticket (128 random bits) to ask with and a number of 6 random digits
+  (`Asking::check`, drawn without bias) that the pairing window shows too. The window asks the user
+  ("Pixel 8 wants to pair", the number, the address; Allow, Deny): the same number on both says it's
+  the phone in the user's hand asking; the phone asks again with its ticket
+  (`{"ticket"}`, every 1.5 seconds) until the answer: still waiting, refused (denied, or not
+  answered within 2 minutes, `ASK_MINUTES`), or, allowed, a key of its own (256 random bits), once,
+  in a cookie `__Host-trayward` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 400 days). A ticket
+  works only from the address (IPv6: its /64) that asked. So a code someone else saw, photographed
+  or caught pairs nothing unless the user allows it. What the PC's OK can't tell apart is a page in
+  between that passes the phone's own request on (someone on the network posing as the PC, before
+  the phone trusts the CA): the phone itself checks for that, by trusting the CA (compared by its
+  fingerprint when installed) before it pairs, after which the browser refuses anyone else; so the
+  pairing window says to pair only without a warning, and the page shows no fingerprint of its own
+  (one there would prove nothing: a page in between could show any). Trayward keeps only each key's SHA-256 hash with the device's id, name (one line, at
+  most 40 characters), when it was paired and last seen; the app keeps that list (the `Devices`
+  trait). Every request's key is hashed and compared with every device's in constant time. A
+  device can be removed on its own (its streams end at once) or all of them. Its name drops
+  control characters and Unicode's invisible format characters (bidi overrides and isolates,
+  zero-width ones: `clean_name`), so it can't fake its look in the device list. Browsers send a
+  cookie to every port of a host, so the key also goes to other HTTPS services on the PC's address:
+  the settings advise not to open any from a paired phone.
+- **Inactive devices expire** (`pairing::INACTIVE_DAYS`, 90 days): a device not seen for that
+  long (its last request, or an event stream it has open) is removed, so a phone that was lost,
+  sold or reset doesn't keep a way in for good (its cookie lasts 400 days). It's checked when the
+  server starts and at most hourly after that (`EXPIRY_CHECK_MINUTES`: by the accepting thread, and
+  on a request with a key), and a key whose device is past it is refused and removed at once; its
+  streams end with it. It pairs again with a new code.
+- **Lockouts**: wrong codes and unknown keys count against the address they came from (an IPv6
+  address's /64): 5 within 10 minutes lock it out for 10 minutes (429 with `Retry-After`); 50 from
+  anywhere close pairing for 10 minutes. A known key always works, so others can't lock a phone out;
+  a request without a key is no failure (401). An unknown key's refusal (401 or 429) also tells
+  the browser to forget its cookie (`Max-Age=0`), and the key of a device removed since Trayward
+  started (the newest 64, kept in memory) is refused without counting: a removed phone that still
+  holds its cookie doesn't lock its own address out of pairing again. The counts stay when the server starts again on
+  another network (`companion::System` keeps its pairing, unless a device was removed while it was
+  stopped).
+- **Routes** (`web/router.rs`): without a key, only the page's files (with its texts,
+  `/text.json`: the app's translations, nothing of the user's), `POST /pair` and the CA's
+  certificate; with one, `GET /api/status` and `GET /api/live/<session>` (JSON from the app; a
+  session's id is letters, digits, `-` and `_`, at most 64), and their event streams
+  `/api/events` and `/api/live/<session>/events` (`text/event-stream`), and what the phone may do
+  with sending (`GET /api/me`, `POST /api/unlock`, `POST /api/live/<session>/send`; below).
+  Everything else under `/api/` is 401 without a key, 404 with one.
+- **Sending text to a session** (`web/send.rs`; experimental, off by default): the one thing the
+  page can change on the PC, so it's fenced in. It's on only while the user switched it on and set a
+  PIN on the PC; switched off, every device loses its right. A device sends only with its own right
+  (`Device::may_send`, given on the PC, never by pairing) and after the PIN (`POST /api/unlock`,
+  `{"pin": …}`), which opens it for 10 minutes; 5 wrong PINs in a row take its right away (the
+  answer is `taken`, and the PC says so), so a guesser gets five tries: the count is kept with the
+  device (`Device::pin_wrong`, in the state file), so restarting Trayward gives no new ones; a right
+  PIN, or a new PIN, starts it anew. The PIN has 6 characters at least and is kept as a salted hash (SHA-256, 10,000 rounds),
+  never as itself. A PIN is compared outside the lock every request needs, one per device at a
+  time (another sent meanwhile: `soon`, 429), so tries sent at once still get five. Browsers offer fingerprints and passkeys (WebAuthn) only to a site with a domain
+  name, never to an address (and Chrome refuses `.local` names), so it's a PIN, and one the phone
+  keeps nowhere: its field is a text field shown as dots (`-webkit-text-security`), not a password
+  field a password manager would offer to keep, with autocomplete, autocorrect and spellcheck off
+  so the keyboard doesn't learn it (a browser without the dots gets a password field, never filled). `GET /api/me` says where the device stands:
+  `{"send": "off" | "no" | "pin" | "open"}` (with `until` while open). A text (`POST
+/api/live/<session>/send`, `{"text": …}`) is made plain lines (`send::clean`: 20 at most, runs of
+  spaces as one space, no control or invisible characters, no backslash at a line's end, which
+  Claude Code would take as a line break, no empty line at the start or end and one at most between
+  others) of at most 1,000 characters, and refused unless it starts
+  with a letter or a digit (of any script), a quote, an opening bracket or `@` (`send::first_ok`):
+  anything else could be one of Claude Code's commands or shortcuts (`!` runs a shell command
+  without the model, `/`, `#`, `&`, `?`), now or later, and an allowed list can't grow by itself; one
+  a device every 5 seconds (429 with `Retry-After`), counted from each text that got as far as the
+  terminal, sent or not (`Pairing::start_send` takes the gap before the text is typed, so a second
+  request can't slip in meanwhile; a session that couldn't take it gives it back). The page hands
+  it to the app (`Site::send`) only for a session with a live view that runs in a terminal on this
+  PC (`"terminal": true` in its row) and waits for a prompt (idle or done): else 409 (`busy`,
+  `elsewhere`) or 404 (`gone`). Then the request's thread waits for what became of it (a second or
+  so; one text at a time, the page's sender is behind a lock): `{"sent": true}` once it was typed
+  and Enter pressed, else 409 (`in_use`, `draft`, `unseen`, `unsent`, below) or 503 (`failed`).
+  Refusals are `{"error": …}`, so the page can say why. Requests are the page's own, as every
+  `POST` (its origin, `Sec-Fetch-Site`), and their body is JSON (at most 8 KB).
+
+  The app (`app/web.rs`) looks again before it types: sending still on, the session still in a
+  terminal on this PC, its Claude process the one that started then (a pid can be another
+  process's by now: its start time is compared), waiting for a prompt, and no text typed into it
+  in the last 5 seconds (it works on that before its hook says so; one from another phone would
+  queue behind it); else the phone hears `gone`, `elsewhere` or `busy`, and a bubble says why not.
+  The server waits 15 seconds at most: a text the app gets to only after 4 (its UI thread was
+  busy) isn't typed, since the typing might outlast the wait and the phone, told it failed, would
+  send it again. It types the text through the terminal helper (`terminal::type_into`): Trayward
+  starts itself as `trayward-terminal type <pid> <start time>` with the text in an environment
+  variable (never on the command line, which other programs can read); the helper checks the
+  process is still that one, attaches to its console (a console it can't attach to for another
+  reason than its being gone, a terminal run as administrator, is `failed` with the reason) and:
+  - **Not while the PC is in use:** if the keyboard or mouse was used in the last 10 seconds
+    (`GetLastInputInfo`), it types nothing (`in_use`). The text would go in with what's typed there.
+  - **Only into an empty input line** (`web/screen.rs`): it reads the console's visible rows
+    (`CONOUT$`, `ReadConsoleOutputCharacterW`) and finds Claude Code's input line: the last two
+    rules across the screen (`────`, or an older Claude Code's box; the first, and only the first,
+    may end in the session's name, `──── Game ─`) with the prompt sign (`❯`, `>`) right below the
+    first, and no more than a footer below the second (6 rows; the panel of background work Claude
+    Code shows right under its `↓ to manage` hint, `● main`, `◯ general-purpose …`, doesn't count,
+    nor does what it says tell a turn runs). Text there may be a draft, or what Claude Code shows in
+    an empty line, faint: the prompt it suggests after a turn, the hint of a session that hasn't had a prompt yet
+    (`Try "…"`). The note of the editor Claude Code is connected to, at the line's start
+    (`[⧉ In notes.md]`, `[⧉ Selected 3 lines from notes.md]`), is its own and goes with the prompt as
+    context: no draft, read past (it ends at a `]` followed by a space or the line's end). A console's screen doesn't tell faint text (its attributes are the same) and the
+    cursor sits at a draft's start too (after Home), so the first character of the text is typed
+    and looked at: a suggestion or a hint goes whole, the line shows that character alone, and the
+    rest is typed; a draft gets it where its cursor is, and Backspace takes it back (`draft`; the
+    draft as it was, else `unsent`). No such line (a menu, a dialog, a search in its place, another program) is
+    `unseen`; a screen that can't be read is `failed`, with the reason. Either way nothing is
+    typed: anything not recognised counts as not empty. Nor is a text that wouldn't end in the
+    helper's time (10 seconds from its start, a second to spare): stopped then, it would wait half
+    typed.
+  - **Types it** into the console's input (`CONIN$`, `WriteConsoleInputW`): a key press and release
+    for each UTF-16 unit, in parts of 16 characters 10 ms apart, as fast typing (a long text at once
+    may look like a paste, which Claude Code folds away).
+  - **Enter only when the line shows it:** 400 ms later (text and Enter at once look like a paste to
+    Claude Code, which keeps a pasted Enter as a line break) it reads the screen again: Enter only if
+    the input line holds the same characters as the text (spaces aside; a wide character may read
+    twice, an emoji as `�`) and the PC's last input is still the one from before typing. Else the
+    text waits in the input line unsent (`unsent`): whatever took the keys (vim's normal mode, a
+    menu), it never gets an Enter. So does a text whose keys failed after some went in. A line
+    break goes as a backslash and Enter; an Enter that sent the line instead (the input line empty
+    again) is `failed`, saying so, and the rest isn't typed.
+
+  It writes what became of the text (`terminal::Typed`) and the app hands that back to the request
+  and shows a bubble: the phone's name, the start of the text and the session, or why it wasn't
+  sent. It works the same in a console window, Windows Terminal and VS Code's terminal (each a
+  console underneath, whose screen reads the same); a test types into a Node program that reads its
+  console raw and draws an input line as Claude Code does.
+  **Sessions in WSL** (`terminal::console_of`): their terminal is a Linux one (`/dev/pts/N`)
+  that a Windows console shows, the console of the `wsl.exe` (or the distribution's launcher) that
+  started its shell; typed into, its keys reach the Linux terminal, and read, it shows what Claude
+  Code draws, so typing, reading dialogs, answering and stopping work as for a session on Windows
+  once that console is found. Inside the distribution (`wsl.exe -d <distro> -e sh -c`, the process
+  id and start time as arguments, never in the script), Trayward checks the session's process is
+  still Claude Code started then (`/proc/<pid>/comm` and the start time in `/proc/<pid>/stat`) and
+  reads its terminal (`/proc/<pid>/fd/0` to `2`, a `/dev/pts/N`); else it's `gone`. Then it reads
+  the titles of the consoles of the Windows processes such a terminal can be in (`wsl.exe`,
+  `bash.exe`, the distribution's launcher), writes a random marker as the Linux terminal's title
+  (an OSC 0 sequence, which shows nothing; its title before kept on the terminal's stack of titles,
+  where it has one), looks which console took it (the first of them, as `wsl.exe` starts itself
+  again in the same console), and puts that console's title back (none, if it couldn't be read
+  before). One look at a time for a terminal: the live view's and a phone's would take each
+  other's marker for the title. Found, it's kept by the distribution, the Linux process and its
+  start time while that Windows process lives (its start time); finding it takes about a second,
+  the first time. A terminal no console shows (one of WSLg, ssh into WSL, GNU screen) gets its
+  title back from that stack (else none), and its session isn't offered to phones for 5 minutes,
+  so the marker isn't written into its title again with each look. The check of the process
+  runs again for every text, answer and stop (one `wsl.exe` run), so keys never go to a console
+  whose session ended; a session whose start time isn't known isn't reached at all. Whatever the
+  steps take, keys go nowhere after the phone was told it failed: each run in WSL ends by then, and
+  the helper (which types for up to 10 seconds) only starts in time to end by then too. **Go to session** uses it too, so a
+  session in WSL can be switched to now, as one on Windows. A session in a terminal of VS Code's WSL
+  window can't be reached: that terminal belongs to VS Code's server inside the distribution, with no
+  console on Windows. The same check inside the distribution finds it (one of the session's parent
+  processes runs from `.vscode-server`), once per session process and on a thread of its own, and
+  until then and after, the phone offers neither sending nor answering for it and says why
+  (`unreachable`).
+
+  **Sessions in tmux** (`terminal::Tmux`): the same check reads the session's `TMUX` (the tmux
+  server's socket) and `TMUX_PANE` from `/proc/<pid>/environ`, and takes them only when that pane's
+  terminal (`#{pane_tty}`) is the session's own; the socket must be an absolute path of plain
+  characters and the pane `%` and digits, and both go to tmux as arguments, never into a script.
+  Then Trayward reads the pane with `tmux capture-pane -p` and types with `tmux send-keys`: a text
+  literally (`-l`), from an environment variable passed into WSL (`WSLENV`), never on a command line;
+  semicolons at its end as their key code (`-H 3b`), since tmux takes an argument that ends in one as
+  the end of its command. Every step is one `wsl.exe` run (about 150 ms): pressing keys and reading
+  the pane after a moment go in one, and no run starts or goes on after the phone was told it
+  failed. Before any key, the pane must be as its screen was read: not in a mode (copy mode,
+  scrolled back, where keys are tmux's own commands), its window's panes not synchronized (keys
+  would go to all of them) and its input on (`#{pane_in_mode}`, `#{synchronize-panes}`,
+  `#{pane_input_off}`); else nothing is pressed and the PC says why. And it must still show what
+  it showed when Trayward last read it, as far as the checks read it (the script hashes
+  `capture-pane`'s output with `sha256sum`, the rows below the input line's bottom rule only as
+  their number and whether one says a turn runs, since a status line there changes by itself; a
+  dialog whole; and compares it with the read's, which the read's run hashed the same way): the
+  steps are separate `wsl.exe` runs, and a dialog that came up in between would take the keys
+  (Enter or a digit picks an option). Keys
+  after a run that didn't read the pane wait for the next read; only Esc alone (stopping a turn,
+  while the screen moves) goes without. Keys go to a session in WSL only while its Claude Code is
+  the program in front in its terminal (`/proc/<pid>/stat`: not stopped, its process group the
+  terminal's foreground one): one suspended with Ctrl+Z, with another program started in its
+  place, would otherwise get them. The checks
+  are the same code as for a console (`terminal::Term`). It works wherever tmux is shown, VS Code's
+  WSL window included, and is tried before that window's check. **Go to session** looks for the
+  console of a tmux client that shows the pane's session (`tmux list-clients`).
+
+  The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
+  password), and each device's right with the device (`Device::may_send`, in the state file).
+
+  **Answering a dialog** (experimental, off by default, its own switch; it works only while sending
+  is on, and needs the same right and PIN): while a session waits for the user, Claude Code shows a
+  dialog in place of its input line, a permission (`Do you want to proceed?`, `❯ 1. Yes`, …, `No`)
+  or a question (its AskUserQuestion tool), from a rule across the terminal down to a row with
+  `Esc to cancel` (or `esc to cancel`: versions differ); a number key picks an option at once. `GET /api/live/<session>/choices` has the
+  app read it (`terminal::look_into`, the helper's `look`; `web/screen.rs`'s `dialog`) only for a
+  session in a terminal here that waits for the user (`needs_you`), and answers its rows, the options
+  a phone may pick (`Dialog::answers`: of a permission only `Yes` and `No…`, never a lasting
+  "always allow" or a mode switch; of a question its own options, its field for an answer of one's
+  own, `Type something else`, its last option, as `"typed": true` while it's empty, and `Submit`
+  as the number 0, never "Chat about this", which some versions add) and a key (a SHA-256 of what
+  it shows). A question with several parts shows as tabs (`Ask  Color ✔  Size  Submit`), one
+  question each, read and answered one at a time, a number going on to the next, the last with
+  the answers given and `1. Submit answers`. Its tabs come as `"tabs"` (`{"label", "done"}`), and
+  `{"tab": n}` with the tab's label goes to one: the cursor to the first option (on a field's
+  text the arrows would move in it), ← as many times as there are tabs (they stop at the first;
+  which one shows isn't read, only a terminal's colour says), then → n times. One with options to tick (`[ ]`, `[✔]`) ticks one per
+  answer, and its `Submit`, not numbered, sends them (`Next` in one of several questions, which goes on to the next). The phone reads the dialog again after each
+  answer. Its kind is a question only with Claude Code's extras last, or, without them, with tabs
+  or boxes and a first option that isn't `Yes` (a permission's is): never by a row the model may
+  have written alone. What the model wrote shows inside a
+  dialog (a command, a file, an option's label), always indented, so it can't fake what's read:
+  a rule counts only from the terminal's first column and across its width, a rule-like row
+  inside what a dialog asks makes it no dialog, the options' numbers must stand in one column
+  with no label twice, and a question is one only with Claude Code's two extras last, in order.
+  One device reads a dialog once a second at most, and answers one once a second at most (each
+  starts the helper, an answer shows a bubble; `soon`, 429). Invisible format characters in what a
+  dialog shows (bidi controls, zero-width ones) come as their code points (`⟨U+202E⟩`,
+  `screen::marked`), and so do they in a tool call's summary in the live view: the browser and
+  DirectWrite would reorder a command by them, the terminal doesn't, so a command would read
+  otherwise than it runs. The phone heads a permission and a question differently (a question an
+  agent words like a permission says it's a question).
+  `POST /api/live/<session>/answer` (`{"number", "label", "key"}`, and `"text"` for the field)
+  has the helper's `answer` read the screen again and press the number only when nobody used the
+  PC for 10 seconds, the dialog has the same key and the option is one a phone may pick with that
+  label (else `changed`, 409), a text going only with the field; the dialog the same after 1.5
+  seconds (looked at every 250 ms), its cursor where it was, is `unsent`. In a question the cursor
+  goes to the option first, with ↓ or ↑ and looked at (`terminal::move_to`): on the field a digit is
+  typed into it, on `Submit` it does nothing. `Submit` is ↓ to it and Enter. The field is ↓ to it,
+  the text typed in (one line, as a text sent is: `send::clean`; in parts, as a prompt), and Enter
+  only once the field shows it whole, wrapped or not (`screen::field_shows`), the rest of the
+  dialog is as it was and the PC wasn't used; else it waits there (`unsent`). Claude Code takes the
+  arrows from a console as their keys, from tmux as `send-keys Up`/`Down`. Without the
+  switch, both are `answer_off` (403), and `GET /api/me` says `"answer": true` while it's on.
+  Every answer shows a bubble; reading one doesn't. One job that presses keys runs at a time per
+  session (a text, an answer, a stop, from any phone or the live view): another meanwhile is
+  `busy`, since its keys could land on what the first one brought up. A text's line breaks are typed as Claude Code
+  takes one typed: a backslash, then Enter (it removes the backslash); each such Enter only after
+  the same checks as the last one (no dialog, the line shows what was typed so far, the PC not
+  used), and the line must still hold it afterwards (broken, not sent), else the rest isn't typed
+  (`unsent`).
+
+  **Stopping a turn** (`POST /api/live/<session>/stop`, `{}`; with the right to send and the PIN,
+  once a second per device): only for a session in a terminal here that works on a turn
+  (`working`, else `idle`, 409); the helper's `stop` presses Esc only when the terminal shows a
+  turn running (`screen::working`: the footer below the input line has "esc to interrupt" as one of
+  its `·`-separated parts, and no dialog is in its place, which Esc would refuse) and the input
+  line is empty (with a draft there, Esc would act on it instead: `draft`), then looks for 1.5 seconds whether the hint went
+  (`unsent` if not). It isn't held back while the PC is in use: Esc stops a turn and takes nothing
+  typed there away. Every stop shows a bubble. Text isn't typed while a turn runs either (the
+  footer says Esc stops it: `busy`), whatever the session list said: a turn can start without a
+  prompt (a background task's notification), and a dialog it brings up would take the rest of the
+  keys. A console's helper looks between the parts it types (16 characters each) and stops when a
+  dialog came up. Text is never typed while a dialog shows (it
+  would take the keys: a digit picks an option), neither before typing nor before Enter; after
+  Enter, the text still in the input line (a list of suggestions took Enter) is `unsent`. One
+  phone's job waits 5 seconds at most while another's is done (then `busy`), and the helper
+  types or answers only into the session's own process, by its start time: one whose start
+  time isn't known isn't typed into.
+
+- **Event streams** (`web/events.rs`): the app publishes JSON to a topic; each stream has a queue
+  of 16, and one that's full is dropped (the browser comes back), so a slow phone holds up no one
+  and publishing never waits. A stream's first event is what its topic is now (it's subscribed
+  before that's read, so nothing published in between is missed). A heartbeat comment every 15
+  seconds keeps the connection open.
+- **Its port alone** (`os::net::listen`): the listener's socket says `SO_EXCLUSIVEADDRUSE` before
+  it's bound (Winsock through the `windows` crate, then handed to std's `TcpListener`), so no other
+  program can bind the same address and port while it runs, not even with `SO_REUSEADDR`, and take
+  its connections over. Elsewhere std's listener (a listening port there can't be bound again
+  unless both sockets ask for `SO_REUSEPORT`).
+- **Only from the local ranges** (`web::local_range`, `web/ranges.rs`): a connection from outside
+  `10/8`, `172.16/12`, `192.168/16` and `fc00::/7` (an IPv4 address in IPv6 counts as its IPv4 one)
+  is closed at once, before the handshake (one from loopback is let in: the server never listens
+  there, but its tests do). The same ranges as the addresses it listens on.
+- **Limits** (`web/server.rs`): one thread accepts connections on every address; each connection has
+  a thread of its own (never the UI thread). At most 16 connections, 8 of them from one device (an
+  IPv6 address counted by its /64; a browser opens up to 6, and a stream it closed counts until its
+  next heartbeat), more are closed at once; 8 streams (503), 4 of them a paired device's (the page
+  keeps two open: one more ends that device's oldest, so one phone can't hold them all). 10 seconds for the
+  handshake and for each request in all, a deadline: reads wait 100 ms at a time, and after every
+  read, whatever it got, the thread looks at the time, so one that sends a byte now and then is cut
+  off too; past the deadline the socket reads nothing more (`os::tls`'s `Polled`), also in the middle
+  of a TLS record, where SChannel would read on by itself. 10 seconds for a write, 8 requests per
+  connection. A port that's taken is said so. Stopping closes the listeners and every stream and
+  connection within a moment.
+
+How the app runs it (`web/companion.rs` in the core, `app/web.rs` and `web_companion.rs` in the
+app; its settings: [Web companion page](settings.md#web-companion-page)):
+
+- **Switched on only after a warning** (Settings → Extensions → **Web companion (experimental)**,
+  off by default): what it shows, to whom, and that Windows Firewall will ask. Its page in the
+  settings is there while it's on.
+- **Private networks only** (`companion::networks`): the PC's addresses come from the adapters
+  that are up (`GetAdaptersAddresses`, the loopback adapter left out), each with what its network
+  is to Windows (the Network List Manager over COM: `INetworkListManager::GetNetworkConnections`,
+  each connection's adapter id and its network's category). It listens on the addresses of private
+  and domain networks only, and of those only on the ones in a local range (`web::local_range`:
+  `10/8`, `172.16/12`, `192.168/16`, `fc00::/7`): never on a global IPv6 address, which a router that
+  lets IPv6 in makes reachable from the internet, nor on a public IPv4 address a VPN's or a company's
+  network marked private gives the PC. Never on a public network's (or one Windows doesn't know),
+  never on all addresses at once (`0.0.0.0`), never on loopback, link-local (`169.254/16`,
+  `fe80::/10`), multicast or broadcast addresses, nor on temporary IPv6 addresses (privacy
+  extensions: they change every day) or ones not yet usable. IPv4 first; the QR code holds the
+  first. On a public network only, the settings say so in yellow, with what to do (make it private
+  in Windows' settings); with only addresses outside the local ranges, they say that.
+- **Its lifecycle** on a thread of its own (`companion::spawn`), never the UI thread: it takes the
+  app's commands (on or off and the port, pair, cancel, remove one or all, renew, forget, stop) and
+  reports how it stands (off, starting, listening on these addresses, no private network, failed:
+  the port taken, listening failed, the certificate couldn't be made), the devices, and pairing
+  codes. Every 10 seconds while it's on it looks at the network again: other private addresses
+  start the server again on them (the server certificate made anew by `get_or_create` when it
+  doesn't name them), only another public or global one is just said; a server certificate that
+  runs out within 30 days starts it again too. The network starts it again at once the first time,
+  then at most once a minute (`RESTART_GAP_MS`): addresses that keep changing (rogue router
+  advertisements) would otherwise start it, and make a server certificate, every 10 seconds. A
+  later look still finds the change, so it follows within the minute. A failure is tried again when the network or the settings
+  change, not over and over. Switching off and exiting stop the server; the thread waits for its
+  threads (2 seconds at most). The steps are tested with a fake system (`Backend`), the real one
+  (`System`) on 127.0.0.1 only.
+- **The port** is 47832 unless changed (1024 to 65535; the settings' Port field): a change starts
+  the server again there.
+- **Pairing a phone**: the settings' **Pair a phone** asks the thread for a code (`Server::start_pairing`)
+  and opens the pairing window: a QR code (the `qrcodegen` crate, medium error correction, black on
+  white whatever the theme, the standard's 4-module quiet zone, each module a whole number of
+  pixels) holding `https://<address>:<port>/#pair=<code>&ca=<the CA's SHA-256 in hex>`. Both are in
+  the fragment, which the browser never sends, so the page reads them on the phone. Next to it the
+  address, the CA's fingerprint (what the phone installs) and the server certificate's (what a
+  browser's warning shows), each with Copy, and a countdown of the code's 5 minutes. **New code**
+  makes another, closing the window cancels it. A phone that pairs while it's open shows there by
+  its name. Screen readers hear each part, never the code.
+- **The paired devices** live in the state file (`state.json`, `web_devices`): each one's id,
+  name, its key's SHA-256 hash (never the key), when it was paired and last seen. The app hands
+  them to the thread at start; the server's pairing saves through a store (`companion::Kept`) that
+  reports every change back, and the app saves it with the rest of the state (`store::Writer`). A
+  state file from before has none. Removing works whether it listens or not.
+- **The activity log** (`web/activity.rs`) lives in the state file too (`web_activity`), for the
+  PC's user only: shown in the settings, never on a phone's page, nor sent anywhere. The app adds an
+  entry when a phone's text, answer or stop ended (done, or refused and why: the bubble's words), a
+  phone sent a wrong PIN or lost its right (the store's `pin_wrong` and `send_taken`, as reports),
+  and a request to pair was allowed, refused or not answered (with the address it came from). An
+  answer names what the dialog asked: the app keeps the last dialogs read for phones (16, by their
+  key) and finds the one an answer's key is for. A text is kept to its first 80 characters, and
+  every text is cleaned (`activity::clean`: invisible format characters as code points, line breaks
+  as `⏎`, other control characters left out). The same entry within an hour is counted on the last
+  one; the log keeps 200 entries and 30 days at most. Reading a dialog isn't logged (it changes
+  nothing, and comes every few seconds), nor is anything in the demo, which shows made-up entries.
+- **Renew** makes a new CA and server certificate (`cert::renew`) and starts again; **Forget
+  everything** stops, removes every device, deletes the certificates and their keys
+  (`cert::delete`) and switches off. Switching off alone keeps both.
+- **Its page**: see below.
+- **The demo** never starts the thread: it never listens and never touches the certificate store.
+  Its page in the settings shows a made-up address (`https://192.168.1.20:47832`), made-up
+  fingerprints and two made-up phones; its QR code holds a made-up code; removing and the
+  certificate's buttons only say what they would do.
+
+**The page** a paired phone sees (`assets/web/`, built into the exe by `src/web_page.rs`; its data
+`core/src/web/data.rs` and `web/page.rs`; its settings and what it shows:
+[Web companion page](settings.md#web-companion-page)):
+
+- **Served from a shared snapshot** (`page::Page`, the `router::Site` the server gets): its files,
+  the status and each watched session's feed as JSON. The server's threads read it under a read
+  lock; the app writes it on the UI thread and never waits on a phone. When the server starts it
+  hands the page its event hub (`Site::attach`), so the app publishes through the page; a stopped
+  server's hub is closed, and nothing is published (`Command::Publish` to the companion's thread
+  would have sent every event through another thread, and the app couldn't ask who follows what).
+- **The status** (`GET /api/status`, then `/api/events`) is what the flyout shows, made from the
+  same models (`web_page::claude_limits`, `session`, the flyout's session rows), and goes out when it
+  changed, at most once a second (`page::Throttle`, looked at by every refresh and the
+  once-a-second tick):
+
+  ```json
+  {
+    "version": 1,
+    "now": 1800000000,
+    "lang": "en",
+    "text": { "limits": "Limits", "…": "…" },
+    "updated_at": 1799999940,
+    "error": null,
+    "limits": [
+      {
+        "provider": "claude",
+        "plan": "Max",
+        "at": null,
+        "rows": [
+          {
+            "label": "Weekly",
+            "used": 83.4,
+            "resets_at": 1800180000,
+            "level": "warn",
+            "note": null,
+            "simulated": false
+          }
+        ]
+      }
+    ],
+    "sessions": [
+      {
+        "id": "…",
+        "provider": "claude",
+        "title": "Checkout flow redesign",
+        "project": "shop",
+        "state": "needs_you",
+        "since": 1799999880,
+        "waiting": "Claude needs your permission to use Bash",
+        "details": "Opus 5.5 · 42k ctx",
+        "urgent": true,
+        "agents": 2,
+        "watching": "Wait for the pipeline",
+        "live": true
+      }
+    ],
+    "hidden": 1
+  }
+  ```
+
+  `level` is the flyout's colour (`warn` from 80 %, `crit` from 95 %); `state` is `working`,
+  `needs_you`, `done` or `idle`; times are unix seconds, and `now` is the PC's clock, so the page
+  counts "3m" and "Resets in 2h 05m" right on a phone whose clock is off. The project is what the
+  flyout shows (the VS Code window's or the folder's name), never a whole path; Codex's and
+  Copilot's rows are there when they're on. `text` holds every text the page shows, in the app's
+  language (`web_page::texts`, translated like the rest of the app).
+
+- **A live view** (`GET /api/live/<session>`, then `…/events`): only of a session the status lists
+  with `"live": true` (a Claude Code session, with Session details on); any other is 404. It's the
+  session's row with its feed (`live.rs`) after it:
+
+  ```json
+  {
+    "version": 1,
+    "now": 1800000000,
+    "id": "…",
+    "title": "…",
+    "state": "needs_you",
+    "…": "the rest of its row",
+    "found": "read",
+    "earlier": true,
+    "waiting_call": 6,
+    "entries": [
+      {
+        "kind": "prompt",
+        "seq": 1,
+        "at": 1799999460,
+        "doc": { "blocks": [{ "type": "text", "spans": [{ "text": "Fix it" }] }] }
+      },
+      {
+        "kind": "call",
+        "seq": 6,
+        "at": 1799999880,
+        "tool": "Bash",
+        "summary": "git push",
+        "result": "open",
+        "text": ""
+      }
+    ]
+  }
+  ```
+
+  A prompt's or a reply's `doc` is `rich.rs`'s document: blocks of `type` `text`, `heading`
+  (`level`), `item` (`marker`: `bullet`, `number` with its `number`, `task` with `done`), `code`
+  (`lang`, `text`), `table` (`rows` of cells, the head first) and `rule`, each with its `indent` and
+  `quote` when not 0; spans with their `text` and only the styles they have (`strong`, `em`,
+  `strike`, `code`, `image`) and a link's address (`link`), to show, never to follow. An image is
+  its words ("[image: a chart]"), never its address. A call's `result` is `ok`, `error` or `open`;
+  `waiting_call` is the call the session would wait on (`live::waiting_call`).
+
+- **Read only while watched** (`page::Watches`): the app looks every second which sessions'
+  live views a phone follows (the hub's `following`) and reads those transcripts (`live::watch`,
+  as the live window does), no others: a watch starts when a phone opens the view and ends when none
+  has it open any more, or the session goes. Each feed is made into JSON on its watch's thread
+  (`data::FeedJson`, each entry's Markdown read once), handed to the page and published; a feed
+  from a watch that ended since is dropped. Until the first feed, a live view says it's reading
+  (`found: looking`). Switched off, every watch ends. A session offers a live view only with Session
+  details and the Live view extension on, as on the PC (`App::web_status`): a phone shows no more
+  than the PC does.
+- **The page's rules** (`assets/web/`): HTML, CSS and two JavaScript modules (`app.js` starts
+  `page.js`), no third-party code, no fonts, scripts or images from elsewhere, nothing inline: the
+  CSP (`script-src 'self'; style-src 'self'`) forbids inline scripts and styles and `style`
+  attributes, so a bar's width is set through the CSSOM (`element.style.width`). Every node is
+  made with `createElement` and `textContent`: never `innerHTML` or anything else that makes HTML
+  of text, no event handler attributes, no addresses from data (the one link is the page's own
+  certificate). Links in replies are text with their address after them, as in the live window.
+  Safari's data detectors are off (`format-detection`), so it makes no links of phone numbers,
+  dates, addresses or email addresses in an agent's text either. A test greps the scripts for the APIs they mustn't use, and another renders a malicious reply
+  (`<img onerror=…>`, `</script>`, `javascript:` links) and finds only text.
+- **On the phone** (`page.js`): the fragment says what to show (`#pair=…` the pairing screen,
+  `#live/<session>` a live view, else the status). Pairing asks for a name (from the browser:
+  "Android phone", "iPhone"), `POST /pair`, takes the code out of the address
+  (`history.replaceState`) once it's used, and asks again with its ticket until the PC answered. The views follow their event stream
+  (`EventSource`): the browser comes back by itself after a dropped connection; one the server
+  refused is tried again after 1, 2, 4, 8, 16, then every 30 seconds (and at once when the page is
+  shown again), and the page says "Offline" meanwhile; 401 says the phone isn't paired, 429 for
+  how long it's locked out. A live view keeps each entry's nodes while it doesn't change, follows
+  the end unless scrolled up (then **New below**), and announces the waiting banner politely
+  (`aria-live`). A bar fixed at the bottom repeats the state (hidden from screen readers, which have
+  it above) with Top and End; while the session works a line runs along its top and the state's dot
+  breathes (both still with `prefers-reduced-motion`). While this phone may send text (`GET /api/me`, asked when
+  a live view opens) and the session runs in a terminal (`"terminal": true`), the bar has a box
+  above it: the PIN first when it's due (shown as dots, kept nowhere on the phone), then
+  a text and **Send**, which waits while the session works or needs the PC; a refusal says why
+  (`{"error": …}`), and one about the PIN or the phone's right changes the box. Light or dark follows the phone, high contrast its colours (`forced-colors`).
+- **Tested** in Node (`scripts/tests/web/`, `node --test`, no packages) with a fake document that
+  records what's built, and fake fetch, EventSource and timers; at least 90 % of the scripts
+  covered. `npm run web-preview` serves the page with made-up data on 127.0.0.1 (plain HTTP, the
+  server's headers), for a desktop browser's phone emulator; its data
+  (`scripts/web-preview/fixture.json`) is made by the app's own builders, and a Rust test says
+  when it's out of date.
+
 ## Update check
 
 Once a day (and when "Check now" in Settings → About is clicked), `GET
@@ -1053,6 +1667,11 @@ The app:
 | `src/a11y.rs`            | Screen readers: the drawn windows' areas, names and states for UI Automation         |
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
+| `src/web_companion.rs`   | The web companion on the app's side: what the settings show, the demo's              |
+| `src/web_page.rs`        | The web companion's page: its files, its texts, its status from the flyout's models  |
+| `assets/web/`            | The page itself: HTML, CSS, `app.js` and `page.js` (no third-party code)             |
+| `src/pair_window.rs`     | The web companion's pairing window: a QR code, the address, the fingerprints         |
+| `src/qr.rs`              | QR codes (`qrcodegen`) as whole-pixel rectangles, with their quiet zone              |
 | `src/rich_view.rs`       | Draws Markdown as `rich.rs` reads it: styled text, lists, code, quotes, tables       |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
@@ -1072,37 +1691,40 @@ The app:
 
 The core, in `core/src/`:
 
-| File             | Contents                                                                         |
-| ---------------- | -------------------------------------------------------------------------------- |
-| `lib.rs`         | What the core is: the logic without the UI                                       |
-| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs              |
-| `os/windows/`    | Windows: processes, local time, language, folder changes, HTTPS, TLS (SChannel)  |
-| `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run           |
-| `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`              |
-| `stats.rs`       | Statistics from transcripts, prices, disk usage                                  |
-| `setup.rs`       | What a session loads: skills, MCP servers, instructions, memory, and their sizes |
-| `keep.rs`        | Kept statistics: sessions' numbers after Claude Code deletes their transcripts   |
-| `usage.rs`       | Reading the login, fetching usage                                                |
-| `sessions.rs`    | Session states and how the session list and hook events change them              |
-| `registry.rs`    | Claude Code's session lists on Windows and in WSL                                |
-| `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work    |
-| `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)   |
-| `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows |
-| `rich.rs`        | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)   |
-| `codex.rs`       | Codex: limits and sessions from its files                                        |
-| `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                   |
-| `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                     |
-| `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change      |
-| `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                           |
-| `push.rs`        | Away mode's pushes: the services, their setup, the request per service           |
-| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut     |
-| `update.rs`      | The update check: GitHub's latest release, compared with this version            |
-| `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                         |
-| `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come     |
-| `gpg.rs`         | The GPG signing key's cache                                                      |
-| `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                              |
-| `hook.rs`        | The hook mode Claude Code runs (the app delivers its message)                    |
-| `tracking.rs`    | Adding and removing the hooks in Claude Code's settings                          |
-| `store.rs`       | Saved state (and moving it over from the app's earlier name)                     |
-| `timefmt.rs`     | Time formatting                                                                  |
-| `demo.rs`        | Demo mode: made-up sessions, transcripts, usage and history                      |
+| File             | Contents                                                                          |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `lib.rs`         | What the core is: the logic without the UI                                        |
+| `os/mod.rs`      | What it asks of the system; the clock, running and finding programs               |
+| `os/windows/`    | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports      |
+| `os/other.rs`    | Other systems, for now: fallbacks so the core builds and its tests run            |
+| `i18n.rs`        | English and German: the language; the core's German in `i18n/de.rs`               |
+| `stats.rs`       | Statistics from transcripts, prices, disk usage                                   |
+| `setup.rs`       | What a session loads: skills, MCP servers, instructions, memory, and their sizes  |
+| `keep.rs`        | Kept statistics: sessions' numbers after Claude Code deletes their transcripts    |
+| `usage.rs`       | Reading the login, fetching usage                                                 |
+| `sessions.rs`    | Session states and how the session list and hook events change them               |
+| `registry.rs`    | Claude Code's session lists on Windows and in WSL                                 |
+| `transcripts.rs` | Incremental transcript reading: title, model, tokens, agents, background work     |
+| `jsonl.rs`       | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)    |
+| `live.rs`        | The live view's feed of one transcript, and the thread that reads it as it grows  |
+| `rich.rs`        | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)    |
+| `codex.rs`       | Codex: limits and sessions from its files                                         |
+| `copilot.rs`     | Copilot: sessions from its files, the monthly limit through gh                    |
+| `mailbox.rs`     | The session mailbox (opt-in): finding and reading its folder                      |
+| `extensions.rs`  | The user's own extensions (opt-in): their JSON files, read when they change       |
+| `forge.rs`       | Merge and pull requests and pipelines, via glab and gh                            |
+| `push.rs`        | Away mode's pushes: the services, their setup, the request per service            |
+| `markdown.rs`    | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut      |
+| `update.rs`      | The update check: GitHub's latest release, compared with this version             |
+| `mqtt.rs`        | MQTT: the client, Home Assistant discovery, reconnecting                          |
+| `web/`           | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle |
+| `web/data.rs`    | The page's status and live views as JSON                                          |
+| `web/page.rs`    | The page as served: the shared snapshot, publishing, reading only what's followed |
+| `alerts.rs`      | When limit warnings, "free again", the countdown and the weekly summary come      |
+| `gpg.rs`         | The GPG signing key's cache                                                       |
+| `forecast.rs`    | Weekly budget per day, pace, simulated 5-hour limit                               |
+| `hook.rs`        | The hook mode Claude Code runs (the app delivers its message)                     |
+| `tracking.rs`    | Adding and removing the hooks in Claude Code's settings                           |
+| `store.rs`       | Saved state (and moving it over from the app's earlier name)                      |
+| `timefmt.rs`     | Time formatting                                                                   |
+| `demo.rs`        | Demo mode: made-up sessions, transcripts, usage and history                       |

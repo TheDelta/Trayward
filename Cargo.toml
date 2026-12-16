@@ -35,6 +35,9 @@ windows-numerics = "0.101.0"
 # The COM objects of the screen readers' provider (a11y.rs): `#[implement]` names this
 # crate (`windows` brings it in already, the same version).
 windows-core = "0.101.0"
+# The web companion's pairing QR code (qr.rs): text in, modules out; no dependencies,
+# nothing drawn or read. MIT.
+qrcodegen = "1.8.0"
 
 [dev-dependencies]
 # Its test behaviour in this crate's tests too: a language per test thread, no real data folders.

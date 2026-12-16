@@ -40,6 +40,7 @@ the few the theme has: the text next to them says the rest.
 - [Away](#away-page): notifications on your phone while you're away
 - [MQTT](#mqtt-page): limits and sessions for Home Assistant
 - [Mailbox](#mailbox-page): mail between sessions in a shared folder
+- [Web companion](#web-companion-page): your sessions on your phone, over your local network
 - [Custom extensions](#custom-extensions-page): what your own programs report
 - [About](#about-page): the update check
 
@@ -405,7 +406,8 @@ is switched only here: its page lists the extensions found).
   page, where its settings are explained: [System monitor](#system-monitor-page),
   [Away](#away-page), [MQTT](#mqtt-page), [Mailbox](#mailbox-page),
   [Custom extensions](#custom-extensions-page).
-- **Merge and pull requests**, the **GPG key timer** and the **Live view**: below. Merge and pull requests also add
+- **Merge and pull requests**, the **GPG key timer**, the **Live view** and the **Web companion**: below
+  (the web companion adds [its page](#web-companion-page) too). Merge and pull requests also add
   [Pipeline bubbles](#pipeline-bubbles) to the Notifications page.
 
 ### Merge and pull requests
@@ -463,19 +465,71 @@ that shows what the session's agent writes, as it writes it, a second or so late
 - **What it waits for:** while the session needs you, a yellow banner on top says what (the
   notification Claude Code sent, e.g. "Claude needs your permission to use Bash", with
   [Instant updates](#instant-updates) on) and the tool call it waits on. **Go to session** brings
-  you to its VS Code window or terminal, where you answer it.
+  you to its VS Code window or terminal, where you answer it. For a session in a terminal on
+  Windows, the banner also shows the dialog as its terminal shows it (the command, the file, the
+  question: what a click approves) and its options as buttons, read from the terminal: a
+  permission's one-time **Yes** and **No**, a question's own options (others, such as "Yes, and
+  don't ask again", stay in the terminal). A click presses the option's number there, if the same
+  dialog still shows; a notification says so if it didn't work.
 - **Following:** the list stays at the newest entry. Scroll up to read, and it stays where you are;
   **New below** brings you back down when more came (so does End).
 - **Copy:** pointing at an entry (or Tab onto its button) shows a copy button: it copies the entry's
   text as shown.
 
-It's for watching, not a copy of the transcript: every text is cut to 1,000 characters (a call's
-result to its first two lines), and the window keeps the last 300 entries, read from the last 8 MB
+It's for watching, not a copy of the transcript: what the agent writes shows whole (up to 20,000
+characters), a tool call in short (one line of its command, the first two lines of its result; copy it
+for all of it, up to 20 lines), and the window keeps the last 300 entries, read from the last 8 MB
 of the transcript; a subagent's work shows as its call, not its steps. Keyboard: Tab goes through the
 buttons, Page Up, Page Down, Home and End scroll, Escape closes. Screen readers read each entry: its
 kind, then its text. Needs [Session details](#session-details) on (the card says so in yellow
 otherwise). Codex and Copilot sessions have no live view. Details:
 [Live view](how-it-works.md#live-view).
+
+### Web companion (experimental)
+
+> [!WARNING]
+> The web companion is an early, experimental feature: it may have security flaws or other bugs.
+> Use it only on a network you trust and that's secured (your home Wi-Fi with a strong password, no
+> guests), never on a shared or public one, and only with your own phones. Sending and answering from
+> the phone go further: a flaw there could let someone run commands on this PC through a session.
+
+A page on your local network for your own phones: your limits, your sessions and their live views,
+in the phone's browser. Experimental, and off by default. Switching it on asks first, and says what
+it shows: limits, the sessions' names and states, and what the agents write in the live view, which
+can hold your code, file paths and secrets an agent printed. While it's on, the card says so in
+yellow, and the [Web companion page](#web-companion-page) is in the list on the left.
+
+- **Only on private networks.** Trayward listens on this PC's addresses on networks Windows calls
+  private (or a company's domain network), never on a public one, like a café's or a hotel's, and
+  never on all addresses at once. Of those, only on local addresses (`10.x`, `172.16.x` to
+  `172.31.x`, `192.168.x`, and IPv6 addresses starting with `fc` or `fd`), and it takes connections
+  only from those: never on an IPv6 address the internet can reach, even on your home network. Is
+  your home network public? In Windows' settings → Network & internet → your Wi-Fi or Ethernet →
+  **Private network**.
+- **HTTPS only**, with a certificate of Trayward's own (see [Certificate](#certificate)).
+- **Only paired phones** see anything: each pairs once with a QR code
+  ([Pair a phone](#pair-a-phone)) and gets a key of its own. Nothing on the page changes anything on
+  the PC.
+- **Windows Firewall** asks the first time whether Trayward may be reached; allow it on private
+  networks only.
+- **What it can't guard against**, and why it's for a secured network you trust:
+  - Someone who already controls your network could stand between your phone and the PC when it
+    first pairs. **Compare the fingerprints** as [Pair a phone](#pair-a-phone) says, and pair only
+    when they're the same.
+  - Any device on the network can keep the page busy, so that your phone doesn't reach it for a
+    while, or keep a pairing code from being used (it needs nothing for that but the address).
+  - Browsers send a site's cookie to every port of its address: if your paired phone opens another
+    HTTPS page this PC serves (a development server, say), that page gets the phone's key, and with
+    it what the companion shows. Remove the phone in [Paired devices](#paired-devices) if that
+    happened.
+  - On a company's domain network, every device on it can reach the page (but sees nothing
+    unpaired).
+  - A text or answer a phone already sent goes on when you remove the phone or take its right to
+    send a moment later (one at most, within seconds); every one after that is refused.
+
+Switching it off stops the server at once; the paired phones and the certificate stay for the next
+time ([Forget everything](#certificate) removes them). Details:
+[The web companion](how-it-works.md#the-web-companion).
 
 ## System monitor page
 
@@ -761,6 +815,311 @@ yours is somewhere else or has another name, copy its path (in Explorer: right-c
 **Copy as path**) and click **Paste**. **Find it** goes back to looking for it. Below it, a table
 lists the inboxes: unread, handled, when the last one was handled, and whether a session runs for
 it.
+
+## Web companion page
+
+The [web companion](#web-companion-experimental)'s settings: where it listens, pairing a phone,
+sending text from the phone, the paired devices, what phones did here (the activity log) and the
+certificate. It's in the list while the web companion is on.
+
+**What a paired phone shows**, at the address below, in its browser:
+
+- **Your limits** as the flyout shows them: a bar for each (yellow from 80 %, red from 95 %), when
+  it resets, Codex's and Copilot's when they're on.
+- **Your sessions** with their state (a dot and its name), how long, what a session waits for
+  ("Claude needs your permission to use Bash"), its agents and background work.
+- **A Claude Code session's live view**, when you tap it: your prompts and the agent's replies,
+  formatted (headings, lists, code that scrolls sideways, tables), its tool calls with ✓, ✗ or
+  waiting, and a banner while it waits for you. **Chat** (where it starts) shows only your
+  prompts and the agent's replies: the tool calls between two of them are one line ("3 tool
+  calls", with how many failed) that opens them, and while the session works the last line turns
+  and names the call it runs; a call the session waits on stays on its own. **Everything** shows
+  each call. It stays at the end as entries come, unless you
+  scrolled up (then **New below** takes you there). A bar at the bottom shows the session's state
+  again, with a line running along it while the session works, and **↑** and **↓** to jump to the
+  top or the end. Needs [Session details](#session-details) and
+  the [Live view](#live-view) extension on: a phone shows no more than the PC.
+  A session's transcript is read for it only while a phone has its live view open.
+
+It updates by itself within a second or so. The connection shows at the top in its colour: green
+connected, blue connecting, red offline. When it stays down for more than a moment, a cover over the
+page says so ("Offline" means the phone lost the PC: the PC sleeps, the phone changed networks): it
+tries again by itself, sooner when you come back to the page or tap **Try again**, and what you
+typed stays. Nothing behind the cover scrolls meanwhile. Still connecting after several seconds,
+it offers **Stuck? Load it again**: the view and its connection loaded anew, quicker than waiting
+for the browser. The page follows the phone's light or dark mode and its high-contrast setting, and speaks
+Trayward's language. A banner at the top says it's experimental (**Dismiss** hides it until the
+page is opened again). Nothing on it changes anything on the PC (unless you switch on
+[sending from the phone](#send-from-the-phone-experimental)), and it opens nothing an agent wrote:
+links show their address as text, images their description.
+
+While the page is open, a session that starts needing you makes the phone buzz (where it can) and
+beep (once you tapped the page: browsers play nothing before). **🔔 Alerts on** at the top switches
+that off for as long as the page is open; the page keeps nothing on the phone, so it's on again
+next time. With the page closed, nothing reaches the phone: for that, use
+[Away mode](#away-mode).
+
+**As an app:** the page can be installed, with its own icon and a window without the browser's bar
+(Android, Chrome: menu → **Install app** or **Add to home screen**; iPhone, Safari: Share → **Add
+to Home Screen**). It needs the CA certificate installed (see [Pair a phone](#pair-a-phone)): a
+page with a certificate warning can't be installed. Then **Allow notifications** at the top asks
+the phone for them, and while the app (or page) is open in the background, a session that starts
+needing you shows a notification; tapped, it opens that session's live view. They come from the
+page itself, not from a service on the internet: once the phone closes the app, none come (that's
+[Away mode](#away-mode)'s). The app belongs to the page's address: if this PC gets another address
+on your network, install it again, or give the PC a fixed address in your router. On an iPhone,
+pair in the installed app if it says it isn't paired (it may not share Safari's pairing).
+
+### Address
+
+Where your phone opens the page: `https://`, this PC's address on your network and the port, for
+each address it listens on (in green). If it doesn't listen, the card says why: no private network
+(yellow, with what to do when the PC is on a public one only), only addresses reachable from the
+internet (yellow: the private network gives this PC no local address), or the port is taken by
+another program (red: choose another), or the certificate couldn't be made. When the PC's network
+changes (another Wi-Fi, a cable plugged in), Trayward notices within seconds and listens on the new
+addresses; when its addresses keep changing, at most once a minute.
+
+**Port** opens a field for the port: 1024 to 65535, 47832 by default (left empty: the default).
+Change it only when another program uses 47832; a paired phone then needs the new address (its
+pairing stays).
+
+### Pair a phone
+
+Opens a window with a QR code to scan with your phone's camera. It holds the page's address with a
+one-time code, valid 5 minutes and for one phone (**New code** makes another; closing the window
+ends it). Next to it, the steps, the address, and two fingerprints with **Copy** buttons:
+
+1. **Scan** the code and open the address.
+2. **The browser warns**, because the certificate is Trayward's own, not one from a company your
+   phone knows. Install Trayward's CA certificate first, which the page offers under **Install
+   Trayward's certificate** (`/certificate.crt`):
+   - **Android:** download it, then Settings → Security → Encryption & credentials → Install a
+     certificate → **CA certificate**, and pick the file (on some phones it's under More security
+     settings; searching Settings for "CA certificate" finds it). Chrome trusts it; Firefox only
+     with its setting for third-party CA certificates.
+   - **iPhone and iPad:** open it in Safari and allow the download, then Settings → **Profile
+     downloaded** → Install; then Settings → General → About → **Certificate Trust Settings** →
+     switch it on (without this step Safari still warns).
+
+   While installing, **compare its fingerprint** (SHA-256) with the **CA fingerprint** the window
+   shows: the same means it's this PC's. Then **open the address again** (scan the code again): now
+   the browser doesn't warn, and never will again. **Still a warning? Don't pair**: something may
+   stand between your phone and your PC. (Without installing it: compare the **server
+   certificate**'s fingerprint with the one the browser's warning shows, and pair only if they're
+   the same.)
+
+3. **Give the phone a name** (it suggests one, like "Android phone") and tap **Pair**.
+4. **Allow it on your PC**: the window shows "Pixel 8 wants to pair" (the name the phone gave
+   itself), a number of 6 digits, the address it asks from, and **Allow** or **Deny** (it flashes
+   in the taskbar if it's behind other windows). The phone shows a number too: allow it only if
+   both are the same, then it's the phone in your hand asking. Someone who saw or caught the code
+   pairs nothing without your OK. Allowed, it shows in [Paired devices](#paired-devices), and the
+   page shows your limits and sessions. A code that's wrong, used or expired, or a phone you didn't
+   allow within 2 minutes, says so: make a new one (**New code**) and scan it again.
+
+The window shows when the phone paired, with **Done** (closes it) and **Pair another phone**.
+**Pair a phone** is in the Address card while the web companion listens; otherwise the card says
+why it doesn't. The QR code is black on white whatever
+the theme. Screen readers hear each part, but never the code.
+
+### Send from the phone (experimental)
+
+Off by default. On, the phones you allow can type a text into a session, as if you typed it here
+and pressed Enter: a box at the bottom of a session's live view on the phone, with **Send**. It's
+meant for your phone on your own network, away from the desk but not from home. It's early and
+experimental, and may have security flaws: use it only on a network you trust and that's secured
+(see the [web companion](#web-companion-experimental)). Whatever the
+session does with a text, it does with its permissions on this PC (in auto mode, or with
+permissions skipped, without asking you), so it's fenced in:
+
+- **Only where it's safe to type:** a Claude Code session that runs in a terminal on this PC
+  (console window, Windows Terminal, VS Code's terminal, on Windows or in WSL; not VS Code's Claude
+  Code extension, and not a terminal of VS Code's WSL window, which Windows doesn't show as a
+  console, unless Claude Code runs in tmux there: see below), and only while it waits for a prompt
+  (done or idle). The box at the bottom of the live
+  view shows only what fits: the text and **Send** while it waits for a prompt, **■ Stop the turn**
+  while it works, the dialog while it waits for you (if the phone may answer).
+  While it works or asks you something (a permission, a question), the phone can't send.
+- **Only the phones you allow:** each one in [Paired devices](#paired-devices) with **Allow
+  sending** (asks first), and **Stop sending** to take it back. A newly paired phone never may.
+  Switching this off takes every phone's right away.
+- **A PIN:** **PIN** sets it (6 characters or more; a new one replaces the old, and every phone asks
+  for it again). Switching on without one asks for it first. The phone asks for it, then may send
+  for 10 minutes; 5 wrong PINs in a row take its right away (restarting Trayward doesn't start the count anew), and the PC says so. Trayward keeps only
+  a salted hash of it, encrypted for your Windows account. The phone keeps it nowhere: its field
+  shows dots but isn't a password field, so no password manager offers to save or fill it, and the
+  keyboard doesn't learn it. A fingerprint can't stand in for the PIN: browsers offer one only to
+  sites with a domain name, and the page has an address.
+- **Plain text only:** up to 20 lines (typed as Claude Code takes a line break: a backslash, then
+  Enter), at most 1,000 characters, no keys but Enter. It starts with a letter, a digit, a quote, a bracket or `@`: other signs could be one of
+  Claude Code's commands (`!` runs a shell command without the model, `/`, `#`, `&`, `?`). One text
+  every 5 seconds.
+- **Stop:** while a session works on a turn, **■ Stop the turn** presses Esc in its
+  terminal, which stops the turn as Esc at the PC does, only when the terminal shows a turn running
+  ("esc to interrupt" below the input line). It's not held back while the PC is in use: stopping
+  takes nothing away that's typed there.
+- **Not while you're at the PC:** if the keyboard or mouse was used in the last 10 seconds, nothing
+  is typed, and the phone says someone is using the PC.
+- **Only into an empty input line:** Trayward reads what the terminal shows. It types only when
+  the terminal shows Claude Code's input line, empty (it reads the terminal's text, so windows in
+  front of it, a minimized terminal or another desktop don't matter): with your draft there, or a menu, a dialog or a
+  search in its place, nothing is typed. The prompt Claude Code suggests after a turn (shown faint)
+  isn't a draft: the text replaces it. Nor is the note of the file open in VS Code at the line's
+  start (`[⧉ In notes.md]`, when Claude Code is connected to it): the text goes after it, and Claude
+  Code sends that file along as context, as when you type on the PC. To tell the two apart, Trayward types the text's first
+  character and looks; a draft gets it back out with Backspace, as it was. It presses Enter only when the line then shows the text
+  whole and the PC still wasn't used; otherwise the text waits in the input line, unsent, and both
+  the phone and the PC say so.
+- **You see it:** every text a phone sends shows a notification here, with the phone's name, the
+  session and the start of the text, or why it wasn't sent. The phone waits for that answer ("Typing
+  on the PC…"). The device list shows when each phone last sent.
+
+**Claude Code in tmux (WSL):** needed in one case only, a session in **VS Code's WSL window**: its
+terminal isn't a console Windows shows, so Trayward can reach it only through
+[tmux](https://github.com/tmux/tmux). Everywhere else (Windows Terminal, a console window, on
+Windows or in WSL) a session takes text and answers without it. A session in tmux takes them
+wherever tmux is shown, and while no terminal shows it at all: Trayward reads and types into its
+tmux pane, with the same checks as above. To start Claude Code in tmux, add this to your
+`~/.bashrc` in WSL (one tmux session per project folder; `ct` joins the one that runs there):
+
+```sh
+ct() {
+  if [ -n "$TMUX" ]; then claude "$@"; return; fi
+  local name="claude-${PWD##*/}"
+  tmux new-session -A -s "${name//[.:]/_}" -c "$PWD" claude "$@"
+}
+```
+
+Then start it with `ct` instead of `claude` (`ct -c` continues the last conversation there; `cc`
+would hide the C compiler). tmux behaves more like the terminal around it with these lines in
+`~/.tmux.conf` (reload a running tmux with `tmux source-file ~/.tmux.conf`):
+
+```sh
+# The tab shows Claude Code's title, not "tmux"
+set -g set-titles on
+set -g set-titles-string '#T'
+# The wheel scrolls, from the first step on, 5 lines a step (raise the 5s to scroll faster);
+# hold Shift to select text the terminal's own way
+set -g mouse on
+bind -n WheelUpPane if -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' { send -M } { copy-mode -e; send -X -N 5 scroll-up }
+bind -T copy-mode WheelUpPane send -X -N 5 scroll-up
+bind -T copy-mode WheelDownPane send -X -N 5 scroll-down
+set -g history-limit 50000
+# Esc at once (tmux waits 500 ms by default), focus events for Claude Code, colours,
+# Shift+Enter, copying to the clipboard
+set -s escape-time 10
+set -g focus-events on
+set -g default-terminal "tmux-256color"
+set -as terminal-features ',xterm*:RGB,xterm*:extkeys'
+set -s extended-keys on
+set -s set-clipboard on
+```
+
+In VS Code, the tab shows that title with `"terminal.integrated.tabs.title": "${sequence}"` in its
+settings (by default it shows the program: `tmux`). Scrolling in tmux goes through its copy mode
+(leave it with `q` or by scrolling to the end), a step at a time rather than smoothly; while the
+pane is scrolled back, nothing is typed into it. **Go to session** switches to a terminal on Windows
+that shows that tmux session, if one does. Whether you're at the PC is Windows' keyboard and mouse:
+typing into the tmux session from elsewhere (over SSH) isn't seen.
+
+What it can't see: Trayward reads the terminal the way Claude Code draws it today. A Claude Code
+that draws its input line differently gets no text at all (it never types elsewhere), and
+anything that takes the keys without changing that line (vim mode's normal mode, say) gets the text
+as keys: Enter then waits, since the line doesn't show the text. Only switch it on if you paired
+your phones without a certificate warning (see [Pair a phone](#pair-a-phone)).
+
+### Answer from the phone (experimental)
+
+Off by default. On, the phones that may [send from the phone](#send-from-the-phone-experimental) can
+also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit
+once, or pick an option of its question. It works only while sending is on, with the same PIN and
+the same right per phone (**Allow sending** in [Paired devices](#paired-devices)). An allowed command
+runs with your permissions on this PC, so it's fenced in like sending:
+
+- **What the phone shows:** while the session waits for you, the box at the bottom of its live view
+  shows the dialog as the terminal shows it (the command, the file, the question) and its options
+  as buttons. Trayward reads it from the terminal of a session that runs in one on this PC.
+- **Only one-time options:** of a permission, **Yes** and **No**, never one that allows something
+  for good ("Yes, and don't ask again…") or switches modes; of a question, its own options and an
+  answer of your own (**Type something else**: a line of text, typed into the question's field).
+  A question with several parts goes one part at a time (tap a part's name to go back or ahead),
+  then **Submit answers**; one with options
+  to tick ticks one at a time, then **Submit** (**Next** in a question with several parts).
+- **Only that dialog:** Trayward presses the option's number only when nobody used the keyboard or
+  mouse for 10 seconds and the terminal still shows the same dialog with that option. Another
+  dialog by then: the phone shows that one instead. An answer of your own is typed into the field
+  and sent with Enter only once the field shows it whole.
+- **You see it:** every answer shows a notification here, with the phone's name, the option and the
+  session, or why it wasn't given.
+
+### Paired devices
+
+Each phone you paired: its name, when it was paired and when it was last seen. **Remove** (red,
+asks first) takes its key back at once: it can't open the page any more, and a page it has open
+stops getting news. **Remove all**, at the list's top while there's more than one, does it for
+every one. The list shows two at a time, the newest first: **Older** and **Newer** below them
+show the others, each with its buttons. While
+[sending from the phone](#send-from-the-phone-experimental) is on, **Allow sending** (asks first) or
+**Stop sending** says whether a phone may send text (**Allow sending** only while the web companion
+listens), and its row says when it last did. A phone not seen for 90 days is removed by
+itself (it pairs again with a new code), so a lost or sold phone doesn't keep a way in. Trayward
+keeps only a hash of each phone's key, never the key.
+
+A paired phone's browser sends its key to this PC's address on every port, not only Trayward's:
+don't open other HTTPS services on this PC's address (another program's web page) from a paired
+phone.
+
+**Activity**, at the list's top, opens [Phone activity](#phone-activity).
+
+### Phone activity
+
+What phones did and tried on this PC, the newest first, ten to a page (**Newer**, **Older**): each
+text sent, dialog answered and turn stopped (green when it went through; yellow when it didn't, and
+why), each wrong PIN and a phone's right to send lost after five of them (red), and each request
+to pair, with the address it came from, and whether you allowed it (green) or refused it or didn't
+answer (yellow). An answer says the option and what the dialog asked (one that wasn't given, the
+dialog's own option, never what the phone sent); the same thing again within an hour is one entry,
+counted, and so are a phone's failures one after another, one entry per kind with the newest's
+details, so a phone can't push the rest out. **Back** returns to the page; **Clear log** (red, asks
+first) forgets all of it.
+
+What it keeps:
+
+- **Only on this PC**, in Trayward's state file: never on a phone's page (a stolen phone can't read
+  what others sent), and never sent anywhere (no MQTT, no push).
+- **A text's start only**, its first 80 characters, as the notification shows it: a text can hold
+  a password. (Claude Code keeps the whole text in its transcript anyway.)
+- **For 30 days**, and the last 200 entries at most; older ones go by themselves. Removing a phone
+  keeps its entries: after a lost phone, they're what you look at.
+- **As it was:** invisible characters that would reorder or hide part of a text show as their code
+  (`⟨U+202E⟩`), line breaks as `⏎`.
+
+It's a record for you, not proof: a program that runs as you could change the state file, as it
+could change anything else of yours.
+
+### Certificate
+
+The certificate authority (CA) Trayward made for the web companion, on this PC: its fingerprint and
+until when it's valid (2 years). Phones install it once (see [Pair a phone](#pair-a-phone)); the
+server's own certificate, which it signs, is made anew by itself when the PC's addresses change or
+it runs out, and phones keep trusting it. Its keys never leave the PC. Switching the web companion
+off keeps the paired devices and the certificate.
+
+The CA can only vouch for addresses on local networks (10.x.x.x, 172.16.x.x to 172.31.x.x,
+192.168.x.x, and IPv6 addresses starting with fc or fd), never for a website's name: your phone
+refuses anything else it would sign. So even a program that gets to use its key can't pretend to be
+a website to your phone. A CA made by an earlier test build without this limit is replaced by
+itself: install the new one on your phones.
+
+- **New certificate** (red, asks first) makes a new CA: every phone has to install the new one
+  (and should remove the old one). Paired phones stay paired.
+- **Forget everything** (red, asks first) removes every paired phone, the certificates and their
+  keys, clears the [activity log](#phone-activity), and switches the web companion off. Remove the certificate from phones that installed it
+  (Android: Settings → Security → Encryption & credentials → User credentials; iPhone: Settings →
+  General → VPN & Device Management).
+
+Switching the web companion off keeps the paired phones and the certificate.
 
 ## Custom extensions page
 

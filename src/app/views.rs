@@ -626,20 +626,8 @@ impl App {
             vscode_exe: self.vscode_exe.clone(),
             pulse: self.pulse(),
             shine: self.plan_shine(),
-            codex: self.codex.limits.filter(|_| self.prefs.codex).map(|l| flyout::Codex {
-                plan: self.codex.plan.clone(),
-                weekly: l.weekly,
-                five_hour: l.five_hour,
-                at: l.at,
-            }),
-            copilot: self.copilot_shown().map(|q| {
-                let what = match q.kind {
-                    copilot::Kind::Premium => i18n::t("Premium requests"),
-                    copilot::Kind::Chat => i18n::t("Chat messages"),
-                };
-                let left = i18n::f("{0} of {1} left", &[&copilot_count(q.remaining), &copilot_count(q.entitlement)]);
-                flyout::Copilot { plan: q.plan.clone(), label: format!("{what} · {left}"), limit: q.limit, at: q.at }
-            }),
+            codex: self.codex_view(),
+            copilot: self.copilot_view(),
             mine: if self.prefs.forge && self.prefs.forge_flyout { self.forge.mine.clone() } else { Vec::new() },
             mailbox: self.prefs.mailbox.then(|| self.mailbox.clone()),
             extensions: self.extensions_shown().filter(|e| !e.flyout.is_empty()).cloned().collect(),
@@ -649,9 +637,31 @@ impl App {
         }
     }
 
+    /// Codex's limits in the flyout, when Codex is on and has used them.
+    pub(super) fn codex_view(&self) -> Option<flyout::Codex> {
+        self.codex.limits.filter(|_| self.prefs.codex).map(|l| flyout::Codex {
+            plan: self.codex.plan.clone(),
+            weekly: l.weekly,
+            five_hour: l.five_hour,
+            at: l.at,
+        })
+    }
+
+    /// Copilot's monthly limit in the flyout, when it's on and known.
+    pub(super) fn copilot_view(&self) -> Option<flyout::Copilot> {
+        self.copilot_shown().map(|q| {
+            let what = match q.kind {
+                copilot::Kind::Premium => i18n::t("Premium requests"),
+                copilot::Kind::Chat => i18n::t("Chat messages"),
+            };
+            let left = i18n::f("{0} of {1} left", &[&copilot_count(q.remaining), &copilot_count(q.entitlement)]);
+            flyout::Copilot { plan: q.plan.clone(), label: format!("{what} · {left}"), limit: q.limit, at: q.at }
+        })
+    }
+
     /// Rows for the flyout: needs you, working, done (including finished
     /// sessions already seen, for an hour), then idle; newest first in each.
-    fn session_rows(&self, at: i64) -> Vec<flyout::SessionRow> {
+    pub(super) fn session_rows(&self, at: i64) -> Vec<flyout::SessionRow> {
         let group = |s: &Session| match s.status {
             Status::NeedsInput => (0, s.since_ms),
             Status::Working => (1, s.since_ms),
@@ -799,6 +809,7 @@ impl App {
     pub(super) fn live_model_of(&self, id: &str) -> Option<live_window::Model> {
         let s = self.sessions.get(id)?;
         let row = session_row(s, now_ms());
+        let (asks, choices) = self.live_choices(id);
         Some(live_window::Model {
             dark: self.apps_dark,
             id: s.id.clone(),
@@ -807,6 +818,8 @@ impl App {
             status: row.status,
             status_text: row.status_text,
             notice: s.waiting_for().map(str::to_string),
+            asks,
+            choices,
         })
     }
 
@@ -901,6 +914,7 @@ impl App {
             week_plan: self.week_plan(),
             mqtt_line: self.mqtt_line(),
             mqtt_password_set: settings::mqtt_password_set(),
+            web: self.web_view(),
         }
     }
 
@@ -981,6 +995,7 @@ fn other_row(s: &codex::Session, provider: &'static str, at_ms: i64) -> flyout::
         agents: 0,
         context: None,
         live: false,
+        since: s.since * 1000,
     }
 }
 
@@ -1037,6 +1052,7 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
         agents,
         context: s.stats.model.as_deref().and_then(|m| transcripts::context_fill(m, s.stats.context_tokens)),
         live: false,
+        since,
     }
 }
 

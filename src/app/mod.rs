@@ -19,6 +19,7 @@ use crate::hook::HookMessage;
 use crate::i18n;
 use crate::live_window::{self, LiveWindow};
 use crate::mailbox;
+use crate::pair_window::{self, PairWindow};
 use crate::sessions::{Session, Sessions, Status};
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
@@ -44,6 +45,7 @@ mod actions;
 mod notify;
 mod procs;
 mod views;
+mod web;
 
 pub use actions::open_url;
 use procs::needs_uia;
@@ -93,6 +95,13 @@ const POSTED_MAILBOX: u32 = 17;
 const POSTED_EXTENSIONS: u32 = 18;
 const POSTED_MAILBOX_DIR: u32 = 19;
 const POSTED_LIVE: u32 = 20;
+const POSTED_WEB: u32 = 21;
+const POSTED_WEB_FEED: u32 = 22;
+const POSTED_WEB_SENT: u32 = 23;
+const POSTED_WEB_TYPED: u32 = 24;
+const POSTED_LIVE_DIALOG: u32 = 25;
+const POSTED_LIVE_ANSWERED: u32 = 26;
+const POSTED_WEB_DIALOG: u32 = 27;
 /// How often the update check asks GitHub.
 const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
@@ -289,6 +298,32 @@ pub enum Event {
     AutostartChanged(bool),
     /// Session tracking was switched: how the hooks are now.
     TrackingChanged(tracking::State),
+    /// What the web companion's thread reports.
+    Web(Box<crate::web::companion::Report>),
+    /// A feed for the web companion's page: its session, which watch it's from, the feed as JSON.
+    WebFeed(Box<(String, u64, serde_json::Value)>),
+    /// A text a phone sent a session, to type into its terminal, where to say what became
+    /// of it (the server's thread waits there), and by when its typing must start.
+    WebJob(Box<(crate::web::page::Job, web::Reply, std::time::Instant)>),
+    /// What became of the text: what was sent, and the outcome.
+    WebTyped(Box<(crate::web::page::Job, crate::terminal::Typed)>),
+    /// The dialog the live view's session shows in its terminal (none found): its id, the dialog,
+    /// the read generation it was started at.
+    LiveDialog(Box<(String, Option<crate::web::screen::Dialog>, u64)>),
+    /// What became of an answer picked in the live view: the session, the option, the outcome.
+    LiveAnswered(Box<(String, String, crate::terminal::Typed)>),
+    /// Hand this to the web companion's thread (the settings asked, and the user agreed).
+    WebCommand(crate::web::companion::Command),
+    /// Why the port typed wasn't taken (or nothing to say).
+    WebNote(Option<String>),
+    /// A dialog read for a phone, kept for the activity log (what an answer to it approved).
+    WebDialog(Box<crate::web::screen::Dialog>),
+    /// Forget the web companion's activity log (the user agreed).
+    ClearWebActivity,
+    /// Open the pairing window with a new code.
+    OpenPair,
+    /// What the pairing window was told: the mouse, keys, screen readers.
+    Pair(pair_window::Input),
     Exit,
 }
 
@@ -450,6 +485,40 @@ struct App {
     live_gen: u64,
     /// When the statistics window was closed; their cache is released a while later.
     stats_closed_at: Option<i64>,
+    /// The web companion's thread (none in the demo), how it stands, the paired devices
+    /// (kept in the state file), and why a port typed wasn't taken.
+    web: Option<std::sync::mpsc::Sender<crate::web::companion::Command>>,
+    web_state: crate::web::companion::State,
+    web_devices: Vec<crate::web::pairing::Device>,
+    web_note: Option<String>,
+    /// When a phone's text was last typed into each session (unix ms), for the gap to the next.
+    web_sent_at: HashMap<String, i64>,
+    /// The dialog the live view's session showed in its terminal when last read: its id, the
+    /// dialog (none found), when (unix ms); and whether a read is under way.
+    live_dialog: Option<(String, Option<crate::web::screen::Dialog>, i64)>,
+    live_looking: bool,
+    /// Counts the times keys were pressed in a session: a dialog read started before is dropped.
+    live_reads: u64,
+    /// The sessions a helper presses keys in now (a text, an answer, a stop): one at a time.
+    pressing: std::collections::HashSet<String>,
+    /// What phones did and tried (kept in the state file), the phone asking to pair now, and
+    /// the one the user answered until the companion says whether that counted, and the
+    /// dialogs read for phones lately (by their keys), for the log.
+    web_activity: crate::web::activity::Activity,
+    web_asking: Option<crate::web::pairing::Asking>,
+    web_answered: Option<crate::web::pairing::Asking>,
+    web_dialogs: Vec<(String, crate::web::screen::Dialog)>,
+    /// The pairing window, where pairing stands while it's open, and the devices paired
+    /// before (to tell which one is new).
+    pair: PairWindow,
+    pairing: Option<crate::web_companion::Pairing>,
+    pair_known: Vec<String>,
+    /// The web companion's page as its server serves it (shared with the server's threads),
+    /// when its status was last handed over, and the sessions whose transcript is read
+    /// because a phone follows their live view.
+    web_page: Arc<crate::web::page::Page>,
+    web_throttle: crate::web::page::Throttle,
+    web_watches: crate::web::page::Watches<crate::live::Watch>,
     /// Whether the UI Automation watcher should look at the taskbar.
     uia_active: Arc<AtomicBool>,
     /// When each kind of sound last played.
@@ -615,6 +684,7 @@ impl App {
                 self.warn_copilot();
                 self.keep_stats();
                 self.forget_forge_note();
+                self.follow_web();
                 // Windows that were closed give their drawing memory back.
                 crate::gfx::forget_hidden();
                 self.refresh_views();
@@ -1115,6 +1185,43 @@ impl App {
                 self.autostart = on;
                 self.refresh_views();
             }
+            Event::Web(report) => self.on_web(*report),
+            Event::WebFeed(feed) => {
+                let (id, watch, feed) = *feed;
+                self.on_web_feed(&id, watch, feed);
+            }
+            Event::WebJob(job) => {
+                let (job, reply, deadline) = *job;
+                self.on_web_job(job, reply, deadline);
+            }
+            Event::LiveDialog(read) => {
+                let (id, dialog, started) = *read;
+                self.on_live_dialog(id, dialog, started);
+            }
+            Event::LiveAnswered(answered) => {
+                let (id, label, typed) = *answered;
+                self.on_live_answered(&id, &label, &typed);
+            }
+            Event::WebTyped(typed) => {
+                let (job, typed) = *typed;
+                self.on_web_typed(&job, &typed);
+            }
+            Event::WebCommand(command) => self.send_web(command),
+            Event::WebDialog(dialog) => self.on_web_dialog(&dialog),
+            Event::ClearWebActivity => {
+                self.web_activity.clear();
+                self.save();
+                self.refresh_settings();
+            }
+            Event::WebNote(note) => {
+                self.web_note = note;
+                self.refresh_settings();
+            }
+            Event::OpenPair => self.open_pair(),
+            Event::Pair(input) => {
+                let command = self.pair.input(input);
+                self.pair_command(command);
+            }
             Event::TrackingChanged(state) => {
                 if state == tracking::State::Off {
                     self.sessions.unhook();
@@ -1125,6 +1232,8 @@ impl App {
             Event::Exit => {
                 self.save();
                 self.writer.flush();
+                // The web companion stops listening (its thread waits for the server's).
+                self.send_web(crate::web::companion::Command::Stop);
                 // Say offline and disconnect (the broker's last will covers it otherwise).
                 if self.mqtt_broker.is_some() {
                     let _ = self.mqtt.send(crate::mqtt::Command::Stop);
@@ -1338,8 +1447,13 @@ impl App {
             // Without a pid we can't tell; drop it after a day without events.
             (None, None) => at - s.updated_ms < 24 * 3600 * 1000,
         });
-        if changed {
+        // The activity log's old entries go also while no phone does anything (on start too).
+        let pruned = self.web_activity.prune(at);
+        if changed || pruned {
             self.save();
+        }
+        if pruned {
+            self.refresh_settings();
         }
         self.request_snapshot(false);
         // A limit window just reset: fetch fresh numbers instead of waiting.
@@ -1617,8 +1731,13 @@ impl App {
             ide_pid: s.ide_pid,
             distro: s.distro.clone(),
         });
-        // A terminal on Windows: its console; in WSL the process id means nothing here.
-        let terminal = (!s.in_vscode() && s.distro.is_none()).then_some(s.claude_pid).flatten();
+        // A terminal on Windows: its console. In WSL, the console its terminal is on Windows,
+        // found from inside the distribution (`terminal::console_of`).
+        let terminal = match (s.in_vscode(), &s.distro) {
+            (false, None) => s.claude_pid.map(|pid| crate::terminal::Place::Windows(pid, s.claude_started)),
+            (false, Some(_)) => self.session_terminal(id),
+            (true, _) => None,
+        };
         let cwd = s.cwd.clone();
         let in_wsl = s.distro.is_some();
         if self.sessions.mark_seen(id, now_ms()) {
@@ -1642,8 +1761,14 @@ impl App {
                     POSTED_SWITCHED,
                     Err::<(), String>(i18n::t("Demo mode: this would now switch to the session's terminal.").into()),
                 ),
-                Some(pid) => {
-                    std::thread::spawn(move || post_boxed(ctl, POSTED_SWITCHED, crate::terminal::switch_to(pid, &cwd)));
+                Some(place) => {
+                    std::thread::spawn(move || {
+                        let switched = match crate::terminal::console_of(&place) {
+                            Ok((pid, _)) => crate::terminal::switch_to(pid, &cwd),
+                            Err(_) => Err(i18n::t("This session's terminal wasn't found.").to_string()),
+                        };
+                        post_boxed(ctl, POSTED_SWITCHED, switched);
+                    });
                 }
                 None => {
                     let why = if in_wsl {
@@ -1707,7 +1832,10 @@ impl App {
                     let closed = self.live.input(live_window::Input::Close);
                     self.live_command(closed);
                 }
-                (true, Some(model)) => self.live.set_model(model),
+                (true, Some(model)) => {
+                    self.live.set_model(model);
+                    self.look_live();
+                }
                 (true, None) => {}
             }
         }
@@ -1715,6 +1843,8 @@ impl App {
             let model = self.settings_model();
             self.settings.set_model(model);
         }
+        self.refresh_pair();
+        self.publish_web();
         self.publish_mqtt_state();
         self.update_animation();
     }
@@ -1737,6 +1867,8 @@ impl App {
             update_announced: self.update_announced.clone(),
             gpg_unlocked: self.gpg.saved,
             mailbox_found: self.mailbox_found.clone(),
+            web_devices: self.web_devices.clone(),
+            web_activity: self.web_activity.clone(),
         });
     }
 }

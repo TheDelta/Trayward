@@ -82,6 +82,8 @@ pub struct SessionRow {
     pub context: Option<crate::transcripts::Fill>,
     /// It has a live view (the extension is on, and it's Claude Code's): a button opens it.
     pub live: bool,
+    /// Since when it's in its state (unix milliseconds): what `status_text` counts from.
+    pub since: i64,
 }
 
 /// The session of the row at (`x`, `y`) (DIPs), from its own clickable area under
@@ -1447,7 +1449,7 @@ fn pct(v: f64) -> String {
 }
 
 /// A number with one decimal, without a trailing ".0".
-fn dec(v: f64) -> String {
+pub fn dec(v: f64) -> String {
     let s = format!("{v:.1}");
     s.strip_suffix(".0").map_or_else(|| s.clone(), str::to_string)
 }
@@ -2261,6 +2263,7 @@ mod tests {
             agents: if codex { 0 } else { [0, 1, 3, 2, 0][i % 5] },
             context: (i == 3).then_some(crate::transcripts::Fill { share: 0.91, soon: true }),
             live: !codex && i != 2,
+            since: NOW * 1000,
             pinned: i == 1,
             change: (i < 3).then(|| ChangeLine {
                 text: "!37 · Pipeline running".into(),

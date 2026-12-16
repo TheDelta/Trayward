@@ -8,7 +8,7 @@
 mod de;
 
 use trayward_core::i18n::{self as core, German, Table};
-pub use trayward_core::i18n::{Choice, set};
+pub use trayward_core::i18n::{Choice, choice, set};
 
 #[cfg(test)]
 pub use trayward_core::i18n::take_untranslated;

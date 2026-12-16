@@ -48,8 +48,10 @@ words:
   - badssl
   - bdemo
   - Bezier
+  - bidi
   - bitbucket
   - bitfield
+  - bspace
   - bstr
   - bufs
   - Cascadia
@@ -59,8 +61,10 @@ words:
   - claude
   - Clippy
   - clippy
+  - closesocket
   - CLSID
   - cmark
+  - cmdline
   - codegen
   - commitlint
   - commondir
@@ -78,12 +82,18 @@ words:
   - Dproject
   - Dsonar
   - Dxgi
+  - ecdsa
   - Efmt
   - endgroup
+  - endswith
   - engtype
+  - enterkeyhint
+  - esac
   - esbenp
   - euclid
+  - extkeys
   - filetime
+  - flowinfo
   - Flyouts
   - FOLDERID
   - foldhash
@@ -121,13 +131,17 @@ words:
   - IDXGI
   - Integrationen
   - inuse
+  - ipad
+  - iphone
   - IWIC
   - katex
   - keepends
   - keygrip
   - KEYINFO
   - keyinfo
+  - labelledby
   - libfuzzer
+  - libuv
   - linux
   - lpfn
   - lpstr
@@ -135,6 +149,7 @@ words:
   - luid
   - lycheeverse
   - Marqueefin
+  - maxlength
   - mccabe
   - Monday
   - monday
@@ -147,21 +162,26 @@ words:
   - msvc
   - multicriteria
   - mypy
+  - Nayuki
   - ncols
   - Ndis
   - nocapture
   - nodelay
   - nologo
+  - nonblocking
   - nonoverlapping
+  - nosniff
   - ntdll
   - Ntfy
   - ntfy
   - onclick
   - oneline
   - openpgp
+  - openssl
   - ossf
   - pathlib
   - PBGRA
+  - peekable
   - pokémon
   - Polybar
   - popd
@@ -169,6 +189,7 @@ words:
   - preminor
   - prepatch
   - procs
+  - publickey
   - pullrequest
   - pushd
   - pycache
@@ -177,9 +198,11 @@ words:
   - pytest
   - pythonsecurity
   - pyupgrade
+  - qrcodegen
   - Qube
   - rawfile
   - rayward
+  - readlink
   - recv
   - redhat
   - reflog
@@ -202,11 +225,14 @@ words:
   - Segoe
   - segs
   - serde
+  - setraw
+  - setsockopt
   - shellcheck
   - Sidechain
   - sidechains
   - signingkey
   - Sigstore
+  - Sockaddr
   - sonarlint
   - sonarsource
   - sourceforge
@@ -217,17 +243,20 @@ words:
   - statsig
   - stdlib
   - strikethrough
+  - Strg # Ctrl on German keyboards
   - subsec
   - taiki
   - tamasfe
   - tanuki
   - taskkill
   - Terminalfenster
+  - termios
   - Thursday
   - thursday
   - timefmt
   - tojson
   - toks
+  - tolower
   - Toolhelp
   - toolu
   - tostring
@@ -246,8 +275,11 @@ words:
   - vscdb
   - Waybar
   - winget
+  - Winsock
   - winsqlite
   - winver
   - worktrees
+  - wslenv
   - wslpath
+  - xlink
   - zizmor

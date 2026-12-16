@@ -61,6 +61,8 @@ pub const DE: Table = &[
     ("{0} links to {1}, which isn't there; it was left unchanged.", "{0} verweist auf {1}, das es nicht gibt; die Datei blieb unverändert."),
     // From update.rs:
     ("GitHub answered {0}", "GitHub antwortete {0}"),
+    // From web/data.rs:
+    ("[image: {0}]", "[Bild: {0}]"),
     // From usage.rs:
     ("No Claude Code login found. Run `claude` and sign in.", "Keine Claude-Code-Anmeldung gefunden. Starte `claude` und melde dich an."),
     ("Login expired. Using Claude Code renews it.", "Anmeldung abgelaufen. Claude Code zu benutzen erneuert sie."),

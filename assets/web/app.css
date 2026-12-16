@@ -1,0 +1,1466 @@
+/* The web companion's page: light and dark as the phone is set, high contrast with the
+   system's colours. No fonts or images from elsewhere: the system's own. */
+
+/* The flyout's colours: Windows' neutral greys, its blue, and the states' own (needs you
+   yellow, working blue, done green). */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f3f3;
+  --card: #ffffff;
+  --text: #1b1b1b;
+  --dim: #5f5f5f;
+  --line: #e0e0e0;
+  --accent: #005fb8;
+  --on-accent: #ffffff;
+  --track: #e3e3e3;
+  --bar: #3b3b3b;
+  --warn: #9a6700;
+  --crit: #c42b1c;
+  --working: #005fb8;
+  --needs-you: #9a6700;
+  --done: #0f7b0f;
+  --idle: #8a8a8a;
+  --code-bg: #f0f0f0;
+  --banner-bg: #fff4ce;
+  --banner-text: #5c4400;
+  --waiting-bg: #fff4ce;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1c;
+    --card: #2b2b2b;
+    --text: #f0f0f0;
+    --dim: #a6a6a6;
+    --line: #3a3a3a;
+    --accent: #4cc2ff;
+    --on-accent: #000000;
+    --track: #3d3d3d;
+    --bar: #e8e8e8;
+    --warn: #f5c518;
+    --crit: #ff6b6b;
+    --working: #4cc2ff;
+    --needs-you: #f5c518;
+    --done: #6ccb5f;
+    --idle: #8a8a8a;
+    --code-bg: #161616;
+    --banner-bg: #3a3214;
+    --banner-text: #f2d98a;
+    --waiting-bg: #3a3214;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 44rem;
+  padding: 0 1rem calc(1rem + env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--text);
+  font:
+    1rem/1.45 system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+body.offline main {
+  opacity: 0.6;
+}
+
+/* Under the cover the page stays still: no scrolling behind it. */
+body.covered {
+  overflow: hidden;
+}
+
+h1 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.05rem;
+  margin: 1.25rem 0 0.5rem;
+}
+
+h3 {
+  font-size: 0.95rem;
+  margin: 0 0 0.5rem;
+}
+
+p {
+  margin: 0.25rem 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+  padding: 0.45rem 0.8rem;
+  min-height: 2.75rem;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The top: the experimental banner, the name, the connection. */
+
+.experimental {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--banner-bg);
+  color: var(--banner-text);
+  font-size: 0.9rem;
+}
+
+.experimental p {
+  flex: 1;
+}
+
+.experimental[hidden] {
+  display: none;
+}
+
+.experimental .dismiss {
+  min-height: 2.25rem;
+  background: transparent;
+  border-color: currentcolor;
+}
+
+/* The head: the name, the connection beside it, the alerts as small pills on the right. */
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  padding: 0.75rem 0 0.25rem;
+}
+
+.top h1 {
+  order: -2;
+}
+
+.top .connection {
+  order: -1;
+}
+
+/* On a narrow phone the buttons go to a line of their own; no word is broken. */
+.top h1,
+.connection {
+  white-space: nowrap;
+}
+
+.connection {
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+/* Alerts on or off: next to the connection, small. */
+.alerts {
+  min-height: 2rem;
+  margin-left: auto;
+  padding: 0.1rem 0.65rem;
+  border-radius: 1rem;
+  font-size: 0.8rem;
+}
+
+/* The second of them sits right next to the first. */
+.alerts + .alerts {
+  margin-left: 0;
+}
+
+.alerts[aria-pressed="false"] {
+  color: var(--dim);
+}
+
+.alerts[hidden] {
+  display: none;
+}
+
+/* The connection in its state's colour, with a dot: green connected, blue connecting (it
+   breathes), red offline. */
+.connection::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: currentcolor;
+  vertical-align: 0.05rem;
+}
+
+.connection:empty::before {
+  display: none;
+}
+
+.connection.conn-connected {
+  color: var(--done);
+}
+
+.connection.conn-connecting {
+  color: var(--working);
+}
+
+.connection.conn-connecting::before {
+  animation: breathing 1.6s ease-in-out infinite;
+}
+
+.connection.conn-offline {
+  color: var(--crit);
+  font-weight: 600;
+}
+
+/* While the connection is down: a cover over the whole page, the throbber and how it stands
+   in the middle (offline, Try again below). What's below stays as it was, dimmed. */
+.cover {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  /* A swipe on it moves nothing (iOS scrolls the page below despite its overflow). */
+  touch-action: none;
+  overscroll-behavior: contain;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(3px);
+  animation: cover-in 0.2s ease-out;
+}
+
+.cover[hidden] {
+  display: none;
+}
+
+.cover-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  max-width: 20rem;
+  text-align: center;
+}
+
+.cover .throbber {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 3px solid var(--working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.cover.conn-offline .throbber {
+  border-color: var(--crit);
+  border-right-color: transparent;
+  animation-duration: 2.4s;
+}
+
+.cover-text {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--working);
+}
+
+.cover.conn-offline .cover-text {
+  color: var(--crit);
+}
+
+.cover button {
+  min-width: 9rem;
+}
+
+.cover button[hidden] {
+  display: none;
+}
+
+@keyframes cover-in {
+  from {
+    opacity: 0;
+  }
+}
+
+main:focus {
+  outline: none;
+}
+
+/* Limits, as the flyout lists them: each agent under a line, its plan a tag, thin bars. */
+
+.group {
+  padding: 0.6rem 0 0.2rem;
+  border-top: 1px solid var(--line);
+}
+
+.group:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.group h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+}
+
+.plan {
+  padding: 0 0.45rem;
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.limit {
+  margin: 0.2rem 0 0.45rem;
+}
+
+.limit .reset,
+.limit .note {
+  margin: 0;
+}
+
+/* When it was read: at the right of its heading, as the flyout's "Updated". */
+.group h3 .updated {
+  margin-left: auto;
+  font-weight: normal;
+}
+
+.limit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.95rem;
+}
+
+.value {
+  font-weight: 600;
+}
+
+.track {
+  height: 0.35rem;
+  margin: 0.25rem 0;
+  border-radius: 0.2rem;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 0.2rem;
+  background: var(--bar);
+}
+
+.fill.level-warn {
+  background: var(--warn);
+}
+
+.fill.level-crit {
+  background: var(--crit);
+}
+
+.value.level-warn {
+  color: var(--warn);
+}
+
+.value.level-crit {
+  color: var(--crit);
+}
+
+.reset,
+.note,
+.updated,
+.meta,
+.details,
+.hidden-count,
+.empty {
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+
+.error {
+  color: var(--warn);
+}
+
+/* Sessions. */
+
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A session a row, as in the flyout: rows apart by a line, no card each. */
+.session {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  width: 100%;
+  margin: 0;
+  padding: 0.55rem 0.25rem;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+
+button.session:active {
+  background: var(--card);
+}
+
+button.session::after {
+  content: "›";
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+/* Its title, its state on the right; its tags and details below. */
+.session .line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+}
+
+.session .title {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.state {
+  font-size: 0.85rem;
+}
+
+.session .state {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.state.state-working,
+.said.state-working {
+  color: var(--working);
+}
+
+.state.state-needs_you,
+.said.state-needs_you,
+.state.urgent {
+  color: var(--needs-you);
+}
+
+.state.state-done,
+.said.state-done {
+  color: var(--done);
+}
+
+.said.state-needs_you {
+  font-weight: 600;
+}
+
+.state.urgent {
+  font-weight: 600;
+}
+
+.session .details {
+  margin-left: auto;
+}
+
+/* A project's or an agent's name: a small tag, as in the flyout. */
+.tag {
+  padding: 0 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  font-size: 0.75rem;
+}
+
+.waiting,
+.watching {
+  align-self: flex-start;
+  padding: 0.05rem 0.45rem;
+  border-radius: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.waiting {
+  background: color-mix(in srgb, var(--needs-you) 16%, transparent);
+  color: var(--needs-you);
+}
+
+.watching {
+  background: color-mix(in srgb, var(--working) 16%, transparent);
+  color: var(--working);
+}
+
+.watching::before {
+  content: "👁 ";
+}
+
+.dot {
+  flex: none;
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-top: 0.45rem;
+  border-radius: 50%;
+  background: var(--idle);
+}
+
+.dot.state-working {
+  background: var(--working);
+}
+
+.dot.state-needs_you {
+  background: var(--needs-you);
+}
+
+.dot.state-done {
+  background: var(--done);
+}
+
+/* A live view. */
+
+.back {
+  margin-top: 0.75rem;
+}
+
+.live .state {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.live .state .dot {
+  margin-top: 0;
+}
+
+.waiting-banner {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.8rem;
+  border-left: 4px solid var(--needs-you);
+  border-radius: 0.5rem;
+  background: var(--waiting-bg);
+  font-weight: 600;
+}
+
+.waiting-banner[hidden],
+[hidden] {
+  display: none;
+}
+
+.feed {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+
+.entry {
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.entry.prompt {
+  border-left: 4px solid var(--accent);
+}
+
+.who {
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+
+.entry.call {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.9rem;
+}
+
+.call-line {
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  display: inline-block;
+  width: 1.4rem;
+}
+
+.call.call-ok .mark {
+  color: var(--done);
+}
+
+.call.call-error .mark {
+  color: var(--crit);
+}
+
+.call.call-waiting .mark {
+  color: var(--needs-you);
+}
+
+.summary {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
+/* The state, and Chat or Everything at its right. */
+.live-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.view-switch {
+  display: inline-flex;
+  margin-left: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.view-switch button {
+  min-height: 2.25rem;
+  padding: 0.2rem 0.8rem;
+  border: 0;
+  border-radius: 0;
+  background: var(--card);
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.view-switch button + button {
+  border-left: 1px solid var(--line);
+}
+
+.view-switch button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* As a chat: the calls between two messages one quiet line, no card; opened, the calls below
+   it. While the session works, the last one turns. */
+.entry.steps {
+  margin: 0.2rem 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.steps-line {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--dim);
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+button.steps-line:hover {
+  background: var(--card);
+}
+
+.steps-line .mark {
+  width: 1rem;
+  text-align: center;
+}
+
+.steps-main {
+  flex: none;
+}
+
+.steps-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.steps.failed .steps-detail {
+  font-family: inherit;
+  color: var(--crit);
+}
+
+.steps-line .chevron {
+  margin-left: auto;
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+
+.steps.open .chevron {
+  transform: rotate(90deg);
+}
+
+.steps.working .steps-main {
+  color: var(--working);
+  font-weight: 600;
+}
+
+.steps-line .throbber {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+/* A long call, folded: three lines of its command, three of its result; "Show it all" opens it. */
+.call.long:not(.open) .call-line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.call.long:not(.open) .result {
+  max-height: calc(3 * 1.4em + 1rem);
+  overflow: hidden;
+}
+
+.more-button {
+  margin-top: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.8rem;
+  font-size: 0.85rem;
+}
+
+.result,
+.code pre {
+  margin: 0.35rem 0 0;
+  padding: 0.5rem 0.65rem;
+  background: var(--code-bg);
+  border-radius: 0.4rem;
+  font: 0.82rem/1.4 var(--mono);
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* The bar at the bottom of a live view: the state, Top and End; above them, while this phone
+   may send, the box to send a text (or the PIN). */
+/* Room below the entries for the bar at the bottom: set to its height as it changes (fitBar). */
+.live {
+  padding-bottom: 4.5rem;
+}
+
+/* Back and the session's name, staying at the top. */
+.live-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 -1rem;
+  padding: 0.5rem 1rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.live-top h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 1.05rem;
+}
+
+.live-top .back {
+  margin: 0;
+}
+
+.live-top .jump {
+  flex: none;
+  width: 2.75rem;
+  padding: 0;
+  font-size: 1.6rem;
+  line-height: 1;
+}
+
+.live-top .jump[hidden] {
+  display: none;
+}
+
+/* Stop: the turn the session works on, plainly a button that stops something. */
+.send-row .stop {
+  flex: 1;
+  border-color: var(--crit);
+  color: var(--crit);
+}
+
+/* Below the sheet's head: what can be sent, as tall as it needs up to most of the screen
+   (a long dialog scrolls in it); folded in, only the head stays. */
+.compose {
+  min-width: 0;
+  max-height: 70vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Nothing in it wider than it, whatever the phone's font: it wraps. */
+.answer,
+.answer > *,
+.answer-options > *,
+.answer-field > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.answer-options.list > button {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.live-bar.folded .compose {
+  display: none;
+}
+
+/* A field and its button: as tall as each other, the button at the foot of a text that grows. */
+.send-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+
+.send-row input,
+.send-row textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.35;
+  transition: border-color 0.15s;
+}
+
+/* The field typed into: its border in the accent colour, and a soft ring around it. */
+.send-row input:focus-visible,
+.send-row textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.send-row input:disabled,
+.send-row textarea:disabled {
+  opacity: 0.6;
+}
+
+/* The PIN: dots, without being a password field a password manager would keep. */
+input.secret {
+  -webkit-text-security: disc;
+}
+
+.send-row button {
+  flex: none;
+  min-width: 5.5rem;
+}
+
+/* A button whose press goes to the PC: a spinner in place of its words (as wide as they were),
+   until the PC says how it went. */
+/* A primary button that can't be pressed yet (nothing typed): plainly off, not a paler blue. */
+button.primary:disabled:not(.busy) {
+  background: var(--track);
+  border-color: var(--line);
+  color: var(--dim);
+  opacity: 1;
+}
+
+button.busy {
+  position: relative;
+  color: transparent;
+}
+
+button.busy:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+button.busy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: auto;
+  border: 2px solid var(--text);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+button.primary.busy::after {
+  border-color: var(--on-accent);
+  border-right-color: transparent;
+}
+
+button.stop.busy::after {
+  border-color: var(--crit);
+  border-right-color: transparent;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.send-note {
+  margin: 0.35rem 0 0;
+  color: var(--dim);
+  font-size: 0.9rem;
+}
+
+.send-row[hidden] {
+  display: none;
+}
+
+.send-row textarea {
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+}
+
+.send-row button[hidden] {
+  display: none;
+}
+
+/* A dialog the session shows, as its terminal shows it, and its options. */
+/* The dialog straight in the sheet: no frame of its own inside the sheet's. */
+.answer {
+  margin-bottom: 0.4rem;
+}
+
+.answer[hidden] {
+  display: none;
+}
+
+/* What it is (a permission, a question): a small line above it, not a heading. */
+.answer-kind {
+  margin: 0 0 0.4rem;
+  color: var(--dim);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+/* A question reads as text; its own header above it, smaller. */
+.answer-text.prose p {
+  font-family: inherit;
+  font-size: 1rem;
+}
+
+.answer-text.prose .answer-header {
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+/* A long dialog scrolls in its box: the bar it's in stays below the screen's top. */
+.answer-text {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.answer-text p {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.answer-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+/* A question's field: its own row, as wide as the box. */
+.answer-field {
+  flex-basis: 100%;
+}
+
+/* A permission's Yes and No: sharing the row, wide to tap. */
+.answer-options:not(.list) > button {
+  flex: 1;
+}
+
+/* A question's options one below the other, as the terminal lists them, and as wide. */
+.answer-options.list {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.answer-options.list > button {
+  text-align: left;
+}
+
+.answer-options.list > button.primary {
+  text-align: center;
+}
+
+/* Several questions at once: their tabs, to go to any (one answered ticked). */
+.answer-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+  overflow-x: auto;
+}
+
+.answer-tabs[hidden] {
+  display: none;
+}
+
+.answer-tabs .tab {
+  flex: none;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 1.2rem;
+}
+
+.answer-tabs .tab.done {
+  border-color: var(--done);
+  color: var(--done);
+}
+
+.live-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem max(1rem, env(safe-area-inset-right)) calc(0.5rem + env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-left));
+  overflow: hidden;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -2px 8px rgb(0 0 0 / 12%);
+}
+
+/* A block, not the flex row `.live .state` makes it: an ellipsis cuts only a block's own line. */
+.live-bar .state {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.live-bar .state .dot {
+  margin-right: 0.5rem;
+  vertical-align: middle;
+}
+
+/* The sheet's head: the state, the one way to jump, the fold. */
+.bar-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.live-bar .jump,
+.live-bar .fold {
+  flex: none;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  font-size: 1.6rem;
+  line-height: 1;
+}
+
+.live-bar .fold {
+  font-size: 1.05rem;
+}
+
+.live-bar .jump[hidden],
+.live-bar .fold[hidden] {
+  display: none;
+}
+
+/* Something new below: the way down stands out. */
+.live-bar .jump.new {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* While the session works: a line that runs along the bar's top edge. */
+.live-bar.state-working::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30%;
+  height: 3px;
+  background: var(--working);
+  animation: running 1.4s ease-in-out infinite;
+}
+
+@keyframes running {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+/* A working session's dot breathes. */
+.dot.state-working {
+  animation: breathing 1.6s ease-in-out infinite;
+}
+
+@keyframes breathing {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.state-working,
+  .connection.conn-connecting::before,
+  .cover,
+  .live-bar.state-working::before {
+    animation: none;
+  }
+
+  /* Turning slowly: still says it's under way. */
+  button.busy::after,
+  .cover .throbber,
+  .cover.conn-offline .throbber,
+  .steps-line .throbber {
+    animation-duration: 3s;
+  }
+
+  .live-bar.state-working::before {
+    width: 100%;
+  }
+}
+
+/* What the agents write (Markdown). */
+
+.doc h3,
+.doc h4,
+.doc h5,
+.doc h6 {
+  font-size: 1rem;
+  margin: 0.6rem 0 0.3rem;
+}
+
+.doc code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--code-bg);
+  border-radius: 0.25rem;
+  padding: 0 0.2rem;
+}
+
+.doc pre code {
+  background: none;
+  padding: 0;
+}
+
+.code .lang {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--dim);
+  font-size: 0.75rem;
+}
+
+.item {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.15rem 0;
+}
+
+.marker {
+  flex: none;
+  min-width: 1.1rem;
+  color: var(--dim);
+}
+
+.indent-1 {
+  margin-left: 0.25rem;
+}
+
+.indent-2 {
+  margin-left: 1.25rem;
+}
+
+.indent-3 {
+  margin-left: 2.25rem;
+}
+
+.indent-4,
+.indent-5,
+.indent-6 {
+  margin-left: 3.25rem;
+}
+
+.quote {
+  border-left: 3px solid var(--line);
+  padding-left: 0.6rem;
+  color: var(--dim);
+}
+
+.table {
+  overflow-x: auto;
+  margin: 0.4rem 0;
+}
+
+table {
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+th,
+td {
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  color: var(--accent);
+}
+
+.url {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.image {
+  font-style: italic;
+  color: var(--dim);
+}
+
+hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 0.6rem 0;
+}
+
+/* Pairing, and what's said in place of a view. */
+
+.message,
+.pair {
+  margin: 1.5rem 0;
+}
+
+.fingerprint {
+  font: 0.85rem/1.5 var(--mono);
+  word-break: break-all;
+  padding: 0.5rem 0.65rem;
+  background: var(--code-bg);
+  border-radius: 0.4rem;
+}
+
+.pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.pair-form input {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+}
+
+.pair-message {
+  min-height: 1.5rem;
+}
+
+.certificate summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 0.5rem 0;
+}
+
+.certificate ul {
+  padding-left: 1.2rem;
+}
+
+.certificate a {
+  color: var(--accent);
+}
+
+/* High contrast: the system's colours, with borders where colour alone said it. */
+
+/* The number to compare with the PC's, large and spaced. */
+.pair-check {
+  margin: 0.25rem 0 0;
+  font: 600 2.25rem/1.2 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  text-align: center;
+}
+
+@media (forced-colors: active) {
+  .track {
+    border: 1px solid CanvasText;
+  }
+
+  button.busy::after,
+  button.primary.busy::after,
+  button.stop.busy::after {
+    border-color: ButtonText;
+    border-right-color: transparent;
+  }
+
+  .cover {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+
+  .view-switch button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .cover .throbber,
+  .cover.conn-offline .throbber,
+  .steps-line .throbber {
+    border-color: CanvasText;
+    border-right-color: transparent;
+  }
+
+  .cover-text,
+  .cover.conn-offline .cover-text,
+  .connection.conn-connected,
+  .connection.conn-connecting,
+  .connection.conn-offline {
+    color: CanvasText;
+  }
+
+  .fill,
+  .fill.level-warn,
+  .fill.level-crit {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .dot.state-working,
+  .dot.state-needs_you,
+  .dot.state-done {
+    background: Highlight;
+  }
+
+  .live-bar.state-working::before {
+    background: Highlight;
+  }
+
+  .live-bar {
+    border-top: 1px solid CanvasText;
+  }
+
+  .waiting-banner,
+  .experimental,
+  .entry,
+  .session,
+  .group {
+    border: 1px solid CanvasText;
+  }
+
+  .live-bar .jump.new,
+  button.primary {
+    forced-color-adjust: none;
+    background: ButtonText;
+    color: ButtonFace;
+    border-color: ButtonText;
+  }
+}

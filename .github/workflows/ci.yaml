@@ -64,6 +64,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The web companion's page's tests again, with an lcov report for SonarQube Cloud
+      - name: Page's coverage (JavaScript)
+        run: |
+          mkdir -p coverage/js
+          node --test --experimental-test-coverage --test-coverage-include='assets/web/*.js'             --test-reporter=lcov --test-reporter-destination=coverage/js/lcov.info 'scripts/tests/web/*.test.mjs'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-js
+          path: coverage/js/
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Known-vulnerable or impostor action commits; only this step gets the token
       - name: zizmor (online audits)
         env:
@@ -152,9 +165,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Then the checks before Trayward types into a terminal, against a real console: a Node
+      # program stands in for Claude Code (terminal.rs). Each attaches the test process to
+      # that console for a moment, so they run apart and one at a time
       - name: Tests
         if: matrix.role == 'oldest'
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --locked -p trayward a_console -- --ignored --test-threads=1
 
       # Broken links and HTML in doc comments (rustdoc lints in Cargo.toml)
       - name: Docs
@@ -174,8 +192,10 @@ jobs:
         if: matrix.role == 'newest'
         run: |
           mkdir -p coverage/rust # llvm-cov doesn't make the folder
-          cargo llvm-cov --workspace --locked --lcov --output-path coverage/rust/lcov.info
-          cargo llvm-cov report --summary-only
+          cargo llvm-cov --workspace --locked --no-report
+          cargo llvm-cov --locked -p trayward --no-report -- --ignored --test-threads=1 a_console
+          cargo llvm-cov report --workspace --lcov --output-path coverage/rust/lcov.info
+          cargo llvm-cov report --workspace --summary-only
           python - <<'EOF'
           import os, pathlib
           report, root = pathlib.Path("coverage/rust/lcov.info"), os.getcwd()
@@ -269,6 +289,14 @@ jobs:
         with:
           name: coverage-python
           path: coverage/python
+
+      - name: Coverage report (JavaScript)
+        if: steps.target.outputs.args
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: coverage-js
+          path: coverage/js
 
       # The scanner makes a module of each Cargo package (the app, the core) and looks
       # for the report from each module's folder: given as an absolute path, both find

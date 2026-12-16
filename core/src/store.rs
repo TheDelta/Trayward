@@ -49,6 +49,13 @@ pub struct Saved {
     /// The session mailbox's folder last found (not one set in the settings).
     #[serde(default)]
     pub mailbox_found: Option<String>,
+    /// The web companion's paired devices: their ids, names, and their keys' hashes (not
+    /// the keys: a hash lets no one in).
+    #[serde(default)]
+    pub web_devices: Vec<crate::web::pairing::Device>,
+    /// The web companion's activity log: what phones did and tried (`web::activity`).
+    #[serde(default)]
+    pub web_activity: crate::web::activity::Activity,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -127,6 +134,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         update_announced: field(&v, "update_announced"),
         gpg_unlocked: field(&v, "gpg_unlocked"),
         mailbox_found: field(&v, "mailbox_found"),
+        web_devices: items(&v["web_devices"]),
+        web_activity: crate::web::activity::Activity { entries: items(&v["web_activity"]["entries"]) },
     };
     Some((saved, false))
 }
@@ -252,12 +261,71 @@ mod tests {
         assert_eq!(parse(b"cut off {").map(|(_, w)| w), None);
     }
 
+    /// The web companion's activity log: kept, read back; an entry that can't be read loses
+    /// only itself.
+    #[test]
+    fn keeps_the_activity_log() {
+        use crate::web::activity::{Activity, Entry, Kind};
+        let mut log = Activity::default();
+        log.add(
+            Entry {
+                done: true,
+                device: "Pixel".into(),
+                what: "hi".into(),
+                ..Entry::new(Kind::Sent, 1_800_000_000_000)
+            },
+            1_800_000_000_000,
+        );
+        let saved = Saved { web_activity: log.clone(), ..Default::default() };
+        let (back, whole) = parse(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(whole);
+        assert_eq!(back.web_activity, log);
+        let entry = serde_json::to_value(&log.entries[0]).unwrap();
+        let state = serde_json::json!({"web_activity": {"entries": [{"at": "late"}, entry]}, "sessions": {"list": [{"id": 7}]}});
+        let (back, whole) = parse(state.to_string().as_bytes()).unwrap();
+        assert!(!whole);
+        assert_eq!(back.web_activity, log);
+    }
+
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("trayward-store-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         use_dir(&dir);
         dir
+    }
+
+    /// The web companion's devices: kept, read back; a state from before has none, and one
+    /// device that can't be read loses only itself.
+    #[test]
+    fn keeps_the_paired_devices() {
+        use crate::web::pairing::Device;
+        let phone = Device {
+            id: "0123456789abcdef".into(),
+            name: "Pixel".into(),
+            key_hash: "ab".repeat(32),
+            paired_at: 1_800_000_000_000,
+            last_seen: 1_800_000_100_000,
+            may_send: true,
+            last_sent: 1_800_000_050_000,
+            pin_wrong: 2,
+        };
+        let saved = Saved { web_devices: vec![phone.clone()], ..Default::default() };
+        let (back, whole) = parse(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(whole);
+        assert_eq!(back.web_devices, std::slice::from_ref(&phone));
+        let (old, whole) = parse(br#"{"plan":"Max"}"#).unwrap();
+        assert!(whole && old.web_devices.is_empty());
+        // A field missing: its default; one of another type: that device goes.
+        let state = serde_json::json!({
+            "web_devices": [{"id": "1", "name": "Old"}, {"id": 2}, serde_json::to_value(&phone).unwrap()],
+            "sessions": {"list": [{"id": 7}]},
+        });
+        let (back, whole) = parse(state.to_string().as_bytes()).unwrap();
+        assert!(!whole);
+        assert_eq!(back.web_devices.len(), 2);
+        assert_eq!((back.web_devices[0].name.as_str(), back.web_devices[0].paired_at), ("Old", 0));
+        assert_eq!(back.web_devices[1], phone);
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod forms;
 mod layout;
 mod pages;
 mod status;
+mod web;
 
 pub use status::{Status, Tone};
 
@@ -46,7 +47,7 @@ const STYLE: WINDOW_STYLE =
     WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0);
 
 /// Pages: name and Segoe Fluent Icons glyph.
-pub const PAGES: [(&str, char); 14] = [
+pub const PAGES: [(&str, char); 15] = [
     ("General", '\u{E713}'),
     ("Taskbar", '\u{E770}'),
     ("Sessions", '\u{E8F2}'),
@@ -59,6 +60,7 @@ pub const PAGES: [(&str, char); 14] = [
     ("Away", '\u{E8EA}'),
     ("MQTT", '\u{E80F}'),
     ("Mailbox", '\u{E715}'),
+    ("Web companion", '\u{E701}'),
     ("Custom extensions", '\u{E943}'),
     ("About", '\u{E946}'),
 ];
@@ -77,8 +79,9 @@ pub mod page {
     pub const AWAY: usize = 9;
     pub const MQTT: usize = 10;
     pub const MAILBOX: usize = 11;
-    pub const OWN_EXTENSIONS: usize = 12;
-    pub const ABOUT: usize = 13;
+    pub const WEB: usize = 12;
+    pub const OWN_EXTENSIONS: usize = 13;
+    pub const ABOUT: usize = 14;
 }
 
 /// Whether the sidebar lists `page`: an extension's page only while it's on
@@ -90,6 +93,7 @@ pub fn page_shown(page: usize, p: &Prefs) -> bool {
         page::AWAY => p.away,
         page::MQTT => p.mqtt,
         page::MAILBOX => p.mailbox,
+        page::WEB => p.web_companion,
         page::OWN_EXTENSIONS => p.own_extensions,
         _ => page < PAGES.len(),
     }
@@ -162,6 +166,46 @@ pub struct Model {
     pub snoozed_until: Option<i64>,
     /// This week's plan, for the daily budget's card.
     pub week_plan: Option<crate::forecast::Plan>,
+    /// The web companion: how it stands, the paired devices (the demo's made up).
+    pub web: Web,
+}
+
+/// The web companion's page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Web {
+    pub state: crate::web::companion::State,
+    /// The paired devices, the newest first.
+    pub devices: Vec<DeviceRow>,
+    /// Why the port or PIN typed wasn't taken, if so.
+    pub note: Option<String>,
+    /// A PIN is set for sending text (its form says whether to change or set one).
+    pub pin_set: bool,
+    /// What phones did and tried, the newest first.
+    pub activity: Vec<ActivityRow>,
+}
+
+/// An entry of the web companion's activity log, as the settings list it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityRow {
+    /// Who did what: "Pixel sent: run the tests".
+    pub headline: String,
+    /// When, in which session, why not, how often.
+    pub detail: String,
+    /// Done (green), not done (yellow), a wrong PIN or a right lost (red).
+    pub tone: Tone,
+}
+
+/// A paired device, as the settings list it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    /// When it was paired (a date) and last seen (how long ago, e.g. "3m").
+    pub paired: String,
+    pub seen: String,
+    /// It may send text, and when it last did ("sent 4m ago").
+    pub may_send: bool,
+    pub sent: Option<String>,
 }
 
 impl Model {
@@ -216,6 +260,10 @@ pub enum Field {
     AwayMinutes,
     /// A weekday's own budget, Monday (0) to Sunday (6).
     DayBudget(usize),
+    /// The web companion's port.
+    WebPort,
+    /// The PIN phones send before they send text.
+    WebPin,
 }
 
 /// A drop-down list of the settings.
@@ -239,11 +287,31 @@ pub enum Form {
     AwayMinutes,
     /// The days' own budgets.
     DayBudgets,
+    /// The web companion's port.
+    WebPort,
+    /// The PIN phones send before they send text.
+    WebPin,
+    /// The web companion's activity log, in place of its page's cards: this page of it (0:
+    /// the newest entries).
+    WebActivity(usize),
+    /// The paired devices from this page of their list on (0: the newest), in their card: the
+    /// window doesn't scroll, and every phone needs its Remove and its right to send.
+    WebDevices(usize),
 }
 
 /// An action that forgets something saved: its button is red.
 fn destructive(action: &Action) -> bool {
-    matches!(action, Action::RemovePush | Action::RemoveBroker | Action::RemoveToken(..))
+    matches!(
+        action,
+        Action::RemovePush
+            | Action::RemoveBroker
+            | Action::RemoveToken(..)
+            | Action::RemoveDevice(_)
+            | Action::RemoveAllDevices
+            | Action::RenewCertificate
+            | Action::ForgetWeb
+            | Action::ClearActivity
+    )
 }
 
 /// What a click does.
@@ -364,6 +432,31 @@ pub enum Action {
     /// a percentage (`Some(false)`) or the other way (`Some(true)`: GB, rates).
     MonitorShow(u8, Option<bool>),
     MonitorGraphs,
+    /// Switch the web companion on (asks first) or off.
+    WebCompanion,
+    /// Open the pairing window.
+    PairPhone,
+    /// Remove a paired device (by its id), or all of them (asks first).
+    RemoveDevice(String),
+    RemoveAllDevices,
+    /// A new certificate: every phone has to trust it again (asks first).
+    RenewCertificate,
+    /// Remove every device, the certificate and its keys, and switch off (asks first).
+    ForgetWeb,
+    /// Show the web companion's activity log, at this page of it.
+    ShowActivity(usize),
+    /// Show this page of the paired devices' list.
+    ShowDevices(usize),
+    /// Forget the web companion's activity log (asks first).
+    ClearActivity,
+    /// An entry of that log: nothing to click (`Kind::Info`), there for screen readers.
+    Entry,
+    /// Switch sending text from phones on (asks first; a PIN first) or off.
+    WebSend(bool),
+    /// Let a paired device (by its id) send text (asks first), or no longer.
+    MaySend(String, bool),
+    /// Switch answering a session's dialogs from phones on (asks first) or off.
+    WebAnswer(bool),
 }
 
 /// A place the Tab key stops at: a drawn area (by its index in the hits), or a text field.
@@ -385,7 +478,8 @@ fn stops(hits: &[Hit], fields: &[(usize, Field)], top: Option<usize>, page: usiz
     for i in 0..=hits.len() {
         out.extend(fields.iter().filter(|(at, _)| *at == i).map(|(_, id)| Stop::Field(*id)));
         let other_page = |h: &Hit| matches!(h.action, Action::Page(p) if p != page);
-        if hits.get(i).is_some_and(|h| !(tab && other_page(h))) {
+        // What only shows something (a log's entry): the keyboard passes it by.
+        if hits.get(i).is_some_and(|h| !(tab && other_page(h)) && h.desc.kind != hits::Kind::Info) {
             out.push(Stop::Hit(i));
         }
     }
@@ -688,8 +782,9 @@ impl SettingsWindow {
         }
     }
 
+    /// The mouse is over something to click (not over what only shows something).
     pub fn hovering(&self) -> bool {
-        self.hover.is_some()
+        self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| h.desc.kind != hits::Kind::Info)
     }
 
     /// What a click at (`x`, `y`) does. A click on a drop-down list opens it;
@@ -872,6 +967,7 @@ mod tests {
                 away: true,
                 mailbox: true,
                 own_extensions: true,
+                web_companion: true,
                 extensions_on: vec!["ext-0".into()],
                 push: crate::push::Config::from_address("https://ntfy.sh/my-phone"),
                 mqtt: true,
@@ -926,6 +1022,31 @@ mod tests {
             snoozed_until: None,
             // A week 46 % used, a day and a bit before the reset.
             week_plan: Some(crate::forecast::plan(&[], 46.0, 1_800_000_000 + 30 * 3600, 1_800_000_000)),
+            // Listening, with more devices than the page lists.
+            web: Web {
+                state: crate::web_companion::demo_state(47832),
+                devices: (0..5)
+                    .map(|i| DeviceRow {
+                        id: format!("d{i}"),
+                        name: format!("Pixel 9 Pro number {i}"),
+                        paired: "12 Nov".into(),
+                        seen: "seen 4m ago".into(),
+                        may_send: i == 0,
+                        sent: (i == 0).then(|| "sent 2m ago".into()),
+                    })
+                    .collect(),
+                note: None,
+                pin_set: true,
+                // More entries than a page of the log lists.
+                activity: crate::web_companion::activity_rows(
+                    &crate::web_companion::demo_activity(1_800_000_000_000),
+                    1_800_000_000_000,
+                )
+                .into_iter()
+                .cycle()
+                .take(23)
+                .collect(),
+            },
             extensions: crate::extensions::Snapshot {
                 dir: Some(r"C:\Users\someone\AppData\Local\Trayward\extensions".into()),
                 files: (0..crate::extensions::MAX_FILES)

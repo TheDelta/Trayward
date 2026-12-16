@@ -1,0 +1,542 @@
+{
+  "status": {
+    "version": 1,
+    "updated_at": 1799999940,
+    "error": null,
+    "limits": [
+      {
+        "provider": "claude",
+        "plan": "Max",
+        "at": null,
+        "rows": [
+          {
+            "label": "Weekly",
+            "used": 83.4,
+            "resets_at": 1800180000,
+            "level": "warn",
+            "note": null,
+            "simulated": false
+          },
+          {
+            "label": "Fable",
+            "used": 96.0,
+            "resets_at": 1800180000,
+            "level": "crit",
+            "note": "Up to 50% of your weekly limit",
+            "simulated": false
+          },
+          {
+            "label": "5-hour",
+            "used": 37.0,
+            "resets_at": 1800010800,
+            "level": "normal",
+            "note": null,
+            "simulated": false
+          }
+        ]
+      },
+      {
+        "provider": "codex",
+        "plan": "ChatGPT Plus",
+        "at": 1799998800,
+        "rows": [
+          {
+            "label": "Weekly",
+            "used": 12.0,
+            "resets_at": 1800360000,
+            "level": "normal",
+            "note": null,
+            "simulated": false
+          },
+          {
+            "label": "5-hour",
+            "used": null,
+            "resets_at": null,
+            "level": "normal",
+            "note": null,
+            "simulated": false
+          }
+        ]
+      },
+      {
+        "provider": "copilot",
+        "plan": "Pro",
+        "at": 1799999700,
+        "rows": [
+          {
+            "label": "Premium requests · 225 of 300 left",
+            "used": 25.0,
+            "resets_at": 1800777600,
+            "level": "normal",
+            "note": null,
+            "simulated": false
+          }
+        ]
+      }
+    ],
+    "sessions": [
+      {
+        "id": "demo-1",
+        "provider": "claude",
+        "title": "Checkout flow redesign",
+        "project": "shop",
+        "state": "needs_you",
+        "since": 1799999880,
+        "waiting": "Claude needs your permission to use Bash",
+        "details": "Opus 5.5",
+        "urgent": true,
+        "agents": 2,
+        "watching": "Wait for the pipeline",
+        "live": true,
+        "terminal": true
+      },
+      {
+        "id": "demo-2",
+        "provider": "claude",
+        "title": "Fix the flaky login test",
+        "project": "api",
+        "state": "working",
+        "since": 1799999940,
+        "waiting": null,
+        "details": "Opus 5.5",
+        "urgent": false,
+        "agents": 2,
+        "watching": null,
+        "live": true,
+        "terminal": true
+      },
+      {
+        "id": "demo-3",
+        "provider": "claude",
+        "title": "Release notes",
+        "project": "docs",
+        "state": "done",
+        "since": 1799999280,
+        "waiting": null,
+        "details": "Opus 5.5",
+        "urgent": false,
+        "agents": 0,
+        "watching": "Wait for the pipeline",
+        "live": true,
+        "terminal": true
+      },
+      {
+        "id": "demo-4",
+        "provider": "codex",
+        "title": "Port the parser",
+        "project": "tools",
+        "state": "working",
+        "since": 1799997600,
+        "waiting": null,
+        "details": "Opus 5.5",
+        "urgent": false,
+        "agents": 0,
+        "watching": null,
+        "live": false,
+        "terminal": false
+      },
+      {
+        "id": "demo-5",
+        "provider": "copilot",
+        "title": "Answer the issue",
+        "project": "site",
+        "state": "idle",
+        "since": 1799982000,
+        "waiting": null,
+        "details": "Opus 5.5",
+        "urgent": false,
+        "agents": 0,
+        "watching": null,
+        "live": false,
+        "terminal": false
+      }
+    ],
+    "hidden": 1,
+    "now": 1800000000,
+    "lang": "en",
+    "text": {
+      "experimental": "Experimental: an early version that may have security flaws or other bugs. Use it only on a network you trust and that's secured. It shows what Trayward shows on your PC, and changes nothing there unless you let this phone send text or answer.",
+      "dismiss": "Dismiss",
+      "limits": "Limits",
+      "sessions": "Sessions",
+      "no_sessions": "No sessions right now",
+      "hidden": "{0} hidden in the flyout",
+      "updated": "Updated {0}",
+      "resets_in": "Resets in {0} · {1}",
+      "reset_nothing": "Reset, nothing used since",
+      "starts_next": "Starts with your next use · a day's share of the week",
+      "no_reset": "No reset scheduled",
+      "no_data": "No data yet",
+      "used": "{0}% used",
+      "working": "Working · {0}",
+      "needs_you": "Needs you · {0}",
+      "done": "Done · {0}",
+      "state_working": "Working",
+      "state_needs_you": "Needs you",
+      "state_done": "Done",
+      "state_idle": "Idle",
+      "now": "now",
+      "agents": "{0} agents",
+      "agent": "1 agent",
+      "waiting": "Waiting for you",
+      "live_of": "Live view of {0}",
+      "back": "Back",
+      "connecting": "Connecting…",
+      "connected": "Connected",
+      "offline": "Offline: trying again in {0}",
+      "stuck": "Stuck? Load it again",
+      "retry": "Try again",
+      "not_paired": "This phone isn't paired",
+      "not_paired_text": "It was never paired, or it was removed. On your PC: Settings → Web companion → Pair a phone, then scan the QR code.",
+      "locked": "Too many tries from this network. Try again in {0}.",
+      "pair_title": "Pair this phone",
+      "pair_check": "Did the browser warn before this page? Then first install Trayward's certificate (below) and open this address again: without a warning.",
+      "pair_allow": "Now allow this phone on your PC, if the pairing window there shows this number too:",
+      "pair_denied": "Not paired: it wasn't allowed on your PC, or it took too long. On your PC, make a new code (New code) and scan it again.",
+      "pair_name": "This phone's name",
+      "pair": "Pair",
+      "pairing": "Pairing…",
+      "pair_wrong": "The code is wrong, used or expired. On your PC, make a new one (New code) and scan it again.",
+      "pair_bad": "That isn't a pairing code. Scan the QR code again.",
+      "pair_failed": "Trayward couldn't pair this phone. Try again.",
+      "unreachable": "Can't reach your PC. Is Trayward running, and this phone on the same network?",
+      "cert_link": "Install Trayward's certificate",
+      "cert_why": "Once per phone: then the browser trusts this page without a warning.",
+      "cert_android": "Android: download it, then Settings → Security → Encryption & credentials → Install a certificate → CA certificate, and pick it.",
+      "cert_ios": "iPhone and iPad: download it and allow it, then Settings → Profile downloaded → Install, and Settings → General → About → Certificate Trust Settings → switch it on.",
+      "cert_compare": "While installing, compare its SHA-256 fingerprint with the CA fingerprint on your PC.",
+      "android_phone": "Android phone",
+      "android_tablet": "Android tablet",
+      "iphone": "iPhone",
+      "ipad": "iPad",
+      "phone": "Phone",
+      "you": "You",
+      "claude": "Claude",
+      "tool_call": "Tool call",
+      "failed": "Failed",
+      "call_done": "Done",
+      "show_it_all": "Show it all",
+      "show_less": "Show less",
+      "running": "Running…",
+      "view_label": "What the view shows",
+      "view_chat": "Chat",
+      "view_all": "Everything",
+      "calls": "{0} tool calls",
+      "call_one": "1 tool call",
+      "calls_failed": "{0} failed",
+      "working_now": "Working…",
+      "earlier": "Earlier entries are left out.",
+      "looking": "Reading the transcript…",
+      "missing": "No transcript yet: it starts with the session's first prompt.",
+      "nothing": "Nothing written yet.",
+      "new_below": "New below",
+      "to_top": "To the top",
+      "fold": "Collapse",
+      "unfold": "Expand",
+      "to_end": "To the end",
+      "ended": "This session isn't listed any more.",
+      "code": "Code",
+      "link": "Link: {0}",
+      "send_label": "Text for the session",
+      "send": "Send",
+      "pin": "PIN",
+      "unlock": "Unlock",
+      "send_no": "To send text from here, allow this phone on your PC: Settings → Web companion → Paired devices.",
+      "send_how": "Typed into the session on the PC, then Enter. Nothing is typed while someone is using the PC or the session's input line already holds text.",
+      "send_typing": "Typing on the PC…",
+      "send_sent": "Sent: it shows here once the session takes it.",
+      "send_in_use": "Someone is using the PC: nothing was typed. Try again in a moment.",
+      "send_draft": "The session's input line on the PC holds text already: nothing was typed.",
+      "send_unseen": "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+      "send_unsent": "Typed, but not sent: it waits in the input line on the PC.",
+      "send_pin_again": "The PIN again, please: it's asked every 10 minutes.",
+      "send_pin_how": "The PIN you set on the PC (Settings → Web companion) lets this phone send and answer.",
+      "send_pin_wrong": "Wrong PIN: {0} tries left.",
+      "send_pin_wrong_one": "Wrong PIN: 1 try left.",
+      "send_taken": "Too many wrong PINs: allow this phone again on your PC.",
+      "send_busy": "It's working: send when it's done.",
+      "send_waits": "It waits for you on the PC.",
+      "send_elsewhere": "This session doesn't run in a terminal on the PC.",
+      "send_not_here": "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
+      "send_gone": "The session has ended.",
+      "send_soon": "Wait {0}, then send again.",
+      "send_empty": "Nothing to send.",
+      "send_long": "At most 1,000 characters.",
+      "send_command": "Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.",
+      "send_failed": "Couldn't send: try again.",
+      "stop_how": "It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.",
+      "send_unreachable": "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
+      "notify_allow": "Allow notifications",
+      "notify_needs_you": "{0} needs you",
+      "alerts_on": "🔔 Alerts on",
+      "alerts_off": "🔕 Alerts off",
+      "stop": "■ Stop the turn",
+      "send_stopping": "Stopping on the PC…",
+      "send_stopped": "Stopped: the session waits for you now.",
+      "send_idle": "It doesn't work on anything to stop.",
+      "answer_looking": "Reading the dialog on the PC…",
+      "answer_none": "Nothing to answer from here: answer it on the PC.",
+      "answer_pressing": "Answering on the PC…",
+      "answer_given": "Answered: {0}.",
+      "answer_type": "Answer",
+      "answer_changed": "The dialog on the PC changed: here's the one it shows now.",
+      "answer_permission": "Permission: the session wants to do this",
+      "answer_question": "The session asks you (a question, not a permission)"
+    }
+  },
+  "live": {
+    "demo-1": {
+      "version": 1,
+      "now": 1800000000,
+      "id": "demo-1",
+      "provider": "claude",
+      "title": "Checkout flow redesign",
+      "project": "shop",
+      "state": "needs_you",
+      "since": 1799999880,
+      "waiting": "Claude needs your permission to use Bash",
+      "details": "Opus 5.5",
+      "urgent": true,
+      "agents": 2,
+      "watching": "Wait for the pipeline",
+      "live": true,
+      "terminal": true,
+      "found": "read",
+      "earlier": true,
+      "entries": [
+        {
+          "kind": "prompt",
+          "doc": {
+            "blocks": [
+              {
+                "type": "text",
+                "spans": [
+                  {
+                    "text": "Make the "
+                  },
+                  {
+                    "text": "checkout",
+                    "strong": true
+                  },
+                  {
+                    "text": " button stay put on mobile."
+                  }
+                ]
+              }
+            ]
+          },
+          "seq": 1,
+          "at": 1799999460
+        },
+        {
+          "kind": "call",
+          "tool": "Read",
+          "summary": "src/Checkout.tsx",
+          "result": "ok",
+          "text": "1\timport { Button } from './Button';",
+          "seq": 2,
+          "at": 1799999520
+        },
+        {
+          "kind": "call",
+          "tool": "Bash",
+          "summary": "npm test -- --runInBand \\\n  --testPathPattern checkout",
+          "result": "error",
+          "text": "1 failing\n  checkout › keeps the button\n    expected: stays\n    received: jumps\n  at Checkout.test.tsx:14",
+          "seq": 3,
+          "at": 1799999580
+        },
+        {
+          "kind": "reply",
+          "doc": {
+            "blocks": [
+              {
+                "type": "heading",
+                "level": 2,
+                "spans": [
+                  {
+                    "text": "What I changed"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "spans": [
+                  {
+                    "text": "The "
+                  },
+                  {
+                    "text": "checkout",
+                    "strong": true
+                  },
+                  {
+                    "text": " button stays put on "
+                  },
+                  {
+                    "text": "mobile",
+                    "em": true
+                  },
+                  {
+                    "text": " now; "
+                  },
+                  {
+                    "text": "sticky",
+                    "strike": true
+                  },
+                  {
+                    "text": " is gone. See "
+                  },
+                  {
+                    "text": "the issue",
+                    "link": "https://example.com/issues/42"
+                  },
+                  {
+                    "text": " and "
+                  },
+                  {
+                    "text": "Checkout.tsx",
+                    "code": true
+                  },
+                  {
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "item",
+                "spans": [
+                  {
+                    "text": "Moved the button"
+                  }
+                ],
+                "marker": "number",
+                "number": 1,
+                "indent": 1
+              },
+              {
+                "type": "item",
+                "spans": [
+                  {
+                    "text": "Added a test"
+                  }
+                ],
+                "marker": "number",
+                "number": 2,
+                "indent": 1
+              },
+              {
+                "type": "item",
+                "spans": [
+                  {
+                    "text": "lint"
+                  }
+                ],
+                "marker": "task",
+                "done": true,
+                "indent": 1
+              },
+              {
+                "type": "item",
+                "spans": [
+                  {
+                    "text": "docs"
+                  }
+                ],
+                "marker": "task",
+                "done": false,
+                "indent": 1
+              },
+              {
+                "type": "text",
+                "spans": [
+                  {
+                    "text": "Careful: the old layout <b>breaks</b> on iOS."
+                  }
+                ],
+                "quote": 1
+              },
+              {
+                "type": "code",
+                "lang": "tsx",
+                "text": "export function Checkout() {\n  return <Button sticky={false}>Pay now and a long line that has to scroll sideways on a phone</Button>;\n}"
+              },
+              {
+                "type": "table",
+                "rows": [
+                  ["Screen", "Before", "After"],
+                  ["Phone", "jumps", "stays"]
+                ]
+              },
+              {
+                "type": "rule"
+              },
+              {
+                "type": "text",
+                "spans": [
+                  {
+                    "text": "[image: the new layout]",
+                    "image": true
+                  }
+                ]
+              }
+            ]
+          },
+          "seq": 4,
+          "at": 1799999700
+        },
+        {
+          "kind": "prompt",
+          "doc": {
+            "blocks": [
+              {
+                "type": "text",
+                "spans": [
+                  {
+                    "text": "<img src=x onerror=alert(1)> and "
+                  },
+                  {
+                    "text": "click",
+                    "link": "javascript:alert(1)"
+                  }
+                ]
+              }
+            ]
+          },
+          "seq": 5,
+          "at": 1799999820
+        },
+        {
+          "kind": "call",
+          "tool": "Bash",
+          "summary": "git push",
+          "result": "open",
+          "text": "",
+          "seq": 6,
+          "at": 1799999880
+        }
+      ],
+      "waiting_call": 6
+    },
+    "demo-2": {
+      "version": 1,
+      "now": 1800000000,
+      "id": "demo-2",
+      "provider": "claude",
+      "title": "Fix the flaky login test",
+      "project": "api",
+      "state": "working",
+      "since": 1799999940,
+      "waiting": null,
+      "details": "Opus 5.5",
+      "urgent": false,
+      "agents": 2,
+      "watching": null,
+      "live": true,
+      "terminal": true,
+      "found": "looking",
+      "earlier": false,
+      "entries": [],
+      "waiting_call": null
+    }
+  }
+}

@@ -57,7 +57,12 @@ impl App {
         }
         let language_changed = p.language != self.prefs.language;
         let transcripts_off = self.prefs.transcripts && !p.transcripts;
+        let web_changed = (p.web_companion, p.web_port, p.web_send, p.web_answer)
+            != (self.prefs.web_companion, self.prefs.web_port, self.prefs.web_send, self.prefs.web_answer);
         self.prefs = p;
+        if web_changed {
+            self.configure_web();
+        }
         if language_changed {
             self.stats.retranslate();
             self.live.retranslate();
@@ -102,8 +107,7 @@ impl App {
         if !self.live_on() {
             return;
         }
-        let Some(s) = self.sessions.get(id) else { return };
-        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
+        let Some(find) = self.transcript_finder(id) else { return };
         let Some(model) = self.live_model_of(id) else { return };
         self.flyout.hide();
         let (anchor, dpi) = self.widgets.anchor().unwrap_or((RECT::default(), 96));
@@ -115,18 +119,28 @@ impl App {
         // Another session: the watch of the one before ends, its feeds are dropped.
         self.live_gen += 1;
         let (generation, ctl) = (self.live_gen, SendHwnd::new(self.ctl));
+        let post = move |feed| post_boxed(ctl, POSTED_LIVE, (generation, feed));
+        self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
+    }
+
+    /// Where the transcript of Claude Code session `id` is, looked for when asked (on a
+    /// live view's thread: a WSL distribution's folders take a while); `None` if there's
+    /// no such session.
+    pub(super) fn transcript_finder(
+        &self,
+        id: &str,
+    ) -> Option<impl Fn() -> Option<std::path::PathBuf> + Send + 'static + use<>> {
+        let s = self.sessions.get(id)?;
+        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
         let (config_dir, wsl) = (self.config_dir.clone(), self.prefs.wsl && !crate::demo::active());
         let session = id.to_string();
-        // Looked for on the watch's thread: a WSL distribution's folders take a while.
-        let find = move || match &distro {
+        Some(move || match &distro {
             None => crate::transcripts::find(&config_dir, &session, &cwd),
             Some(_) if wsl => {
                 crate::stats::locate(&super::stats_roots(config_dir.clone(), true), &session).map(|(_, path)| path)
             }
             Some(_) => None,
-        };
-        let post = move |feed| post_boxed(ctl, POSTED_LIVE, (generation, feed));
-        self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
+        })
     }
 
     /// Does what the live view asks.
@@ -135,6 +149,7 @@ impl App {
             Some(live_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(live_window::Command::Open(id)) => self.open_session(&id),
             Some(live_window::Command::Closed) => self.live_watch = None,
+            Some(live_window::Command::Answer(id, number)) => self.answer_live(&id, number),
             None => {}
         }
     }
@@ -228,6 +243,15 @@ pub fn set_tracking(on: bool) {
     });
 }
 
+/// Hands `command` to the web companion; the demo only says what it would do.
+fn web_or_demo(command: crate::web::companion::Command, demo: &str) {
+    if crate::demo::active() {
+        message(demo, MB_OK | MB_ICONINFORMATION);
+    } else {
+        dispatch(Event::WebCommand(command));
+    }
+}
+
 /// Fills the open form's fields from an address on the clipboard (the broker's
 /// parts, or the push service's); nothing is saved until Save.
 fn paste_into_form() {
@@ -273,7 +297,12 @@ fn paste_into_form() {
             }
         },
         // Their forms have no Paste: there's nothing to take from an address.
-        Form::AwayMinutes | Form::DayBudgets => {}
+        Form::AwayMinutes
+        | Form::DayBudgets
+        | Form::WebPort
+        | Form::WebPin
+        | Form::WebActivity(_)
+        | Form::WebDevices(_) => {}
     }
 }
 
@@ -321,6 +350,49 @@ fn save_form(mut p: settings::Prefs) {
                 p.away_minutes = u32::try_from(minutes).unwrap_or(u32::MAX).min(settings::AWAY_MAX);
             }
             done(p);
+        }
+        Form::WebPort => {
+            // Digits only; nothing typed is the default port.
+            let typed = text(Field::WebPort);
+            let port = match typed.trim() {
+                "" => Some(crate::web::server::PORT),
+                typed => typed.parse::<u16>().ok().filter(|p| crate::web::companion::PORTS.contains(p)),
+            };
+            match port {
+                Some(port) => {
+                    p.web_port = port;
+                    done(p);
+                    dispatch(Event::WebNote(None));
+                }
+                None => {
+                    let (low, high) = (crate::web::companion::PORTS.start(), crate::web::companion::PORTS.end());
+                    dispatch(Event::WebNote(Some(i18n::f("Not a port: {0} to {1}", &[low, high]))));
+                }
+            }
+        }
+        // Nothing typed there: Enter closes it.
+        Form::WebActivity(_) | Form::WebDevices(_) => dispatch(Event::SettingsForm(None)),
+        Form::WebPin => {
+            use crate::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
+            match Pin::new(&text(Field::WebPin)) {
+                Ok(pin) => {
+                    settings::set_web_pin(Some(&pin));
+                    // A new PIN, while on: every phone sends it again.
+                    if p.web_send {
+                        dispatch(Event::WebCommand(crate::web::companion::Command::Sending(Some(pin))));
+                    }
+                    done(p);
+                    dispatch(Event::WebNote(None));
+                }
+                Err(bad) => {
+                    let why = match bad {
+                        BadPin::Length => i18n::f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX]),
+                        BadPin::Characters => i18n::t("A PIN on one line, without tabs").into(),
+                        BadPin::Failed => i18n::t("Couldn't keep the PIN: Windows gave no random numbers").into(),
+                    };
+                    dispatch(Event::WebNote(Some(why)));
+                }
+            }
         }
         Form::DayBudgets => {
             // Digits only, each up to the most; an empty field (or not a number) shares the rest.
@@ -644,6 +716,157 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.live_view = !p.live_view;
             set(p);
         }
+        Action::WebCompanion => {
+            // Switching it on opens a page on the network: asked first, with what it shows.
+            let ask = i18n::t(
+                "The web companion (experimental) is a page on your local network for the phones you pair with it. Paired phones see your limits, your sessions' names and states, and their live views: what the agents write, which can hold your code, file paths and secrets an agent printed.
+
+Trayward listens only on private networks (not on public ones, like a café's), over HTTPS with a certificate of its own, and answers only phones you pair by QR code. Windows Firewall will ask whether to allow Trayward on private networks.
+
+It's an early, experimental feature: it may have security flaws or other bugs. Use it only on a network you trust and that's secured (your home Wi-Fi with a strong password, no guests), never on a shared or public one, and only with your own phones.
+
+Switch on the web companion?",
+            );
+            if p.web_companion || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.web_companion = !p.web_companion;
+                set(p);
+            }
+        }
+        Action::PairPhone => dispatch(Event::OpenPair),
+        Action::WebSend(false) => {
+            p.web_send = false;
+            set(p);
+        }
+        Action::WebSend(true) if !m.web.pin_set => {
+            // A PIN first: then it can be switched on.
+            dispatch(Event::WebNote(Some(i18n::t("Set a PIN first, then switch it on").into())));
+            dispatch(Event::SettingsForm(Some(settings_window::Form::WebPin)));
+        }
+        Action::WebSend(true) => {
+            let ask = i18n::t(
+                "Sending from the phone (experimental) lets the phones you allow type a line of text into your Claude Code sessions that run in a terminal on this PC, and press Enter, while a session waits for a prompt. It's an early, experimental feature and may have security flaws or other bugs: anyone who got around them could run commands on this PC through a session. Use it only with your own phone, on a network you trust and that's secured.
+
+What a session does with a text, it does with its permissions on this PC: in auto mode, or with permissions skipped, without asking you.
+
+Trayward types only when nobody used this PC for 10 seconds and the session's terminal shows its input line empty (other windows in front of it don't matter: it reads the terminal's text), and presses Enter only when the line then shows the text whole. It can't see more of the terminal than that: what you have open there, it may type into.
+
+A phone needs your OK for each device below and the PIN, which it asks for again every 10 minutes; five wrong PINs take its right away. Every text shows a notification here.
+
+Switch on sending from the phone?",
+            );
+            if p.web_send || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.web_send = true;
+                set(p);
+            }
+        }
+        Action::WebAnswer(false) => {
+            p.web_answer = false;
+            set(p);
+        }
+        Action::WebAnswer(true) => {
+            let ask = i18n::t(
+                "Answering from the phone (experimental) lets the phones that may send text also answer a dialog a session shows while it waits for you: allow or refuse a command or an edit once, or pick an option of its question, or type an answer of your own. It works while sending from the phone is on, with the same PIN.
+
+An allowed command runs with your permissions on this PC. The phone shows the dialog as the terminal shows it, and only its one-time options: never one that allows something for good or switches modes. An answer of your own is one line, typed into the question's field and sent only once it shows there whole.
+
+Trayward presses the option's number only when nobody used this PC for 10 seconds and the same dialog still shows. Every answer shows a notification here.
+
+Like sending, it's early and experimental, with the same risks: use it only on a network you trust and that's secured.
+
+Switch on answering from the phone?",
+            );
+            if p.web_answer || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.web_answer = true;
+                set(p);
+            }
+        }
+        Action::MaySend(id, allow) => {
+            let name = m.web.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+            let ask = i18n::f(
+                "Let {0} send text to your sessions? It types into a session that waits for a prompt, after the PIN.",
+                &[&name],
+            );
+            if !allow || message(&ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::MaySend(id, allow),
+                    i18n::t("Demo mode: this would now change what the phone may do."),
+                );
+            }
+        }
+        Action::RemoveDevice(id) => {
+            let name = m.web.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+            let ask = i18n::f("Remove {0}? It can't open the page any more until it's paired again.", &[&name]);
+            if message(&ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::Revoke(id),
+                    i18n::t("Demo mode: this would now remove the phone."),
+                );
+            }
+        }
+        Action::RemoveAllDevices => {
+            let ask = i18n::t("Remove every paired phone? None can open the page any more until it's paired again.");
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::RevokeAll,
+                    i18n::t("Demo mode: this would now remove every paired phone."),
+                );
+            }
+        }
+        Action::RenewCertificate => {
+            let ask = i18n::t(
+                "Make a new certificate? Every phone has to trust the new one: open the page, install its certificate again and remove the old one. Paired phones stay paired.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                web_or_demo(
+                    crate::web::companion::Command::Renew,
+                    i18n::t("Demo mode: this would now make a new certificate."),
+                );
+            }
+        }
+        Action::Entry => {}
+        Action::ShowActivity(at) => {
+            dispatch(Event::SettingsForm(Some(settings_window::Form::WebActivity(at))));
+        }
+        Action::ShowDevices(at) => {
+            dispatch(Event::SettingsForm(Some(settings_window::Form::WebDevices(at))));
+        }
+        Action::ClearActivity => {
+            let ask = i18n::t(
+                "Clear the activity log? What phones sent, answered and tried so far is forgotten; it can't be brought back.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                if crate::demo::active() {
+                    message(i18n::t("Demo mode: this would now clear the activity log."), MB_OK | MB_ICONINFORMATION);
+                } else {
+                    dispatch(Event::ClearWebActivity);
+                }
+            }
+        }
+        Action::ForgetWeb => {
+            let ask = i18n::t(
+                "Forget the web companion? Every paired phone is removed, the certificate and its keys are deleted, the activity log is cleared, and the web companion is switched off. Remove the certificate from phones that installed it.",
+            );
+            if message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                if crate::demo::active() {
+                    message(
+                        i18n::t("Demo mode: this would now forget the web companion's phones and certificate."),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                } else {
+                    dispatch(Event::WebCommand(crate::web::companion::Command::Forget));
+                    dispatch(Event::ClearWebActivity);
+                    settings::set_web_pin(None);
+                    let mut p = after_dialog(p);
+                    p.web_companion = false;
+                    p.web_send = false;
+                    p.web_answer = false;
+                    set(p);
+                }
+            }
+        }
         Action::Extension(id) => {
             match p.extensions_on.iter().position(|on| *on == id) {
                 Some(i) => drop(p.extensions_on.remove(i)),
@@ -684,6 +907,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
         Action::Edit(form) => {
             dispatch(Event::MqttNote(None));
             dispatch(Event::PushStatus(None));
+            dispatch(Event::WebNote(None));
             dispatch(Event::SettingsForm(Some(form)));
         }
         Action::FormTls(tls) => dispatch(Event::SettingsForm(Some(settings_window::Form::Broker { tls }))),
@@ -691,6 +915,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             dispatch(Event::SettingsForm(None));
             dispatch(Event::MqttNote(None));
             dispatch(Event::PushStatus(None));
+            dispatch(Event::WebNote(None));
         }
         Action::PasteForm => paste_into_form(),
         Action::SaveForm => save_form(p),

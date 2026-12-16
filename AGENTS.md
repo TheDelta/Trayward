@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the one platform today: the `windows` crate,
-  serde, `schannel` (TLS for MQTT) and `pulldown-cmark` (Markdown in the live view); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). A new crate needs a good reason and
   an MIT or Apache-2.0 license.
@@ -36,7 +36,19 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   Trayward or else the tool's own login, Copilot's limit always with gh's own login), and
   away mode, which posts a
   session's name and state (and, if switched on, its last reply) to the push service the user set up (`push.rs`), and MQTT,
-  which publishes limits, session names and states to the user's broker (`mqtt.rs`).
+  which publishes limits, session names and states to the user's broker (`mqtt.rs`), and
+  the web companion (`core/src/web/`, experimental), the one server Trayward runs: a
+  read-only page with limits, sessions and the live view for the user's own phone on the
+  local network. It listens only on the addresses the app gives it (the PC's private
+  ones, never all of them), on a port no other program can bind while it runs, speaks
+  HTTPS only (a server certificate signed by a local CA Trayward makes itself, which the
+  phone installs; their keys never leave the PC), and answers only devices paired with a
+  one-time code from a QR code (each with a key of its own, revocable on its own, removed
+  after 90 days unseen); nothing on the page changes anything on the PC, but for one thing the
+  user switches on (off by default, `web/send.rs`): a phone they allow, after a PIN, may type a
+  line of text into a session that runs in a terminal and waits for a prompt, and, with a switch of
+  its own, answer the dialog such a session shows while it waits for the user (one-time options
+  only, `web/screen.rs`); every text and answer shows on the PC.
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
@@ -45,7 +57,8 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   defensively: skip what isn't understood, never fail or panic on it, and add a test
   with a small sample line for every format.
 - **No personal data in the repository**: no tokens, project names, paths, window
-  titles or screenshots of real sessions. Screenshots come from `--demo` only.
+  titles or screenshots of real sessions. Screenshots come from `--demo` only (the web companion's
+  page from `npm run web-preview`, whose data is made up too).
 - **Tokens the user gives Trayward** (for `glab` and `gh`) live only in Windows Credential
   Manager (`os::secret`), go to the tool only as an environment variable of its process (never
   as an argument), and are never written elsewhere, logged or shown; errors pass through
@@ -89,6 +102,8 @@ src/                 the Windows app
   app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Instant updates
   app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
   app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
+  app/web.rs         the web companion's thread, its reports, the pairing window's code; its page's
+                     status (throttled) and the live views phones follow
   widget.rs          the widget, one per taskbar, and where it sits
   taskbars.rs        the taskbars, their displays, which ones show the widget
   uia.rs             UI Automation: where buttons end, where other taskbars' clocks start
@@ -113,13 +128,20 @@ src/                 the Windows app
     pages.rs         the sidebar and each page's cards
     forms.rs         the settings edited in fields (broker, push service, budgets), the inbox list
     status.rs        the cards' status lines and their tones (Status, Tone)
+    web.rs           the web companion's page: address and port, pairing, devices, certificate
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
   collector.rs       background reading: session lists, transcripts, window names
   vscode.rs, vscode_state.rs  VS Code windows, switching to a session, archived sessions
+  web_companion.rs   the web companion on the app's side: what the settings and the pairing window
+                     show, the demo's made-up companion
+  web_page.rs        the web companion's page: its files (assets/web/), its texts in the app's language,
+                     its status made from the flyout's limits and rows
+  pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
-                     helper process that attaches to its console
+                     helper process that attaches to its console; typing a phone's text into it; the
+                     Windows console of a WSL session's terminal (found by a title marker)
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
@@ -131,7 +153,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   lib.rs             what's in it
   os/                what it asks of the system: mod.rs (the clock, running and finding programs),
                      windows/ (processes, local time, language, folder changes, HTTPS over WinHTTP,
-                     TLS over SChannel, secrets in Credential Manager),
+                     TLS over SChannel as client and server, secrets in Credential Manager,
+                     certificates, keys and signatures over CNG, an exclusive listening port,
+                     randomness and SHA-256),
                      other.rs (fallbacks elsewhere, so the core builds and its tests run there)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
@@ -157,6 +181,17 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
+  web/               the web companion's server (off by default): mod.rs (what it is), activity.rs (what
+                     phones did and tried, for the settings' log: kept short and for 30 days), cert.rs (its
+                     local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
+                     pairing.rs (codes, device keys, lockouts), send.rs (sending text from a phone: the
+                     PIN, each device's right, the text's rules), screen.rs (Claude Code's input line
+                     and dialogs as a terminal shows them: typed only when empty, answered only as shown), router.rs (routes; the app's `Site`),
+                     events.rs (server-sent events), server.rs (listening, threads, limits, stop),
+                     companion.rs (where and when it runs: private networks only, its lifecycle on a
+                     thread of its own, the paired devices the app keeps), data.rs (the status and
+                     live views as JSON), page.rs (the page as served: a shared snapshot, publishing,
+                     transcripts read only while a phone follows them)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
@@ -164,10 +199,15 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
+assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
+                     page.js (everything else, testable in Node), icon.svg; installable as an app:
+                     manifest.webmanifest, sw.js (a service worker that keeps nothing: notifications only),
+                     its icons as PNG (drawn from icon.svg); no third-party code
 .cargo/config.toml   the C runtime linked into the exe (no Visual C++ runtime to install)
 scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python, stdlib), check.mjs, tools.mjs, run.mjs
-                     (npm start, stop, demo), extension-example.mjs (a sample extension file)
-scripts/tests/       tests of the release scripts
+                     (npm start, stop, demo), extension-example.mjs (a sample extension file),
+                     web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
+scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
 docs/                settings.md (the users' help), how-it-works.md, maintenance.md, mailbox.md, extensions.md,
                      images/ (from the demo)
@@ -287,11 +327,24 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 - **HTTP** (`os::http`) doesn't follow redirects, so a request and its login header only
   reach the host they were meant for.
 - **The live view** reads its one transcript on a thread of its own (`live::watch`) only while its
-  window is open, from the last 8 MB, and posts the whole feed (300 entries at most, each cut to
-  1,000 characters) when it changed: the window replaces what it shows, and dropping the `Watch`
+  window is open, from the last 8 MB, and posts the whole feed (300 entries and 1 MB of text at
+  most; replies and prompts kept whole up to 20,000 characters, a call's command up to 4,000, its
+  result up to 20 lines) when it changed: the window replaces what it shows, and dropping the `Watch`
   ends the thread. Its window is the one that can be resized: its layout follows the client area.
 - **The animation tick** (30 a second) only draws the widget and the open flyout again
   (`App::animate`); everything else follows events and the once-a-second tick.
+- **The web companion's page** (`assets/web/`): no third-party code and nothing from elsewhere
+  (fonts, scripts, images), nothing inline (the CSP allows no inline script or style, nor `style`
+  attributes: a bar's width is set through the CSSOM). Every node is built with `createElement` and
+  `textContent`, never HTML from data (`innerHTML` and the like fail a test); links in what the
+  agents write are text with their address, images their words. One Trusted Types policy only, in
+  `app.js`, for the service worker's address (a test holds it to that); the service worker keeps
+  nothing and answers no request. Its texts are the app's (`t(…)` in
+  `web_page.rs`, German in `de.rs`), sent with the status. What it shows is only what the flyout and
+  the live view show; a session's transcript is read for it only while a phone follows its live view
+  (`page::Watches`), and the status goes out at most once a second (`page::Throttle`). The data's
+  shape is a contract between `web/data.rs` and `page.js`: the preview's fixture is made by the same
+  builders, and a test says when it's out of date.
 
 ## Releases and CI
 
@@ -385,17 +438,33 @@ without Claude Code.
   is measured in CI (cargo-llvm-cov, coverage.py) and aims at 80 % (SonarQube Cloud;
   what it leaves out, and why, is in `sonar-project.properties`).
 - **Fuzzing** (`fuzz/`, cargo-fuzz): random bytes into the core's parsers (the agents'
-  files, the usage endpoint's answer, the state file, addresses) through
+  files, the usage endpoint's answer, the state file, addresses, the web companion's
+  requests) through
   `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).
+- **Keys in a terminal** (`terminal.rs`, what a phone and the live view press): the checks before
+  and after each key (an empty input line, no turn running, the dialog an answer is for, none come
+  up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
+  (`Claude` in its tests); the same against a real console with a Node program in Claude Code's
+  place (`--ignored`, named `…a_console`: CI runs them apart, one at a time), and in WSL and tmux by
+  hand (`--ignored`, needs Ubuntu with tmux and Python). A new check gets a case in the fake. What
+  the app decides on a phone's job before any key (`app/web.rs`, `admit`) is a plain function with
+  its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
   changelog generator, the release notes, the pull request title help.
+- **The web companion's page** (`scripts/tests/web/`, Node's own `node --test`, no packages;
+  `npm run test:web`): its logic as pure functions, its views built into a tiny fake document,
+  the whole page with fake fetch, EventSource and timers, its security rules (no API that makes
+  HTML of text, a malicious reply stays text), the preview. At least 90 % of `assets/web/*.js`
+  covered, or the check fails. Look at it with `npm run web-preview` in a desktop browser's phone
+  emulator.
 - **Visible changes:** run `--demo` and look, in light and dark mode, at 100 % and
   150 % scaling if layout changed. Smart App Control may block a fresh test binary
   (os error 4551): build again with a different optimisation level
   (`$env:CARGO_PROFILE_DEV_OPT_LEVEL = 1`).
-- **Screenshots for the docs** (`docs/images/`) come from `--demo` only.
+- **Screenshots for the docs** (`docs/images/`) come from `--demo` only; the web companion's page
+  from `npm run web-preview` (made-up data too), at a phone's size (412 px, twice the pixels).
 
 ## Known limitations
 

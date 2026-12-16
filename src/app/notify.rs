@@ -406,7 +406,7 @@ impl App {
         }
     }
 
-    fn show_bubble(&mut self, model: bubble::Model) {
+    pub(super) fn show_bubble(&mut self, model: bubble::Model) {
         self.hide_tip();
         let Some((anchor, dpi)) = self.widgets.anchor_in_front() else { return };
         self.bubble.show(model, anchor, dpi);

@@ -56,6 +56,20 @@ const steps = [
     ? [
         ...(rust ? [["Rust tests", ["cargo", "test", "--locked"]]] : []),
         ["Release script tests", [python, "-m", "unittest", "discover", "-s", "scripts/tests"]],
+        // The web companion's page (assets/web), with Node's own test runner and coverage
+        [
+          "Page tests (JavaScript)",
+          [
+            process.execPath,
+            "--test",
+            "--experimental-test-coverage",
+            "--test-coverage-include=assets/web/*.js",
+            "--test-coverage-lines=90",
+            "--test-coverage-branches=90",
+            "--test-coverage-functions=90",
+            "scripts/tests/web/*.test.mjs",
+          ],
+        ],
       ]
     : []),
 ];

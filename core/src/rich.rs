@@ -12,14 +12,24 @@
 //! - **Links** are their text, marked as links; the address is kept, to show on
 //!   hover and to screen readers, never opened.
 //!
-//! The work is bounded: the text is cut to [`PARSE_MAX`] characters first (the feed
-//! cuts its entries shorter still), and the parser never fails: whatever it's given,
-//! cut-off or malformed, comes out as some document.
+//! The work is bounded: the text is cut to [`PARSE_MAX`] characters first (as long as the
+//! feed keeps an entry), and the parser never fails: whatever it's given,
+//! cut-off or malformed, comes out as some document. Each span of a link carries its
+//! address, so a long address over many short spans (`[a*b*c*…](…)`) would make a
+//! document far larger than its text: an address is cut to [`LINK_MAX`] characters, and
+//! once the spans' addresses add up to [`LINKS_MAX`] bytes, further spans are text only.
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// Most characters read of a text: more is left out.
-pub const PARSE_MAX: usize = 4 * crate::live::TEXT_MAX;
+pub const PARSE_MAX: usize = crate::live::TEXT_MAX;
+
+/// Most characters kept of a link's address: more is cut, with a "…".
+pub const LINK_MAX: usize = 2_000;
+
+/// Most bytes of addresses the spans of one document carry, added up: past it, a link's
+/// spans are text only.
+pub const LINKS_MAX: usize = 16_000;
 
 /// How a piece of text looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -104,6 +114,8 @@ struct Builder {
     emphasis: u16,
     strike: u16,
     links: Vec<String>,
+    /// The bytes of addresses the spans carry so far (see [`LINKS_MAX`]).
+    link_bytes: usize,
     /// Inside an image: its alt text so far.
     image: Option<String>,
     heading: Option<u8>,
@@ -147,10 +159,15 @@ impl Builder {
         if text.is_empty() {
             return;
         }
-        let link = self.links.last().cloned();
+        let link = self.links.last();
         match self.spans.last_mut() {
-            Some(last) if last.style == style && last.link == link => last.text.push_str(text),
-            _ => self.spans.push(Span { text: text.to_string(), style, link }),
+            Some(last) if last.style == style && last.link.as_ref() == link => last.text.push_str(text),
+            _ => {
+                // A new span: its address counts, and past the budget it's left out.
+                let link = link.filter(|l| self.link_bytes + l.len() <= LINKS_MAX).cloned();
+                self.link_bytes += link.as_ref().map_or(0, String::len);
+                self.spans.push(Span { text: text.to_string(), style, link });
+            }
         }
     }
 
@@ -186,7 +203,10 @@ impl Builder {
             Tag::Emphasis => self.emphasis += 1,
             Tag::Strong => self.strong += 1,
             Tag::Strikethrough => self.strike += 1,
-            Tag::Link { dest_url, .. } => self.links.push(dest_url.to_string()),
+            Tag::Link { dest_url, .. } => self.links.push(match dest_url.char_indices().nth(LINK_MAX) {
+                Some((end, _)) => format!("{}…", dest_url.get(..end).unwrap_or_default()),
+                None => dest_url.to_string(),
+            }),
             Tag::Image { .. } => self.image = Some(self.image.take().unwrap_or_default()),
             // Other inline tags (sub- and superscript aren't switched on): their text as it is.
             Tag::Superscript | Tag::Subscript => {}
@@ -456,6 +476,26 @@ mod tests {
     }
 
     /// Links keep their address, to show; images are their alt text, never loaded.
+    /// A long address over many short spans doesn't multiply: each address is cut, and the
+    /// spans' addresses add up to a budget, past which they're text.
+    #[test]
+    fn a_links_address_is_bounded() {
+        let address = format!("https://x.example/{}", "a".repeat(10_000));
+        let words: String = (0..2_500).map(|i| if i % 2 == 0 { "a*b*" } else { "c" }).collect();
+        let doc = parse(&format!("[{words}]({address})"));
+        let spans: Vec<&Span> = doc.blocks.iter().flat_map(|b| b.kind.spans()).collect();
+        assert!(spans.len() > 1_000, "{}", spans.len());
+        let bytes: usize = spans.iter().filter_map(|s| s.link.as_ref()).map(String::len).sum();
+        assert!(bytes <= LINKS_MAX, "{bytes}");
+        let first = spans.first().and_then(|s| s.link.as_deref()).unwrap_or_default();
+        assert_eq!(first.chars().count(), LINK_MAX + 1);
+        assert!(first.ends_with('…') && first.starts_with("https://x.example/aaa"));
+        // The text is all there.
+        assert_eq!(doc.plain().matches('a').count(), 1_250);
+        // Short links stay as they are.
+        assert_eq!(parse("[a](https://x.example/b) [c](https://x.example/b)").links(), ["https://x.example/b"]);
+    }
+
     #[test]
     fn links_are_text_and_images_their_alt_text() {
         crate::i18n::set(crate::i18n::Choice::English);
