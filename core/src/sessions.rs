@@ -88,6 +88,10 @@ pub struct Session {
     /// Archived in the Claude Code extension.
     #[serde(default)]
     pub archived: bool,
+    /// Claude Code's list says a command started in the background still runs (`shell`): the
+    /// session's own or a subagent's, which its transcript doesn't show.
+    #[serde(skip)]
+    pub shell: bool,
     /// A tool event took "needs you" away: when, and since when it had needed
     /// the user. The event may have come from other work running in parallel
     /// (a subagent, another tool call) while the prompt is still open; the
@@ -102,6 +106,11 @@ pub struct Session {
     /// your permission to use Bash"), and when (unix ms). Kept in memory only.
     #[serde(skip)]
     notice: Option<(String, i64)>,
+    /// When it last finished a turn and when that was seen, as a hook's "working" or "needs you"
+    /// found them: work in the background (a subagent's) may have brought those, not a turn,
+    /// and then they hold again (see `sync`).
+    #[serde(skip)]
+    done_before: Option<(i64, Option<i64>)>,
 }
 
 impl Session {
@@ -128,9 +137,11 @@ impl Session {
             done_at: (status == Status::Done).then_some(at),
             seen_at: None,
             archived: false,
+            shell: false,
             tool_cleared: None,
             restored: false,
             notice: None,
+            done_before: None,
         }
     }
 
@@ -148,8 +159,15 @@ impl Session {
             self.status = status;
             self.since_ms = at;
             match status {
-                Status::Done => (self.done_at, self.seen_at) = (Some(at), None),
-                Status::Working | Status::NeedsInput => (self.done_at, self.seen_at) = (None, None),
+                Status::Done => {
+                    (self.done_at, self.seen_at) = (Some(at), None);
+                    self.done_before = None;
+                }
+                Status::Working | Status::NeedsInput => {
+                    if let Some(done) = self.done_at.take() {
+                        self.done_before = Some((done, self.seen_at.take()));
+                    }
+                }
                 Status::Idle => {}
             }
         }
@@ -224,7 +242,9 @@ impl ListedState {
         match s {
             "busy" => ListedState::Busy,
             "waiting" => ListedState::Waiting,
-            "idle" => ListedState::Idle,
+            // "shell": idle, with a command it started in the background still running (the
+            // transcript's watchers show that one).
+            "idle" | "shell" => ListedState::Idle,
             _ => ListedState::Unknown,
         }
     }
@@ -239,6 +259,8 @@ pub struct Listed {
     pub cwd: String,
     pub name: Option<String>,
     pub state: ListedState,
+    /// Idle, with a command started in the background still running (`shell`).
+    pub shell: bool,
     /// When `state` last changed (unix ms).
     pub state_at_ms: i64,
     pub entrypoint: Option<String>,
@@ -416,6 +438,10 @@ impl Sessions {
             })
         });
         for l in listed {
+            // The same session listed more than once (resumed in a second process): idle only
+            // when each says so, since the newest of them.
+            let same = || listed.iter().filter(|o| o.id == l.id);
+            let idle_since = same().all(|o| o.state == ListedState::Idle).then(|| same().map(|o| o.state_at_ms).max());
             let initial = match l.state {
                 ListedState::Busy => Status::Working,
                 ListedState::Waiting => Status::NeedsInput,
@@ -428,6 +454,7 @@ impl Sessions {
             }
             s.name.clone_from(&l.name);
             s.distro.clone_from(&l.distro);
+            s.shell = l.shell;
             s.claude_pid = Some(l.pid);
             s.claude_started = l.started;
             s.process_started_ms = l.started_ms;
@@ -445,6 +472,21 @@ impl Sessions {
                     s.restored = true;
                     continue;
                 }
+            }
+            // Working since a hook said so, but the list has said it waits for a prompt since
+            // before that, a while later: Claude Code lists a turn of its own as busy at once, so
+            // no turn runs. The hook came from a subagent working in the background (a tool event
+            // after its permission prompt was answered, its resume), whose end sends no `Stop`.
+            // It's idle since the list says so (a turn the list then shows busy is news), and a
+            // turn it had finished before is as it was, seen: the user answered the subagent.
+            if let Some(since) = idle_since.flatten().filter(|&since| {
+                s.hooked && s.status == Status::Working && since <= s.since_ms && at - s.since_ms >= STOP_GRACE_MS
+            }) {
+                s.set_status(Status::Idle, since);
+                if let Some((done, seen)) = s.done_before.take() {
+                    (s.done_at, s.seen_at) = (Some(done), Some(seen.unwrap_or(at)));
+                }
+                continue;
             }
             // Only news counts: what we know may be newer than the list.
             if l.state_at_ms <= s.since_ms {
@@ -615,6 +657,7 @@ mod tests {
             cwd: "C:\\code\\proj".into(),
             name: Some("proj-1a".into()),
             state,
+            shell: false,
             state_at_ms: at,
             entrypoint: Some("claude-vscode".into()),
             distro: None,
@@ -838,6 +881,50 @@ mod tests {
         assert_eq!(status(&s), Status::Working); // Stop may still be on its way
         s.apply(&msg("Stop", 12));
         assert_eq!(status(&s), Status::Done);
+    }
+
+    /// A subagent in the background asks the user and goes on once answered, while the session
+    /// itself waits for a prompt: its tool event says "working", but no turn runs, and no `Stop`
+    /// will come. The list, idle all along, says so a while later.
+    #[test]
+    fn a_background_agents_work_is_no_turn() {
+        let mut s = Sessions::default();
+        s.apply(&msg("UserPromptSubmit", 1_000));
+        s.apply(&msg("Stop", 2_000));
+        s.sync(&[listed(ListedState::Idle, 2_000)], 2_100);
+        let mut asks = msg("Notification", 10_000);
+        asks.notification_type = Some("permission_prompt".into());
+        s.apply(&asks);
+        assert_eq!(status(&s), Status::NeedsInput);
+        // Still needs the user, whatever the list says: the subagent waits for them.
+        s.sync(&[listed(ListedState::Idle, 2_000)], 10_000 + STOP_GRACE_MS);
+        assert_eq!(status(&s), Status::NeedsInput);
+        s.apply(&msg("PostToolUse", 20_000));
+        assert_eq!(status(&s), Status::Working);
+        s.sync(&[listed(ListedState::Idle, 2_000)], 21_000);
+        assert_eq!(status(&s), Status::Working);
+        // The same session in a second process, busy with a turn: that one counts.
+        let second = Listed { pid: 11, state: ListedState::Busy, state_at_ms: 19_000, ..listed(ListedState::Busy, 0) };
+        s.sync(&[listed(ListedState::Idle, 2_000), second], 20_000 + STOP_GRACE_MS);
+        assert_eq!(status(&s), Status::Working);
+        s.sync(&[listed(ListedState::parse("shell"), 2_000)], 20_000 + STOP_GRACE_MS);
+        // Idle since the list says so; the turn it had finished is done again, and seen.
+        let x = s.get("s1").unwrap();
+        assert_eq!((x.status, x.since_ms), (Status::Idle, 2_000));
+        assert_eq!((x.done_at, x.seen_at), (Some(2_000), Some(20_000 + STOP_GRACE_MS)));
+        // A turn the list shows busy after that is news, though the read came later.
+        s.sync(&[listed(ListedState::Busy, 23_000)], 30_000);
+        assert_eq!(status(&s), Status::Working);
+        // A turn of its own: the list says busy, and it stays working.
+        s.apply(&msg("UserPromptSubmit", 30_000));
+        s.sync(&[listed(ListedState::Busy, 30_000)], 40_000);
+        assert_eq!(status(&s), Status::Working);
+        // Without hooks, "working" came from the list itself: an older list changes nothing.
+        s.unhook();
+        s.apply(&msg("UserPromptSubmit", 50_000));
+        s.unhook();
+        s.sync(&[listed(ListedState::Idle, 2_000)], 60_000);
+        assert_eq!(status(&s), Status::Working);
     }
 
     #[test]
@@ -1075,6 +1162,25 @@ mod tests {
         s.unhook();
         assert!(s.sync(&[listed(ListedState::Idle, 41)], 41));
         assert_eq!(status(&s), Status::Done);
+    }
+
+    /// A turn that ends while a command it started runs on in the background: the list says
+    /// "shell", which is done, without hooks too.
+    #[test]
+    fn a_turn_with_a_background_shell_ends() {
+        assert_eq!(ListedState::parse("shell"), ListedState::Idle);
+        let mut s = Sessions::default();
+        s.apply(&msg("UserPromptSubmit", 1));
+        s.unhook();
+        assert!(s.sync(&[listed(ListedState::Busy, 10)], 10));
+        assert_eq!(status(&s), Status::Working);
+        let shell = Listed { shell: true, ..listed(ListedState::parse("shell"), 20) };
+        assert!(s.sync(&[shell], 20));
+        assert_eq!(status(&s), Status::Done);
+        assert!(s.get("s1").unwrap().shell);
+        // The command ended: the list says idle again.
+        assert!(s.sync(&[listed(ListedState::Idle, 30)], 30));
+        assert!(!s.get("s1").unwrap().shell);
     }
 
     #[test]

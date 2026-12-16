@@ -54,7 +54,9 @@ button rests 15 seconds after each use because the endpoint is rate-limited.
 
 Every 2 seconds (5 or 10 in the settings) a background thread reads the list of running sessions
 Claude Code keeps in `~/.claude/sessions/<pid>.json`: session id, folder, and whether it is busy,
-waiting for you or idle. Sessions in WSL are read the same way from
+waiting for you or idle (`shell` is idle too: a command started in the background still runs, the
+session's own or a subagent's; the flyout says "shell" with the background work, when the
+transcript shows no command of its own running). Sessions in WSL are read the same way from
 `\\wsl.localhost\<distro>\home\<user>\.claude`, but only for distributions that are already running
 (`wsl --list --running`), since opening a stopped one would start it; whether their process still
 runs is checked in `/proc`. New distributions are looked for every 15 seconds, and `wsl` is asked
@@ -153,6 +155,13 @@ A tool event doesn't say whose it was. When one arrives while a session needs yo
 from other work running in parallel (a subagent, another tool call) with the prompt still open. So
 if Claude Code's session list still says "waiting" a few seconds later, the session needs you
 again, since when it first did.
+
+The same for "working": a subagent running in the background (after its question was answered, or
+resumed) sends hook events while the session itself waits for a prompt, and its end sends no
+`Stop`. Claude Code lists a turn of the session's own as busy at once, so if a few seconds after a
+hook said "working" the list still says idle (or `shell`), as it has since before (each process
+that runs the session), the session is idle again, since the list's time; a turn it had finished
+before shows as done again, and seen (you answered its subagent), and its running agents still show.
 
 The hook prints nothing and always exits 0, so it never changes what Claude does. It sends a small
 message to the running app (`WM_COPYDATA`) and is gone in a few milliseconds. With hooks, a turn

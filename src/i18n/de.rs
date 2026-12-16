@@ -65,6 +65,7 @@ pub const DE: Table = &[
     ("command", "Befehl"),
     ("monitor", "Monitor"),
     ("agent", "Agent"),
+    ("shell", "Shell"),
     ("Couldn't change Instant updates:\n\n{0}", "Die Sofort-Updates ließen sich nicht ändern:\n\n{0}"),
     (
         "Instant updates add hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning Instant updates off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Instant updates?",
