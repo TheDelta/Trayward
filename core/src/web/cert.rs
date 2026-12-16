@@ -28,7 +28,7 @@
 //! docs/how-it-works.md).
 
 use super::ranges::{LOCAL_RANGES, local_range};
-use crate::os::{self, cert::Stored};
+use crate::os::{self, cert::Stored, hex};
 use std::net::IpAddr;
 
 /// The name of the current user's certificate store Trayward keeps them in.
@@ -239,10 +239,6 @@ fn serial() -> Result<[u8; 16], String> {
         *first = (*first & 0x7f) | 0x40;
     }
     Ok(serial)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What a certificate holds.

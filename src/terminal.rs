@@ -2272,7 +2272,7 @@ fn find_console(
     let before = titles(&candidates);
     let mut bytes = [0u8; 8];
     trayward_core::os::random(&mut bytes).map_err(|e| NoConsole::Failed(Typed::Failed(e)))?;
-    let marker = format!("Trayward {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let marker = format!("Trayward {}", trayward_core::os::hex(&bytes));
     wsl_sh(distro, MARK_SCRIPT, &[tty, &marker], until).map_err(NoConsole::Failed)?;
     let looked = Instant::now();
     let Some(win) = marked_console(&candidates, &marker, &table, titles, until) else {

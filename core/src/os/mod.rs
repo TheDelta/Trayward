@@ -247,10 +247,21 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     })
 }
 
+/// Bytes as lowercase hex digits, two to a byte (a hash, a random name).
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().flat_map(|b| [b >> 4, b & 15]).filter_map(|d| char::from_digit(u32::from(d), 16)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn writes_bytes_as_hex() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(hex(&[]), "");
+    }
     use std::time::{Duration, Instant};
 
     /// The Cargo that builds the tests: a harmless program that is surely there.

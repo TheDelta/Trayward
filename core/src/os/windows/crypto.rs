@@ -25,7 +25,7 @@ pub fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
 mod tests {
     #[test]
     fn hashes_and_draws_random_bytes() {
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let hex = crate::os::hex;
         assert_eq!(
             hex(&super::sha256(b"abc").unwrap()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

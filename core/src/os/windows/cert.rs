@@ -113,7 +113,7 @@ impl Drop for NewKey {
 pub fn new_key(prefix: &str) -> Result<NewKey, String> {
     let mut suffix = [0u8; 8];
     super::crypto::random(&mut suffix)?;
-    let name = format!("{prefix} {}", suffix.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let name = format!("{prefix} {}", crate::os::hex(&suffix));
     let provider = Provider::open()?;
     let mut handle = NCRYPT_KEY_HANDLE::default();
     // SAFETY: a provider handle that is open, an out-pointer to a live handle; the key
@@ -381,7 +381,7 @@ pub(crate) mod testing {
         pub fn new(what: &str) -> Self {
             let mut id = [0u8; 4];
             super::super::crypto::random(&mut id).unwrap();
-            let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+            let hex = crate::os::hex(&id);
             Self(format!("Trayward test {what} {}-{hex}", std::process::id()))
         }
     }

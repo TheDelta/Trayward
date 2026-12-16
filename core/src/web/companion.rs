@@ -1341,7 +1341,7 @@ mod tests {
         let commands = spawn(fake.clone(), vec![device("a")], move |r| drop(tx.lock().unwrap().send(r)));
         commands.send(on(47832)).unwrap();
         let wait = |want: &dyn Fn(&Report) -> bool| {
-            rx.recv_timeout(Duration::from_secs(5)).into_iter().chain(rx.iter()).find(|r| want(r)).is_some()
+            rx.recv_timeout(Duration::from_secs(5)).into_iter().chain(rx.iter()).any(|r| want(&r))
         };
         assert!(wait(&|r| matches!(r, Report::State(State { phase: Phase::Listening(_), .. }))));
         commands.send(Command::Revoke("a".into())).unwrap();

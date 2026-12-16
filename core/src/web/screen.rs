@@ -529,7 +529,7 @@ impl Dialog {
             all.push_str(&format!("\n{}. {}", c.number, c.label));
         }
         let hash = crate::os::sha256(all.as_bytes()).ok()?;
-        Some(hash.iter().map(|b| format!("{b:02x}")).collect())
+        Some(crate::os::hex(&hash))
     }
 }
 

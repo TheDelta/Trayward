@@ -30,7 +30,7 @@
 //! ([`CLEAR_COOKIE`]).
 
 use super::send::{Access, Closed, Pin, Sending, Unlocked};
-use crate::os;
+use crate::os::{self, hex};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -494,7 +494,7 @@ impl Pairing {
         let secret = Secret(base64url(&key));
         key.fill(0);
         let device = Device {
-            id: id.iter().map(|b| format!("{b:02x}")).collect(),
+            id: hex(&id),
             name: name.to_string(),
             key_hash: hex(&key_hash?),
             paired_at: now,
@@ -839,10 +839,6 @@ pub(crate) fn invisible_format(c: char) -> bool {
     matches!(c,
         '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
