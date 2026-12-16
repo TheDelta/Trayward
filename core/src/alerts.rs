@@ -197,11 +197,19 @@ fn shown(warned: &[(String, i64)], key: &str, reset: i64) -> bool {
     warned.iter().any(|(k, r)| k == key && (r - reset).abs() < 3600)
 }
 
-/// The first due warning not shown yet. Everything due counts as shown from
-/// now on, so a lower step doesn't follow a higher one.
+/// The limit a warning is about: its key without the step (`weekly95` → `weekly`).
+fn limit_of(key: &str) -> &str {
+    key.trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+/// The first due warning not shown yet. It and every other due one of its limit
+/// count as shown from now on, so a lower step doesn't follow a higher one; another
+/// limit's stay due and come next time (one bubble at a time).
 pub fn take_fresh(due: Vec<Warning>, warned: &mut Vec<(String, i64)>) -> Option<Warning> {
     let fresh: Vec<Warning> = due.into_iter().filter(|w| !shown(warned, &w.key, w.reset)).collect();
-    for w in &fresh {
+    let first = fresh.first()?;
+    let limit = limit_of(&first.key);
+    for w in fresh.iter().filter(|w| limit_of(&w.key) == limit) {
         warned.push((w.key.clone(), w.reset));
     }
     fresh.into_iter().next()
@@ -294,6 +302,22 @@ mod tests {
         let next =
             Usage { weekly: Some(Limit { used: 85.0, resets_at: Some(T + 220 * HOUR) }), five_hour: None, fable: None };
         assert!(take_fresh(warnings(&next, LEVELS, &[], T), &mut warned).is_some());
+    }
+
+    /// Two limits due in one reading: the second comes with the next one, not never.
+    #[test]
+    fn another_limits_warning_comes_next() {
+        let u = usage(Some(85.0), Some(92.0));
+        let mut warned = Vec::new();
+        let first = take_fresh(warnings(&u, LEVELS, &[], T), &mut warned).map(|w| w.key);
+        let second = take_fresh(warnings(&u, LEVELS, &[], T + 120), &mut warned).map(|w| w.key);
+        let mut both = [first.unwrap(), second.unwrap()];
+        both.sort();
+        assert!(both[0].starts_with("5h") && both[1] == "weekly80", "{both:?}");
+        assert!(take_fresh(warnings(&u, LEVELS, &[], T + 240), &mut warned).is_none());
+        assert_eq!(limit_of("weekly95"), "weekly");
+        assert_eq!(limit_of("5h90"), "5h");
+        assert_eq!(limit_of("pace"), "pace");
     }
 
     #[test]
