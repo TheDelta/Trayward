@@ -26,43 +26,40 @@ impl App {
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let mut needs: Option<&Session> = None;
-        let mut done: Option<&Session> = None;
-        for s in self.sessions.iter().filter(|s| self.listed(s)) {
-            let Some(prev) = before.get(&s.id) else { continue };
-            match (prev, s.status) {
-                (Status::NeedsInput, Status::NeedsInput) => {}
-                // Given back after a tool event of parallel work: announced already.
-                (_, Status::NeedsInput) if s.restored => {}
-                (_, Status::NeedsInput) => needs = Some(s),
-                (Status::Working | Status::NeedsInput, Status::Done) => done = Some(s),
-                _ => {}
-            }
-        }
-        let bubble = needs.map(|s| (s, Status::NeedsInput)).or(done.map(|s| (s, Status::Done)));
-        let bubble = bubble.map(|(s, status)| {
-            let name = s.display_name();
-            let headline = match status {
-                Status::NeedsInput => i18n::f("{0} needs you", &[&name]),
-                _ => i18n::f("{0} is done", &[&name]),
-            };
-            bubble::Model {
-                dark: self.dark,
-                session_id: s.id.clone(),
-                status,
-                urgent: false,
-                headline,
-                detail: s.description().unwrap_or_default().to_string(),
-                badge: None,
-            }
-        });
-        let (needs, done) = (needs.is_some(), done.is_some());
-        if let Some(m) = &bubble {
+        let changed = news(self.sessions.iter().filter(|s| self.listed(s)).filter_map(|s| {
+            // Given back after a tool event of parallel work: announced already.
+            let restored = s.restored && s.status == Status::NeedsInput;
+            before.get(&s.id).filter(|_| !restored).map(|prev| (s, *prev, s.status))
+        }));
+        let models: Vec<bubble::Model> = changed
+            .into_iter()
+            .map(|(s, status)| {
+                let name = s.display_name();
+                let headline = match status {
+                    Status::NeedsInput => i18n::f("{0} needs you", &[&name]),
+                    _ => i18n::f("{0} is done", &[&name]),
+                };
+                bubble::Model {
+                    dark: self.dark,
+                    session_id: s.id.clone(),
+                    status,
+                    urgent: false,
+                    headline,
+                    detail: s.description().unwrap_or_default().to_string(),
+                    badge: None,
+                }
+            })
+            .collect();
+        let needs = models.iter().any(|m| m.status == Status::NeedsInput);
+        let done = models.iter().any(|m| m.status == Status::Done);
+        // Each change goes to the phone and to MQTT; the bubble shows the most urgent.
+        for m in &models {
             self.push_away(&m.headline, Away::of(m.status), Some(&m.session_id));
             let kind = if m.status == Status::NeedsInput { "needs_you" } else { "done" };
             let name = self.sessions.get(&m.session_id).map(crate::sessions::Session::display_name);
             self.mqtt_event(kind, name, &m.headline);
         }
+        let bubble = models.into_iter().next();
         if needs {
             self.play(sound::Kind::NeedsYou);
         }
@@ -240,36 +237,30 @@ impl App {
             return;
         }
         let before = |id: &str| before.iter().find(|s| s.id == id).map(|s| s.status);
-        let mut news = None;
-        for s in next {
-            match (before(&s.id), s.status) {
-                (Some(Status::NeedsInput), Status::NeedsInput) | (None, _) => {}
-                (Some(_), Status::NeedsInput) => news = Some((s, Status::NeedsInput)),
-                (Some(Status::Working | Status::NeedsInput), Status::Done) if news.is_none() => {
-                    news = Some((s, Status::Done));
-                }
-                _ => {}
-            }
+        let changed = news(next.iter().filter_map(|s| before(&s.id).map(|prev| (s, prev, s.status))));
+        let mut bubble = None;
+        // Each change goes to the phone and to MQTT; the bubble shows the most urgent.
+        for (s, status) in changed {
+            let headline = match status {
+                Status::NeedsInput => i18n::f("{0} in {1} needs you", &[&name, &s.project()]),
+                _ => i18n::f("{0} in {1} is done", &[&name, &s.project()]),
+            };
+            // Codex's and Copilot's readers don't keep what their agent wrote: no reply.
+            self.push_away(&headline, Away::of(status), None);
+            let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
+            self.mqtt_event(kind, Some(format!("{name} · {}", s.project())), &headline);
+            bubble.get_or_insert(bubble::Model {
+                dark: self.dark,
+                session_id: s.id.clone(),
+                status,
+                urgent: false,
+                headline,
+                detail: s.title.clone(),
+                badge: None,
+            });
         }
-        let Some((s, status)) = news else { return };
-        let headline = match status {
-            Status::NeedsInput => i18n::f("{0} in {1} needs you", &[&name, &s.project()]),
-            _ => i18n::f("{0} in {1} is done", &[&name, &s.project()]),
-        };
-        let model = bubble::Model {
-            dark: self.dark,
-            session_id: s.id.clone(),
-            status,
-            urgent: false,
-            headline,
-            detail: s.title.clone(),
-            badge: None,
-        };
-        // Codex's and Copilot's readers don't keep what their agent wrote: no reply.
-        self.push_away(&model.headline, Away::of(status), None);
-        let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
-        self.mqtt_event(kind, Some(format!("{name} · {}", s.project())), &model.headline);
-        self.play(if status == Status::NeedsInput { sound::Kind::NeedsYou } else { sound::Kind::Done });
+        let Some(model) = bubble else { return };
+        self.play(if model.status == Status::NeedsInput { sound::Kind::NeedsYou } else { sound::Kind::Done });
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);
         }
@@ -660,7 +651,11 @@ impl App {
         if !self.prefs.forge_bubbles || self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let Some((c, what)) = forge::news(&self.forge, next).into_iter().next() else { return };
+        let mut all = forge::news(&self.forge, next);
+        // One bubble: the most urgent change (a failed pipeline first), and how many more came.
+        all.sort_by_key(|(c, what)| (*what != forge::News::Failed, c.url.clone()));
+        let more = all.len().saturating_sub(1);
+        let Some((c, what)) = all.into_iter().next() else { return };
         let (label, tone) = match what {
             forge::News::Passed => (flyout::checks_text(c.forge, forge::Checks::Passed), bubble::Tone::Success),
             forge::News::Failed => (flyout::checks_text(c.forge, forge::Checks::Failed), bubble::Tone::Danger),
@@ -679,12 +674,32 @@ impl App {
                 status: if failed { Status::NeedsInput } else { Status::Done },
                 urgent: failed,
                 headline,
-                // The project, without its group.
-                detail: c.project.rsplit('/').next().unwrap_or_default().to_string(),
+                // The project, without its group; and how many more changed.
+                detail: match (c.project.rsplit('/').next().unwrap_or_default(), more) {
+                    (project, 0) => project.to_string(),
+                    (project, n) => i18n::f("{0} · {1} more", &[&project, &n]),
+                },
                 badge: Some(bubble::Badge { forge: c.forge, tone, label: label.to_string() }),
             });
         }
     }
+}
+
+/// The sessions that just started to need the user or just finished, from each one's
+/// state before and now (sessions seen for the first time aren't in it): every one of
+/// them, those that need the user first, each in the order given.
+fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(T, Status)> {
+    let (mut needs, mut done) = (Vec::new(), Vec::new());
+    for (s, prev, status) in sessions {
+        match (prev, status) {
+            (Status::NeedsInput, Status::NeedsInput) => {}
+            (_, Status::NeedsInput) => needs.push((s, status)),
+            (Status::Working | Status::NeedsInput, Status::Done) => done.push((s, status)),
+            _ => {}
+        }
+    }
+    needs.extend(done);
+    needs
 }
 
 /// How long a push with a reply waits for its transcript to be read, at most (ms).
@@ -739,5 +754,23 @@ mod tests {
         assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
         // Only a session that needs you or is done sends its last reply along.
         assert!(Away::NeedsYou.with_reply() && Away::Done.with_reply() && !Away::Cache.with_reply());
+    }
+
+    /// Every session that changed in one pass is announced (pushed, published), the ones
+    /// that need the user first; not only the last one seen.
+    #[test]
+    fn announces_every_change_of_a_pass() {
+        use Status::{Done, Idle, NeedsInput, Working};
+        let changed = news([
+            ("a", Working, Done),
+            ("b", Working, NeedsInput),
+            ("c", NeedsInput, Done),
+            ("d", Done, NeedsInput),
+            ("e", NeedsInput, NeedsInput),
+            ("f", Idle, Done),
+            ("g", Done, Working),
+        ]);
+        assert_eq!(changed, [("b", NeedsInput), ("d", NeedsInput), ("a", Done), ("c", Done)]);
+        assert!(news(Vec::<(&str, Status, Status)>::new()).is_empty());
     }
 }
