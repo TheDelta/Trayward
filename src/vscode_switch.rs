@@ -245,4 +245,33 @@ mod tests {
         // The window in front belongs to some process (none in a session without a desktop).
         let _ = foreground_pid();
     }
+
+    /// A folder no VS Code window holds (no lock, no window with its name): nothing is
+    /// started, it says so.
+    #[test]
+    fn says_when_no_window_holds_the_folder() {
+        let dir = TempDir::new("no-window");
+        let cwd = dir.0.join("not-open-anywhere").display().to_string();
+        let target = Target { session_id: "f8c2-04e9".into(), cwd, ide_pid: Some(NO_PROCESS), distro: None };
+        assert!(switch_to(&dir.0, &target).is_err());
+    }
+
+    /// The helper VS Code is started as: waited for while it runs, stopped when it
+    /// takes too long.
+    #[test]
+    fn waits_for_what_it_started() {
+        let cmd = trayward_core::os::system_program("cmd.exe").unwrap();
+        let started = Instant::now();
+        wait(launch(&cmd, &["/c", "exit 0"]).unwrap(), Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Pings for seconds: stopped after a moment.
+        let started = Instant::now();
+        wait(launch(&cmd, &["/c", "ping -n 30 127.0.0.1"]).unwrap(), Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(launch(&missing_program(), &[]).is_err());
+    }
+
+    fn missing_program() -> PathBuf {
+        std::env::temp_dir().join(format!("trayward-no-program-{}.exe", std::process::id()))
+    }
 }
