@@ -47,7 +47,7 @@ body:
         - Statistics
         - Settings
         - Bubbles and sounds
-        - Hooks (instant updates)
+        - Claude Code hooks
         - Sessions in WSL
         - Codex
         - Copilot

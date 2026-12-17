@@ -77,6 +77,17 @@ the week (100 % ÷ 7). Off by default. On plans with a real 5-hour limit it chan
 - **System** (the default): Windows' display language, German if that's German, else English.
 - **English** or **Deutsch**: always that language, whatever Windows uses.
 
+### Welcome
+
+**Show** opens the Welcome page again: what Trayward greets you with on its first start. It says
+in a few lines what Trayward does and which AI coding agents it found on your PC, and has the
+settings worth a look on day one: **Start with Windows**, **Claude Code hooks** (where Claude Code is
+used), **Bubble**, **Volume** and **Language**. They're the same settings as on their own pages,
+and nothing on the Welcome page is switched on unless you click it. **Get started** closes the
+window, **All settings** goes on to the General page. It shows on its own once: on the first start,
+and after an update from a Trayward that didn't have it yet. `trayward.exe --welcome` opens it on
+start whenever you like (with `--demo` too: `npm run demo -- --welcome`).
+
 ## Taskbar page
 
 ### Position
@@ -156,7 +167,7 @@ Taskbar behaviors → **Show my taskbar on all displays**.
 
 ## Sessions page
 
-### Instant updates
+### Claude Code hooks
 
 Adds hooks to Claude Code's settings (`~/.claude/settings.json`), so a session shows as working,
 waiting for you or done the moment it happens, and running agents are counted as they start and
@@ -169,7 +180,10 @@ Trayward ever makes to Claude Code's files. Sessions already open may only pick 
 restart.
 
 **Needs repair** means some of Trayward's entries are missing or point to another copy of the exe:
-switch it on to fix them. Details: [Instant updates (hooks)](how-it-works.md#instant-updates-hooks).
+switch it on to fix them. Details: [Claude Code hooks](how-it-works.md#claude-code-hooks).
+
+While they're off, the flyout has a line at the bottom that turns them on; its × puts it away for
+good, and this switch stays here.
 
 **Can't arrive** means Trayward runs as administrator: Windows keeps the messages of programs that
 don't (the hooks of sessions started normally) away from it. Start Trayward normally again.
@@ -211,7 +225,7 @@ Off: they're always listed, faded.
 
 How often Trayward reads Claude Code's list of running sessions: **2** (the default), **5** or
 **10** seconds. Less often uses less power, and a change shows a few seconds later. With
-[Instant updates](#instant-updates) on, the hooks report most changes at once anyway.
+[Claude Code hooks](#claude-code-hooks) on, the hooks report most changes at once anyway.
 
 ## Notifications page
 
@@ -464,7 +478,7 @@ that shows what the session's agent writes, as it writes it, a second or so late
   ✓ with the first lines of what it returned, ✗ when that was an error, or a ring while it runs.
 - **What it waits for:** while the session needs you, a yellow banner on top says what (the
   notification Claude Code sent, e.g. "Claude needs your permission to use Bash", with
-  [Instant updates](#instant-updates) on) and the tool call it waits on. **Go to session** brings
+  [Claude Code hooks](#claude-code-hooks) on) and the tool call it waits on. **Go to session** brings
   you to its VS Code window or terminal, where you answer it. For a session in a terminal on
   Windows, the banner also shows the dialog as its terminal shows it (the command, the file, the
   question: what a click approves) and its options as buttons, read from the terminal: a

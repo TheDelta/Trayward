@@ -8,7 +8,7 @@ mode) and your MQTT broker.
 
 - [Limits](#limits)
 - [Sessions](#sessions)
-- [Instant updates (hooks)](#instant-updates-hooks)
+- [Claude Code hooks](#claude-code-hooks)
 - [Switching to a session in VS Code](#switching-to-a-session-in-vs-code)
 - [Switching to a session in a terminal](#switching-to-a-session-in-a-terminal)
 - [Statistics](#statistics)
@@ -135,9 +135,9 @@ All of these files are internal to Claude Code and undocumented, so Trayward rea
 and skips anything unexpected. Sessions whose process has exited disappear. Without hooks, a
 session that goes from busy to idle counts as done.
 
-## Instant updates (hooks)
+## Claude Code hooks
 
-Optional. Turning on Settings → Sessions → **Instant updates** adds
+Optional. Turning on Settings → Sessions → **Claude Code hooks** adds
 [hooks](https://code.claude.com/docs/en/hooks) to `~/.claude/settings.json` that run
 `trayward.exe trayward-hook`:
 
@@ -621,7 +621,7 @@ results stay plain text.
 
 **Waiting for you:** while the session needs you (as its state in the flyout says), the window
 shows a banner with what Claude Code's Notification hook said (with
-[Instant updates](#instant-updates-hooks): e.g. "Claude needs your permission to use Bash"; kept in
+[Claude Code hooks](#claude-code-hooks): e.g. "Claude needs your permission to use Bash"; kept in
 memory only, and only while the session still waits since that notification) and the call it waits
 on: the newest tool call without a result, when nothing but calls came after it.
 

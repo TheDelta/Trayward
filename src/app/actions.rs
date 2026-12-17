@@ -1,5 +1,5 @@
 //! What the settings and statistics windows' actions do, and what runs outside event handling (message
-//! boxes, the browser, Instant updates).
+//! boxes, the browser, Claude Code's hooks).
 
 use super::{
     APP_NAME, App, Event, POSTED_LIVE, POSTED_MAILBOX_DIR, POSTED_TRACKING, T_HOUSEKEEPING, dispatch, now, with,
@@ -219,13 +219,13 @@ pub fn open_url(url: &str) {
     });
 }
 
-/// Turns Instant updates (the hooks) on or off after asking. Runs outside event handling.
+/// Turns Claude Code hooks on or off after asking. Runs outside event handling.
 pub fn set_tracking(on: bool) {
     let dir = usage::config_dir();
     let path = tracking::settings_path(&dir);
     if on {
         let text = i18n::f(
-            "Instant updates add hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning Instant updates off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Instant updates?",
+            "Trayward adds hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning them off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Claude Code hooks?",
             &[&path.display()],
         );
         if message(&text, MB_YESNO | MB_ICONINFORMATION) != IDYES {
@@ -237,7 +237,7 @@ pub fn set_tracking(on: bool) {
     let Some(ctl) = with(|a| SendHwnd::new(a.ctl)) else { return };
     std::thread::spawn(move || {
         if let Err(e) = tracking::set(&dir, on) {
-            message(&i18n::f("Couldn't change Instant updates:\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
+            message(&i18n::f("Couldn't change the Claude Code hooks:\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
         }
         post_boxed(ctl, POSTED_TRACKING, tracking::current(&dir));
     });
@@ -449,6 +449,9 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
     };
     match action {
         Action::Page(i) => dispatch(Event::SettingsPage(i)),
+        Action::ShowWelcome => dispatch(Event::SettingsPage(settings_window::page::WELCOME)),
+        Action::AllSettings => dispatch(Event::SettingsPage(settings_window::page::GENERAL)),
+        Action::WelcomeDone => dispatch(Event::SettingsClose),
         Action::Autostart => {
             if let Err(e) = settings::set_autostart(!m.autostart) {
                 message(&i18n::f("Couldn't change \"Start with Windows\":\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);

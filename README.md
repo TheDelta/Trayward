@@ -71,7 +71,7 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
   saved (only on a PC that uses Claude Code), and once a day to GitHub, to see if
   there's a newer Trayward (you can switch that off).
 - **Reads, doesn't touch.** Claude Code's files are only read. The one exception you
-  switch on yourself: hooks for instant updates, which Trayward removes again when you
+  switch on yourself: hooks for instant feedback, which Trayward removes again when you
   switch them off.
 
 > Trayward is an independent project. It is **not affiliated with, endorsed by or
@@ -111,7 +111,7 @@ rows say where theirs is):
 | [Web companion](#web-companion-experimental) (experimental)        | Limits, sessions and live views on your own phone, paired by QR code, HTTPS only |
 | [Session mailbox](#session-mailbox)                                | Unread messages between sessions that leave each other notes in a shared folder  |
 | [Your own extensions](#your-own-extensions)                        | What your own programs report (a backup, a job, a build), from JSON files        |
-| [Instant updates](docs/how-it-works.md#instant-updates-hooks)      | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
+| [Claude Code hooks](docs/how-it-works.md#claude-code-hooks)        | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
 | [Codex CLI and Copilot](#-other-agents-codex-and-copilot-untested) | Their limits and sessions next to Claude's (Settings → Providers; on when found) |
 
 All of it in detail below.
@@ -432,10 +432,12 @@ edges, and please report them.
 1. Download `trayward.exe` from the
    [latest release](https://github.com/TheDelta/Trayward/releases/latest) and put it
    somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\Trayward\`.
-2. Start it. The widget appears to the left of the tray icons.
-3. Right-click it → **Settings…** → **Start with Windows**.
-4. Optional: **Settings → Sessions → Instant updates** for immediate status changes
-   and agent counts (see [hooks](docs/how-it-works.md#instant-updates-hooks)).
+2. Start it. The widget appears to the left of the tray icons, and the first start opens
+   the Welcome page: what Trayward does, and the settings to start with.
+3. There, switch on **Start with Windows** (later: right-click the widget → **Settings…**
+   → General).
+4. Optional: **Claude Code hooks** (also under Settings → Sessions) for immediate status
+   changes and agent counts (see [hooks](docs/how-it-works.md#claude-code-hooks)).
 
 The exe is not code-signed yet (signing is on the [roadmap](ROADMAP.md)). Windows
 SmartScreen may warn the first time (**More
@@ -484,9 +486,9 @@ cargo build --release
 
 | Settings page     | What you can set                                                                                                                                                                                                                                                                             |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| General           | Start with Windows · refresh every 1 to 15 minutes · animations · simulate a 5-hour limit · language (system, English, German)                                                                                                                                                               |
+| General           | Start with Windows · refresh every 1 to 15 minutes · animations · simulate a 5-hour limit · language (system, English, German) · the Welcome page again                                                                                                                                      |
 | Taskbar           | Position: next to the tray or on Windows' Widgets button (app buttons keep away from it) · display mode: normal or slim · limits take turns: off, 5 to 30 s · usage bars: automatic (only when there's room), always, never · solid background · which taskbars show the widget              |
-| Sessions          | Instant updates (hooks) · session details · sessions in WSL · keep statistics · hide archived sessions · how often to check                                                                                                                                                                  |
+| Sessions          | Claude Code hooks · session details · sessions in WSL · keep statistics · hide archived sessions · how often to check                                                                                                                                                                        |
 | Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume and mute · snooze                                                                                                                              |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even, your own percentage for any weekday · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary |
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                                 |
@@ -547,7 +549,7 @@ of its own.
   your own extensions are switched on), with the web companion on its certificates and keys (in
   your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the "Start
   with Windows" entry, CSV files you export (to Downloads), the demo's made-up data
-  (`%TEMP%\trayward-demo`), and (only if you turn on Instant updates) its own hook entries
+  (`%TEMP%\trayward-demo`), and (only if you turn on Claude Code hooks) its own hook entries
   in `~/.claude/settings.json`. Turning them off removes exactly those entries.
 - **Starts** VS Code (to open a session), Explorer (to show a folder, only one on a
   drive or in WSL), your browser (for a link you click), `wsl.exe` (to list running
@@ -563,7 +565,7 @@ number comes from.
 
 ## 🗑️ Uninstall
 
-1. Settings → Sessions → turn **Instant updates** off (removes the hooks), and
+1. Settings → Sessions → turn **Claude Code hooks** off (removes them), and
    Settings → General → turn **Start with Windows** off.
 2. Exit Trayward (right-click → Exit) and delete `trayward.exe`.
 3. Optionally delete `%LOCALAPPDATA%\Trayward` and the registry key

@@ -10,6 +10,7 @@ mod layout;
 mod pages;
 mod status;
 mod web;
+mod welcome;
 
 pub use status::{Status, Tone};
 
@@ -82,6 +83,14 @@ pub mod page {
     pub const WEB: usize = 12;
     pub const OWN_EXTENSIONS: usize = 13;
     pub const ABOUT: usize = 14;
+    /// The Welcome page, on the first start: not in [`PAGES`](super::PAGES), so the
+    /// sidebar never lists it (General → Welcome shows it again).
+    pub const WELCOME: usize = 100;
+}
+
+/// Whether `page` is one the window can show: one of [`PAGES`], or the Welcome page.
+fn is_page(page: usize) -> bool {
+    page < PAGES.len() || page == page::WELCOME
 }
 
 /// Whether the sidebar lists `page`: an extension's page only while it's on
@@ -132,6 +141,9 @@ pub struct Model {
     pub codex_found: bool,
     /// Copilot's agent is used on this PC (its folder exists).
     pub copilot_found: bool,
+    /// The agents whose folders are on this PC, for the Welcome page; none while they're
+    /// looked for.
+    pub agents: Option<Agents>,
     /// Why Copilot's limit couldn't be read, if so.
     pub copilot_error: Option<String>,
     /// How `glab` and `gh` stand: found, and (while merge and pull requests are on) logged in.
@@ -170,6 +182,24 @@ pub struct Model {
     pub week_plan: Option<crate::forecast::Plan>,
     /// The web companion: how it stands, the paired devices (the demo's made up).
     pub web: Web,
+}
+
+/// The agents whose folders are on this PC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Agents {
+    pub claude: bool,
+    pub codex: bool,
+    pub copilot: bool,
+}
+
+impl Agents {
+    /// Their names, of those found.
+    pub fn names(self) -> Vec<&'static str> {
+        [(self.claude, "Claude Code"), (self.codex, "Codex"), (self.copilot, "Copilot")]
+            .into_iter()
+            .filter_map(|(found, name)| found.then_some(name))
+            .collect()
+    }
 }
 
 /// The web companion's page.
@@ -451,7 +481,8 @@ pub enum Action {
     ShowDevices(usize),
     /// Forget the web companion's activity log (asks first).
     ClearActivity,
-    /// An entry of that log: nothing to click (`Kind::Info`), there for screen readers.
+    /// Text that's only shown (an entry of that log, the Welcome page's words): nothing to
+    /// click (`Kind::Info`), there for screen readers.
     Entry,
     /// Switch sending text from phones on (asks first; a PIN first) or off.
     WebSend(bool),
@@ -459,6 +490,12 @@ pub enum Action {
     MaySend(String, bool),
     /// Switch answering a session's dialogs from phones on (asks first) or off.
     WebAnswer(bool),
+    /// Show the Welcome page again (General → Welcome).
+    ShowWelcome,
+    /// Done with the Welcome page: close the window.
+    WelcomeDone,
+    /// Done with the Welcome page: on to the General page.
+    AllSettings,
 }
 
 /// A place the Tab key stops at: a drawn area (by its index in the hits), or a text field.
@@ -619,6 +656,10 @@ impl SettingsWindow {
         self.form = None;
         self.select = None;
         self.fields.clear();
+        // The Welcome page shows once (or when asked for): the next time, the settings.
+        if self.page == page::WELCOME {
+            self.page = page::GENERAL;
+        }
         // Laid out again without the list or the form: opening the window with the same
         // model lays out nothing, and their areas would be left (a list's options taking
         // every click).
@@ -633,7 +674,7 @@ impl SettingsWindow {
             return;
         }
         // Its extension was switched off: the Extensions page, where that happened.
-        if !page_shown(self.page, &model.prefs) {
+        if !page_shown(self.page, &model.prefs) && self.page != page::WELCOME {
             self.page = page::EXTENSIONS;
         }
         frame::set_dark(hwnd, model.dark);
@@ -642,7 +683,7 @@ impl SettingsWindow {
     }
 
     pub fn set_page(&mut self, page: usize) {
-        if page < PAGES.len() && page != self.page {
+        if is_page(page) && page != self.page {
             self.page = page;
             self.hover = None;
             // A form or a list doesn't follow to another page.
@@ -996,6 +1037,7 @@ mod tests {
             claude_found: true,
             codex_found: false,
             copilot_found: false,
+            agents: Some(Agents { claude: true, codex: false, copilot: false }),
             copilot_error: Some("gh: program not found".into()),
             forge_tools: Default::default(),
             forge_note: None,
@@ -1092,6 +1134,13 @@ mod tests {
         assert_eq!(w.page, page::ABOUT);
         w.set_page(PAGES.len());
         assert_eq!(w.page, page::ABOUT);
+        // The Welcome page, outside the sidebar's pages; closing leaves it, so the next
+        // Settings opens the settings.
+        w.set_page(page::WELCOME);
+        assert_eq!(w.page, page::WELCOME);
+        w.close();
+        assert_eq!(w.page, page::GENERAL);
+        w.set_page(page::ABOUT);
         w.set_form(Some(Form::Broker { tls: false }));
         w.set_form(Some(Form::Broker { tls: false }));
         assert_eq!(w.form, Some(Form::Broker { tls: false }));

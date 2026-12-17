@@ -6,7 +6,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
 
 ## Versions and releases
 
-- **SemVer** (settings, the command-line flags `--demo` and `trayward-hook`, the hook
+- **SemVer** (settings, the command-line flags `--demo`, `--welcome` and `trayward-hook`, the hook
   entries in Claude Code's settings and where Trayward keeps its data are contracts;
   a major version means one of them breaks). `trayward-terminal`, which Trayward starts itself
   with to look at a terminal, is not one: nothing else calls it.

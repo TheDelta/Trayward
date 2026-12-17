@@ -39,6 +39,7 @@ python -m venv .venv                     # the Python tools (Ruff, zizmor, actio
 cargo install --locked cargo-deny@0.21.0 # checks the crates (advisories, licenses, sources)
 cargo build --release                    # target\release\trayward.exe
 .\target\release\trayward.exe --demo     # made-up sessions and usage, nothing of yours
+npm run demo -- --welcome                # the demo, opening on the Welcome page
 ```
 
 The Python tools install as in CI: wheels only, so no package's setup script runs, except

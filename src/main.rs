@@ -4,7 +4,8 @@
 //!
 //! Started without arguments it is the taskbar app. Claude Code runs the same
 //! exe with `trayward-hook` for each hook event (see `hook.rs`). With
-//! `--demo` it shows made-up sessions and usage instead (see `demo.rs`).
+//! `--demo` it shows made-up sessions and usage instead (see `demo.rs`); `--welcome`
+//! (also after `--demo`) opens the Welcome page on start.
 //! Trayward starts itself with `trayward-terminal` for the moment it looks at a
 //! session's terminal (see `terminal.rs`).
 

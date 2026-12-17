@@ -78,6 +78,12 @@ pub(super) fn render<'a>(
         card: None,
     };
 
+    // The first start's welcome: a page of its own, without the sidebar.
+    if page == page::WELCOME {
+        super::welcome::render(&mut l, m)?;
+        return l.finish();
+    }
+
     // Navigation.
     let hush = m.hush(trayward_core::os::now_ms() / 1000);
     let mut y = PAD + 8.0;
@@ -176,14 +182,9 @@ pub(super) fn render<'a>(
                 p.simulate_five_hour,
                 Action::SimulateFiveHour,
             )?;
-            use crate::i18n::Choice;
-            // The languages in their own names.
-            let options = [
-                ("System".to_string(), Action::Language(Choice::System), p.language == Choice::System),
-                ("English".to_string(), Action::Language(Choice::English), p.language == Choice::English),
-                ("Deutsch".to_string(), Action::Language(Choice::German), p.language == Choice::German),
-            ];
-            l.select_card(y, "Language", "System: Windows' display language", Select::Language, &options)?;
+            y += language_card(&mut l, y, CARD_H, p)?;
+            let options = [("Show".to_string(), Action::ShowWelcome, false)];
+            l.buttons_card(y, "Welcome", "What Trayward does, and the settings to start with", &options)?;
         }
         page::TASKBAR => {
             // Lower cards than elsewhere: this page has the most of them, and
@@ -303,19 +304,7 @@ pub(super) fn render<'a>(
             )?;
         }
         page::SESSIONS => {
-            let hooks_desc = match m.tracking {
-                tracking::State::Outdated => {
-                    l.desc_style = Some(DescStyle { color: pal.warn, spin: None });
-                    "Needs repair: switch on to fix"
-                }
-                // Windows keeps other programs' messages away from one run as administrator.
-                tracking::State::On if m.elevated => {
-                    l.desc_style = Some(DescStyle { color: pal.warn, spin: None });
-                    "Can't arrive: Trayward runs as administrator"
-                }
-                _ => "Hooks: instant changes, agent counts",
-            };
-            y += l.toggle_card(y, "Instant updates", hooks_desc, m.tracking == tracking::State::On, Action::Hooks)?;
+            y += hooks_card(&mut l, y, CARD_H, m)?;
             y += l.toggle_card(
                 y,
                 "Session details",
@@ -364,20 +353,7 @@ pub(super) fn render<'a>(
             y += l.sound_card(y, h, "Sound when a session needs you", Kind::NeedsYou, p)?;
             y += l.sound_card(y, h, "Sound when a session is done", Kind::Done, p)?;
             y += l.sound_card(y, h, "Sound when a cache runs out", Kind::Cache, p)?;
-            // Mute is one of the choices: a volume picked turns sounds on again.
-            let mut options = vec![("Mute".to_string(), Action::Mute, p.muted)];
-            options.extend(
-                settings::VOLUMES
-                    .iter()
-                    .map(|(v, label)| (label.to_string(), Action::Volume(*v), !p.muted && *v == p.volume)),
-            );
-            let desc = if p.muted {
-                l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Info), spin: None });
-                "Muted: no sounds until you pick a volume"
-            } else {
-                "For the built-in sounds"
-            };
-            y += l.choice_card_h(y, h, "Volume", desc, &options)?;
+            y += volume_card(&mut l, y, h, p)?;
             let now = trayward_core::os::now_ms() / 1000;
             match m.snoozed_until.filter(|u| *u > now) {
                 Some(until) => {
@@ -936,6 +912,52 @@ pub(super) fn render<'a>(
     l.finish()
 }
 
+/// The Claude Code hooks card (Sessions, Welcome), `h` high: the hooks, and why they
+/// wouldn't work.
+pub(super) fn hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    let warn = l.pal.warn;
+    let desc = match m.tracking {
+        tracking::State::Outdated => {
+            l.desc_style = Some(DescStyle { color: warn, spin: None });
+            "Needs repair: switch on to fix"
+        }
+        // Windows keeps other programs' messages away from one run as administrator.
+        tracking::State::On if m.elevated => {
+            l.desc_style = Some(DescStyle { color: warn, spin: None });
+            "Can't arrive: Trayward runs as administrator"
+        }
+        _ => "Instant feedback: session changes, agent counts",
+    };
+    l.toggle_card_h(y, h, "Claude Code hooks", desc, m.tracking == tracking::State::On, Action::Hooks)
+}
+
+/// The Volume card (Notifications, Welcome), `h` high. Mute is one of the choices: a
+/// volume picked turns sounds on again.
+pub(super) fn volume_card(l: &mut Layout, y: f32, h: f32, p: &settings::Prefs) -> Result<f32> {
+    let mut options = vec![("Mute".to_string(), Action::Mute, p.muted)];
+    options.extend(
+        settings::VOLUMES.iter().map(|(v, label)| (label.to_string(), Action::Volume(*v), !p.muted && *v == p.volume)),
+    );
+    let desc = if p.muted {
+        l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Info), spin: None });
+        "Muted: no sounds until you pick a volume"
+    } else {
+        "For the built-in sounds"
+    };
+    l.choice_card_h(y, h, "Volume", desc, &options)
+}
+
+/// The Language card (General, Welcome), `h` high: the languages in their own names.
+pub(super) fn language_card(l: &mut Layout, y: f32, h: f32, p: &settings::Prefs) -> Result<f32> {
+    use crate::i18n::Choice;
+    let options = [
+        ("System".to_string(), Action::Language(Choice::System), p.language == Choice::System),
+        ("English".to_string(), Action::Language(Choice::English), p.language == Choice::English),
+        ("Deutsch".to_string(), Action::Language(Choice::German), p.language == Choice::German),
+    ];
+    l.select_card_h(y, h, "Language", "System: Windows' display language", Select::Language, &options)
+}
+
 /// The Away page's card with a push service's priority for each kind of push: a
 /// drop-down list each for "needs you", "done" and "cache runs out", Default (none
 /// sent) and then the priorities the service takes.
@@ -1299,13 +1321,16 @@ mod tests {
             include_str!("pages.rs"),
             include_str!("forms.rs"),
             include_str!("status.rs"),
+            include_str!("welcome.rs"),
         ]
         .map(|src| src.split("#[cfg(test)]\nmod tests").next().unwrap_or_default())
         .concat();
         let mut untranslated = Vec::new();
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
-            for (page, (name, _)) in PAGES.iter().enumerate() {
+            // Every page, and the Welcome page the sidebar doesn't list.
+            let all = PAGES.iter().map(|(name, _)| *name).enumerate().chain([(page::WELCOME, "Welcome")]);
+            for (page, name) in all {
                 i18n::take_untranslated();
                 let hits = render(None, &model(), page, None, None, None, None).unwrap().hits;
                 let cut = gfx::take_cut();

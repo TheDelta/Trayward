@@ -99,7 +99,7 @@ src/                 the Windows app
   main.rs            entry: the app, the hook mode (trayward-hook), the terminal helper (trayward-terminal), --demo
   app/mod.rs         App state, events and their handling, timers, saving the state
   app/procs.rs       start-up, the message loop, the window procedures
-  app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Instant updates
+  app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Claude Code hooks
   app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
   app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
   app/web.rs         the web companion's thread, its reports, the pairing window's code; its page's
@@ -129,6 +129,8 @@ src/                 the Windows app
     forms.rs         the settings edited in fields (broker, push service, budgets), the inbox list
     status.rs        the cards' status lines and their tones (Status, Tone)
     web.rs           the web companion's page: address and port, pairing, devices, certificate
+    welcome.rs       the Welcome page on the first start (no sidebar): what Trayward does, the
+                     agents found, the first settings (the same cards as on their own pages)
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
@@ -222,6 +224,7 @@ npm run demo                            # builds and starts the demo next to it
 cargo build --release
 .\target\release\trayward.exe          # the real one: only one runs (a mutex)
 .\target\release\trayward.exe --demo   # made-up data in %TEMP%\trayward-demo; its own mutex
+npm run demo -- --welcome               # the demo, opening on the Welcome page (--welcome works alone too)
 ```
 
 In WSL (the repository on a Windows drive) `scripts/run.mjs` does the same with Windows' cargo and
@@ -310,7 +313,9 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 - **Settings** live in the registry (`settings.rs`), state in a JSON file
   (`store.rs`). Every settings card has help: a `### <card title>` section in
   `docs/settings.md` and its short text in `help.rs` (its German in `i18n/de.rs`); a test
-  checks that both match. New settings get a default that keeps today's behaviour. The state
+  checks that both match. New settings get a default that keeps today's behaviour. `SettingsVersion` says what the settings on a PC went through
+  (`settings::SETTINGS_VERSION`, none before it was kept): raise it for a step every user should go
+  through once more, also who updates, as the Welcome page does (`settings::WELCOME_SINCE`). The state
   file is written by its own thread (`store::Writer`), half a minute after a change (and at once
   on exit and shutdown): `App::save` only hands it over.
 - **Other programs** (`gh`, `glab`, `git`, `gpg`, `wsl`) are started through `os::run`: no
@@ -352,7 +357,7 @@ How to use them: [CONTRIBUTING.md](CONTRIBUTING.md),
 [.github/workflows/README.md](.github/workflows/README.md). The decisions behind
 them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not undo:
 
-- **SemVer:** settings, command-line flags (`--demo`, `trayward-hook`), the hook
+- **SemVer:** settings, command-line flags (`--demo`, `--welcome`, `trayward-hook`), the hook
   entries and where Trayward keeps its data are contracts (`trayward-terminal` is not: only
   Trayward starts itself with it). The version in
   `Cargo.toml` is the only one; nobody tags by hand (Prepare release, then the merge
