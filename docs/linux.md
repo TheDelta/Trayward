@@ -42,7 +42,8 @@ gnome-extensions enable trayward@thedelta.github.io
 
 ## Build and run
 
-There are no packages yet: build it from source. You need Rust 1.85 or newer
+There are no published packages yet: build it from source, or build a package of your own
+([below](#packages)). You need Rust 1.85 or newer
 ([rustup](https://rustup.rs/)) and the headers of OpenSSL, D-Bus, GTK 4 and libadwaita (1.4 or
 newer: Ubuntu 24.04, Debian 13, Fedora 40 and later):
 
@@ -65,6 +66,30 @@ trayward
 `trayward-gtk` is the settings and statistics windows (GTK 4 and libadwaita); the tray runs
 without it, and then its menu has no Settings or Statistics. Without the GTK headers, leave out
 `--features gtk` and the second `install`.
+
+`packaging/linux/install.sh` installs all of it at once (the programs, a launcher, the icon and
+the GNOME Shell extension): `packaging/linux/install.sh --prefix ~/.local` for you alone, or
+`sudo packaging/linux/install.sh` into `/usr/local`.
+
+### Packages
+
+The recipes are in `packaging/`, each building the tray, the windows and the GNOME Shell
+extension (as a package of its own) for the system it runs on:
+
+- **Fedora, openSUSE** (`.rpm`): `packaging/rpm/trayward.spec`, from the release's tag; cargo
+  fetches the crates, so turn on the network for a COPR project.
+
+  ```sh
+  rpmbuild -ba packaging/rpm/trayward.spec
+  ```
+
+- **Arch** (the AUR): `packaging/arch/PKGBUILD`, `makepkg -si` in that folder.
+- **Debian, Ubuntu, Mint** (`.deb`): `packaging/deb/build-deb.sh` builds both packages for the
+  release it runs on into `target/deb/` (Ubuntu 24.04's own Rust is too old: use rustup's), then
+  `sudo apt install ./target/deb/*.deb`.
+
+Each was tried on Fedora 45, Arch, Debian 13 and Ubuntu 24.04: built, installed, started. They
+aren't published anywhere yet (see the [roadmap](../ROADMAP.md)).
 
 Run it from a terminal the first time: if no tray is there yet, it says so (and shows the
 icon as soon as one comes). `trayward --demo` shows made-up data and reads nothing of yours.
@@ -125,6 +150,6 @@ Windows.
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
   weeks, the live view, the web companion's pairing.
 - **Codex and Copilot**, MQTT, away mode, merge requests, the GPG timer, the system monitor.
-- **Packages** (`.deb`, `.rpm`, the AUR) and builds for ARM.
+- **Published packages** (COPR, the AUR, an apt repository) and builds for ARM.
 
 What comes when is in the [roadmap](../ROADMAP.md).

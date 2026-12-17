@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thedelta.Trayward</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Trayward</name>
+  <summary>Your AI coding agents' usage limits and sessions in the tray</summary>
+  <description>
+    <p>
+      Trayward shows how much of Claude Code's 5-hour and weekly limits you've used, as two bars
+      in the tray (or GNOME's top bar), and your sessions with their state: working, needing you,
+      done. It notifies you when a session needs you or is done, and before a limit runs out.
+    </p>
+    <p>
+      It reads Claude Code's own files and never changes them, apart from the hooks it adds when
+      you turn on instant updates. It is not affiliated with Anthropic.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.thedelta.Trayward.desktop</launchable>
+  <url type="homepage">https://github.com/TheDelta/Trayward</url>
+  <url type="bugtracker">https://github.com/TheDelta/Trayward/issues</url>
+  <developer id="io.github.thedelta">
+    <name>TheDelta</name>
+  </developer>
+  <provides>
+    <binary>trayward</binary>
+    <binary>trayward-gtk</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+</component>

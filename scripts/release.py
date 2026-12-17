@@ -35,6 +35,12 @@ PACKAGE = re.compile(r"^\[package\]\n(?:(?!\[).*\n)*(?:(?!\[).+)?", re.M)
 LINK = re.compile(r"\[[^\]]+\]: ")
 UNRELEASED = "## [Unreleased]"
 VERSION_FILE, LOCK_FILE, CHANGELOG_MD = "Cargo.toml", "Cargo.lock", "CHANGELOG.md"
+# The Linux packages' recipes name the version too (the line, and its part before the version).
+# They take final versions only: RPM and pacman read a `-` as the start of the package's release.
+PACKAGING = (
+    ("packaging/rpm/trayward.spec", r"^(Version:\s+)\S+"),
+    ("packaging/arch/PKGBUILD", r"^(pkgver=)\S+"),
+)
 PRE = ("prepatch", "preminor", "premajor")
 
 
@@ -121,7 +127,8 @@ def repo_url(root):
 
 
 def set_version(root, version):
-    """The version in Cargo.toml's [package] and in Cargo.lock's entry for it."""
+    """The version in Cargo.toml's [package], in Cargo.lock's entry for it, and (a final one)
+    in the Linux packages' recipes."""
     text = read(root, VERSION_FILE)
     m = package_field(text, "version")
     write(root, VERSION_FILE, f"{text[: m.start(1)]}{version}{text[m.end(1) :]}")
@@ -132,6 +139,16 @@ def set_version(root, version):
             rf'^(\[\[package\]\]\nname = "{re.escape(name.group(1))}"\nversion = ")[^"]*"', re.M
         )
         write(root, LOCK_FILE, entry.sub(lambda e: f'{e.group(1)}{version}"', lock, count=1))
+    if "-" in version:
+        return
+    for recipe, pattern in PACKAGING:
+        if os.path.exists(os.path.join(root, recipe)):
+            text = read(root, recipe)
+            write(
+                root,
+                recipe,
+                re.sub(pattern, lambda m: f"{m.group(1)}{version}", text, count=1, flags=re.M),
+            )
 
 
 def released(root):
