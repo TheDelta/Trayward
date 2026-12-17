@@ -332,6 +332,8 @@ pub struct Model {
     pub hush: crate::settings::Hush,
     /// Until when notifications are snoozed (unix seconds), for the sign's tooltip.
     pub snoozed_until: Option<i64>,
+    /// A newer release of Trayward: a line at the bottom leads to its page.
+    pub update: Option<crate::update::Release>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +363,8 @@ pub enum Action {
     Folder(std::path::PathBuf),
     /// Resume snoozed notifications, or unmute sounds (the header's sign).
     EndHush,
+    /// Skip a newer release (its version): its line goes until a newer one is out.
+    SkipUpdate(String),
 }
 
 /// How the session list is shown: the flyout's own state, not the app's.
@@ -459,19 +463,55 @@ fn kind_of(action: &Action) -> hits::Kind {
     }
 }
 
-/// A text link with a hover background; returns its height.
-fn link(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, label: &str, y: f32, action: Action) -> Result<f32> {
+/// A text link with a hover background, an icon before it if given; returns its height.
+#[allow(clippy::too_many_arguments, reason = "a link's text, icon, place and action")]
+fn link(
+    g: &gfx::Gfx,
+    hits: &mut Hits,
+    pal: &Palette,
+    label: &str,
+    icon: Option<char>,
+    y: f32,
+    action: Action,
+) -> Result<f32> {
+    let icon = icon.map(|i| g.glyph(i, 13.0)).transpose()?;
+    let indent = icon.as_ref().map_or(0.0, |i| i.width + 8.0);
     let t = g.text(label, 13.0, SEMIBOLD, None)?;
-    let (x, w, h) = (PAD - 6.0, t.width + 12.0, t.height + 8.0);
+    let (x, w, h) = (PAD - 6.0, indent + t.width + 12.0, t.height + 8.0);
     let group = hits.list.len() + 1000;
     if let Some(c) = hits.canvas {
         if hits.next_hovered() {
             c.fill_round_rect(x, y, w, h, 4.0, pal.row_hover);
         }
-        c.text(&t, PAD, y + 4.0, pal.accent);
+        if let Some(i) = &icon {
+            c.text(i, PAD, y + 4.0 + (t.height - i.height) / 2.0, pal.accent);
+        }
+        c.text(&t, PAD + indent, y + 4.0, pal.accent);
     }
     hits.push(x, y, w, h, group, action, label);
     Ok(h)
+}
+
+/// Segoe Fluent Icons' download arrow, before the line about a newer release.
+const DOWNLOAD: char = '\u{E896}';
+/// Segoe Fluent Icons' cross: the × that puts a footer line away.
+const CLOSE: char = '\u{E711}';
+
+/// A small × at the right end of the footer line at `y` (`h` high), that does `action`:
+/// it puts that line away. Dim, and hover-highlighted like the links.
+fn dismiss(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, y: f32, h: f32, action: Action, name: &str) -> Result<()> {
+    let w = h;
+    let x = WIDTH - PAD + 6.0 - w;
+    let group = hits.list.len() + 1000;
+    if let Some(c) = hits.canvas {
+        if hits.next_hovered() {
+            c.fill_round_rect(x, y, w, h, 4.0, pal.row_hover);
+        }
+        let cross = g.glyph(CLOSE, 10.0)?;
+        c.text(&cross, x + (w - cross.width) / 2.0, y + (h - cross.height) / 2.0, pal.text_dim);
+    }
+    hits.push(x, y, w, h, group, action, name);
+    Ok(())
 }
 
 /// Lays out the flyout and returns its height and clickable areas.
@@ -769,7 +809,7 @@ pub fn render<'a>(
     y += header.height + 6.0;
 
     if m.tracking == tracking::State::Outdated {
-        y += link(&g, &mut hits, pal, t("Repair session hooks"), y, Action::EnableTracking)? + 4.0;
+        y += link(&g, &mut hits, pal, t("Repair session hooks"), None, y, Action::EnableTracking)? + 4.0;
     }
     let (active, idle): (Vec<&SessionRow>, Vec<&SessionRow>) =
         m.sessions.iter().partition(|r| r.status != Status::Idle);
@@ -830,9 +870,9 @@ pub fn render<'a>(
     }
     let not_shown = m.sessions.len() - active_shown - idle_shown;
     if not_shown > 0 {
-        y += 2.0 + link(&g, &mut hits, pal, &f("+{0} more", &[&not_shown]), y + 2.0, Action::MoreSessions)?;
+        y += 2.0 + link(&g, &mut hits, pal, &f("+{0} more", &[&not_shown]), None, y + 2.0, Action::MoreSessions)?;
     } else if v.expanded && cut > 0 {
-        y += 2.0 + link(&g, &mut hits, pal, t("Show fewer"), y + 2.0, Action::FewerSessions)?;
+        y += 2.0 + link(&g, &mut hits, pal, t("Show fewer"), None, y + 2.0, Action::FewerSessions)?;
     }
 
     // The user's own merge and pull requests.
@@ -884,9 +924,17 @@ pub fn render<'a>(
         }
     }
 
-    // Footer links.
-    if m.hidden > 0 || m.tracking == tracking::State::Off {
+    // Footer links: a newer release first, where it's seen.
+    if m.hidden > 0 || m.tracking == tracking::State::Off || m.update.is_some() {
         y += 6.0;
+    }
+    if let Some(u) = &m.update {
+        let label = f("Trayward {0} is out: what's new", &[&u.version]);
+        let h = link(&g, &mut hits, pal, &label, Some(DOWNLOAD), y, Action::Open(u.url.clone()))?;
+        hits.help(t("Opens its page on GitHub: what's new and the download"));
+        dismiss(&g, &mut hits, pal, y, h, Action::SkipUpdate(u.version.clone()), t("Skip this version"))?;
+        hits.help(t("Hides it until a newer one is out; Settings → About still has it"));
+        y += h;
     }
     if m.hidden > 0 {
         let label = if m.hidden == 1 {
@@ -894,10 +942,10 @@ pub fn render<'a>(
         } else {
             f("Show {0} hidden sessions", &[&m.hidden])
         };
-        y += link(&g, &mut hits, pal, &label, y, Action::UnhideAll)?;
+        y += link(&g, &mut hits, pal, &label, None, y, Action::UnhideAll)?;
     }
     if m.tracking == tracking::State::Off {
-        y += link(&g, &mut hits, pal, t("Turn on instant updates (hooks)"), y, Action::EnableTracking)?;
+        y += link(&g, &mut hits, pal, t("Turn on instant updates (hooks)"), None, y, Action::EnableTracking)?;
     }
     let height = y + PAD - 4.0;
     if let (Some(c), Some(hit)) = (c, focus.and_then(|(i, _)| hits.list.get(i))) {
@@ -2329,6 +2377,7 @@ mod tests {
             extensions: Vec::new(),
             hush: crate::settings::Hush::None,
             snoozed_until: None,
+            update: None,
             mine: vec![forge::Change {
                 forge: forge::Forge::GitLab,
                 number: 42,
@@ -2651,12 +2700,44 @@ mod tests {
         }
     }
 
+    /// A newer release than this one.
+    fn release() -> crate::update::Release {
+        crate::update::Release { version: "9.1.0".into(), url: "https://example.com/releases/tag/v9.1.0".into() }
+    }
+
+    /// A newer release: a line at the bottom, above the other footer links, a link to
+    /// its page, named for screen readers; none without one.
+    #[test]
+    fn a_newer_release_shows_at_the_bottom() {
+        let base = model();
+        let without = drawn(&base, None, &View::default());
+        let m = Model { update: Some(release()), ..base };
+        let with = drawn_hovering_each(&m, &View::default());
+        let open = Action::Open(release().url);
+        assert!(!without.hits.iter().any(|h| h.action == open));
+        assert!(with.height > without.height);
+        let hit = with.hits.iter().find(|h| h.action == open).unwrap();
+        assert_eq!(hit.desc.name, "Trayward 9.1.0 is out: what's new");
+        assert_eq!(hit.desc.kind, crate::hits::Kind::Link);
+        assert!(!hit.desc.help.is_empty());
+        // Above "Show hidden sessions", under everything else.
+        let footer = Action::UnhideAll;
+        assert!(with.hits.iter().filter(|h| h.action == footer).all(|h| h.y > hit.y));
+        assert!(with.hits.iter().filter(|h| h.action != footer).all(|h| h.y <= hit.y));
+        // Its ×, at the line's right end: skips this version.
+        let skip = with.hits.iter().find(|h| h.action == Action::SkipUpdate("9.1.0".into())).unwrap();
+        assert_eq!(skip.desc.name, "Skip this version");
+        assert_eq!(skip.y, hit.y);
+        assert!(skip.x > hit.x + hit.w && skip.x + skip.w <= WIDTH);
+    }
+
     /// [`model`] with everything else the flyout can show: the mailbox, extensions
     /// (one out of date), more merge requests, a week with a forecast.
     fn full() -> Model {
         let mut m = model();
         m.weekly_plan = Some(week(46.0));
         m.mailbox = Some(mail());
+        m.update = Some(release());
         m.extensions = vec![extension(NOW - 10), extension(NOW - 7200)];
         let change = |forge, number, draft, checks| forge::Change {
             forge,

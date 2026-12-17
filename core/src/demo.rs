@@ -755,6 +755,14 @@ fn generate(base: &Path, now: i64, utc_offset: i64) -> PathBuf {
 static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
 
 /// How the demo's GPG key timer setup stands: GnuPG there, and (switched on) the key unlocked.
+/// A made-up newer release than `current` (the next minor version), so the demo shows
+/// where a newer release appears: its page is the project's list of releases.
+pub fn release(current: &str) -> Option<crate::update::Release> {
+    let (major, minor, _) = crate::update::version(current)?;
+    let url = format!("{}/releases", crate::update::REPO_URL);
+    Some(crate::update::Release { version: format!("{major}.{}.0", minor + 1), url })
+}
+
 pub fn gpg_check(on: bool) -> crate::gpg::Check {
     use crate::gpg::Check;
     if on { Check::Ready { running: true, cached: true } } else { Check::Found { git: true, gpg: true } }
@@ -1172,6 +1180,15 @@ fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The demo's newer release: the next minor version, and a page the app would open.
+    #[test]
+    fn makes_up_a_newer_release() {
+        let r = release("0.4.2").unwrap();
+        assert_eq!(r.version, "0.5.0");
+        assert!(crate::update::still_newer(&r, "0.4.2"));
+        assert!(release("not a version").is_none());
+    }
 
     /// The first session's stream: read as Claude Code's lines, a turn of replies, calls
     /// and their results, then the next prompt; only that session's transcript grows.

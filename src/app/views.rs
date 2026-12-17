@@ -111,14 +111,31 @@ impl App {
         }
     }
 
+    /// The newer release to tell about: none while "Check for updates" is off (one found
+    /// before stays kept, for when it's on again).
+    pub(super) fn shown_update(&self) -> Option<&crate::update::Release> {
+        self.update.as_ref().filter(|_| self.prefs.update_check)
+    }
+
+    /// The newer release to point at: one shown and not skipped. The flyout's line, the
+    /// widget's and the sidebar's dots, the tooltip and the bubble; About and the menu
+    /// keep a skipped one ([`shown_update`](Self::shown_update)).
+    pub(super) fn new_update(&self) -> Option<&crate::update::Release> {
+        self.shown_update().filter(|u| self.update_skipped.as_deref() != Some(u.version.as_str()))
+    }
+
     /// What Settings → About says about updates.
     fn update_status(&self) -> settings_window::Status {
         use settings_window::{Status, Tone};
-        if crate::demo::active() {
-            return Status::new(Tone::Plain, i18n::t("The demo doesn't check"));
-        }
         if self.update_checking {
             return Status::new(Tone::Busy, i18n::t("Checking…"));
+        }
+        // Worth knowing, nothing wrong: blue, like the sidebar's dot.
+        if let Some(u) = self.shown_update() {
+            return Status::new(Tone::Info, i18n::f("Version {0} is out", &[&u.version]));
+        }
+        if crate::demo::active() {
+            return Status::new(Tone::Plain, i18n::t("The demo doesn't check"));
         }
         if let Some(e) = &self.update_error {
             return Status::new(Tone::Warn, i18n::f("Couldn't check: {0}", &[e]));
@@ -232,6 +249,10 @@ impl App {
         if self.stale() {
             let when = self.fetched_at.map_or_else(|| i18n::t("never").to_string(), |at| timefmt::local_time(at, true));
             rows.push((i18n::t("Updated").to_string(), i18n::f("{0} (refresh failed)", &[&when])));
+        }
+        // A newer release: what the widget's dot is.
+        if let Some(u) = self.new_update() {
+            rows.push(("Trayward".to_string(), i18n::f("Version {0} is out", &[&u.version])));
         }
         // The user's own extensions, each under a line and its label, as in the flyout;
         // out of date, the label says so and the rows are left out.
@@ -575,6 +596,7 @@ impl App {
             weekly_pace: week.as_ref().map(forecast::Plan::standing),
             day_over_pace: week.as_ref().is_some_and(forecast::Plan::today_over_pace),
             hush: self.hush(),
+            update: self.new_update().is_some(),
         };
         // Limits take turns: today's limit with the 5-hour one (slim: all of
         // them). The clock picks the turn, so every widget shows the same.
@@ -634,6 +656,7 @@ impl App {
             gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
             hush: self.hush(),
             snoozed_until: self.snoozed_until,
+            update: self.new_update().cloned(),
         }
     }
 
@@ -902,7 +925,8 @@ impl App {
             elevated: win::elevated(),
             autostart: self.autostart,
             push_status: self.push_status.clone(),
-            update: self.update.clone(),
+            update: self.shown_update().cloned(),
+            update_new: self.new_update().is_some(),
             update_status: self.update_status(),
             mailbox_folder: self.mailbox_folder(),
             mailbox_note: self.mailbox_note.clone(),

@@ -147,9 +147,13 @@ impl App {
         });
     }
 
-    /// A bubble, once per version, when a newer release is out; it waits while it's quiet.
+    /// A bubble, once per version, when a newer release is out; it waits while it's quiet,
+    /// and for the start to settle (a release kept from before is there from the start).
     pub(super) fn announce_update(&mut self) {
-        let Some(u) = &self.update else { return };
+        if self.started.elapsed() < STARTUP_QUIET {
+            return;
+        }
+        let Some(u) = self.new_update() else { return };
         if self.update_announced.as_deref() == Some(u.version.as_str())
             || !self.prefs.bubbles
             || self.quiet()

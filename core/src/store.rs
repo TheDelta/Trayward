@@ -43,6 +43,14 @@ pub struct Saved {
     /// The newer version a bubble already told about.
     #[serde(default)]
     pub update_announced: Option<String>,
+    /// The newer release the last check found, shown until a check finds none or this
+    /// version is it (`update::still_newer`).
+    #[serde(default)]
+    pub update: Option<crate::update::Release>,
+    /// The newer version the user skipped (the flyout's ×): it then shows only in
+    /// Settings → About and the menu; a newer one shows everywhere again.
+    #[serde(default)]
+    pub update_skipped: Option<String>,
     /// The GPG agent's process id and when it unlocked the signing key.
     #[serde(default)]
     pub gpg_unlocked: Option<(u32, i64)>,
@@ -132,6 +140,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         limit_weeks: items(&v["limit_weeks"]),
         update_checked: field(&v, "update_checked"),
         update_announced: field(&v, "update_announced"),
+        update: field(&v, "update"),
+        update_skipped: field(&v, "update_skipped"),
         gpg_unlocked: field(&v, "gpg_unlocked"),
         mailbox_found: field(&v, "mailbox_found"),
         web_devices: items(&v["web_devices"]),
