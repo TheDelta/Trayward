@@ -44,7 +44,13 @@ pub enum Action {
     Autostart,
     /// Claude Code's hooks on or off ("Claude Code hooks").
     Hooks,
+    /// Opens the settings window.
+    Settings,
+    /// Opens the statistics window.
+    Statistics,
     Quit,
+    /// Not a click: the settings window saved, its settings are read again.
+    Reload,
     /// Not a click: the menu was opened, so what's done counts as seen.
     Opened,
 }
@@ -72,6 +78,8 @@ pub struct State<'a> {
     pub autostart: bool,
     /// Whether Claude Code's hooks report sessions as they change; `None` where they can't.
     pub instant: Option<bool>,
+    /// The settings and statistics windows can be opened (`trayward-gtk` is installed).
+    pub windows: bool,
 }
 
 /// The view of `s`.
@@ -108,6 +116,11 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Toggle(t("Claude Code hooks").to_string(), Action::Hooks, on));
     }
     menu.push(Entry::Toggle(t("Start at login").to_string(), Action::Autostart, s.autostart));
+    if s.windows {
+        menu.push(Entry::Separator);
+        menu.push(Entry::Action(t("Statistics…").to_string(), Action::Statistics));
+        menu.push(Entry::Action(t("Settings…").to_string(), Action::Settings));
+    }
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Quit").to_string(), Action::Quit));
 
@@ -180,6 +193,7 @@ mod tests {
             notifications: true,
             autostart: false,
             instant: None,
+            windows: false,
         });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
@@ -209,6 +223,7 @@ mod tests {
             notifications: false,
             autostart: true,
             instant: None,
+            windows: false,
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
@@ -222,6 +237,7 @@ mod tests {
             notifications: true,
             autostart: true,
             instant: None,
+            windows: false,
         });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
@@ -238,6 +254,7 @@ mod tests {
             notifications: true,
             autostart: true,
             instant: None,
+            windows: false,
         });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
@@ -254,6 +271,7 @@ mod tests {
             notifications: true,
             autostart: true,
             instant,
+            windows: false,
         };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
@@ -265,6 +283,26 @@ mod tests {
             toggle(&build(&state(Some(true)))),
             Some(Entry::Toggle("Claude Code hooks".into(), Action::Hooks, true))
         );
+    }
+
+    #[test]
+    fn the_windows_open_from_the_menu_where_they_are_installed() {
+        let state = |windows| State {
+            usage: None,
+            problem: None,
+            rows: &[],
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+            windows,
+        };
+        let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
+        let without = build(&state(false));
+        assert!(!has(&without, Action::Settings) && !has(&without, Action::Statistics));
+        let with = build(&state(true));
+        assert!(has(&with, Action::Settings) && has(&with, Action::Statistics));
+        assert_eq!(with.menu.last(), Some(&Entry::Action("Quit".into(), Action::Quit)));
     }
 
     #[test]
@@ -286,6 +324,7 @@ mod tests {
             notifications: true,
             autostart: true,
             instant: None,
+            windows: false,
         });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));

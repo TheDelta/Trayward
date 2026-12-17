@@ -1745,7 +1745,11 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 
 | File           | Contents                                                                               |
 | -------------- | -------------------------------------------------------------------------------------- |
-| `main.rs`      | The program `trayward`; empty on other systems                                         |
+| `lib.rs`       | What the two programs share; empty on other systems                                    |
+| `main.rs`      | The program `trayward`, the tray                                                       |
+| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write  |
+| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows        |
+| `windows/`     | Those windows in GTK 4 and libadwaita: one instance, the settings, the statistics      |
 | `app.rs`       | Its state and loop, running the core's decisions: refreshing, sessions, notifications  |
 | `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                        |
 | `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`) |
