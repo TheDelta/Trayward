@@ -185,6 +185,8 @@ struct App {
     readers: Readers,
     /// How long nobody has used the PC, asked on a thread while away mode is on.
     idle: idle::Watch,
+    /// The caches warned about, by session: when each runs out.
+    cache_warned: HashMap<String, i64>,
     /// The web companion, while the app runs (never in the demo, which listens nowhere).
     web: Option<crate::web::Web>,
     events: Sender<Event>,
@@ -214,9 +216,9 @@ fn windows_program() -> Option<PathBuf> {
 
 /// Sends a push on a thread of its own. The reply only goes into the request: it's never
 /// logged or shown; a push that failed says why to whoever started Trayward from a terminal.
-fn send_push(config: push::Config, line: String, reply: Option<String>) {
+fn send_push(config: push::Config, line: String, reply: Option<String>, priority: Option<u8>) {
     std::thread::spawn(move || {
-        if let Err(e) = push::send(&config, &line, reply.as_deref(), None) {
+        if let Err(e) = push::send(&config, &line, reply.as_deref(), priority) {
             say(&f("Away mode's push wasn't sent: {0}", &[&e]));
         }
     });
@@ -328,6 +330,7 @@ impl App {
             copilot_quota: None,
             readers,
             idle: idle::Watch::spawn(),
+            cache_warned: HashMap::new(),
             web,
             events,
             changed: true,
@@ -718,7 +721,29 @@ impl App {
         }
         self.announce_freed(conn);
         self.summarize_week();
+        self.warn_caches(conn);
         self.send_away(None);
+    }
+
+    /// Warns once when the prompt cache of a session that waits for the user enters its last
+    /// minutes (the core's rule): a notification with the cache's sound, and to the phone in away
+    /// mode when that's switched on.
+    fn warn_caches(&mut self, conn: &LocalConnection) {
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let sessions = &self.saved.sessions;
+        let waiting = sessions.iter().filter(|s| {
+            matches!(s.status, Status::NeedsInput | Status::Done) && sessions.shows(s, self.prefs.hide_archived)
+        });
+        let Some((s, expires)) = sessions::cache_due(waiting, &self.cache_warned, now()) else { return };
+        let (id, name, about) = (s.id.clone(), s.display_name(), s.description().unwrap_or_default().to_string());
+        self.cache_warned.insert(id.clone(), expires);
+        let minutes = (expires - now() + 59) / 60;
+        let headline = f("{0}: cache expires in {1}m", &[&name, &minutes]);
+        let sound = self.sound(Kind::Cache);
+        self.notify(conn, &headline, &about, sound);
+        self.push_away(&headline, away::Kind::Cache, Some(&id));
     }
 
     /// Asks for the usage on a thread of its own.
@@ -1062,11 +1087,12 @@ impl App {
         }
         let Some(config) = self.push.clone() else { return };
         let line = kind.text(text);
+        let priority = self.prefs.priorities.get(config.service(), kind);
         match session.filter(|_| self.prefs.away_reply && kind.with_reply()) {
-            None => send_push(config, line, None),
+            None => send_push(config, line, None, priority),
             Some(id) => {
                 let after_ms = self.read_at.unwrap_or_else(os::now_ms);
-                self.away.add(away::Push { config, line, priority: None, session: id.to_string(), after_ms });
+                self.away.add(away::Push { config, line, priority, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
                     self.request_snapshot(false);
                 }
@@ -1082,7 +1108,7 @@ impl App {
         }
         for p in self.away.due(read_ms, os::now_ms()) {
             let reply = self.saved.sessions.get(&p.session).and_then(|s| s.stats.last_reply.clone());
-            send_push(p.config, p.line, reply);
+            send_push(p.config, p.line, reply, p.priority);
         }
     }
 

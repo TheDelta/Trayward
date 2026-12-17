@@ -461,7 +461,8 @@ impl App {
     /// The session's prompt cache runs out within the warning time.
     pub(super) fn cache_expiring(&self, s: &Session) -> bool {
         let t = now();
-        self.prefs.transcripts && s.stats.cache_expires_at.is_some_and(|e| e > t && e - t <= flyout::CACHE_WARN_SECS)
+        self.prefs.transcripts
+            && s.stats.cache_expires_at.is_some_and(|e| e > t && e - t <= crate::sessions::CACHE_WARN_SECS)
     }
 
     /// Warns once when the cache of a session that waits for the user enters
@@ -472,15 +473,13 @@ impl App {
             return;
         }
         let at = now_ms();
-        let due: Vec<(String, i64)> = self
-            .sessions
-            .iter()
-            .filter(|s| s.status == Status::NeedsInput || self.finished(s, at))
-            .filter(|s| self.listed(s) && self.cache_expiring(s))
-            .filter_map(|s| s.stats.cache_expires_at.map(|e| (s.id.clone(), e)))
-            .filter(|(id, e)| self.cache_warned.get(id) != Some(e))
-            .collect();
-        let Some((id, expires)) = due.into_iter().min_by_key(|(_, e)| *e) else { return };
+        let waiting =
+            self.sessions.iter().filter(|s| (s.status == Status::NeedsInput || self.finished(s, at)) && self.listed(s));
+        let Some((id, expires)) =
+            crate::sessions::cache_due(waiting, &self.cache_warned, now()).map(|(s, e)| (s.id.clone(), e))
+        else {
+            return;
+        };
         self.cache_warned.insert(id.clone(), expires);
         let Some(s) = self.sessions.get(&id) else { return };
         let name = s.display_name();
