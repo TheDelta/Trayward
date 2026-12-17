@@ -1,8 +1,9 @@
-//! Any system but Windows, for now: plain fallbacks so the logic builds and its
-//! tests run there. A real port replaces these with the system's own APIs
-//! (see ROADMAP.md, "Other operating systems").
+//! Plain fallbacks: the whole platform on any system but Windows and Linux (CI checks it
+//! for FreeBSD), so the logic builds there; and the parts Linux has no own version of yet
+//! (certificates, keys, secrets, the PC's addresses), which `linux/` takes from here. A real
+//! port replaces these with the system's own APIs (see ROADMAP.md, "Other operating systems").
 //!
-//! - Processes: Linux's `/proc` tells whether one runs; nothing else is known.
+//! - Processes: a `/proc`, where the system has one, tells whether one runs; nothing else is known.
 //! - Time: UTC, in English.
 //! - HTTPS, TLS and certificates: not available. Listening: std's own.
 //! - Randomness from `/dev/urandom`; SHA-256 in plain Rust.

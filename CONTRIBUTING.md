@@ -91,7 +91,8 @@ before you start.
   configs).
 - **New dependencies are rare.** Trayward is the `windows` crate, serde,
   `schannel` (TLS for MQTT and the web companion), `pulldown-cmark` (Markdown in the live view)
-  and `qrcodegen` (the web companion's pairing QR code); a new
+  and `qrcodegen` (the web companion's pairing QR code); on Linux the core adds `openssl` (the
+  system's OpenSSL, `openssl-devel` or `libssl-dev` to build) and `libc`. A new
   crate needs a good reason, and its license must be MIT or Apache-2.0 (cargo-deny
   checks it, `deny.toml`).
 

@@ -70,4 +70,8 @@ pub const DE: Table = &[
     ("Claude Code isn't used on this PC", "Claude Code wird auf diesem PC nicht benutzt"),
     ("Usage request failed (HTTP {0}).", "Abfrage der Nutzung fehlgeschlagen (HTTP {0})."),
     ("Unexpected response from the usage API.", "Unerwartete Antwort der Nutzungs-API."),
+    // From os/linux/mod.rs (dates as Windows writes them in each language):
+    ("Jan", "Jan"), ("Feb", "Feb"), ("Mar", "Mär"), ("Apr", "Apr"), ("May", "Mai"), ("Jun", "Jun"),
+    ("Jul", "Jul"), ("Aug", "Aug"), ("Sep", "Sep"), ("Oct", "Okt"), ("Nov", "Nov"), ("Dec", "Dez"),
+    ("Sun", "So"), ("Mon", "Mo"), ("Tue", "Di"), ("Wed", "Mi"), ("Thu", "Do"), ("Fri", "Fr"), ("Sat", "Sa"),
 ];

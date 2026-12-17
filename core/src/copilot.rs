@@ -82,7 +82,7 @@ pub fn home() -> Option<PathBuf> {
     } else if let Some(h) = std::env::var_os("COPILOT_HOME").filter(|h| !h.is_empty()) {
         PathBuf::from(h)
     } else {
-        PathBuf::from(std::env::var_os("USERPROFILE")?).join(".copilot")
+        crate::os::home()?.join(".copilot")
     };
     dir.join("session-state").is_dir().then_some(dir)
 }
@@ -485,6 +485,15 @@ pub fn spawn_quota(send: impl Fn(QuotaResult) + Send + 'static, on: Arc<AtomicBo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without `COPILOT_HOME`, Copilot's folder is `.copilot` in the home folder, and
+    /// only when its agent was used there.
+    #[test]
+    fn looks_in_the_home_folder() {
+        if std::env::var_os("COPILOT_HOME").is_none() {
+            assert!(home().is_none_or(|d| d.ends_with(".copilot") && d.join("session-state").is_dir()));
+        }
+    }
 
     fn line(at: &str, kind: &str, data: &str) -> String {
         format!(r#"{{"type":"{kind}","data":{data},"id":"e1","timestamp":"2026-11-12T{at}.000Z","parentId":null}}"#)

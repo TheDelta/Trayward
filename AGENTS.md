@@ -20,8 +20,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **One native exe.** On Windows 11, the one platform today: the `windows` crate,
   serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
-  `terminal.rs`). A new crate needs a good reason and
-  an MIT or Apache-2.0 license.
+  `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
+  system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`). A new
+  crate needs a good reason and an MIT or Apache-2.0 license.
 - **Read-only towards the agents.** Their files and logins (such as Claude Code's
   `~/.claude/.credentials.json`) are read, never written, logged or shown. The only write to Claude Code's files is
   Trayward's own hook entries in `~/.claude/settings.json`, added and removed exactly
@@ -79,9 +80,11 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   the core crate (`core/`): providers, parsing, sessions, forecasts, alerts,
   statistics, MQTT, push, the update check. It calls no system API itself: what it
   needs from the system (processes, running programs, local time, the display
-  language, HTTPS, TLS) goes through `core/src/os/`, with Windows in `os/windows/` and
-  fallbacks for any other system in `os/other.rs`, so the core builds and its tests run
-  there too (CI's "Core on Linux"). The Windows app (`src/`) has the rest: windows and
+  language, HTTPS, TLS) goes through `core/src/os/`, with Windows in `os/windows/`, Linux in
+  `os/linux/` (for the app on Linux to come: ROADMAP.md, "Other operating systems") and
+  fallbacks in `os/other.rs` (the parts Linux has no own version of yet, and every part on
+  any other system), so the core builds and its tests run there too (CI's "Core on Linux"
+  tests Linux and checks the fallbacks alone for FreeBSD). The Windows app (`src/`) has the rest: windows and
   drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app/procs.rs`), the taskbar
   (`taskbars.rs`, `uia.rs`, `widget.rs`'s placing), settings in the registry
   (`settings.rs`), DPAPI, VS Code and terminals. New logic goes into the core; another
@@ -153,12 +156,15 @@ src/                 the Windows app
   win.rs, menu.rs    Win32 helpers (window messages, clipboard, the hook's delivery), the menu
 core/src/            the core (trayward-core): no UI, nothing Windows-only outside os/
   lib.rs             what's in it
-  os/                what it asks of the system: mod.rs (the clock, running and finding programs),
+  os/                what it asks of the system: mod.rs (the clock, running and finding programs,
+                     the user's folders),
                      windows/ (processes, local time, language, folder changes, HTTPS over WinHTTP,
                      TLS over SChannel as client and server, secrets in Credential Manager,
                      certificates, keys and signatures over CNG, an exclusive listening port,
                      randomness and SHA-256),
-                     other.rs (fallbacks elsewhere, so the core builds and its tests run there)
+                     linux/ (processes from /proc, local time, language, folder changes over
+                     inotify, HTTPS and TLS as a client over OpenSSL; the rest from other.rs),
+                     other.rs (fallbacks elsewhere, so the core builds there; checked for FreeBSD)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
   setup.rs           what a session loads (skills, MCP, instructions, memory) and its starting context
