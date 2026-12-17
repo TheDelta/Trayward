@@ -152,6 +152,8 @@ pub struct Model {
     pub mqtt_password_set: bool,
     /// A newer release, if there is one.
     pub update: Option<crate::update::Release>,
+    /// That release isn't skipped: About gets its dot in the sidebar.
+    pub update_new: bool,
     /// What the update check says: "Up to date", "Checking…", an error.
     pub update_status: Status,
     /// How the mailbox's folder stands.
@@ -1005,7 +1007,8 @@ mod tests {
             update: Some(crate::update::Release { version: "0.12.0".into(), url: "https://example.com".into() }),
             mqtt_line: Some(Status::bad("Not connected: wrong user name or password")),
             mqtt_password_set: true,
-            update_status: Status::new(Tone::Good, "Up to date"),
+            update_new: true,
+            update_status: Status::new(Tone::Info, "Version 0.12.0 is out"),
             mailbox_folder: MailboxFolder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
             mailbox_note: None,
             mailbox_inboxes: (0..9)

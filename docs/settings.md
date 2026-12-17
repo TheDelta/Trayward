@@ -1148,8 +1148,13 @@ folder when a file in it changes, and once a minute besides.
 ### Check for updates
 
 Once a day, Trayward asks GitHub (`api.github.com`, without a login) for its newest release. A newer
-version shows here and in the right-click menu, and a bubble tells you about it once. Nothing is
-downloaded or installed: **Download** opens the release page. On by default. **Check now** asks
+version shows here (in blue, and a blue dot after **About** in the sidebar), at the bottom of the
+flyout, as a small dot at the widget's top right (its tooltip says which version), and in the
+right-click menu, and a bubble tells you about it once. It keeps showing, also after a restart,
+until you run that version or a check finds nothing newer; switched off, none of it shows. The ×
+next to it in the flyout skips that version: only here and in the menu still have it, and the next
+newer one shows everywhere again. Nothing is downloaded
+or installed: **Download** opens the release page. On by default. **Check now** asks
 right away. Details: [Update check](how-it-works.md#update-check).
 
 ### Location

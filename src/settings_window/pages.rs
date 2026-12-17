@@ -94,6 +94,9 @@ pub(super) fn render<'a>(
     let shown = (0..PAGES.len()).filter(|&i| page_shown(i, &m.prefs)).count().max(1) as f32;
     let pitch = ((HEIGHT - 8.0 - 7.0 - y) / shown).min(33.0);
     for (i, (name, glyph)) in PAGES.iter().enumerate().filter(|(i, _)| page_shown(*i, &m.prefs)) {
+        // A newer release: a dot at About's end, in the accent colour, until it's installed
+        // or skipped.
+        let update_dot = i == page::ABOUT && m.update_new;
         // The extensions' pages under a line, apart from the others.
         let first_extension =
             i > page::EXTENSIONS && i < page::ABOUT && (page::EXTENSIONS + 1..i).all(|j| !page_shown(j, &m.prefs));
@@ -119,8 +122,14 @@ pub(super) fn render<'a>(
             c.text(&icon, x + 14.0, y + (h - icon.height) / 2.0, color);
             let label = l.g.text(&tr(name), 13.0, NORMAL, None)?;
             c.text(&label, x + 42.0, y + (h - label.height) / 2.0, pal.text);
+            if update_dot {
+                c.fill_circle(x + w - 14.0, y + h / 2.0, 4.0, pal.accent);
+            }
         }
-        let desc = l.desc(&tr(name), crate::hits::Kind::Tab, Some(i == page));
+        let mut desc = l.desc(&tr(name), crate::hits::Kind::Tab, Some(i == page));
+        if update_dot {
+            desc.help = m.update_status.text.clone();
+        }
         l.push(x, y, w, h, Action::Page(i), desc);
         y += pitch;
     }
@@ -531,16 +540,11 @@ pub(super) fn render<'a>(
         }
         page::ABOUT => {
             let version = crate::app::VERSION;
-            let (desc, mut options) = match &m.update {
-                Some(u) => (
-                    crate::i18n::f("Version {0} is out", &[&u.version]),
-                    vec![("Download".to_string(), Action::Open(u.url.clone()), true)],
-                ),
-                None => {
-                    l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
-                    (m.update_status.text.clone(), Vec::new())
-                }
-            };
+            // "Version … is out" (blue), or how the check went.
+            l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
+            let desc = m.update_status.text.clone();
+            let mut options: Vec<_> =
+                m.update.iter().map(|u| ("Download".to_string(), Action::Open(u.url.clone()), true)).collect();
             options.push(("Check now".to_string(), Action::CheckNow, false));
             y += l.buttons_card(y, &format!("Trayward {version}"), &desc, &options)?;
             y += l.toggle_card(
@@ -998,6 +1002,22 @@ mod tests {
         "%",
         "github.com/TheDelta",
     ];
+
+    /// A newer release: the sidebar's About says so to screen readers (its dot says it on
+    /// screen), whichever page shows; nothing without one, or with it skipped.
+    #[test]
+    fn about_says_a_newer_release_is_out() {
+        i18n::set(Choice::English);
+        let about = |m: &Model, page: usize| {
+            let hits = render(None, m, page, None, None, None, None).unwrap().hits;
+            hits.into_iter().find(|h| h.action == Action::Page(page::ABOUT)).unwrap().desc.help
+        };
+        for page in [page::GENERAL, page::ABOUT] {
+            assert_eq!(about(&model(), page), "Version 0.12.0 is out");
+            assert_eq!(about(&Model { update: None, update_new: false, ..model() }, page), "");
+            assert_eq!(about(&Model { update_new: false, ..model() }, page), "");
+        }
+    }
 
     /// Extensions: the live view's switch, off by default, says it needs Session details while
     /// those are off; it fits with every other switch on the page.

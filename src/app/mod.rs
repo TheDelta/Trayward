@@ -418,6 +418,8 @@ struct App {
     update_checked: Option<i64>,
     /// The newer version a bubble already told about.
     update_announced: Option<String>,
+    /// The newer version the user skipped (the flyout's ×).
+    update_skipped: Option<String>,
     /// The update check is asking right now; or why it couldn't.
     update_checking: bool,
     update_error: Option<String>,
@@ -1290,6 +1292,11 @@ impl App {
                 self.flyout.set_expanded(false);
                 self.show_flyout(false);
             }
+            Some(flyout::Action::SkipUpdate(version)) => {
+                self.update_skipped = Some(version);
+                self.save();
+                self.refresh_views();
+            }
             Some(flyout::Action::EnableTracking) => {
                 self.flyout.hide();
                 // Asks for confirmation (a modal dialog), so it runs outside event handling.
@@ -1865,6 +1872,8 @@ impl App {
             limit_weeks: self.limit_weeks.clone(),
             update_checked: self.update_checked,
             update_announced: self.update_announced.clone(),
+            update: self.update.clone(),
+            update_skipped: self.update_skipped.clone(),
             gpg_unlocked: self.gpg.saved,
             mailbox_found: self.mailbox_found.clone(),
             web_devices: self.web_devices.clone(),

@@ -1564,11 +1564,15 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
 
 Once a day (and when "Check now" in Settings → About is clicked), `GET
 api.github.com/repos/TheDelta/Trayward/releases/latest`, without a login. A newer version
-(`v1.2.3`; drafts and pre-releases don't count) shows in Settings → About and the right-click menu,
-and a bubble tells about it once per version; a click opens its release page (only pages of the
-project on GitHub). Nothing is downloaded or installed. No release yet (404) counts as up to date.
-When it last asked and which version a bubble already told about are kept in `state.json`. The
-demo never asks.
+(`v1.2.3`; drafts and pre-releases don't count) shows in Settings → About (with a dot after About
+in the sidebar), at the bottom of the flyout, as a dot on the widget (and a line in its tooltip) and
+in the right-click menu, and a bubble tells about it once per version; the flyout's × skips a version
+(kept in `state.json`: then only About and the menu show it, until a newer one is out); a click opens its release page (only pages of the project on GitHub). Nothing is
+downloaded or installed. No release yet (404) counts as up to date. When it last asked, the newer
+release it found and which version a bubble already told about are kept in `state.json`; after a
+restart the release shows again only while it's newer than the running version, and with the check
+switched off it doesn't show at all. The bubble waits for the first seconds after a start. The demo
+never asks: it makes up a newer release, to show where one appears.
 
 ## Taskbar placement
 

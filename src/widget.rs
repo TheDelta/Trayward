@@ -108,6 +108,9 @@ pub struct Model {
     pub day_over_pace: bool,
     /// Sounds muted or notifications snoozed: a small sign in front of the session dots.
     pub hush: crate::settings::Hush,
+    /// A newer release is out (and not skipped): a small dot at the top right, in the
+    /// accent colour; the tooltip says which, the flyout links to it.
+    pub update: bool,
 }
 
 /// The label of today's limit.
@@ -924,6 +927,11 @@ fn present(hwnd: HWND, m: &Model, w_px: i32, content_px: i32, h_px: i32, dpi: u3
             let fill = (w * f32::from(left.fraction) / 100.0).max(2.0);
             c.fill_round_rect(x, y, fill, 2.0, 1.0, if left.ending { pal.warn } else { pal.accent });
         }
+        // A newer release: a dot in the corner, over whatever layout is drawn.
+        if m.update {
+            let (x, y, w, _) = inset(4.0);
+            c.fill_circle(x + w - 4.5, y + 4.5, 2.5, pal.accent);
+        }
     })
 }
 
@@ -1633,6 +1641,7 @@ mod tests {
             weekly_pace: None,
             day_over_pace: false,
             hush: crate::settings::Hush::None,
+            update: false,
         }
     }
 

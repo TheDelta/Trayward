@@ -196,7 +196,12 @@ pub fn run() {
             push_status: None,
             away_pending: Vec::new(),
             read_at: None,
-            update: None,
+            // A release found before the restart, unless this is it (or newer) now.
+            // The demo never asks: it makes one up, to show where it appears.
+            update: match crate::demo::active() {
+                true => crate::demo::release(super::VERSION),
+                false => saved.update.filter(|r| crate::update::still_newer(r, super::VERSION)),
+            },
             kept_at: None,
             mqtt: crate::mqtt::spawn(move |s| post_boxed(mqtt_ctl, POSTED_MQTT, s)),
             mqtt_broker: None,
@@ -207,6 +212,7 @@ pub fn run() {
             keeping: Arc::new(AtomicBool::new(false)),
             update_checked: saved.update_checked,
             update_announced: saved.update_announced,
+            update_skipped: saved.update_skipped,
             update_checking: false,
             update_error: None,
             codex: codex::Snapshot::default(),
@@ -547,7 +553,7 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             dispatch(Event::WidgetMenu(hwnd));
             dispatch(Event::FlyoutHide);
             if let Some((ctl, prefs, snoozed, update)) =
-                with(|a| (a.ctl, a.prefs.clone(), a.snoozed_until.filter(|u| *u > now()), a.update.clone()))
+                with(|a| (a.ctl, a.prefs.clone(), a.snoozed_until.filter(|u| *u > now()), a.shown_update().cloned()))
             {
                 menu::show(ctl, &prefs, snoozed, update.as_ref());
             }
