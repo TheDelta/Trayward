@@ -4,7 +4,7 @@
 //!
 //! It always exits 0 and prints nothing, so it never changes what Claude does.
 //! How the message reaches the app is the app's (on Windows a `WM_COPYDATA` to
-//! its control window): [`run`] hands it the bytes.
+//! its control window, on Linux a Unix socket): [`run`] hands it the bytes.
 
 use crate::os;
 use serde::{Deserialize, Serialize};
