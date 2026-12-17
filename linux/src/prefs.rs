@@ -50,6 +50,8 @@ pub struct Prefs {
     pub warn_pace: bool,
     /// Sessions archived in VS Code stay out of the menu.
     pub hide_archived: bool,
+    /// Last week's numbers in a notification, on Monday morning.
+    pub week_summary: bool,
     pub language: Language,
 }
 
@@ -63,6 +65,7 @@ impl Default for Prefs {
             warn_five_hour: levels.five_hour,
             warn_pace: levels.pace,
             hide_archived: true,
+            week_summary: true,
             language: Language::System,
         }
     }
@@ -126,7 +129,7 @@ mod tests {
     fn missing_settings_are_the_windows_apps_defaults() {
         let p = Prefs::from_json(b"");
         assert_eq!(p, Prefs::default());
-        assert!(p.notifications && p.hide_archived && p.warn_pace);
+        assert!(p.notifications && p.hide_archived && p.warn_pace && p.week_summary);
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.

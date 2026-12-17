@@ -121,6 +121,10 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     let (pr, to) = (prefs.clone(), toasts.clone());
     pace.connect_active_notify(move |row| changed(&pr, &to, |p| p.warn_pace = row.is_active()));
     alerts.add(&pace);
+    let week = switch(t("Weekly summary"), t("A notification on Monday morning about last week"), p.week_summary);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    week.connect_active_notify(move |row| changed(&pr, &to, |p| p.week_summary = row.is_active()));
+    alerts.add(&week);
     page.add(&alerts);
 
     let sessions = adw::PreferencesGroup::builder().title(t("Sessions")).build();
