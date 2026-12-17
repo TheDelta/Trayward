@@ -138,6 +138,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   and when a nearly used-up limit is free again; on Monday from 08:00, last week's summary
   (prompts, tokens written, API value, the time Claude worked), as on Windows. Turn them off in
   the menu.
+- **Sounds** with them: when a session needs you or is done, and when a limit is free again,
+  from your desktop's sound theme (`message-new-instant`, `complete`), which the desktop plays.
+  One sound for several sessions at once, as on Windows; a switch in the settings turns them
+  off.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -150,7 +154,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), Claude Code hooks, hiding
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, Claude Code hooks, hiding
 the sessions archived in VS Code, how often the usage is asked for, starting at login and the
 language. A change applies at once.
 

@@ -27,7 +27,7 @@ use crate::tip;
 use crate::usage::{self, FetchError, Usage};
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{forecast, refresh, settings, sound, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
+use crate::{forecast, refresh, settings, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -141,8 +141,6 @@ const STATS_KEEP_MS: i64 = 10 * 60 * 1000;
 const STARTUP_QUIET: Duration = refresh::STARTUP_QUIET;
 /// How long a VS Code window must be in front to count as looking at a finished session.
 const FOCUS_SEEN: Duration = Duration::from_secs(2);
-/// The same sound plays at most this often.
-const SOUND_GAP: Duration = Duration::from_secs(2);
 /// Numbers older than this, with failing refreshes, are shown dimmed.
 const STALE_AFTER_SECS: i64 = 15 * 60;
 
@@ -517,8 +515,8 @@ struct App {
     web_watches: crate::web::page::Watches<crate::live::Watch>,
     /// Whether the UI Automation watcher should look at the taskbar.
     uia_active: Arc<AtomicBool>,
-    /// When each kind of sound last played.
-    last_sound: HashMap<sound::Kind, Instant>,
+    /// When each kind of sound last played (the core's rules).
+    sounds: crate::sounds::Gate,
     /// Sessions already warned about their cache, with the expiry warned for.
     cache_warned: HashMap<String, i64>,
 }

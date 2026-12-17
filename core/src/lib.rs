@@ -32,6 +32,7 @@ pub mod registry;
 pub mod rich;
 pub mod sessions;
 pub mod setup;
+pub mod sounds;
 pub mod stats;
 pub mod store;
 pub mod timefmt;

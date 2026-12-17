@@ -98,6 +98,11 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     let (pr, to) = (prefs.clone(), toasts.clone());
     on.connect_active_notify(move |row| changed(&pr, &to, |p| p.notifications = row.is_active()));
     alerts.add(&on);
+    let sounds =
+        switch(t("Sounds"), t("When a session needs you or is done, from the desktop's sound theme"), p.sounds);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    sounds.connect_active_notify(move |row| changed(&pr, &to, |p| p.sounds = row.is_active()));
+    alerts.add(&sounds);
     let (pr, to) = (prefs.clone(), toasts.clone());
     alerts.add(&choice(
         t("Weekly limit"),
