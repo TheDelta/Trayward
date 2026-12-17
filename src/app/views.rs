@@ -711,12 +711,7 @@ impl App {
         let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
         let copilot = self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot"));
         for (s, provider) in codex.chain(copilot) {
-            let g = match s.status {
-                Status::NeedsInput => 0,
-                Status::Working => 1,
-                Status::Done => 2,
-                Status::Idle => 3,
-            };
+            let g = s.status.rank();
             let mut row = other_row(s, provider, at);
             row.change = self.change_line(&s.cwd, &row.title);
             self.mark_mail(&mut row, &s.cwd);
@@ -949,8 +944,7 @@ impl App {
     /// an archived session does on its own (another session's message, a
     /// background task) doesn't bring it back.
     pub(super) fn listed(&self, s: &Session) -> bool {
-        let archived = self.prefs.hide_archived && s.archived && s.status != Status::NeedsInput;
-        !(self.sessions.is_hidden(&s.id) || archived)
+        self.sessions.shows(s, self.prefs.hide_archived)
     }
 
     pub(super) fn show_flyout(&mut self, activate: bool) {

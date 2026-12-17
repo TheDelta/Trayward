@@ -10,10 +10,11 @@ rust-version = "1.85"
 license = "MIT"
 publish = false
 
-# The program is `trayward`, as on Windows. Not documented: there's no library, and on
-# Windows its name would meet the Windows app's.
+# Built as `trayward-linux`, installed as `trayward` (docs/linux.md): built as `trayward`, a
+# workspace build on Windows would write this empty program over the Windows app's exe. Not
+# documented: there's no library.
 [[bin]]
-name = "trayward"
+name = "trayward-linux"
 path = "src/main.rs"
 doc = false
 
@@ -26,6 +27,8 @@ serde_json = { workspace = true }
 # (its headers to build: dbus-devel on Fedora, libdbus-1-dev on Debian and Ubuntu).
 # Apache-2.0 or MIT.
 dbus = "0.9.12"
+# Signals (SIGTERM at logout), as the core's Linux module uses it.
+libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trayward-core = { path = "../core", features = ["testing"] }

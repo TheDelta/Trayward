@@ -238,8 +238,8 @@ const flags = process.argv.slice(3);
 console.log(`Trayward: ${command}${wsl ? " (from WSL, on Windows)" : ""}`);
 if (!powershell) {
   console.error(
-    `\n✗ Trayward runs on Windows; it can't be built or started on ${process.platform}.` +
-      "\n  Here the core builds and its tests run: cargo test -p trayward-core" +
+    `\n✗ This starts the Windows app, which runs on Windows only (not on ${process.platform}).` +
+      "\n  On Linux, build the Linux app: cargo build --release -p trayward-linux (docs/linux.md)" +
       "\n  In WSL, npm start builds and starts it on Windows, with Windows' cargo.",
   );
   process.exit(1);

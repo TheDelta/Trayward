@@ -43,6 +43,8 @@ pub enum Action {
     Notifications,
     Autostart,
     Quit,
+    /// Not a click: the menu was opened, so what's done counts as seen.
+    Opened,
 }
 
 /// A session as the menu lists it.
@@ -76,10 +78,10 @@ pub fn build(s: &State) -> View {
     let label = bars.iter().flatten().map(|u| format!("{u:.0}%")).collect::<Vec<_>>().join(" ");
     let mut limits: Vec<String> = [(t("5-hour"), five), (t("Weekly"), weekly)]
         .into_iter()
-        .filter_map(|(name, l)| limit_line(name, l?, s.now))
+        .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
         .collect();
     if let Some(fable) = s.usage.and_then(|u| u.fable) {
-        limits.extend(limit_line("Fable", fable.limit, s.now));
+        limits.push(limit_line("Fable", fable.limit, s.now));
     }
     if limits.is_empty() && s.problem.is_none() {
         limits.push(t("No data yet").to_string());
@@ -115,22 +117,17 @@ pub fn build(s: &State) -> View {
 }
 
 /// `5-hour: 42 % · resets 14:10`: the time alone within a day, with the weekday after.
-fn limit_line(name: &str, l: Limit, now: i64) -> Option<String> {
+fn limit_line(name: &str, l: Limit, now: i64) -> String {
     let used = format!("{:.0}", l.used_at(now));
-    Some(match l.resets_at.filter(|&r| r > now) {
+    match l.resets_at.filter(|&r| r > now) {
         Some(r) => f("{0}: {1} % · resets {2}", &[&name, &used, &timefmt::local_time(r, r - now >= 86_400)]),
         None => f("{0}: {1} %", &[&name, &used]),
-    })
+    }
 }
 
 /// `shop · Needs you · Fix the login`.
 fn session_line(row: &Row) -> String {
-    let state = match row.status {
-        Status::Working => t("Working"),
-        Status::NeedsInput => t("Needs you"),
-        Status::Done => t("Done"),
-        Status::Idle => t("Idle"),
-    };
+    let state = row.status.label();
     let about = row.about.as_deref().map(|a| short(a, 48));
     [Some(row.name.as_str()), Some(state), about.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }

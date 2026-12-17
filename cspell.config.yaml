@@ -266,6 +266,9 @@ words:
   - shellcheck
   - Sidechain
   - sidechains
+  - sigaction
+  - sigemptyset
+  - sighandler
   - signingkey
   - Sigstore
   - Sockaddr

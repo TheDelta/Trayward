@@ -2,6 +2,8 @@
 //! pixels a StatusNotifierItem sends (32-bit ARGB in network byte order), at a few
 //! sizes for the tray to pick from.
 
+use trayward_core::usage::Level;
+
 /// The sizes drawn: trays are 16 to 48 pixels high, scaled for the display.
 pub const SIZES: [i32; 3] = [22, 32, 48];
 
@@ -15,14 +17,12 @@ const OK: Argb = [0xff, 0x43, 0xa0, 0x47];
 const HIGH: Argb = [0xff, 0xf9, 0xa8, 0x25];
 const FULL: Argb = [0xff, 0xe5, 0x39, 0x35];
 
-/// The colour of a bar used to `used` percent.
+/// The colour of a bar used to `used` percent, at the levels of the Windows widget's.
 fn colour(used: f64) -> Argb {
-    if used >= 90.0 {
-        FULL
-    } else if used >= 75.0 {
-        HIGH
-    } else {
-        OK
+    match Level::of(used) {
+        Level::Critical => FULL,
+        Level::Warning => HIGH,
+        Level::Normal => OK,
     }
 }
 
@@ -91,7 +91,8 @@ mod tests {
     #[test]
     fn colours_say_how_near_the_end_it_is() {
         assert_eq!(colour(10.0), OK);
-        assert_eq!(colour(80.0), HIGH);
+        assert_eq!(colour(85.0), HIGH);
+        assert_eq!(colour(94.0), HIGH);
         assert_eq!(colour(100.0), FULL);
         // Every size the tray may ask for.
         for size in SIZES {

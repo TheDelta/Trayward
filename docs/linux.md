@@ -42,16 +42,16 @@ sudo pacman -S base-devel openssl dbus
 git clone https://github.com/TheDelta/Trayward.git
 cd Trayward
 cargo build --release -p trayward-linux
-./target/release/trayward
+install -Dm755 target/release/trayward-linux ~/.local/bin/trayward
+trayward
 ```
 
 Run it from a terminal the first time: if no tray is there yet, it says so (and shows the
-icon as soon as one comes). `./target/release/trayward --demo` shows made-up data and reads
-nothing of yours.
+icon as soon as one comes). `trayward --demo` shows made-up data and reads nothing of yours.
+Quit it from its menu, or with Ctrl+C in the terminal: either way it saves what it keeps.
 
-To keep it, copy `target/release/trayward` to `~/.local/bin/` and turn on **Start at login**
-in its menu: that writes `~/.config/autostart/trayward.desktop`, which every desktop starts at
-login.
+Turn on **Start at login** in its menu to keep it: that writes
+`~/.config/autostart/trayward.desktop`, which every desktop starts at login.
 
 ## What it shows
 
@@ -59,9 +59,10 @@ login.
   (Fable's too, on plans that have it). The usage is asked for every two minutes, as on
   Windows, and less often while the server says it's busy.
 - **Your sessions**: Claude Code's sessions running on this PC, with their state (working,
-  needs you, done, idle) and what they're about. Those that need you come first, and the icon
-  stands out while one does (where the tray shows that). A session in VS Code opens its
-  window when you click it.
+  needs you, done, idle) and what they're about. Those that need you come first (KDE also
+  shows the icon while one does, when it's hidden). Opening the menu counts as having seen
+  the ones that are done. A session in VS Code opens its window when you click it (on GNOME
+  under Wayland, VS Code may only say it's ready instead of coming to the front).
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
   and when a nearly used-up limit is free again. Turn them off in the menu.

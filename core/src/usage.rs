@@ -82,6 +82,27 @@ impl fmt::Display for FetchError {
     }
 }
 
+/// How near a limit is to its end, for its colour: a warning from 80 %, critical from 95 %.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl Level {
+    /// The level of a limit used to `used` percent.
+    pub fn of(used: f64) -> Level {
+        if used >= 95.0 {
+            Level::Critical
+        } else if used >= 80.0 {
+            Level::Warning
+        } else {
+            Level::Normal
+        }
+    }
+}
+
 /// The longest wait between two refreshes after rate limits in a row.
 pub const MAX_BACKOFF_SECS: u32 = 15 * 60;
 
@@ -223,6 +244,13 @@ fn model_limit(v: &Value, model: &str) -> Option<ModelLimit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_say_how_near_the_end_it_is() {
+        assert_eq!(Level::of(79.9), Level::Normal);
+        assert_eq!(Level::of(80.0), Level::Warning);
+        assert_eq!(Level::of(95.0), Level::Critical);
+    }
 
     #[test]
     fn waits_longer_after_rate_limits() {
