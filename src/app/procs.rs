@@ -305,7 +305,7 @@ pub fn run() {
             web_throttle: crate::web::page::Throttle::default(),
             web_watches: crate::web::page::Watches::default(),
             uia_active: uia_active.clone(),
-            last_sound: HashMap::new(),
+            sounds: crate::sounds::Gate::default(),
             cache_warned: HashMap::new(),
         };
         uia::spawn(SendHwnd::new(ctl), POSTED_BUTTONS, uia_active);

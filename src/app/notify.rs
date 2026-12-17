@@ -1,15 +1,15 @@
 //! Notifications: bubbles, sounds, limit warnings, the week summary, away mode's pushes and MQTT.
 
 use super::{
-    App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, SOUND_GAP, STARTUP_QUIET, T_BUBBLE, UPDATE_EVERY_SECS,
-    VERSION, now, stats_roots,
+    App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, STARTUP_QUIET, T_BUBBLE, UPDATE_EVERY_SECS, VERSION, now,
+    stats_roots,
 };
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt, usage};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 impl App {
@@ -263,13 +263,10 @@ impl App {
     }
 
     fn play(&mut self, kind: sound::Kind) {
-        if self.prefs.muted || self.snoozed_until.is_some_and(|u| u > now()) {
+        let held = self.prefs.muted || self.snoozed_until.is_some_and(|u| u > now());
+        if !self.sounds.pass(kind, held) {
             return;
         }
-        if self.last_sound.get(&kind).is_some_and(|t| t.elapsed() < SOUND_GAP) {
-            return;
-        }
-        self.last_sound.insert(kind, Instant::now());
         let (from, choice) = self.prefs.sound(kind);
         sound::play(from, &choice, self.prefs.volume, false);
     }
