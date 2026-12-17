@@ -255,7 +255,7 @@ pub struct Copilot {
 const GPG_ENDING_SECS: i64 = 5 * 60;
 
 /// Below this many seconds left the cache timer turns red and glows.
-pub const CACHE_WARN_SECS: i64 = 10 * 60;
+pub const CACHE_WARN_SECS: i64 = crate::sessions::CACHE_WARN_SECS;
 
 /// The GPG signing key: unlocked or not, and roughly how long it stays so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

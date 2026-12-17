@@ -152,7 +152,11 @@ Turn on **Start at login** in its menu to keep it: that writes
   or any address that takes JSON, as on Windows. Paste the push service's address in the
   settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
   file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
-  Plasma and Xfce answer; where neither does, nobody counts as away.
+  Plasma and Xfce answer; where neither does, nobody counts as away. A waiting session's cache that
+  runs out goes too if you switch that on, and for ntfy and Gotify each kind of push can have its
+  priority.
+- **The cache warning**: when the prompt cache of a session that waits for you enters its last
+  10 minutes, a notification with its own sound, once, as on Windows.
 - **Codex and Copilot**: Codex CLI's limits (as of its last use) and sessions, and the sessions of
   GitHub Copilot's agent, read from their own files (`~/.codex`, `~/.copilot`) without signing in,
   in the menu with Claude Code's, with their notifications. Copilot's monthly limit, if you switch it
@@ -205,8 +209,7 @@ distribution's packages update it.
 
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
   weeks, the live view (on the phone, the web companion has it).
-- Merge requests, the GPG timer, the system monitor; in away mode, the push services' priorities
-  and the warning that a cache runs out.
+- Merge requests, the GPG timer, the system monitor.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

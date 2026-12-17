@@ -67,6 +67,44 @@ pub fn wanted(s: &Settings, kind: Kind, snoozed: bool, idle_secs: Option<u64>) -
     s.on && of_kind && !snoozed && idle_secs.is_some_and(|i| i >= u64::from(s.minutes) * 60)
 }
 
+/// The priority each kind of push goes with, per service that takes one (ntfy, Gotify); none:
+/// the service's default (nothing sent). In the order of [`Kind::ALL`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Priorities {
+    pub ntfy: [Option<u8>; 3],
+    pub gotify: [Option<u8>; 3],
+}
+
+impl Priorities {
+    fn of(&self, service: crate::push::Service) -> Option<&[Option<u8>; 3]> {
+        match service {
+            crate::push::Service::Ntfy => Some(&self.ntfy),
+            crate::push::Service::Gotify => Some(&self.gotify),
+            _ => None,
+        }
+    }
+
+    /// The priority `kind` goes to `service` with: none for one it doesn't take.
+    pub fn get(&self, service: crate::push::Service, kind: Kind) -> Option<u8> {
+        let p = self.of(service)?.get(kind as usize).copied().flatten()?;
+        service.priorities().is_some_and(|r| r.contains(&p)).then_some(p)
+    }
+
+    /// Sets it; one the service doesn't take is its default.
+    pub fn set(&mut self, service: crate::push::Service, kind: Kind, priority: Option<u8>) {
+        let priority = priority.filter(|p| service.priorities().is_some_and(|r| r.contains(p)));
+        let kept = match service {
+            crate::push::Service::Ntfy => &mut self.ntfy,
+            crate::push::Service::Gotify => &mut self.gotify,
+            _ => return,
+        };
+        if let Some(p) = kept.get_mut(kind as usize) {
+            *p = priority;
+        }
+    }
+}
+
 /// How long a push with a reply waits for its transcript to be read, at most (ms).
 pub const WAIT_MS: i64 = 10_000;
 
@@ -134,6 +172,25 @@ mod tests {
         assert!(!wanted(&s, Kind::NeedsYou, false, Some(599)));
         assert!(!wanted(&s, Kind::NeedsYou, false, None));
         assert!(!wanted(&Settings { on: false, ..s }, Kind::NeedsYou, false, away));
+    }
+
+    #[test]
+    fn each_kind_has_its_priority_per_service() {
+        use crate::push::Service;
+        let mut p = Priorities::default();
+        assert_eq!(p.get(Service::Ntfy, Kind::NeedsYou), None);
+        p.set(Service::Ntfy, Kind::NeedsYou, Some(5));
+        p.set(Service::Gotify, Kind::Cache, Some(8));
+        assert_eq!((p.get(Service::Ntfy, Kind::NeedsYou), p.get(Service::Ntfy, Kind::Done)), (Some(5), None));
+        assert_eq!(p.get(Service::Gotify, Kind::Cache), Some(8));
+        // One the service doesn't take: its default; a service without priorities: none.
+        p.set(Service::Ntfy, Kind::Done, Some(9));
+        assert_eq!(p.get(Service::Ntfy, Kind::Done), None);
+        p.set(Service::Discord, Kind::NeedsYou, Some(1));
+        assert_eq!(p.get(Service::Discord, Kind::NeedsYou), None);
+        // Saved as JSON, and read back with what's missing as its default.
+        let back: Priorities = serde_json::from_str(r#"{"ntfy":[5,null,null]}"#).unwrap();
+        assert_eq!(back.get(Service::Ntfy, Kind::NeedsYou), Some(5));
     }
 
     #[test]

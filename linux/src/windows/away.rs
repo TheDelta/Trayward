@@ -62,12 +62,103 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     let (pr, to) = (prefs.clone(), toasts.clone());
     reply.connect_active_notify(move |row| changed(&pr, &to, |p| p.away_reply = row.is_active()));
     group.add(&reply);
-    service(&group, prefs, toasts);
+    let cache = switch(
+        t("Notify when a cache runs out"),
+        t("A session waiting for you, in its cache's last minutes"),
+        p.away_cache,
+    );
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    cache.connect_active_notify(move |row| changed(&pr, &to, |p| p.away_cache = row.is_active()));
+    group.add(&cache);
+    let priorities = Priorities::new(&group, prefs, toasts);
+    service(&group, prefs, toasts, priorities);
     group
 }
 
-/// The push service: what's saved, a test, removing it, and an address to save.
-fn service(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) {
+/// A priority as the list shows it: ntfy's by name (its 3, "default" in ntfy, is Normal here:
+/// Default is sending none), Gotify's as numbers.
+fn priority_name(service: push::Service, n: u8) -> String {
+    let name = match (service, n) {
+        (push::Service::Ntfy, 1) => t("Min"),
+        (push::Service::Ntfy, 2) => t("Low"),
+        (push::Service::Ntfy, 3) => t("Normal"),
+        (push::Service::Ntfy, 4) => t("High"),
+        (push::Service::Ntfy, 5) => t("Urgent"),
+        _ => return n.to_string(),
+    };
+    name.to_string()
+}
+
+/// The priority each kind of push goes with, for the saved service while it takes one.
+struct Priorities {
+    /// Each kind's row, and what's connected to it for the service shown.
+    rows: Vec<(trayward_core::away::Kind, adw::ComboRow, RefCell<Option<glib::SignalHandlerId>>)>,
+    prefs: Rc<RefCell<Prefs>>,
+    toasts: adw::ToastOverlay,
+}
+
+impl Priorities {
+    fn new(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Rc<Priorities> {
+        use trayward_core::away::Kind;
+        let titles = [(Kind::NeedsYou, t("Needs you")), (Kind::Done, t("Done")), (Kind::Cache, t("Cache runs out"))];
+        let rows = titles
+            .into_iter()
+            .map(|(kind, title)| {
+                let row = adw::ComboRow::builder().title(title).visible(false).build();
+                group.add(&row);
+                (kind, row, RefCell::new(None))
+            })
+            .collect();
+        Rc::new(Priorities { rows, prefs: prefs.clone(), toasts: toasts.clone() })
+    }
+
+    /// Shows the rows for `service`, with its priorities and the ones chosen; none for a
+    /// service that takes none (or none saved).
+    fn show(self: &Rc<Self>, service: Option<push::Service>) {
+        let range = service.and_then(push::Service::priorities);
+        for (kind, row, handler) in &self.rows {
+            // What was connected for the service shown before goes first.
+            if let Some(old) = handler.borrow_mut().take() {
+                row.disconnect(old);
+            }
+            let (Some(service), Some(range)) = (service, range.clone()) else {
+                row.set_visible(false);
+                continue;
+            };
+            let values: Vec<Option<u8>> = std::iter::once(None).chain(range.map(Some)).collect();
+            let names: Vec<String> = values
+                .iter()
+                .map(|v| v.map_or_else(|| t("Default").to_string(), |n| priority_name(service, n)))
+                .collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            row.set_model(Some(&gtk::StringList::new(&refs)));
+            let now = self.prefs.borrow().priorities.get(service, *kind);
+            let at = values.iter().position(|v| *v == now).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+            row.set_selected(at);
+            row.set_subtitle(&match service {
+                push::Service::Ntfy => t("ntfy priority").to_string(),
+                _ => t("Gotify priority").to_string(),
+            });
+            row.set_visible(true);
+            let (me, kind) = (Rc::downgrade(self), *kind);
+            let id = row.connect_selected_notify(move |row| {
+                let Some(me) = me.upgrade() else { return };
+                let Some(&value) = usize::try_from(row.selected()).ok().and_then(|i| values.get(i)) else { return };
+                changed(&me.prefs, &me.toasts, |p| p.priorities.set(service, kind, value));
+            });
+            *handler.borrow_mut() = Some(id);
+        }
+    }
+}
+
+/// The push service: what's saved, a test, removing it, and an address to save; `priorities`
+/// follow the service saved.
+fn service(
+    group: &adw::PreferencesGroup,
+    prefs: &Rc<RefCell<Prefs>>,
+    toasts: &adw::ToastOverlay,
+    priorities: Rc<Priorities>,
+) {
     let saved: Rc<RefCell<Option<push::Config>>> = Rc::new(RefCell::new(None));
     let row = adw::ActionRow::builder().title(t("Push service")).use_markup(false).build();
     let test = gtk::Button::builder().label(t("Test")).valign(gtk::Align::Center).sensitive(false).build();
@@ -88,6 +179,7 @@ fn service(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &a
     let show = {
         let (row, test, remove, saved) = (row.clone(), test.clone(), remove.clone(), saved.clone());
         move |config: Option<push::Config>| {
+            priorities.show(config.as_ref().map(push::Config::service));
             row.set_subtitle(&config.as_ref().map_or_else(|| t("None yet: paste its address below").into(), describe));
             test.set_sensitive(config.is_some());
             remove.set_sensitive(config.is_some());
