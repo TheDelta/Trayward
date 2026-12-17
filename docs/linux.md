@@ -154,6 +154,14 @@ Turn on **Start at login** in its menu to keep it: that writes
   in the menu with Claude Code's, with their notifications. Copilot's monthly limit, if you switch it
   on, is asked through `gh` with its own login and warns as the weekly limit does. Each has a switch
   in the settings.
+- **The web companion** (experimental, off until you switch it on, in the settings): limits,
+  sessions and live views on your phone over your local network, from phones you pair with a QR
+  code (Settings → Web companion → Pair, or Pair a phone… in the menu), over HTTPS with a
+  certificate authority Trayward makes and the phone installs, as on Windows. Its keys are kept in
+  Trayward's data folder, readable only by you. Linux doesn't tell a home network from a café's:
+  it listens on the PC's local addresses on Ethernet and Wi-Fi (not on containers' or VPNs'), so
+  switch it off on networks you don't trust. Typing into a session from the phone isn't on Linux
+  yet.
 - **MQTT** (off until you switch it on, in the settings): the limits and sessions to your broker,
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
@@ -188,7 +196,7 @@ Windows.
 ## What's not there yet
 
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
-  weeks, the live view, the web companion's pairing.
+  weeks, the live view (on the phone, the web companion has it).
 - Merge requests, the GPG timer, the system monitor; in away mode, the push services' priorities
   and the warning that a cache runs out.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the

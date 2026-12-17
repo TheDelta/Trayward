@@ -37,6 +37,8 @@ const PANEL_PATH: &str = "/io/github/thedelta/Trayward";
 const PANEL: &str = "io.github.thedelta.Trayward.Panel1";
 /// What the settings window asks of the app.
 const APP: &str = "io.github.thedelta.Trayward.App1";
+/// The web companion, for the settings window: how it stands (JSON, `web.rs`), pairing.
+const WEB: &str = "io.github.thedelta.Trayward.Web1";
 /// The name Trayward's GNOME Shell extension takes on the bus while it runs.
 pub const SHELL: &str = "io.github.thedelta.Trayward.Shell";
 /// How wide the label can get, so the panel doesn't move as its numbers change.
@@ -63,6 +65,8 @@ pub struct ItemState {
     clicks: Vec<Action>,
     /// Trayward's GNOME Shell extension shows the view: the item steps back.
     shell: bool,
+    /// How the web companion stands, as JSON for the settings window.
+    web: String,
 }
 
 impl ItemState {
@@ -76,6 +80,7 @@ impl ItemState {
             next_id: 1,
             clicks: Vec::new(),
             shell: false,
+            web: "{}".to_string(),
         };
         state.set(view);
         state
@@ -135,6 +140,7 @@ impl ItemState {
             }
             (MENU, _) if path == MENU_PATH => self.menu_call(msg, member),
             (PANEL, _) if path == PANEL_PATH => self.panel_call(msg, member),
+            (WEB, _) if path == PANEL_PATH => self.web_call(msg, member),
             // The settings window saved them: read them again.
             (APP, "Reload") if path == PANEL_PATH => {
                 self.clicks.push(Action::Reload);
@@ -208,6 +214,26 @@ impl ItemState {
             }
             _ => Err(MethodErr::no_method(&member)),
         }
+    }
+
+    /// A call of the web companion's interface: how it stands, or something to do (the app
+    /// does it, as a click).
+    fn web_call(&mut self, msg: &Message, member: &str) -> Result<Message, MethodErr> {
+        use crate::web::Ask;
+        let bad = |e: dbus::arg::TypeMismatchError| MethodErr::invalid_arg(&e.to_string());
+        let ask = match member {
+            "State" => return Ok(msg.method_return().append1(clean(&self.web))),
+            "Pair" => Ask::Pair,
+            "CancelPair" => Ask::CancelPair,
+            "Answer" => Ask::Answer(msg.read1::<bool>().map_err(bad)?),
+            "Revoke" => Ask::Revoke(msg.read1::<&str>().map_err(bad)?.to_string()),
+            "RevokeAll" => Ask::RevokeAll,
+            "Renew" => Ask::Renew,
+            "Forget" => Ask::Forget,
+            _ => return Err(MethodErr::no_method(&member)),
+        };
+        self.clicks.push(Action::Web(ask));
+        Ok(msg.method_return())
     }
 
     /// The view for the extension: the bars with their levels, the label, the tooltip and the
@@ -455,7 +481,15 @@ fn introspect(path: &str) -> String {
 <method name="Opened"/>
 <signal name="Changed"/>
 </interface>
-<interface name="io.github.thedelta.Trayward.App1"><method name="Reload"/></interface>"#
+<interface name="io.github.thedelta.Trayward.App1"><method name="Reload"/></interface>
+<interface name="io.github.thedelta.Trayward.Web1">
+<method name="State"><arg type="s" name="state" direction="out"/></method>
+<method name="Pair"/><method name="CancelPair"/>
+<method name="Answer"><arg type="b" name="allow" direction="in"/></method>
+<method name="Revoke"><arg type="s" name="id" direction="in"/></method>
+<method name="RevokeAll"/><method name="Renew"/><method name="Forget"/>
+<signal name="Changed"/>
+</interface>"#
         }
         "/" => r#"<node name="StatusNotifierItem"/><node name="MenuBar"/>"#,
         _ => "",
@@ -552,6 +586,19 @@ impl Item {
     }
 
     /// The menu's clicks since the last call.
+    /// How the web companion stands (JSON): kept for the settings window, which hears of a
+    /// change (`Web1.Changed`) and asks for it.
+    pub fn set_web(&self, conn: &LocalConnection, json: String) {
+        let mut state = self.state.borrow_mut();
+        if state.web == json {
+            return;
+        }
+        state.web = json;
+        if let Ok(signal) = Message::new_signal(PANEL_PATH, WEB, "Changed") {
+            let _ = conn.send(signal);
+        }
+    }
+
     pub fn clicks(&self) -> Vec<Action> {
         std::mem::take(&mut self.state.borrow_mut().clicks)
     }

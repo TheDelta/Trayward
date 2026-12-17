@@ -75,6 +75,10 @@ pub struct Prefs {
     pub copilot: bool,
     /// Copilot's monthly limit, asked through `gh` with its own login.
     pub copilot_limit: bool,
+    /// The web companion (experimental): limits, sessions and live views on the user's phone.
+    pub web: bool,
+    /// The port it listens on (1024 and up).
+    pub web_port: u16,
     /// MQTT: limits and sessions to the user's broker (Home Assistant).
     pub mqtt: bool,
     /// The broker, as `mqtt[s]://[user@]host[:port]`: without its password, which is in the
@@ -102,6 +106,8 @@ impl Default for Prefs {
             codex: true,
             copilot: true,
             copilot_limit: false,
+            web: false,
+            web_port: trayward_core::web::server::PORT,
             mqtt: false,
             mqtt_broker: None,
             language: Language::System,
@@ -137,6 +143,11 @@ impl Prefs {
                 d.warn_five_hour
             },
             away_minutes: if AWAY_MINUTES.contains(&self.away_minutes) { self.away_minutes } else { d.away_minutes },
+            web_port: if trayward_core::web::companion::PORTS.contains(&self.web_port) {
+                self.web_port
+            } else {
+                d.web_port
+            },
             ..self
         }
     }
@@ -180,6 +191,8 @@ mod tests {
         assert!(!p.mqtt && p.mqtt_broker.is_none());
         // The other agents as on Windows: read when found, Copilot's limit only when asked for.
         assert!(p.codex && p.copilot && !p.copilot_limit);
+        assert!(!p.web && p.web_port == trayward_core::web::server::PORT);
+        assert_eq!(Prefs::from_json(br#"{"web_port": 80}"#).web_port, p.web_port);
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.
         let old = Prefs::from_json(br#"{"notifications": false}"#);
