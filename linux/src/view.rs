@@ -80,6 +80,8 @@ pub struct State<'a> {
     pub instant: Option<bool>,
     /// The settings and statistics windows can be opened (`trayward-gtk` is installed).
     pub windows: bool,
+    /// Other agents' limits as shown, by name: `Codex weekly`, `Copilot monthly`.
+    pub others: &'a [(String, Limit)],
 }
 
 /// The view of `s`.
@@ -95,6 +97,7 @@ pub fn build(s: &State) -> View {
     if let Some(fable) = s.usage.and_then(|u| u.fable) {
         limits.push(limit_line("Fable", fable.limit, s.now));
     }
+    limits.extend(s.others.iter().map(|(name, l)| limit_line(name, *l, s.now)));
     if limits.is_empty() && s.problem.is_none() {
         limits.push(t("No data yet").to_string());
     }
@@ -194,6 +197,7 @@ mod tests {
             autostart: false,
             instant: None,
             windows: false,
+            others: &[],
         });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
@@ -214,6 +218,28 @@ mod tests {
     }
 
     #[test]
+    fn other_agents_limits_come_after_claude_codes() {
+        let now = 1_794_398_400;
+        let u = usage(now);
+        let others = [("Codex weekly".to_string(), Limit { used: 12.0, resets_at: None })];
+        let v = build(&State {
+            usage: Some(&u),
+            problem: None,
+            rows: &[],
+            now,
+            notifications: true,
+            autostart: false,
+            instant: None,
+            windows: false,
+            others: &others,
+        });
+        assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
+        assert_eq!(v.menu[3], Entry::Separator);
+        // The icon's bars stay Claude's.
+        assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
+    }
+
+    #[test]
     fn says_why_there_are_no_numbers() {
         let v = build(&State {
             usage: None,
@@ -224,6 +250,7 @@ mod tests {
             autostart: true,
             instant: None,
             windows: false,
+            others: &[],
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
@@ -238,6 +265,7 @@ mod tests {
             autostart: true,
             instant: None,
             windows: false,
+            others: &[],
         });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
@@ -255,6 +283,7 @@ mod tests {
             autostart: true,
             instant: None,
             windows: false,
+            others: &[],
         });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
@@ -272,6 +301,7 @@ mod tests {
             autostart: true,
             instant,
             windows: false,
+            others: &[],
         };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
@@ -296,6 +326,7 @@ mod tests {
             autostart: true,
             instant: None,
             windows,
+            others: &[],
         };
         let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
         let without = build(&state(false));
@@ -325,6 +356,7 @@ mod tests {
             autostart: true,
             instant: None,
             windows: false,
+            others: &[],
         });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));

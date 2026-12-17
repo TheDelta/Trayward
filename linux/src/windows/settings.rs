@@ -148,6 +148,25 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     sessions.add(&hide);
     page.add(&sessions);
 
+    let agents = adw::PreferencesGroup::builder()
+        .title(t("Other agents"))
+        .description(t("Read from their own files, without signing in. Codex's limits are as of its last use."))
+        .build();
+    let codex = switch("Codex", t("OpenAI's Codex CLI: its limits and sessions"), p.codex);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    codex.connect_active_notify(move |row| changed(&pr, &to, |p| p.codex = row.is_active()));
+    agents.add(&codex);
+    let copilot = switch("Copilot", t("GitHub Copilot's agent: its sessions"), p.copilot);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    copilot.connect_active_notify(move |row| changed(&pr, &to, |p| p.copilot = row.is_active()));
+    agents.add(&copilot);
+    let limit = switch(t("Copilot's monthly limit"), t("Asked through gh, with its own login"), p.copilot_limit);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    limit.connect_active_notify(move |row| changed(&pr, &to, |p| p.copilot_limit = row.is_active()));
+    copilot.bind_property("active", &limit, "sensitive").sync_create().build();
+    agents.add(&limit);
+    page.add(&agents);
+
     page.add(&super::away::group(prefs, toasts));
     page.add(&super::mqtt::group(prefs, toasts));
 

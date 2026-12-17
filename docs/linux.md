@@ -149,6 +149,11 @@ Turn on **Start at login** in its menu to keep it: that writes
   settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
   file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
   Plasma and Xfce answer; where neither does, nobody counts as away.
+- **Codex and Copilot**: Codex CLI's limits (as of its last use) and sessions, and the sessions of
+  GitHub Copilot's agent, read from their own files (`~/.codex`, `~/.copilot`) without signing in,
+  in the menu with Claude Code's, with their notifications. Copilot's monthly limit, if you switch it
+  on, is asked through `gh` with its own login and warns as the weekly limit does. Each has a switch
+  in the settings.
 - **MQTT** (off until you switch it on, in the settings): the limits and sessions to your broker,
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
@@ -184,8 +189,8 @@ Windows.
 
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
   weeks, the live view, the web companion's pairing.
-- **Codex and Copilot**, merge requests, the GPG timer, the system monitor; in away mode, the push
-  services' priorities and the warning that a cache runs out.
+- Merge requests, the GPG timer, the system monitor; in away mode, the push services' priorities
+  and the warning that a cache runs out.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

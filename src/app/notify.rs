@@ -306,23 +306,7 @@ impl App {
         let Some((limit, reset)) = self.copilot_shown().and_then(|q| Some((q.limit, q.limit.resets_at?))) else {
             return;
         };
-        let (t, level) = (now(), self.prefs.warn_weekly);
-        let used = limit.used_at(t);
-        let steps: &[u8] = match level {
-            0 => &[],
-            l if l < 95 => &[95, l],
-            _ => &[95],
-        };
-        let due: Vec<crate::alerts::Warning> = steps
-            .iter()
-            .filter(|th| used >= f64::from(**th))
-            .map(|th| crate::alerts::Warning {
-                key: format!("copilot{th}"),
-                reset,
-                headline: i18n::f("Copilot's monthly limit at {0} %", &[&format!("{used:.0}")]),
-                detail: i18n::f("Resets {0}", &[&timefmt::local_time(reset, true)]),
-            })
-            .collect();
+        let due = crate::alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
         let Some(w) = crate::alerts::take_fresh(due, &mut self.warned) else { return };
         // Remembered across restarts, like the other warnings.
         self.save();
