@@ -38,7 +38,7 @@ pub enum Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Refresh,
-    /// Opens the session's folder in VS Code (its window, if one has it).
+    /// Switches to the session: its window to the front (its folder in VS Code for one there).
     Open(String),
     Notifications,
     Autostart,
@@ -57,7 +57,7 @@ pub struct Row {
     pub status: Status,
     /// What it's about (its title or last prompt), if known.
     pub about: Option<String>,
-    /// It can be switched to: its folder opens in VS Code.
+    /// It can be switched to: its window comes to the front.
     pub can_open: bool,
 }
 

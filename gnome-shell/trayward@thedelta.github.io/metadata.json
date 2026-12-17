@@ -1,0 +1,7 @@
+{
+  "uuid": "trayward@thedelta.github.io",
+  "name": "Trayward",
+  "description": "Your AI coding agents' usage limits and sessions in the top bar, from the Trayward app (which must be installed and running). It can also bring a session's window to the front.",
+  "shell-version": ["46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/TheDelta/Trayward"
+}

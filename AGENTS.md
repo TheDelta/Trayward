@@ -24,7 +24,12 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
   Linux app (`linux/`, one program too) adds `dbus` (the system's libdbus) for its tray icon,
   its menu and notifications. A new
-  crate needs a good reason and an MIT or Apache-2.0 license.
+  crate needs a good reason and an MIT or Apache-2.0 license. The one exception that isn't
+  Rust: the GNOME Shell extension (`gnome-shell/`, JavaScript), because the GNOME Shell takes
+  nothing else in its top bar and lets no other program bring a window to the front on Wayland.
+  It stays small and only shows: it draws the app's status (`Panel1` in `linux/src/tray.rs`),
+  hands clicks back, and raises the window the app names; its logic is in `status.js`, tested
+  with Node. It loads nothing from elsewhere, and lists the Shell versions it runs on.
 - **Read-only towards the agents.** Their files and logins (such as Claude Code's
   `~/.claude/.credentials.json`) are read, never written, logged or shown. The only write to Claude Code's files is
   Trayward's own hook entries in `~/.claude/settings.json`, added and removed exactly
@@ -222,6 +227,11 @@ linux/src/           the Linux app (a preview: docs/linux.md), built as `traywar
   icon.rs            the icon's pixels: the two limits as bars
   notify.rs, autostart.rs  notifications (org.freedesktop.Notifications); "Start at login" (XDG autostart)
   hooks.rs           Claude Code hooks (instant feedback): the hook mode's message over a Unix socket in $XDG_RUNTIME_DIR
+  switch.rs, x11.rs  switching to a session's window: a KWin script on KDE, EWMH on X11 (libX11 loaded at run time),
+                     the GNOME Shell extension on GNOME
+gnome-shell/trayward@thedelta.github.io/   the GNOME Shell extension (JavaScript): the app's status in
+                     the top bar (extension.js, stylesheet.css), what it makes of it (status.js, tested in
+                     scripts/tests/gnome-shell/), raising a session's window
   signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
   i18n.rs, i18n/de.rs  its German, on top of the core's
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)

@@ -23,9 +23,13 @@ mod notify;
 #[cfg(target_os = "linux")]
 mod signals;
 #[cfg(target_os = "linux")]
+mod switch;
+#[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
 mod view;
+#[cfg(target_os = "linux")]
+mod x11;
 
 fn main() {
     #[cfg(target_os = "linux")]

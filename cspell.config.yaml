@@ -162,6 +162,7 @@ words:
   - KEYINFO
   - keyinfo
   - killpg
+  - kwin
   - labelledby
   - libadwaita
   - libc
@@ -314,6 +315,7 @@ words:
   - unicode
   - uninit
   - unmute
+  - unown
   - urlopen
   - userinfo
   - venv
@@ -322,6 +324,7 @@ words:
   - vram
   - vscdb
   - Waybar
+  - wayland
   - wday
   - winget
   - Winsock
@@ -330,5 +333,8 @@ words:
   - worktrees
   - wslenv
   - wslpath
+  - Xlib
+  - xlib
   - xlink
+  - Xorg
   - zizmor

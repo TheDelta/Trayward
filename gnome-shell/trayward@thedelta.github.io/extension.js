@@ -1,0 +1,207 @@
+// Trayward in GNOME's top bar: the two limits as bars and their numbers, and Trayward's menu
+// (the limits, the sessions, its settings), drawn from the running Trayward's status over the
+// session's D-Bus (`io.github.thedelta.Trayward.Panel1`). It also brings a session's window to
+// the front when Trayward asks (`io.github.thedelta.Trayward.Shell`, `Raise`): on Wayland GNOME
+// lets no other program do that.
+//
+// It shows nothing while Trayward doesn't run, reads nothing else and changes nothing but its own
+// part of the top bar. What it makes of the status is in status.js (tested with Node).
+
+import Clutter from "gi://Clutter";
+import Gio from "gi://Gio";
+import GObject from "gi://GObject";
+import Meta from "gi://Meta";
+import St from "gi://St";
+
+import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
+import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
+
+import { barWidths, levelClass, parseStatus, pickWindow, sameItems } from "./status.js";
+
+const APP = "io.github.thedelta.Trayward";
+const PANEL = "io.github.thedelta.Trayward.Panel1";
+const PANEL_PATH = "/io/github/thedelta/Trayward";
+const SHELL = "io.github.thedelta.Trayward.Shell";
+const SHELL_PATH = "/io/github/thedelta/Trayward/Shell";
+
+const PanelProxy = Gio.DBusProxy.makeProxyWrapper(`<node><interface name="${PANEL}">
+  <method name="GetStatus"><arg type="s" name="status" direction="out"/></method>
+  <method name="Activate"><arg type="i" name="id" direction="in"/></method>
+  <method name="Opened"/>
+  <signal name="Changed"/>
+</interface></node>`);
+
+const SHELL_XML = `<node><interface name="${SHELL}">
+  <method name="Raise">
+    <arg type="au" name="pids" direction="in"/><arg type="b" name="raised" direction="out"/>
+  </method>
+</interface></node>`;
+
+/** A vertical box: `orientation` since GNOME 48, `vertical` before. */
+function verticalBox(params) {
+  const modern = GObject.Object.find_property.call(St.BoxLayout, "orientation");
+  return new St.BoxLayout(
+    modern
+      ? { ...params, orientation: Clutter.Orientation.VERTICAL }
+      : { ...params, vertical: true },
+  );
+}
+
+/** Brings the window of the first of `pids` that has one to the front; whether one had. */
+function raise(pids) {
+  if (!Array.isArray(pids) || !pids.every(Number.isInteger)) return false;
+  const windows = global
+    .get_window_actors()
+    .map((actor) => actor.get_meta_window())
+    .filter((w) => w && w.get_window_type() === Meta.WindowType.NORMAL)
+    .map((window) => ({ pid: window.get_pid(), window }));
+  const window = pickWindow(windows, pids);
+  if (!window) return false;
+  Main.activateWindow(window, global.get_current_time());
+  return true;
+}
+
+const Indicator = GObject.registerClass(
+  class Indicator extends PanelMenu.Button {
+    _init(proxy) {
+      super._init(0.5, "Trayward");
+      this._proxy = proxy;
+      this._items = null;
+      const box = new St.BoxLayout({ style_class: "trayward-box" });
+      const bars = verticalBox({
+        style_class: "trayward-bars",
+        y_align: Clutter.ActorAlign.CENTER,
+      });
+      // The upper bar keeps the gap: St's own `spacing` isn't CSS that tools know
+      this._fills = ["trayward-track trayward-upper", "trayward-track"].map((style_class) => {
+        const track = new St.Widget({ style_class });
+        const fill = new St.Widget({ style_class: "trayward-fill" });
+        track.add_child(fill);
+        bars.add_child(track);
+        return fill;
+      });
+      this._label = new St.Label({
+        style_class: "trayward-label",
+        y_align: Clutter.ActorAlign.CENTER,
+      });
+      box.add_child(bars);
+      box.add_child(this._label);
+      this.add_child(box);
+      // Opening the menu counts as having seen the sessions that are done, as in Trayward's own.
+      this.menu.connect("open-state-changed", (_menu, open) => {
+        if (open) this._proxy.OpenedAsync().catch(() => {});
+      });
+    }
+
+    /** Shows `status` (from status.js's parseStatus). */
+    show(status) {
+      const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+      barWidths(status.bars, scale).forEach((width, i) => {
+        const fill = this._fills[i];
+        fill.set_width(width);
+        fill.visible = status.bars[i] !== null;
+        for (const level of ["normal", "warning", "critical"])
+          fill.remove_style_class_name(levelClass(level));
+        fill.add_style_class_name(levelClass(status.levels[i]));
+      });
+      this._label.text = status.label;
+      if (status.attention) this.add_style_class_name("trayward-attention");
+      else this.remove_style_class_name("trayward-attention");
+      if (!sameItems(this._items, status.items)) {
+        this._items = status.items;
+        this._fillMenu(status.items);
+      }
+    }
+
+    _fillMenu(items) {
+      this.menu.removeAll();
+      for (const item of items) {
+        let entry;
+        if (item.type === "separator") {
+          entry = new PopupMenu.PopupSeparatorMenuItem();
+        } else if (item.type === "toggle") {
+          entry = new PopupMenu.PopupSwitchMenuItem(item.label, item.on);
+          entry.connect("toggled", () => this._activate(item.id));
+        } else if (item.type === "action") {
+          entry = new PopupMenu.PopupMenuItem(item.label);
+          entry.connect("activate", () => this._activate(item.id));
+        } else {
+          entry = new PopupMenu.PopupMenuItem(item.label, {
+            activate: false,
+            hover: false,
+            can_focus: false,
+          });
+        }
+        this.menu.addMenuItem(entry);
+      }
+    }
+
+    _activate(id) {
+      this._proxy.ActivateAsync(id).catch(() => {});
+    }
+  },
+);
+
+export default class TraywardExtension extends Extension {
+  enable() {
+    this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, { Raise: raise });
+    this._shell.export(Gio.DBus.session, SHELL_PATH);
+    this._shellName = Gio.bus_own_name_on_connection(
+      Gio.DBus.session,
+      SHELL,
+      Gio.BusNameOwnerFlags.NONE,
+      null,
+      null,
+    );
+    this._watch = Gio.bus_watch_name(
+      Gio.BusType.SESSION,
+      APP,
+      Gio.BusNameWatcherFlags.NONE,
+      () => this._appeared(),
+      () => this._vanished(),
+    );
+  }
+
+  disable() {
+    Gio.bus_unwatch_name(this._watch);
+    Gio.bus_unown_name(this._shellName);
+    this._shell.unexport();
+    this._shell = null;
+    this._vanished();
+  }
+
+  /** Trayward runs: its status in the top bar, and again whenever it changes. */
+  _appeared() {
+    this._vanished();
+    const proxy = new PanelProxy(Gio.DBus.session, APP, PANEL_PATH, (p, error) => {
+      if (error || this._proxy !== p) return;
+      this._indicator = new Indicator(p);
+      Main.panel.addToStatusArea(this.uuid, this._indicator);
+      this._changed = p.connectSignal("Changed", () => void this._refresh());
+      void this._refresh();
+    });
+    this._proxy = proxy;
+  }
+
+  /** Trayward ended (or the extension is turned off): its part of the top bar goes. */
+  _vanished() {
+    if (this._proxy && this._changed) this._proxy.disconnectSignal(this._changed);
+    this._changed = null;
+    this._proxy = null;
+    this._indicator?.destroy();
+    this._indicator = null;
+  }
+
+  async _refresh() {
+    const proxy = this._proxy;
+    try {
+      const [text] = await proxy.GetStatusAsync();
+      const status = parseStatus(text);
+      if (status && this._proxy === proxy) this._indicator?.show(status);
+    } catch {
+      // Trayward ended meanwhile: the watch takes the indicator away.
+    }
+  }
+}

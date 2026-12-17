@@ -1,0 +1,40 @@
+/* Trayward in GNOME's top bar: two thin bars (5-hour above, weekly below) and their numbers,
+   in the colours of Trayward's tray icon (linux/src/icon.rs). */
+
+.trayward-track {
+  width: 22px;
+  height: 5px;
+  border-radius: 2px;
+  background-color: rgba(128, 128, 128, 0.44);
+}
+
+.trayward-upper {
+  margin-bottom: 3px;
+}
+
+.trayward-fill {
+  height: 5px;
+  border-radius: 2px;
+}
+
+.trayward-normal {
+  background-color: #43a047;
+}
+
+.trayward-warning {
+  background-color: #f9a825;
+}
+
+.trayward-critical {
+  background-color: #e53935;
+}
+
+.trayward-label {
+  padding-left: 6px;
+  font-feature-settings: "tnum";
+}
+
+/* A session needs you. */
+.trayward-attention .trayward-label {
+  color: #f9a825;
+}
