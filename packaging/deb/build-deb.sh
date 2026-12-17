@@ -17,6 +17,7 @@ out=target/deb
 stage=target/deb/stage
 
 cargo build --release --locked -p trayward-linux --features gtk
+python3 scripts/licenses.py --linux --out THIRD-PARTY-LICENSES.txt
 rm -rf "$stage" && mkdir -p "$stage"
 
 # The tray and the windows
@@ -36,8 +37,8 @@ Version: $version
 Architecture: $arch
 Maintainer: Trayward <https://github.com/TheDelta/Trayward/issues>
 Installed-Size: $size
-Depends: $depends, hicolor-icon-theme
-Recommends: gnome-shell-extension-trayward | gnome-shell-extension-appindicator
+Depends: $depends, hicolor-icon-theme, libsqlite3-0
+Recommends: gnome-shell-extension-trayward | gnome-shell-extension-appindicator, libx11-6
 Section: utils
 Priority: optional
 Homepage: https://github.com/TheDelta/Trayward

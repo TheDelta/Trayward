@@ -15,6 +15,22 @@ use trayward_core::{demo, tracking, usage};
 /// The settings' pages, by the name a window is opened on (`trayward-gtk web`).
 pub const PAGES: [&str; 4] = ["general", "away", "mqtt", "web"];
 
+/// The settings window's pages (its view stack), to show another.
+pub fn pages_of(window: &impl IsA<gtk::Widget>) -> Option<adw::ViewStack> {
+    let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+    while let Some(w) = stack.pop() {
+        if let Ok(pages) = w.clone().downcast::<adw::ViewStack>() {
+            return Some(pages);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    None
+}
+
 /// The settings window, on the page `on` (one of [`PAGES`]).
 pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let header = adw::HeaderBar::new();
@@ -204,7 +220,10 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
         &LANGUAGES,
         p.language,
         |l| language(l).to_string(),
-        move |v| changed(&pr, &to, |p| p.language = v),
+        move |v| {
+            changed(&pr, &to, |p| p.language = v);
+            trayward_core::i18n::set(v.choice());
+        },
     ));
     page.add(&general);
 }
@@ -213,23 +232,33 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
 fn hooks(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
     let dir = usage::config_dir();
     // The demo reads nothing of the user's: it starts off.
-    let on = !demo::active() && tracking::current(&dir) == tracking::State::On;
+    let on = !demo::active() && crate::app::hooks_state(&dir) == tracking::State::On;
     let row = switch(
         t("Claude Code hooks"),
         t("Sessions show as working, needing you or done the moment they are, through hooks in Claude Code's settings"),
         on,
     );
     let to = toasts.clone();
+    let back = Rc::new(std::cell::Cell::new(false));
     row.connect_active_notify(move |row| {
-        if demo::active() {
+        if demo::active() || back.get() {
             return;
         }
-        if let Err(e) = tracking::set(&dir, row.is_active()) {
+        let set = crate::program::tray().and_then(|tray| tracking::set_for(&dir, row.is_active(), &tray));
+        if let Err(e) = set {
             to.add_toast(adw::Toast::new(&f("Couldn't change the Claude Code hooks: {0}", &[&e])));
+            flip_back(row, &back);
         }
         tell_tray();
     });
     row
+}
+
+/// Puts a switch whose change failed back as it was, without acting on that (`back`).
+fn flip_back(row: &adw::SwitchRow, back: &Rc<std::cell::Cell<bool>>) {
+    back.set(true);
+    row.set_active(!row.is_active());
+    back.set(false);
 }
 
 /// Start at login: the XDG autostart entry.
@@ -237,12 +266,14 @@ fn start_at_login(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
     let on = !demo::active() && autostart::enabled();
     let row = switch(t("Start at login"), t("Starts Trayward when you log in"), on);
     let to = toasts.clone();
+    let back = Rc::new(std::cell::Cell::new(false));
     row.connect_active_notify(move |row| {
-        if demo::active() {
+        if demo::active() || back.get() {
             return;
         }
         if let Err(e) = autostart::set(row.is_active()) {
             to.add_toast(adw::Toast::new(&f("Start at login couldn't be changed: {0}", &[&e])));
+            flip_back(row, &back);
         }
         tell_tray();
     });

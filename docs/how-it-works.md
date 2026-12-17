@@ -1708,73 +1708,77 @@ The app:
 
 The core, in `core/src/`:
 
-| File              | Contents                                                                          |
-| ----------------- | --------------------------------------------------------------------------------- |
-| `lib.rs`          | What the core is: the logic without the UI                                        |
-| `os/mod.rs`       | What it asks of the system; the clock, running and finding programs, folders      |
-| `os/windows/`     | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports      |
-| `os/linux/`       | Linux: processes, time, language, folders, HTTPS, TLS as a client (OpenSSL)       |
-| `os/other.rs`     | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)  |
-| `os/sqlite.rs`    | One value read from an SQLite database with the system's own SQLite               |
-| `collector.rs`    | Background thread: session lists, transcripts, window names, archived sessions    |
-| `vscode.rs`       | VS Code windows: which one holds a session, its name                              |
-| `vscode_state.rs` | Archived sessions, from VS Code's global state                                    |
-| `i18n.rs`         | English and German: the language; the core's German in `i18n/de.rs`               |
-| `stats.rs`        | Statistics from transcripts, prices, disk usage                                   |
-| `setup.rs`        | What a session loads: skills, MCP servers, instructions, memory, and their sizes  |
-| `keep.rs`         | Kept statistics: sessions' numbers after Claude Code deletes their transcripts    |
-| `usage.rs`        | Reading the login, fetching usage                                                 |
-| `sessions.rs`     | Session states and how the session list and hook events change them               |
-| `registry.rs`     | Claude Code's session lists on Windows and in WSL                                 |
-| `transcripts.rs`  | Incremental transcript reading: title, model, tokens, agents, background work     |
-| `jsonl.rs`        | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)    |
-| `live.rs`         | The live view's feed of one transcript, and the thread that reads it as it grows  |
-| `rich.rs`         | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)    |
-| `codex.rs`        | Codex: limits and sessions from its files                                         |
-| `copilot.rs`      | Copilot: sessions from its files, the monthly limit through gh                    |
-| `mailbox.rs`      | The session mailbox (opt-in): finding and reading its folder                      |
-| `extensions.rs`   | The user's own extensions (opt-in): their JSON files, read when they change       |
-| `forge.rs`        | Merge and pull requests and pipelines, via glab and gh                            |
-| `push.rs`         | Away mode's pushes: the services, their setup, the request per service            |
-| `markdown.rs`     | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut      |
-| `update.rs`       | The update check: GitHub's latest release, compared with this version             |
-| `mqtt.rs`         | MQTT: the client, Home Assistant discovery, reconnecting                          |
-| `web/`            | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle |
-| `web/data.rs`     | The page's status and live views as JSON                                          |
-| `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed |
-| `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come      |
-| `gpg.rs`          | The GPG signing key's cache                                                       |
-| `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                               |
-| `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest     |
-| `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                     |
-| `tracking.rs`     | Adding and removing the hooks in Claude Code's settings                           |
-| `store.rs`        | Saved state (and moving it over from the app's earlier name)                      |
-| `timefmt.rs`      | Time formatting                                                                   |
-| `demo.rs`         | Demo mode: made-up sessions, transcripts, usage and history                       |
+| File              | Contents                                                                                                              |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `lib.rs`          | What the core is: the logic without the UI                                                                            |
+| `os/mod.rs`       | What it asks of the system; the clock, running and finding programs, folders                                          |
+| `os/windows/`     | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports                                          |
+| `os/linux/`       | Linux: processes, time, language, folders, HTTPS and TLS (OpenSSL), certificates, secrets (Secret Service), addresses |
+| `os/other.rs`     | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)                                      |
+| `os/sqlite.rs`    | One value read from an SQLite database with the system's own SQLite                                                   |
+| `collector.rs`    | Background thread: session lists, transcripts, window names, archived sessions                                        |
+| `vscode.rs`       | VS Code windows: which one holds a session, its name                                                                  |
+| `vscode_state.rs` | Archived sessions, from VS Code's global state                                                                        |
+| `i18n.rs`         | English and German: the language; the core's German in `i18n/de.rs`                                                   |
+| `stats.rs`        | Statistics from transcripts, prices, disk usage                                                                       |
+| `setup.rs`        | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                      |
+| `keep.rs`         | Kept statistics: sessions' numbers after Claude Code deletes their transcripts                                        |
+| `usage.rs`        | Reading the login, fetching usage                                                                                     |
+| `sessions.rs`     | Session states and how the session list and hook events change them                                                   |
+| `registry.rs`     | Claude Code's session lists on Windows and in WSL                                                                     |
+| `transcripts.rs`  | Incremental transcript reading: title, model, tokens, agents, background work                                         |
+| `jsonl.rs`        | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)                                        |
+| `live.rs`         | The live view's feed of one transcript, and the thread that reads it as it grows                                      |
+| `rich.rs`         | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)                                        |
+| `codex.rs`        | Codex: limits and sessions from its files                                                                             |
+| `copilot.rs`      | Copilot: sessions from its files, the monthly limit through gh                                                        |
+| `mailbox.rs`      | The session mailbox (opt-in): finding and reading its folder                                                          |
+| `extensions.rs`   | The user's own extensions (opt-in): their JSON files, read when they change                                           |
+| `forge.rs`        | Merge and pull requests and pipelines, via glab and gh                                                                |
+| `push.rs`         | Away mode's pushes: the services, their setup, the request per service                                                |
+| `markdown.rs`     | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut                                          |
+| `update.rs`       | The update check: GitHub's latest release, compared with this version                                                 |
+| `mqtt.rs`         | MQTT: the client, Home Assistant discovery, reconnecting                                                              |
+| `web/`            | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                     |
+| `web/data.rs`     | The page's status and live views as JSON                                                                              |
+| `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed                                     |
+| `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                          |
+| `gpg.rs`          | The GPG signing key's cache                                                                                           |
+| `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                   |
+| `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                         |
+| `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                                                         |
+| `tracking.rs`     | Adding and removing the hooks in Claude Code's settings                                                               |
+| `store.rs`        | Saved state (and moving it over from the app's earlier name)                                                          |
+| `timefmt.rs`      | Time formatting                                                                                                       |
+| `demo.rs`         | Demo mode: made-up sessions, transcripts, usage and history                                                           |
 
 The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 
-| File           | Contents                                                                               |
-| -------------- | -------------------------------------------------------------------------------------- |
-| `lib.rs`       | What the two programs share; empty on other systems                                    |
-| `main.rs`      | The program `trayward`, the tray                                                       |
-| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write  |
-| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows        |
-| `windows/`     | Those windows in GTK 4 and libadwaita: one instance, the settings, the statistics      |
-| `app.rs`       | Its state and loop, running the core's decisions: refreshing, sessions, notifications  |
-| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                        |
-| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`) |
-| `icon.rs`      | The icon: the two limits drawn as bars                                                 |
-| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                     |
-| `autostart.rs` | "Start at login": the XDG autostart entry                                              |
-| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                         |
-| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                  |
-| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time       |
+| File           | Contents                                                                                |
+| -------------- | --------------------------------------------------------------------------------------- |
+| `lib.rs`       | What the two programs share; empty on other systems                                     |
+| `main.rs`      | The program `trayward`, the tray                                                        |
+| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write   |
+| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows         |
+| `windows/`     | Those windows in GTK 4 and libadwaita: one instance, the settings, the statistics       |
+| `app.rs`       | Its state and loop, running the core's decisions: refreshing, sessions, notifications   |
+| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                         |
+| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)  |
+| `icon.rs`      | The icon: the two limits drawn as bars                                                  |
+| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                      |
+| `autostart.rs` | "Start at login": the XDG autostart entry                                               |
+| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                          |
+| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                   |
+| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time        |
+| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                       |
+| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                         |
+| `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows) |
+| `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                |
+| `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)   |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in
 `tray.rs`) and raises a session's window when the app asks (`io.github.thedelta.Trayward.Shell`,
 `Raise`); `status.js` is what it decides (checking the status, the bars' widths, which window),
-tested with Node in `scripts/tests/gnome-shell/`.
-| `signals.rs` | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first |
-| `i18n.rs` | Its German (`i18n/de.rs`), on top of the core's |
+tested with Node in `scripts/tests/gnome-shell/`. Only a running Trayward may ask it to raise a
+window: a call from any other program is refused.

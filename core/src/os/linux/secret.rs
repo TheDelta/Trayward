@@ -7,7 +7,9 @@
 //! them there too.
 //!
 //! Secrets travel to and from the service in the "plain" session: the session's bus is the
-//! user's own, as the desktop's own library (libsecret) does by default. A locked collection or item is unlocked first,
+//! user's own, and a program of the user's could ask the service for them itself (the desktop's
+//! own library, libsecret, encrypts the transfer when it can, and goes plain otherwise). A locked
+//! collection or item is unlocked first,
 //! which may show the service's own dialog asking for its password: callers run on a
 //! thread of their own.
 

@@ -8,8 +8,9 @@
 //! directory tells the window. Its name is what VS Code's `window.title` makes of
 //! that folder, or the folder's own name.
 //!
-//! Paths compare as the system does: on Windows without regard to case and with
-//! `\` and `/` alike; elsewhere exactly, but for a trailing `/`.
+//! Paths compare as the system does (`os::PathRules`): on Windows without regard to case and
+//! with `\` and `/` alike; elsewhere with case, and `\` taken as `/` (a path Claude Code writes
+//! never has one), but for a trailing `/`.
 
 use crate::os;
 use serde::Deserialize;
@@ -139,21 +140,20 @@ fn window_folders() -> Vec<String> {
 
 /// A `file://` URI's path: `file:///c%3A/dev/app` → `c:\dev\app` on Windows,
 /// `file:///home/u/app` → `/home/u/app` elsewhere; `None` for other URIs (remote windows).
-fn file_uri_path(uri: &str) -> Option<String> {
+pub(crate) fn file_uri_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file:///")?;
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        let hex =
-            (bytes[i] == b'%').then(|| rest.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+    while let Some(&byte) = bytes.get(i) {
+        let hex = (byte == b'%').then(|| rest.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
         match hex {
             Some(b) => {
                 out.push(b);
                 i += 3;
             }
             None => {
-                out.push(bytes[i]);
+                out.push(byte);
                 i += 1;
             }
         }
@@ -187,7 +187,7 @@ pub fn local_folder(locks: &[IdeLock], cwd: &str, user_template: Option<&str>) -
 /// The string value of `"key"` in a settings file. VS Code settings allow
 /// comments and trailing commas, so this looks for the key instead of parsing
 /// the whole file.
-fn setting_string(text: &str, key: &str) -> Option<String> {
+pub(crate) fn setting_string(text: &str, key: &str) -> Option<String> {
     let quoted = format!("\"{key}\"");
     // Every place the key stands: what's before it, and what follows.
     for (at, _) in text.match_indices(&quoted) {
@@ -214,7 +214,7 @@ fn setting_string(text: &str, key: &str) -> Option<String> {
 /// The fixed start of a `window.title` template: text and the folder name,
 /// up to the first part that changes with the open file. `"🚀 Shop | ${activeEditorShort}…"`
 /// gives `🚀 Shop`; `"🧩 ${rootName}${separator}…"` gives `🧩 my-app`.
-fn title_prefix(template: &str, root: &str) -> Option<String> {
+pub(crate) fn title_prefix(template: &str, root: &str) -> Option<String> {
     let mut out = String::new();
     let mut rest = template;
     loop {

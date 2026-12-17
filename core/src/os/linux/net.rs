@@ -14,11 +14,40 @@ pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
-/// Interfaces no phone is on: containers' and VMs' bridges and their ends, tunnels.
+/// Interfaces no phone is on: containers' and VMs' bridges and their ends, VPN tunnels.
 fn virtual_interface(name: &str) -> bool {
-    const PREFIXES: [&str; 12] =
-        ["docker", "br-", "virbr", "veth", "podman", "cni", "flannel", "tun", "tap", "wg", "tailscale", "zt"];
-    name == "lo" || PREFIXES.iter().any(|p| name.starts_with(p))
+    const PREFIXES: [&str; 26] = [
+        // Containers and their bridges.
+        "docker",
+        "br-",
+        "veth",
+        "podman",
+        "cni",
+        "flannel",
+        "lxcbr",
+        "lxdbr",
+        "incusbr",
+        "cilium",
+        "kube",
+        // Virtual machines.
+        "virbr",
+        "vboxnet",
+        "vmnet",
+        // VPNs and tunnels.
+        "tun",
+        "tap",
+        "wg",
+        "tailscale",
+        "zt",
+        "ppp",
+        "cscotun",
+        "gpd",
+        "nordlynx",
+        "proton",
+        "ipsec",
+        "utun",
+    ];
+    name == "lo" || name.eq_ignore_ascii_case("CloudflareWARP") || PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// What an address on interface `name` is to the web companion.
@@ -84,6 +113,9 @@ mod tests {
         assert_eq!(at("docker0", "172.17.0.1"), None);
         assert_eq!(at("virbr0", "192.168.122.1"), None);
         assert_eq!(at("wg0", "10.8.0.2"), None);
+        assert_eq!(at("vboxnet0", "192.168.56.1"), None);
+        assert_eq!(at("cscotun0", "10.20.0.7"), None);
+        assert_eq!(at("nordlynx", "10.5.0.2"), None);
         assert_eq!(at("lo", "127.0.0.1"), None);
         assert_eq!(at("eth0", "::1"), None);
     }
