@@ -149,6 +149,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
   file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
   Plasma and Xfce answer; where neither does, nobody counts as away.
+- **MQTT** (off until you switch it on, in the settings): the limits and sessions to your broker,
+  for Home Assistant, which finds the entities by itself, and events when a session needs you or is
+  done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
+  password is kept in your desktop's keyring.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -161,7 +165,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, away mode and its push service, Claude Code hooks, hiding
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, away mode and its push service, MQTT, Claude Code hooks, hiding
 the sessions archived in VS Code, how often the usage is asked for, starting at login and the
 language. A change applies at once.
 
@@ -180,8 +184,8 @@ Windows.
 
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
   weeks, the live view, the web companion's pairing.
-- **Codex and Copilot**, MQTT, merge requests, the GPG timer, the system monitor; in away mode,
-  the push services' priorities and the warning that a cache runs out.
+- **Codex and Copilot**, merge requests, the GPG timer, the system monitor; in away mode, the push
+  services' priorities and the warning that a cache runs out.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

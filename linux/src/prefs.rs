@@ -20,6 +20,8 @@ pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
 /// Where away mode's push service is kept in the Secret Service (`os::secret`): its address
 /// or token is a secret, so it isn't in the settings file.
 pub const PUSH_SECRET: &str = "trayward:push";
+/// Where the MQTT broker's password is kept in the Secret Service.
+pub const MQTT_SECRET: &str = "trayward:mqtt";
 
 /// The language: the system's, or one of Trayward's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,11 @@ pub struct Prefs {
     pub away_done: bool,
     /// A push carries the agent's last reply.
     pub away_reply: bool,
+    /// MQTT: limits and sessions to the user's broker (Home Assistant).
+    pub mqtt: bool,
+    /// The broker, as `mqtt[s]://[user@]host[:port]`: without its password, which is in the
+    /// Secret Service ([`MQTT_SECRET`]).
+    pub mqtt_broker: Option<String>,
     pub language: Language,
 }
 
@@ -86,6 +93,8 @@ impl Default for Prefs {
             away_minutes: 10,
             away_done: true,
             away_reply: false,
+            mqtt: false,
+            mqtt_broker: None,
             language: Language::System,
         }
     }
@@ -159,6 +168,7 @@ mod tests {
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
         // Away mode is off until switched on, and sends no replies.
         assert!(!p.away && p.away_done && !p.away_reply && p.away_minutes == 10);
+        assert!(!p.mqtt && p.mqtt_broker.is_none());
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.
         let old = Prefs::from_json(br#"{"notifications": false}"#);

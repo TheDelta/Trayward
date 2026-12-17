@@ -902,7 +902,10 @@ monitor or the desktop's screensaver interface and the push service in the Secre
 ## MQTT and Home Assistant
 
 Off until switched on (Settings → Extensions → MQTT, which adds the MQTT page), because it connects
-to a broker. Trayward has its own small
+to a broker. The client, what the state says (`mqtt::Report`, `mqtt::state`) and sending only what
+changed (`mqtt::Publisher`) are the core's; the Linux app publishes the same keys (its limits and
+Claude Code's sessions; the broker's password in the Secret Service, TLS over OpenSSL). Trayward has
+its own small
 MQTT 3.1.1 client (no extra library): TCP (`mqtt://`, port 1883 by default) or TLS (`mqtts://`, port
 8883 by default) through Windows' own SChannel (`os::tls`, TLS 1.2 or 1.3, with the `schannel` crate that `native-tls` uses
 too: well tested, where a hand-made TLS stream is easy to get wrong). Windows checks the broker's
