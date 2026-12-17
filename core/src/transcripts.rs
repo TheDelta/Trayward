@@ -552,7 +552,7 @@ impl Parser {
 
 /// Claude Code's project folder name for a working directory: every
 /// character other than ASCII letters and digits becomes `-`.
-fn project_folder(cwd: &str) -> String {
+pub(crate) fn project_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 

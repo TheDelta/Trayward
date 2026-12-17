@@ -548,6 +548,122 @@ mod tests {
         assert!(c.gpg(false, &[]).is_none());
     }
 
+    fn request(known: Vec<Known>, transcripts: bool) -> Request {
+        Request { known, force: false, transcripts, wsl: false, gpg: false }
+    }
+
+    /// This PC's session list with one session that runs (this test's process), a
+    /// transcript of it, a session only the app knows, and two distributions this
+    /// pass may read: one whose list can't be read, one without sessions.
+    #[test]
+    fn reads_the_session_lists_transcripts_and_window_names() {
+        let dir = TempDir::new("read");
+        let config = dir.0.join("windows");
+        let cwd = dir.0.join("shop").display().to_string();
+        std::fs::create_dir_all(config.join("sessions")).unwrap();
+        let entry = serde_json::json!({
+            "pid": std::process::id(), "sessionId": "running", "cwd": cwd, "kind": "interactive", "status": "busy"
+        });
+        std::fs::write(config.join("sessions").join("1.json"), entry.to_string()).unwrap();
+        let transcript = config.join("projects").join(crate::transcripts::project_folder(&cwd)).join("running.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let prompt =
+            r#"{"type":"user","timestamp":"2026-11-11T14:10:00Z","message":{"role":"user","content":"Fix the bug"}}"#;
+        std::fs::write(&transcript, format!("{prompt}\n")).unwrap();
+        let empty = dir.0.join("empty-list");
+        std::fs::create_dir_all(empty.join("sessions")).unwrap();
+
+        let mut c = Collector::new(&config);
+        c.wsl_sources = vec![
+            Source { distro: Some("Ubuntu".into()), config_dir: dir.0.join("no-list") },
+            Source { distro: Some("Debian".into()), config_dir: empty },
+            Source { distro: Some("Alpine".into()), config_dir: dir.0.join("not-read") },
+        ];
+        c.wsl_now = vec!["Ubuntu".into(), "Debian".into()];
+        c.wsl_looked.insert("Ubuntu".into(), (Instant::now(), true));
+        // Not the GPG key timer: it was looked up a moment ago.
+        c.gpg_found = Some(Instant::now());
+        let only_known = Known { id: "known".into(), cwd: cwd.clone(), distro: None };
+        let req = request(vec![only_known.clone(), known("running", None)], true);
+
+        let s = c.read(&req, None, None);
+        assert_eq!(s.listed.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["running"]);
+        assert!(s.listed_at_ms > 0);
+        // Ubuntu's list couldn't be read: not counted as read, and it keeps its sessions
+        // (a list that failed for a moment says nothing new); Debian has none.
+        assert_eq!(s.wsl_scanned, ["Debian"]);
+        assert_eq!(c.wsl_looked.get("Ubuntu").map(|(_, s)| *s), Some(true));
+        assert_eq!(c.wsl_looked.get("Debian").map(|(_, s)| *s), Some(false));
+        assert!(!c.wsl_looked.contains_key("Alpine"));
+        // Both sessions' transcripts were looked for, the one there read.
+        let ids = |s: &Snapshot| s.stats.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&s), ["running", "known"]);
+        assert!(s.stats[0].1.last_prompt_at.is_some());
+        assert_eq!(s.stats[1].1, Stats::default());
+        // No VS Code window holds them.
+        assert_eq!(s.workspaces, [("running".to_string(), None), ("known".to_string(), None)]);
+        assert_eq!((s.gpg, s.gpg_check), (None, None));
+
+        // Nothing changed: nothing new to report.
+        let again = c.read(&req, None, None);
+        assert!(again.stats.is_empty() && again.workspaces.is_empty());
+        // Transcripts switched off: nothing read, and all of it reported again later.
+        assert!(c.read(&request(req.known.clone(), false), None, None).stats.is_empty());
+        assert_eq!(ids(&c.read(&req, None, None)), ["running", "known"]);
+        // A session the app no longer knows is forgotten.
+        c.read(&request(Vec::new(), true), None, None);
+        assert!(!c.reported_names.contains_key("known"));
+        assert!(c.reported_names.contains_key("running"));
+    }
+
+    /// WSL switched off: what the collector knew of the distributions goes.
+    #[test]
+    fn forgets_the_distributions_when_wsl_is_off() {
+        let dir = TempDir::new("no-wsl");
+        let mut c = Collector::new(&dir.0);
+        c.wsl_running = vec!["Ubuntu".into()];
+        c.wsl_sources = vec![Source { distro: Some("Ubuntu".into()), config_dir: dir.0.join("u") }];
+        c.wsl_looked.insert("Ubuntu".into(), (Instant::now(), true));
+        // VS Code and WSL were asked a moment ago: not again in this pass.
+        c.wsl_checked = Some(Instant::now());
+        c.gpg_found = Some(Instant::now());
+        let s = c.pass(&request(Vec::new(), false));
+        assert!(s.listed.is_empty() && s.wsl_running.is_empty() && s.wsl_scanned.is_empty());
+        assert_eq!((s.vscode_exe, s.archived), (None, None));
+        assert!(c.wsl_sources.is_empty() && c.wsl_looked.is_empty());
+    }
+
+    /// The thread answers each request with a pass.
+    #[test]
+    fn answers_a_request_with_a_snapshot() {
+        let dir = TempDir::new("spawn");
+        let (tx, rx) = channel();
+        let collector = spawn(&dir.0, move |s| {
+            let _ = tx.send(s);
+        });
+        collector.send(request(vec![known("a", None)], true)).unwrap();
+        let s = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(s.listed.is_empty());
+        assert_eq!(s.workspaces, [("a".to_string(), None)]);
+    }
+
+    /// The GPG key timer: what is reported when there's no key to watch, and
+    /// that only git and GnuPG are looked up while it's off.
+    #[test]
+    fn reports_how_the_gpg_setup_stands() {
+        use crate::gpg::{Check, Missing};
+        let mut c = Collector::new(Path::new("nowhere"));
+        // The setup was looked up a moment ago: git doesn't sign.
+        c.gpg_setup = Some((Instant::now(), Err(Missing::NotSigning)));
+        let on = Request { known: Vec::new(), force: false, transcripts: false, wsl: false, gpg: true };
+        assert_eq!(c.gpg_pass(&on, &[]), (None, Some(Check::Missing(Missing::NotSigning))));
+        assert!(c.gpg_checked.is_some());
+        // Off: looked up, not run.
+        let off = Request { gpg: false, ..on };
+        assert!(matches!(c.gpg_pass(&off, &[]), (None, Some(Check::Found { .. }))));
+        assert!(c.gpg_checked.is_none() && c.gpg_found.is_some());
+    }
+
     /// WSL on this PC (Windows): passes every two seconds for a
     /// minute and a half, and prints which run and which were read. To see that a
     /// stopped one stays stopped: `cargo test wsl_on_this_pc -- --ignored --nocapture`,
