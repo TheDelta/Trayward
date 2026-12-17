@@ -7,6 +7,7 @@
 //! adds the taskbar widget, the windows and the settings.
 
 pub mod alerts;
+pub mod away;
 pub mod codex;
 pub mod collector;
 pub mod copilot;

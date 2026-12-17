@@ -15,6 +15,11 @@ pub const INTERVALS: [u32; 5] = [60, 120, 300, 600, 900];
 pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
 /// The 5-hour limit's warning levels (0: none), as on Windows.
 pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
+/// After how many idle minutes away mode counts the user as away, as on Windows.
+pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
+/// Where away mode's push service is kept in the Secret Service (`os::secret`): its address
+/// or token is a secret, so it isn't in the settings file.
+pub const PUSH_SECRET: &str = "trayward:push";
 
 /// The language: the system's, or one of Trayward's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,14 @@ pub struct Prefs {
     pub week_summary: bool,
     /// A sound with a session's notification (the desktop's sound theme).
     pub sounds: bool,
+    /// Away mode: while nobody uses the PC, what needs the user goes to their phone too.
+    pub away: bool,
+    /// One of [`AWAY_MINUTES`].
+    pub away_minutes: u32,
+    /// Sessions that are done go to the phone too, not only those that need the user.
+    pub away_done: bool,
+    /// A push carries the agent's last reply.
+    pub away_reply: bool,
     pub language: Language,
 }
 
@@ -69,6 +82,10 @@ impl Default for Prefs {
             hide_archived: true,
             week_summary: true,
             sounds: true,
+            away: false,
+            away_minutes: 10,
+            away_done: true,
+            away_reply: false,
             language: Language::System,
         }
     }
@@ -101,8 +118,14 @@ impl Prefs {
             } else {
                 d.warn_five_hour
             },
+            away_minutes: if AWAY_MINUTES.contains(&self.away_minutes) { self.away_minutes } else { d.away_minutes },
             ..self
         }
+    }
+
+    /// Away mode's settings for the core's decisions (no cache warnings here yet).
+    pub fn away(&self) -> trayward_core::away::Settings {
+        trayward_core::away::Settings { on: self.away, minutes: self.away_minutes, done: self.away_done, cache: false }
     }
 
     /// The warnings' levels for the core's alerts.
@@ -134,6 +157,8 @@ mod tests {
         assert_eq!(p, Prefs::default());
         assert!(p.notifications && p.hide_archived && p.warn_pace && p.week_summary && p.sounds);
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
+        // Away mode is off until switched on, and sends no replies.
+        assert!(!p.away && p.away_done && !p.away_reply && p.away_minutes == 10);
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.
         let old = Prefs::from_json(br#"{"notifications": false}"#);
@@ -147,9 +172,11 @@ mod tests {
         );
         // The language can't be read: the whole file's defaults then, as serde reads it.
         assert_eq!(p, Prefs::default());
-        let p =
-            Prefs::from_json(br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "german"}"#);
+        let p = Prefs::from_json(
+            br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "german", "away_minutes": 7}"#,
+        );
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 0));
+        assert_eq!(p.away_minutes, 10);
         assert_eq!(p.language.choice(), Choice::German);
         assert_eq!(p.levels(), Levels { weekly: 80, five_hour: 0, pace: true });
     }
