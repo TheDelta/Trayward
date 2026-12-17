@@ -37,7 +37,7 @@ check() {
 
 package_trayward() {
   cd "Trayward-$pkgver"
-  packaging/linux/install.sh --destdir "$pkgdir" --prefix /usr --no-extension
+  sh packaging/linux/install.sh --destdir "$pkgdir" --prefix /usr --no-extension
 }
 
 package_trayward-gnome-shell-extension() {

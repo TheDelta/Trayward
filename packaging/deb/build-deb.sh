@@ -10,7 +10,8 @@ set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+# A release candidate as Debian writes it: 1.0.0~rc.1 comes before 1.0.0
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | sed 's/-/~/')
 arch=$(dpkg --print-architecture)
 out=target/deb
 stage=target/deb/stage
@@ -20,7 +21,7 @@ rm -rf "$stage" && mkdir -p "$stage"
 
 # The tray and the windows
 app="$stage/debian/trayward"
-packaging/linux/install.sh --destdir "$app" --prefix /usr --no-extension
+sh packaging/linux/install.sh --destdir "$app" --prefix /usr --no-extension
 mv "$app/usr/share/licenses" "$app/usr/share/doc"
 mv "$app/usr/share/doc/trayward/LICENSE" "$app/usr/share/doc/trayward/copyright"
 # The libraries the programs link, as this release's packages

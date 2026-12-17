@@ -43,7 +43,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
     TIOCSTI, so a terminal can't be typed into otherwise), to be extended later.
   - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
-    from `build-deb.sh`), tried by hand. Still to do: a COPR project and the AUR's package
+    from `build-deb.sh`), tried by hand; each release attaches the `.rpm` (Fedora 45) and `.deb`
+    (Ubuntu 24.04 and newer, Debian 13) CI builds (`linux-packages.yaml`). Still to do: a COPR project and the AUR's package
     (accounts of their own), `.deb`s through the openSUSE Build Service or an apt repository
     (its builds have no network: the crates vendored, without the Windows ones), the release's
     tarball's checksum in the PKGBUILD, ARM64 builds, and a plain archive for immutable systems;

@@ -51,7 +51,7 @@ under Wayland. Turn it on in the Extensions app after logging in again.
 cargo build --release --locked -p trayward-linux --features gtk
 
 %install
-packaging/linux/install.sh --destdir %{buildroot} --prefix %{_prefix}
+sh packaging/linux/install.sh --destdir %{buildroot} --prefix %{_prefix}
 # %%license puts it in its place
 rm -r %{buildroot}%{_datadir}/licenses
 
@@ -75,5 +75,5 @@ cargo test --release --locked -p trayward-linux --features gtk
 
 %changelog
 * Thu Dec 17 2026 Trayward - 0.3.0-1
-- Linux preview: the tray, instant updates, switching to a session, the GNOME Shell extension,
+- Linux preview: the tray, Claude Code hooks, switching to a session, the GNOME Shell extension,
   the settings and statistics windows
