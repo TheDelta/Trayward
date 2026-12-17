@@ -42,6 +42,8 @@ pub const DE: Table = &[
     ("5-hour limit", "5-Stunden-Limit"),
     ("A notification at this level", "Eine Benachrichtigung bei diesem Stand"),
     ("Pace", "Tempo"),
+    ("Weekly summary", "Wochenrückblick"),
+    ("A notification on Monday morning about last week", "Montagmorgens eine Benachrichtigung zur letzten Woche"),
     ("A notification when your pace would use up the week before it resets",
      "Eine Benachrichtigung, wenn dein Tempo die Woche vor dem Reset aufbrauchen würde"),
     ("Sessions", "Sitzungen"),

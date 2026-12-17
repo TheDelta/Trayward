@@ -120,6 +120,48 @@ pub fn week_text(w: &Week) -> Option<(String, String)> {
     })
 }
 
+/// When on Monday the weekly summary comes (local time).
+const SUMMARY_AT: i64 = 8 * 3600;
+/// When the demo's summary comes, after its start.
+const DEMO_SUMMARY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The week whose summary is due at `t` (its Monday), once per week: from Monday 08:00
+/// local time, unless it was given for that week already (`given`). The demo's comes
+/// once it has `run` half a minute.
+pub fn summary_due(t: i64, offset: &dyn Fn(i64) -> i64, given: Option<i64>, run: std::time::Duration) -> Option<i64> {
+    // (By that Monday's own offset: on the Sunday the clocks change, today's is an hour off.)
+    let monday = week_of(t, offset);
+    let due = if crate::demo::active() { run >= DEMO_SUMMARY_AFTER } else { t >= monday + SUMMARY_AT };
+    (due && given != Some(monday)).then_some(monday)
+}
+
+/// What the summary for the week starting `monday` tells, from `start` to `end`: the
+/// week before, from its own Monday 00:00. The demo's last 7 days: its sessions are of
+/// this week.
+pub fn summary_span(monday: i64, t: i64, offset: &dyn Fn(i64) -> i64) -> (i64, i64) {
+    if crate::demo::active() { (t - 7 * 86_400, t) } else { (week_of(monday - 3 * 86_400, offset), monday) }
+}
+
+/// Counts a week (from `start` to `end`) from the transcripts under `roots`, as the
+/// summary tells it and the statistics keep it. Reads files: on a thread of its own.
+pub fn count_week(
+    roots: &[crate::registry::Source],
+    (start, end): (i64, i64),
+    offset: &dyn Fn(i64) -> i64,
+    archived: &std::collections::HashSet<String>,
+) -> Week {
+    let o = crate::stats::overview(roots, start, end, offset, archived);
+    let s = &o.summary;
+    Week {
+        start,
+        sessions: o.sessions,
+        prompts: s.prompts,
+        tokens: s.output(),
+        cost: s.total_cost(),
+        working: s.working_secs(),
+    }
+}
+
 /// A limit warning that is due.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warning {
@@ -464,6 +506,49 @@ mod tests {
         let (head, detail) = week_text(&w).unwrap();
         assert_eq!(head, "Your week: 74 prompts, 843k tokens");
         assert!(detail.contains("$50.55") && detail.ends_with("7h 48m"), "{detail}");
+    }
+
+    #[test]
+    fn the_summary_comes_on_monday_morning_once() {
+        let run = std::time::Duration::ZERO;
+        // Monday 2026-11-02 00:00 UTC.
+        let monday = 1_793_577_600;
+        let utc = |_: i64| 0;
+        assert_eq!(summary_due(monday + 8 * HOUR - 1, &utc, None, run), None);
+        assert_eq!(summary_due(monday + 8 * HOUR, &utc, None, run), Some(monday));
+        assert_eq!(summary_due(monday + 3 * 86_400, &utc, None, run), Some(monday));
+        // Given for this week already; last week's doesn't count.
+        assert_eq!(summary_due(monday + 9 * HOUR, &utc, Some(monday), run), None);
+        assert_eq!(summary_due(monday + 9 * HOUR, &utc, Some(monday - 7 * 86_400), run), Some(monday));
+        // An hour east of UTC: local midnight is an hour earlier.
+        let east = |_: i64| 3600;
+        assert_eq!(summary_due(monday + 7 * HOUR, &east, None, run), Some(monday - HOUR));
+        // It tells the week before, from its own Monday.
+        assert_eq!(summary_span(monday, monday + 9 * HOUR, &utc), (monday - 7 * 86_400, monday));
+    }
+
+    /// A week of transcripts, counted as the summary tells it.
+    #[test]
+    fn counts_a_week_from_transcripts() {
+        let dir = std::env::temp_dir().join(format!("trayward-alerts-week-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("projects").join("-home-u-shop");
+        std::fs::create_dir_all(&project).unwrap();
+        let line = |ts: &str, text: &str| {
+            format!(r#"{{"type":"user","timestamp":"{ts}","message":{{"role":"user","content":"{text}"}}}}"#)
+        };
+        // Two prompts in the week, one after it.
+        let lines = [
+            line("2026-11-03T09:00:00Z", "Fix the bug"),
+            line("2026-11-04T09:00:00Z", "And the test"),
+            line("2026-11-10T09:00:00Z", "Next week"),
+        ];
+        std::fs::write(project.join("a.jsonl"), lines.join("\n") + "\n").unwrap();
+        let roots = [crate::registry::Source { distro: None, config_dir: dir.clone() }];
+        let monday = 1_793_577_600;
+        let week = count_week(&roots, (monday, monday + 7 * 86_400), &|_| 0, &Default::default());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((week.start, week.sessions, week.prompts), (monday, 1, 2));
     }
 
     #[test]

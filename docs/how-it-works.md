@@ -262,7 +262,8 @@ each moment: over a range with a clock change, a day still starts at its own mid
   prompts, tokens written, API value and time Claude worked (Monday 00:00 to Monday 00:00, the
   same numbers as the overview for that range). It waits while it's quiet and isn't shown for a
   week without prompts; the week it was made for is kept in `state.json` (`summary_week`). A click
-  opens the weeks.
+  opens the weeks. When it's due and what it counts are the core's (`alerts::summary_due`,
+  `count_week`); the Linux app shows it as a notification.
 - **Weeks:** every week with its sessions, prompts, tokens written, API value and the time Claude
   worked, the latest first (or sorted by any of those numbers, whose column is marked; the CSV
   follows). This
