@@ -5,8 +5,8 @@
 //! another system only needs its own module next to `windows`.
 //!
 //! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform the app runs on today.
-//! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL), for an app there; the parts
-//!   it has no own version of yet (certificates, secrets, the PC's addresses) are
+//! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL, the Secret Service), for an app
+//!   there; the parts it has no own version of yet (certificates, the PC's addresses) are
 //!   `other.rs`'s.
 //! - `other.rs`: plain fallbacks (UTC time, no process details, no HTTPS, TLS or
 //!   certificates), so this crate builds on any other system (CI checks FreeBSD); Linux

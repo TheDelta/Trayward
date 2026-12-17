@@ -177,6 +177,7 @@ words:
   - libc
   - libdbus
   - libfuzzer
+  - libsecret
   - libsqlite
   - libuv
   - linux

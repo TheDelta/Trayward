@@ -846,6 +846,7 @@ dependencies = [
 name = "trayward-core"
 version = "0.0.0"
 dependencies = [
+ "dbus",
  "libc",
  "openssl",
  "pulldown-cmark",
