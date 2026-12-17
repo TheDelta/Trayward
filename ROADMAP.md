@@ -28,8 +28,6 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   system goes through `core/src/os/`. Linux has a preview (`linux/`, docs/linux.md): a tray icon
   (StatusNotifierItem) that KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and Ubuntu's GNOME show as
   they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
-  - the rules for paths (case, separators) in one `os` helper, which `vscode.rs` now branches on
-    in four places.
   - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
     tried on the Shell versions it lists besides 51.
   - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' pages of a session,
