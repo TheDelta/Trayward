@@ -71,18 +71,11 @@ impl App {
     /// Code session's id, whose last reply goes along when the settings say so.
     fn push_away(&mut self, text: &str, event: Away, session: Option<&str>) {
         let p = &self.prefs;
-        let wanted = match event {
-            Away::NeedsYou => true,
-            Away::Done => p.away_done,
-            Away::Cache => p.away_cache,
-        };
-        if !p.away || !wanted || self.snoozed_until.is_some_and(|u| u > now()) {
+        let snoozed = self.snoozed_until.is_some_and(|u| u > now());
+        if !crate::away::wanted(&p.away_settings(), event, snoozed, Some(win::idle_secs())) {
             return;
         }
         let Some(config) = p.push.clone() else { return };
-        if win::idle_secs() < u64::from(p.away_minutes) * 60 {
-            return;
-        }
         let line = event.text(text);
         let priority = p.push_priority(event);
         // The reply is read from the transcript, which may lag behind a hook's event:
@@ -91,7 +84,7 @@ impl App {
             None => self.send_push(config, line, None, priority, false),
             Some(id) => {
                 let after_ms = self.read_at.unwrap_or_else(now_ms);
-                self.away_pending.push(AwayPush { config, line, priority, session: id.to_string(), after_ms });
+                self.away_pending.add(crate::away::Push { config, line, priority, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
                     self.request_snapshot(false);
                 }
@@ -106,12 +99,7 @@ impl App {
         if self.away_pending.is_empty() {
             return;
         }
-        let late = now_ms() - AWAY_WAIT_MS;
-        let (due, waiting): (Vec<AwayPush>, Vec<AwayPush>) = std::mem::take(&mut self.away_pending)
-            .into_iter()
-            .partition(|a| read_ms.is_some_and(|r| a.after_ms <= r) || a.after_ms <= late);
-        self.away_pending = waiting;
-        for a in due {
+        for a in self.away_pending.due(read_ms, now_ms()) {
             let reply = self.sessions.get(&a.session).and_then(|s| s.stats.last_reply.clone());
             self.send_push(a.config, a.line, reply, a.priority, false);
         }
@@ -653,60 +641,5 @@ impl App {
                 badge: Some(bubble::Badge { forge: c.forge, tone, label: label.to_string() }),
             });
         }
-    }
-}
-
-/// How long a push with a reply waits for its transcript to be read, at most (ms).
-const AWAY_WAIT_MS: i64 = 10_000;
-
-/// An away push that waits for its session's transcript to be read up to its
-/// event, so that the reply it carries is the one that came with it.
-pub(super) struct AwayPush {
-    config: crate::push::Config,
-    /// The bubble's headline and the state's emoji.
-    line: String,
-    /// The service's priority for its kind.
-    priority: Option<u8>,
-    session: String,
-    /// A pass of the collector that started reading after this (ms) has read it.
-    after_ms: i64,
-}
-
-// What a push is about (`settings::Away`, where each kind's priority is chosen).
-impl Away {
-    /// A session's new state: it needs the user, or it's done.
-    fn of(status: Status) -> Away {
-        if status == Status::NeedsInput { Away::NeedsYou } else { Away::Done }
-    }
-
-    /// Whether the push carries the last reply (when that's on): "needs you" and "done" do,
-    /// the warning that a cache runs out doesn't.
-    fn with_reply(self) -> bool {
-        matches!(self, Away::NeedsYou | Away::Done)
-    }
-
-    /// The push's text: the bubble's headline, and at its end an emoji for the
-    /// state, to tell them apart at a glance on the phone's lock screen.
-    fn text(self, headline: &str) -> String {
-        let emoji = match self {
-            Away::NeedsYou => "✋",
-            Away::Done => "✅",
-            Away::Cache => "⏳",
-        };
-        format!("{headline} {emoji}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_push_ends_with_its_states_emoji() {
-        assert_eq!(Away::of(Status::NeedsInput).text("shop needs you"), "shop needs you ✋");
-        assert_eq!(Away::of(Status::Done).text("shop is done"), "shop is done ✅");
-        assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
-        // Only a session that needs you or is done sends its last reply along.
-        assert!(Away::NeedsYou.with_reply() && Away::Done.with_reply() && !Away::Cache.with_reply());
     }
 }

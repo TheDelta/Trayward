@@ -142,6 +142,13 @@ Turn on **Start at login** in its menu to keep it: that writes
   from your desktop's sound theme (`message-new-instant`, `complete`), which the desktop plays.
   One sound for several sessions at once, as on Windows; a switch in the settings turns them
   off.
+- **Away mode** (off until you switch it on, in the settings): while nobody has used the PC for
+  the chosen time, a session that needs you goes to your phone as a push too, and one that's done
+  if you want, with the agent's last reply if you switch that on: to ntfy, Gotify, Discord, Slack
+  or any address that takes JSON, as on Windows. Paste the push service's address in the
+  settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
+  file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
+  Plasma and Xfce answer; where neither does, nobody counts as away.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -154,7 +161,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, Claude Code hooks, hiding
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, away mode and its push service, Claude Code hooks, hiding
 the sessions archived in VS Code, how often the usage is asked for, starting at login and the
 language. A change applies at once.
 
@@ -173,7 +180,8 @@ Windows.
 
 - **More of the Windows app's windows**: the statistics' pages of a session, a project and the
   weeks, the live view, the web companion's pairing.
-- **Codex and Copilot**, MQTT, away mode, merge requests, the GPG timer, the system monitor.
+- **Codex and Copilot**, MQTT, merge requests, the GPG timer, the system monitor; in away mode,
+  the push services' priorities and the warning that a cache runs out.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

@@ -11,14 +11,16 @@ use crate::prefs::Prefs;
 use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
-use crate::{autostart, hooks, signals};
+use crate::{autostart, hooks, idle, signals};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+use trayward_core::away;
 use trayward_core::hook::HookMessage;
+use trayward_core::push;
 use trayward_core::refresh::{self, Refresh};
 use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
@@ -51,6 +53,8 @@ enum Event {
     Hook(Box<HookMessage>),
     /// The week the summary is for (its Monday), and the week before it as counted.
     Week(i64, Box<alerts::Week>),
+    /// Away mode's push service, as read from the Secret Service.
+    Push(Option<Box<push::Config>>),
 }
 
 struct App {
@@ -84,6 +88,12 @@ struct App {
     week_pending: Option<i64>,
     /// When each kind of sound last played (the core's rules).
     sounds: chimes::Gate,
+    /// Away mode's push service, once read from the Secret Service.
+    push: Option<push::Config>,
+    /// Away mode's pushes that carry a reply, waiting for their session's transcript to be read.
+    away: away::Waiting,
+    /// While a snapshot's changes are announced: when its reading started (unix ms).
+    read_at: Option<i64>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -109,6 +119,16 @@ fn windows_program() -> Option<PathBuf> {
     if beside.is_file() { Some(beside) } else { os::find_program("trayward-gtk") }
 }
 
+/// Sends a push on a thread of its own. The reply only goes into the request: it's never
+/// logged or shown; a push that failed says why to whoever started Trayward from a terminal.
+fn send_push(config: push::Config, line: String, reply: Option<String>) {
+    std::thread::spawn(move || {
+        if let Err(e) = push::send(&config, &line, reply.as_deref(), None) {
+            say(&f("Away mode's push wasn't sent: {0}", &[&e]));
+        }
+    });
+}
+
 /// A line for whoever started it from a terminal (at login, nobody reads it).
 #[allow(clippy::print_stderr, reason = "the one way to say why it can't run, when started from a terminal")]
 fn say(text: &str) {
@@ -132,6 +152,7 @@ fn run(demo: bool) -> Result<(), String> {
     trayward_core::i18n::set(app.prefs.language.choice());
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
+    app.read_push();
     let (item, registered) = Item::start(&conn, app.view())?;
     // Trayward's GNOME Shell extension shows it without a tray.
     if !registered && !item.shell() {
@@ -175,6 +196,9 @@ impl App {
             started: now,
             week_pending: None,
             sounds: chimes::Gate::default(),
+            push: None,
+            away: away::Waiting::default(),
+            read_at: None,
             events,
             changed: true,
             view_at: now,
@@ -299,6 +323,7 @@ impl App {
         self.prefs = Prefs::load();
         trayward_core::i18n::set(self.prefs.language.choice());
         self.autostart = autostart::enabled();
+        self.read_push();
         if self.tracking.is_some() {
             self.tracking = Some(tracking::current(&self.config_dir));
         }
@@ -376,6 +401,7 @@ impl App {
                 }
             }
             Event::Week(monday, week) => self.on_week(monday, &week, conn),
+            Event::Push(config) => self.push = config.map(|c| *c),
         }
     }
 
@@ -425,6 +451,7 @@ impl App {
         }
         self.announce_freed(conn);
         self.summarize_week();
+        self.send_away(None);
     }
 
     /// Asks for the usage on a thread of its own.
@@ -506,7 +533,11 @@ impl App {
         if let Some(archived) = &snap.archived {
             changed |= sessions.set_archived(archived);
         }
+        // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
+        self.read_at = Some(at);
         self.announce(&before, conn);
+        self.read_at = None;
+        self.send_away(Some(at));
         if changed {
             self.save();
         }
@@ -520,19 +551,71 @@ impl App {
             return;
         }
         let sessions = &self.saved.sessions;
-        let lines: Vec<(String, String, Kind)> = sessions
+        let lines: Vec<(String, String, Status, String)> = sessions
             .announced(before, self.prefs.hide_archived)
             .into_iter()
             .map(|(s, status)| {
-                let kind = if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
-                (sessions::headline(s, status), s.description().unwrap_or_default().to_string(), kind)
+                let body = s.description().unwrap_or_default().to_string();
+                (sessions::headline(s, status), body, status, s.id.clone())
             })
             .collect();
-        let Some(kind) = lines.iter().map(|l| l.2).min_by_key(|k| *k != Kind::NeedsYou) else { return };
+        let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
+        let Some(kind) = lines.iter().map(|l| sound_of(l.2)).min_by_key(|k| *k != Kind::NeedsYou) else { return };
         let mut sound = Some(self.sound(kind));
-        for (headline, body, of) in lines {
-            let s = if of == kind { sound.take() } else { None };
+        for (headline, body, status, id) in lines {
+            let s = if sound_of(status) == kind { sound.take() } else { None };
             self.notify(conn, &headline, &body, s.unwrap_or(Sound::Silent));
+            // Each one goes to the phone too, while the user is away.
+            self.push_away(conn, &headline, away::Kind::of(status), Some(&id));
+        }
+    }
+
+    /// Reads away mode's push service from the Secret Service, on a thread of its own: a
+    /// locked keyring may ask for its password first. Not in the demo.
+    fn read_push(&self) {
+        if demo::active() {
+            return;
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let config = os::secret::read(crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s));
+            let _ = events.send(Event::Push(config.map(Box::new)));
+        });
+    }
+
+    /// Away mode: while nobody has used the PC for the chosen time, a session that needs
+    /// the user goes to their phone too, and one that's done when the settings say so (the
+    /// core's rules). `session`: the session whose last reply goes along when that's on; such
+    /// a push waits until its transcript has been read past the change (`send_away`).
+    fn push_away(&mut self, conn: &LocalConnection, text: &str, kind: away::Kind, session: Option<&str>) {
+        let settings = self.prefs.away();
+        // (The desktop is asked how long it's been idle only when a push could go.)
+        if !settings.on || self.push.is_none() || !away::wanted(&settings, kind, false, idle::secs(conn)) {
+            return;
+        }
+        let Some(config) = self.push.clone() else { return };
+        let line = kind.text(text);
+        match session.filter(|_| self.prefs.away_reply && kind.with_reply()) {
+            None => send_push(config, line, None),
+            Some(id) => {
+                let after_ms = self.read_at.unwrap_or_else(os::now_ms);
+                self.away.add(away::Push { config, line, priority: None, session: id.to_string(), after_ms });
+                if self.read_at.is_none() {
+                    self.request_snapshot(false);
+                }
+            }
+        }
+    }
+
+    /// Sends the pushes waiting for their reply: those whose transcript a reading that
+    /// started at `read_ms` has read, and any that waited too long (the core's).
+    fn send_away(&mut self, read_ms: Option<i64>) {
+        if self.away.is_empty() {
+            return;
+        }
+        for p in self.away.due(read_ms, os::now_ms()) {
+            let reply = self.saved.sessions.get(&p.session).and_then(|s| s.stats.last_reply.clone());
+            send_push(p.config, p.line, reply);
         }
     }
 
