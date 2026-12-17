@@ -133,6 +133,20 @@ class Prepare(unittest.TestCase):
         self.assertIn('name = "aaa"\nversion = "1.0.0"', self.read(release.LOCK_FILE))
         self.assertIn('name = "app"\nversion = "1.1.0"', self.read(release.LOCK_FILE))
 
+    def test_the_linux_packages_get_final_versions(self):
+        self.files("1.0.0")
+        spec = "Name: trayward\nVersion:        1.0.0\nRelease: 1\nBuildRequires: cargo >= 1.85\n"
+        release.write(self.root, "packaging/rpm/trayward.spec", spec)
+        release.write(self.root, "packaging/arch/PKGBUILD", "pkgname=x\npkgver=1.0.0\npkgrel=1\n")
+        release.prepare(self.root, "1.1.0-rc.1")
+        self.assertIn("Version:        1.0.0\n", self.read("packaging/rpm/trayward.spec"))
+        release.prepare(self.root, "1.1.0")
+        self.assertEqual(
+            self.read("packaging/rpm/trayward.spec"),
+            spec.replace("Version:        1.0.0", "Version:        1.1.0"),
+        )
+        self.assertIn("pkgver=1.1.0\npkgrel=1\n", self.read("packaging/arch/PKGBUILD"))
+
     def test_a_pre_release_keeps_its_lines_under_unreleased(self):
         self.files("1.0.0")
         release.prepare(self.root, "1.1.0-rc.1")

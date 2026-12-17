@@ -252,6 +252,8 @@ scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python,
                      web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
 scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
+packaging/           the Linux packages' recipes: linux/ (install.sh, the launcher, AppStream), rpm/ (the
+                     spec), arch/ (PKGBUILD), deb/ (build-deb.sh); release.py keeps their versions
 docs/                settings.md (the users' help), how-it-works.md, maintenance.md, mailbox.md, extensions.md,
                      images/ (from the demo)
 .github/             workflows (see its README), issue forms, Dependabot

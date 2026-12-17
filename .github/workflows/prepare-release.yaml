@@ -82,7 +82,7 @@ jobs:
           python-version: "3.13"
 
       # The token reads authors and closed issues for the changelog
-      # Cargo.toml, Cargo.lock and CHANGELOG.md
+      # Cargo.toml, Cargo.lock, CHANGELOG.md, and the Linux packages' recipes (a final version)
       - name: Bump the version and CHANGELOG.md
         id: bump
         env:
@@ -124,9 +124,10 @@ jobs:
       - name: Only the version and the notes changed
         run: |
           # (The first release may keep Cargo.toml's version: fewer is fine.)
-          other=$(git diff --name-only | grep -vxE 'Cargo\.toml|Cargo\.lock|CHANGELOG\.md' | paste -sd' ' - || true)
+          known='Cargo\.toml|Cargo\.lock|CHANGELOG\.md|packaging/rpm/trayward\.spec|packaging/arch/PKGBUILD'
+          other=$(git diff --name-only | grep -vxE "$known" | paste -sd' ' - || true)
           if [ -n "$other" ]; then
-            echo "::error::The release would change more than Cargo.toml, Cargo.lock and CHANGELOG.md: $other"
+            echo "::error::The release would change more than the version, the notes and the packages' recipes: $other"
             exit 1
           fi
 

@@ -45,7 +45,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   1. Actions → **Prepare release** (`prepare-release.yaml`, input `patch` / `minor` /
      `major` / `rc` / `prepatch` / `preminor` / `premajor` / an exact version).
      `scripts/release.py prepare` adds the changelog lines, sets the version in
-     `Cargo.toml` and `Cargo.lock` and, for a final version, turns `[Unreleased]`
+     `Cargo.toml` and `Cargo.lock` (and, for a final version, in the Linux packages' recipes,
+     `packaging/rpm/trayward.spec` and `packaging/arch/PKGBUILD`) and, for a final version, turns `[Unreleased]`
      into `[x.y.z] - <date>` with a fresh `[Unreleased]` above it and compare links at
      the bottom. It pushes `release/vX.Y.Z` and opens the pull request
      "chore(release): vX.Y.Z" (unknown words in the new notes in a warning box on top:
@@ -91,8 +92,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   token is made in the last step, for the commit and the pull request alone. The dev tools
   from npm (CSpell, for the notes) run in a job of their own before it, which passes on only
   the words it doesn't know: no npm package runs where the token is, or where the commit's
-  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock` and
-  `CHANGELOG.md`. The release exe is built without a
+  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock`,
+  `CHANGELOG.md` and the two recipes. The release exe is built without a
   cache (zizmor: cache poisoning), on Windows, and published from Linux, where the
   attestation and `gh` live. It has the C runtime linked in (`.cargo/config.toml`,
   `+crt-static`, for every build): `VCRUNTIME140.dll` isn't part of Windows, and "one
