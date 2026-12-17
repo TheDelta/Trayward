@@ -84,7 +84,8 @@ jobs:
         run: zizmor .github
 
   # The logic without the UI (core/) must keep building elsewhere: Clippy checks it,
-  # tests included, on Linux (where its `os` module has fallbacks)
+  # tests included, on Linux (where its `os` module has fallbacks); and the Linux app
+  # (linux/), which builds only there
   core-linux:
     name: Core on Linux
     runs-on: ubuntu-24.04
@@ -99,12 +100,19 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Clippy
-        run: cargo clippy -p trayward-core --all-targets --locked -- -D warnings
+      # The Linux app talks to the session's D-Bus through the system's libdbus: its headers
+      # (OpenSSL's are on the runner already)
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev
 
-      # Its Linux module (os/linux/) and paths are only tested here
+      - name: Clippy
+        run: cargo clippy -p trayward-core -p trayward-linux --all-targets --locked -- -D warnings
+
+      # The core's Linux module (os/linux/), its paths and the Linux app are only tested here
       - name: Tests
-        run: cargo test -p trayward-core --locked
+        run: cargo test -p trayward-core -p trayward-linux --locked
 
       # The fallbacks (os/other.rs) as a whole platform, on a system that is neither
       # Windows nor Linux: Linux takes only a few of them

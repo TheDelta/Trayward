@@ -1,0 +1,34 @@
+# Trayward on Linux: a tray icon (StatusNotifierItem) with the limits drawn as bars, a
+# menu with limits and sessions, notifications, over the session's D-Bus. The logic is
+# the core's (`core/`); this is only its face on a Linux desktop. Its version is the
+# app's (the root Cargo.toml); this one is never published.
+[package]
+name = "trayward-linux"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+# The program is `trayward`, as on Windows. Not documented: there's no library, and on
+# Windows its name would meet the Windows app's.
+[[bin]]
+name = "trayward"
+path = "src/main.rs"
+doc = false
+
+# Only on Linux: elsewhere the program is empty (src/main.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+trayward-core = { path = "../core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The session's D-Bus (the tray, its menu, notifications), through the system's libdbus
+# (its headers to build: dbus-devel on Fedora, libdbus-1-dev on Debian and Ubuntu).
+# Apache-2.0 or MIT.
+dbus = "0.9.12"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+trayward-core = { path = "../core", features = ["testing"] }
+
+[lints]
+workspace = true

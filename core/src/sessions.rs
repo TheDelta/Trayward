@@ -635,9 +635,44 @@ impl Sessions {
     }
 }
 
+/// The sessions that just started to need the user or just finished, from each one's
+/// state before and now (sessions seen for the first time aren't in it): every one of
+/// them, those that need the user first, each in the order given.
+pub fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(T, Status)> {
+    let (mut needs, mut done) = (Vec::new(), Vec::new());
+    for (s, prev, status) in sessions {
+        match (prev, status) {
+            (Status::NeedsInput, Status::NeedsInput) => {}
+            (_, Status::NeedsInput) => needs.push((s, status)),
+            (Status::Working | Status::NeedsInput, Status::Done) => done.push((s, status)),
+            _ => {}
+        }
+    }
+    needs.extend(done);
+    needs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every session that changed in one pass is announced (pushed, published), the ones
+    /// that need the user first; not only the last one seen.
+    #[test]
+    fn announces_every_change_of_a_pass() {
+        use Status::{Done, Idle, NeedsInput, Working};
+        let changed = news([
+            ("a", Working, Done),
+            ("b", Working, NeedsInput),
+            ("c", NeedsInput, Done),
+            ("d", Done, NeedsInput),
+            ("e", NeedsInput, NeedsInput),
+            ("f", Idle, Done),
+            ("g", Done, Working),
+        ]);
+        assert_eq!(changed, [("b", NeedsInput), ("d", NeedsInput), ("a", Done), ("c", Done)]);
+        assert!(news(Vec::<(&str, Status, Status)>::new()).is_empty());
+    }
 
     fn msg(event: &str, at: i64) -> HookMessage {
         HookMessage {

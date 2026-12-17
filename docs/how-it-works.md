@@ -1735,3 +1735,16 @@ The core, in `core/src/`:
 | `store.rs`        | Saved state (and moving it over from the app's earlier name)                      |
 | `timefmt.rs`      | Time formatting                                                                   |
 | `demo.rs`         | Demo mode: made-up sessions, transcripts, usage and history                       |
+
+The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
+
+| File           | Contents                                                                               |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `main.rs`      | The program `trayward`; empty on other systems                                         |
+| `app.rs`       | Its state and loop: refreshing with back-off, the sessions, notifications, the menu's  |
+| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                        |
+| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`) |
+| `icon.rs`      | The icon: the two limits drawn as bars                                                 |
+| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                     |
+| `autostart.rs` | "Start at login": the XDG autostart entry                                              |
+| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                        |

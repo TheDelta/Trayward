@@ -1,0 +1,237 @@
+//! What the tray shows, made from the app's state: the bars of the icon, the short label
+//! next to it, the tooltip and the menu. A plain value, so the tray can tell what changed
+//! (and tell the desktop only that), and the tests can read it.
+
+use crate::i18n::{f, t};
+use trayward_core::sessions::Status;
+use trayward_core::timefmt;
+use trayward_core::usage::{Limit, Usage};
+
+/// What the tray shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    /// How much of the 5-hour and of the weekly limit is used (percent); `None` when it's
+    /// not known (yet) or the plan has no such limit.
+    pub bars: [Option<f64>; 2],
+    /// The short text next to the icon, where the tray shows one (GNOME's AppIndicator
+    /// extension): `42% 60%`.
+    pub label: String,
+    /// The tooltip's lines.
+    pub tooltip: Vec<String>,
+    /// A session needs the user: the tray may make the icon stand out.
+    pub attention: bool,
+    pub menu: Vec<Entry>,
+}
+
+/// A line of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    /// Text to read, not to click.
+    Info(String),
+    Separator,
+    Action(String, Action),
+    /// A setting that is on or off.
+    Toggle(String, Action, bool),
+}
+
+/// What a click in the menu does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Refresh,
+    /// Opens the session's folder in VS Code (its window, if one has it).
+    Open(String),
+    Notifications,
+    Autostart,
+    Quit,
+}
+
+/// A session as the menu lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub status: Status,
+    /// What it's about (its title or last prompt), if known.
+    pub about: Option<String>,
+    /// It can be switched to: its folder opens in VS Code.
+    pub can_open: bool,
+}
+
+/// What the view is made from.
+pub struct State<'a> {
+    pub usage: Option<&'a Usage>,
+    /// Why there are no numbers (no login, the network), as the user reads it.
+    pub problem: Option<String>,
+    pub rows: &'a [Row],
+    pub now: i64,
+    pub notifications: bool,
+    pub autostart: bool,
+}
+
+/// The view of `s`.
+pub fn build(s: &State) -> View {
+    let five = s.usage.and_then(|u| u.five_hour);
+    let weekly = s.usage.and_then(|u| u.weekly);
+    let bars = [five.map(|l| l.used_at(s.now)), weekly.map(|l| l.used_at(s.now))];
+    let label = bars.iter().flatten().map(|u| format!("{u:.0}%")).collect::<Vec<_>>().join(" ");
+    let mut limits: Vec<String> = [(t("5-hour"), five), (t("Weekly"), weekly)]
+        .into_iter()
+        .filter_map(|(name, l)| limit_line(name, l?, s.now))
+        .collect();
+    if let Some(fable) = s.usage.and_then(|u| u.fable) {
+        limits.extend(limit_line("Fable", fable.limit, s.now));
+    }
+    if limits.is_empty() && s.problem.is_none() {
+        limits.push(t("No data yet").to_string());
+    }
+    limits.extend(s.problem.clone());
+
+    let mut menu: Vec<Entry> = limits.iter().cloned().map(Entry::Info).collect();
+    menu.push(Entry::Separator);
+    if s.rows.is_empty() {
+        menu.push(Entry::Info(t("No sessions right now").to_string()));
+    }
+    for row in s.rows {
+        let line = session_line(row);
+        menu.push(if row.can_open { Entry::Action(line, Action::Open(row.id.clone())) } else { Entry::Info(line) });
+    }
+    menu.push(Entry::Separator);
+    menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
+    menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
+    menu.push(Entry::Toggle(t("Start at login").to_string(), Action::Autostart, s.autostart));
+    menu.push(Entry::Separator);
+    menu.push(Entry::Action(t("Quit").to_string(), Action::Quit));
+
+    let mut tooltip = limits;
+    let needs = s.rows.iter().filter(|r| r.status == Status::NeedsInput).count();
+    let working = s.rows.iter().filter(|r| r.status == Status::Working).count();
+    if needs > 0 {
+        tooltip.push(f("Sessions that need you: {0}", &[&needs]));
+    }
+    if working > 0 {
+        tooltip.push(f("Sessions working: {0}", &[&working]));
+    }
+    View { bars, label, tooltip, attention: needs > 0, menu }
+}
+
+/// `5-hour: 42 % · resets 14:10`: the time alone within a day, with the weekday after.
+fn limit_line(name: &str, l: Limit, now: i64) -> Option<String> {
+    let used = format!("{:.0}", l.used_at(now));
+    Some(match l.resets_at.filter(|&r| r > now) {
+        Some(r) => f("{0}: {1} % · resets {2}", &[&name, &used, &timefmt::local_time(r, r - now >= 86_400)]),
+        None => f("{0}: {1} %", &[&name, &used]),
+    })
+}
+
+/// `shop · Needs you · Fix the login`.
+fn session_line(row: &Row) -> String {
+    let state = match row.status {
+        Status::Working => t("Working"),
+        Status::NeedsInput => t("Needs you"),
+        Status::Done => t("Done"),
+        Status::Idle => t("Idle"),
+    };
+    let about = row.about.as_deref().map(|a| short(a, 48));
+    [Some(row.name.as_str()), Some(state), about.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// `text` on one line, cut to `max` characters with `…`.
+fn short(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trayward_core::i18n::{self, Choice};
+
+    fn usage(now: i64) -> Usage {
+        Usage {
+            five_hour: Some(Limit { used: 42.4, resets_at: Some(now + 3600) }),
+            weekly: Some(Limit { used: 60.0, resets_at: Some(now + 3 * 86_400) }),
+            fable: None,
+        }
+    }
+
+    fn row(name: &str, status: Status, can_open: bool) -> Row {
+        Row { id: format!("id-{name}"), name: name.into(), status, about: Some("Fix the login".into()), can_open }
+    }
+
+    #[test]
+    fn shows_the_limits_as_bars_label_and_lines() {
+        let now = 1_794_398_400;
+        let u = usage(now);
+        let rows = [row("shop", Status::NeedsInput, true), row("api", Status::Working, false)];
+        let v =
+            build(&State { usage: Some(&u), problem: None, rows: &rows, now, notifications: true, autostart: false });
+        assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
+        assert_eq!(v.label, "42% 60%");
+        assert!(v.attention);
+        let Entry::Info(five) = &v.menu[0] else { panic!("{:?}", v.menu) };
+        assert!(five.starts_with("5-hour: 42 % · resets "), "{five}");
+        let Entry::Info(week) = &v.menu[1] else { panic!("{:?}", v.menu) };
+        // More than a day away: with its weekday.
+        assert!(week.starts_with("Weekly: 60 % · resets ") && week.split(' ').count() > 6, "{week}");
+        assert_eq!(v.menu[2], Entry::Separator);
+        assert_eq!(v.menu[3], Entry::Action("shop · Needs you · Fix the login".into(), Action::Open("id-shop".into())));
+        assert_eq!(v.menu[4], Entry::Info("api · Working · Fix the login".into()));
+        assert!(v.menu.contains(&Entry::Toggle("Notifications".into(), Action::Notifications, true)));
+        assert!(v.menu.contains(&Entry::Toggle("Start at login".into(), Action::Autostart, false)));
+        assert_eq!(v.menu.last(), Some(&Entry::Action("Quit".into(), Action::Quit)));
+        assert_eq!(v.tooltip.len(), 4, "{:?}", v.tooltip);
+        assert_eq!(v.tooltip[2..], ["Sessions that need you: 1".to_string(), "Sessions working: 1".to_string()]);
+    }
+
+    #[test]
+    fn says_why_there_are_no_numbers() {
+        let v = build(&State {
+            usage: None,
+            problem: Some("No login".into()),
+            rows: &[],
+            now: 0,
+            notifications: false,
+            autostart: true,
+        });
+        assert_eq!(v.bars, [None, None]);
+        assert!(v.label.is_empty() && !v.attention);
+        assert_eq!(v.menu[0], Entry::Info("No login".into()));
+        assert_eq!(v.menu[2], Entry::Info("No sessions right now".into()));
+        let nothing =
+            build(&State { usage: None, problem: None, rows: &[], now: 0, notifications: true, autostart: true });
+        assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
+    }
+
+    #[test]
+    fn a_reset_that_passed_shows_no_time() {
+        let now = 1_794_398_400;
+        let u = Usage { five_hour: Some(Limit { used: 80.0, resets_at: Some(now - 1) }), ..Default::default() };
+        let v = build(&State { usage: Some(&u), problem: None, rows: &[], now, notifications: true, autostart: true });
+        // Reset: nothing used until the next use.
+        assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
+        assert_eq!(v.label, "0%");
+    }
+
+    #[test]
+    fn long_titles_are_cut() {
+        assert_eq!(short("one\n two", 48), "one two");
+        assert_eq!(short(&"x".repeat(60), 10).chars().count(), 10);
+        assert!(short(&"x".repeat(60), 10).ends_with('…'));
+    }
+
+    #[test]
+    fn speaks_german() {
+        i18n::set(Choice::German);
+        let rows = [row("shop", Status::Done, false)];
+        let v = build(&State { usage: None, problem: None, rows: &rows, now: 0, notifications: true, autostart: true });
+        assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
+        assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));
+        assert_eq!(v.menu.last(), Some(&Entry::Action("Beenden".into(), Action::Quit)));
+        i18n::set(Choice::English);
+    }
+}

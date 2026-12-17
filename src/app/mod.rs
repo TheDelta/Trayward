@@ -147,7 +147,6 @@ const SOUND_GAP: Duration = Duration::from_secs(2);
 const PLAN_EVERY_SECS: i64 = 6 * 3600;
 /// Numbers older than this, with failing refreshes, are shown dimmed.
 const STALE_AFTER_SECS: i64 = 15 * 60;
-const MAX_BACKOFF_SECS: u32 = 15 * 60;
 
 #[derive(Debug)]
 pub enum Event {
@@ -613,17 +612,6 @@ pub struct Fetched {
 /// After a failed plan check, the next one comes this much later (not with
 /// every refresh, and not only after the usual 6 hours).
 const PLAN_RETRY_SECS: i64 = 15 * 60;
-
-/// How long to wait before asking for the usage again: the interval, doubled
-/// for each rate limit in a row (within bounds), and at least as long as the
-/// server asked for.
-fn fetch_wait(interval: u32, rate_limited: u32, retry_after: Option<u32>) -> u32 {
-    let doubled = interval.saturating_mul(1 << rate_limited.min(4)).clamp(interval, MAX_BACKOFF_SECS.max(interval));
-    doubled.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECS))
-}
-
-/// A server's `Retry-After` counts up to this.
-const MAX_RETRY_AFTER_SECS: u32 = 3600;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1437,8 +1425,8 @@ impl App {
             }
         }
         self.fetch_not_before =
-            retry_after.map(|s| Instant::now() + Duration::from_secs(u64::from(s.min(MAX_RETRY_AFTER_SECS))));
-        self.schedule_fetch(fetch_wait(self.interval, self.rate_limited, retry_after));
+            retry_after.map(|s| Instant::now() + Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
+        self.schedule_fetch(usage::fetch_wait(self.interval, self.rate_limited, retry_after));
         self.refresh_views();
     }
 
@@ -1894,20 +1882,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn waits_longer_after_rate_limits() {
-        assert_eq!(fetch_wait(120, 0, None), 120);
-        // Doubled for each one in a row, up to the longest wait.
-        assert_eq!(fetch_wait(120, 1, None), 240);
-        assert_eq!(fetch_wait(120, 9, None), MAX_BACKOFF_SECS);
-        // At least what the server asked for, within reason.
-        assert_eq!(fetch_wait(120, 1, Some(600)), 600);
-        assert_eq!(fetch_wait(120, 1, Some(30)), 240);
-        assert_eq!(fetch_wait(120, 1, Some(999_999)), MAX_RETRY_AFTER_SECS);
-        // An interval above the longest back-off stays.
-        assert_eq!(fetch_wait(1800, 3, None), 1800);
-    }
 
     fn reading(cached: bool, agent: Option<u32>) -> collector::GpgReading {
         collector::GpgReading { cached, agent, agent_started: None, default_ttl: 600, max_ttl: 7200, last_commit: None }
