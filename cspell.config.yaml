@@ -84,6 +84,8 @@ words:
   - dbus
   - dbusmenu
   - debian
+  - debuginfo
+  - debugsource
   - dechunk
   - Deque
   - destdir
@@ -236,6 +238,7 @@ words:
   - pkgname
   - pkgrel
   - pkgver
+  - podman
   - pokémon
   - pollfd
   - Polybar
@@ -269,6 +272,7 @@ words:
   - rfind
   - Rollup
   - rpmbuild
+  - rpmdir
   - rposition
   - rsplit
   - rustc

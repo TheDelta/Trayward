@@ -1,0 +1,108 @@
+# Trayward's Linux packages, ready to install: the .deb (Ubuntu 24.04 and newer, Debian 13, Mint
+# 22) and the .rpm (Fedora 45), each with the GNOME Shell extension as a package of its own.
+# Built from the recipes in packaging/, the way a user would build them.
+#
+# Called by CI (each pull request's packages, kept a week: download them from the run's
+# artifacts and install them) and by release.yaml (attached to the release).
+name: Linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Rust that builds the .deb: the same as release.yaml's RUST (the .rpm takes Fedora's own)
+  RUST: "1.100.0"
+
+jobs:
+  deb:
+    name: Linux packages (.deb)
+    # The oldest release the packages are for: they link its libraries, and newer ones have them too
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Ubuntu 24.04's own Rust is too old for the crates
+      - name: Rust ${{ env.RUST }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          rustc --version
+
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            dpkg-dev libdbus-1-dev libgtk-4-dev libadwaita-1-dev libssl-dev
+
+      - name: Build
+        run: packaging/deb/build-deb.sh
+
+      - name: Contents
+        run: |
+          for p in target/deb/*.deb; do
+            echo "### $(basename "$p")"; dpkg-deb --info "$p" | sed -n '/Package:/,$p'; dpkg-deb --contents "$p"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-deb
+          path: target/deb/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  rpm:
+    name: Linux packages (.rpm)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Fedora 45: rpmbuild and Fedora's own Rust and libraries. Pinned by digest; a new Fedora
+    # release is a new tag and digest here, by hand.
+    container:
+      image: docker.io/library/fedora:45@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88
+    steps:
+      # Before the checkout: it needs git in the container to check out a repository
+      - name: Build tools and libraries
+        run: |
+          dnf install -y -q git-core python3 rpm-build cargo rust gcc openssl-devel \
+            dbus-devel gtk4-devel libadwaita-devel desktop-file-utils libappstream-glib
+          rustc --version
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The spec's version is the last final release's (Prepare release raises it): this
+      # commit's, with a release candidate as rpm writes it (1.0.0~rc.1 comes before 1.0.0)
+      - name: Build
+        run: |
+          version=$(python3 scripts/release.py current | sed 's/-/~/')
+          sed -i "s/^\(Version:[[:space:]]*\).*/\1$version/" packaging/rpm/trayward.spec
+          git config --global --add safe.directory "$PWD"
+          sources="$RUNNER_TEMP/sources"
+          mkdir -p "$sources"
+          git -c tar.tar.gz.command='gzip -n' archive --prefix="Trayward-$version/" \
+            -o "$sources/Trayward-$version.tar.gz" HEAD
+          rpmbuild -bb packaging/rpm/trayward.spec --define "_sourcedir $sources" \
+            --define "_rpmdir $PWD/target/rpm"
+
+      - name: Contents
+        run: |
+          for p in target/rpm/*/*.rpm; do
+            echo "### $(basename "$p")"; rpm -qp --info --requires --list "$p"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-rpm
+          # Not rpmbuild's debuginfo and debugsource packages (8 MB, of use to a distribution)
+          path: |
+            target/rpm/*/*.rpm
+            !target/rpm/*/*-debug*.rpm
+          if-no-files-found: error
+          retention-days: 7

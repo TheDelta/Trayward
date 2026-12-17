@@ -13,7 +13,7 @@
     </p>
     <p>
       It reads Claude Code's own files and never changes them, apart from the hooks it adds when
-      you turn on instant updates. It is not affiliated with Anthropic.
+      you turn on its Claude Code hooks. It is not affiliated with Anthropic.
     </p>
   </description>
   <launchable type="desktop-id">io.github.thedelta.Trayward.desktop</launchable>

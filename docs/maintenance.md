@@ -55,9 +55,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   3. **`release.yaml`** sees a push to `main` titled `chore(release): vX.Y.Z` (the
      merged release pull request; other pull requests that touch the version publish
      nothing) that changed the version to that untagged one (the first release may
-     keep it): builds `trayward.exe` on Windows (`--locked`, no cache), adds its
-     SHA-256 sum, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
-<sha>` creates the tag and the release from the changelog section with the exe.
+     keep it): builds `trayward.exe` on Windows (`--locked`, no cache) and the Linux
+     packages (`linux-packages.yaml`: `.deb` on Ubuntu 24.04, `.rpm` in Fedora 45), adds their
+     SHA-256 sums, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
+<sha>` creates the tag and the release from the changelog section with the exe and the packages.
      Notes are checked before anything is built or published (in "Is this a
      release?"). Prepare release refuses when nothing was merged since the last
      release (`main`'s newest commit carries a release tag), except to make that

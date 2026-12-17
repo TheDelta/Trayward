@@ -122,6 +122,12 @@ jobs:
           rustup target add x86_64-unknown-freebsd
           cargo clippy -p trayward-core --all-targets --target x86_64-unknown-freebsd --locked -- -D warnings
 
+  # The .deb and .rpm, as a release builds them: the recipes keep working, and each pull
+  # request's packages can be downloaded from its run and installed
+  linux-packages:
+    name: Linux
+    uses: ./.github/workflows/linux-packages.yaml # zizmor: ignore[self-repository] actionlint knows only ./
+
   # The crates against RustSec's advisories, the allowed licenses and sources (deny.toml)
   dependencies:
     name: Rust dependencies
