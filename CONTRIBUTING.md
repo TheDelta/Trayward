@@ -194,7 +194,8 @@ step by step (Source Control → its icon), so it always fits.
 Scopes are optional; commitlint accepts these (`commitlint.config.mjs`): `widget` (in
 the taskbar), `flyout`, `sessions` (finding and following sessions), `usage` (limits,
 forecast), `stats` (statistics), `settings`, `notifications` (bubbles, sounds),
-`web` (the web companion), `hooks`, `i18n` (translations), `demo`, `ci` (workflows),
+`web` (the web companion), `hooks`, `i18n` (translations), `demo`, `linux` and `windows`
+(what only that system's app does), `ci` (workflows),
 `security`, `release`, `deps`, `deps-dev`. A breaking change gets a `!`
 (`feat!: settings in a file`) and a `BREAKING CHANGE:` line in the description.
 
