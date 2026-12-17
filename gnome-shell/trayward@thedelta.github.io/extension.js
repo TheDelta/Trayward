@@ -21,6 +21,8 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { barWidths, levelClass, parseStatus, pickWindow, sameItems } from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
+/** The demo's (`trayward --demo`), which runs next to the real one. */
+const DEMO = "io.github.thedelta.Trayward.Demo";
 const PANEL = "io.github.thedelta.Trayward.Panel1";
 const PANEL_PATH = "/io/github/thedelta/Trayward";
 const SHELL = "io.github.thedelta.Trayward.Shell";
@@ -144,48 +146,40 @@ const Indicator = GObject.registerClass(
   },
 );
 
-export default class TraywardExtension extends Extension {
-  enable() {
-    this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, { Raise: raise });
-    this._shell.export(Gio.DBus.session, SHELL_PATH);
-    this._shellName = Gio.bus_own_name_on_connection(
-      Gio.DBus.session,
-      SHELL,
-      Gio.BusNameOwnerFlags.NONE,
-      null,
-      null,
-    );
+/**
+ * One running Trayward (the real one, or the demo, which runs next to it): while its name is on
+ * the bus, its indicator is in the top bar, showing its status whenever it changes.
+ */
+class Source {
+  constructor(name, role) {
+    this._name = name;
+    this._role = role;
     this._watch = Gio.bus_watch_name(
       Gio.BusType.SESSION,
-      APP,
+      name,
       Gio.BusNameWatcherFlags.NONE,
       () => this._appeared(),
       () => this._vanished(),
     );
   }
 
-  disable() {
+  destroy() {
     Gio.bus_unwatch_name(this._watch);
-    Gio.bus_unown_name(this._shellName);
-    this._shell.unexport();
-    this._shell = null;
     this._vanished();
   }
 
-  /** Trayward runs: its status in the top bar, and again whenever it changes. */
   _appeared() {
     this._vanished();
-    const proxy = new PanelProxy(Gio.DBus.session, APP, PANEL_PATH, (p, error) => {
+    this._proxy = new PanelProxy(Gio.DBus.session, this._name, PANEL_PATH, (p, error) => {
       if (error || this._proxy !== p) return;
       this._indicator = new Indicator(p);
-      Main.panel.addToStatusArea(this.uuid, this._indicator);
+      Main.panel.addToStatusArea(this._role, this._indicator);
       this._changed = p.connectSignal("Changed", () => void this._refresh());
       void this._refresh();
     });
-    this._proxy = proxy;
   }
 
-  /** Trayward ended (or the extension is turned off): its part of the top bar goes. */
+  /** It ended (or the extension is turned off): its indicator goes. */
   _vanished() {
     if (this._proxy && this._changed) this._proxy.disconnectSignal(this._changed);
     this._changed = null;
@@ -201,7 +195,30 @@ export default class TraywardExtension extends Extension {
       const status = parseStatus(text);
       if (status && this._proxy === proxy) this._indicator?.show(status);
     } catch {
-      // Trayward ended meanwhile: the watch takes the indicator away.
+      // It ended meanwhile: the watch takes the indicator away.
     }
+  }
+}
+
+export default class TraywardExtension extends Extension {
+  enable() {
+    this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, { Raise: raise });
+    this._shell.export(Gio.DBus.session, SHELL_PATH);
+    this._shellName = Gio.bus_own_name_on_connection(
+      Gio.DBus.session,
+      SHELL,
+      Gio.BusNameOwnerFlags.NONE,
+      null,
+      null,
+    );
+    this._sources = [new Source(APP, this.uuid), new Source(DEMO, `${this.uuid}-demo`)];
+  }
+
+  disable() {
+    for (const source of this._sources) source.destroy();
+    this._sources = null;
+    Gio.bus_unown_name(this._shellName);
+    this._shell.unexport();
+    this._shell = null;
   }
 }
