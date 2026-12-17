@@ -4,6 +4,7 @@
 //                                the real one)
 //   node scripts/run.mjs stop    stop the running Trayward (not the demo)
 //   node scripts/run.mjs build   build the release
+// start and demo pass Trayward's own flags on: npm run demo -- --welcome opens the Welcome page.
 // Stopping is the same as Exit in its menu: its hidden control window is asked to close, and it
 // saves its state. (taskkill without /F doesn't reach that window: it would wait for nothing.)
 // In WSL it does the same with Windows' own tools: cargo and the exe run on Windows, through
@@ -232,6 +233,8 @@ function launch(exe, args = []) {
 }
 
 const command = process.argv[2] ?? "start";
+// Trayward's own flags after the command (npm run demo -- --welcome), passed on as they are.
+const flags = process.argv.slice(3);
 console.log(`Trayward: ${command}${wsl ? " (from WSL, on Windows)" : ""}`);
 if (!powershell) {
   console.error(
@@ -247,7 +250,7 @@ switch (command) {
     await stop();
     say("Building the release");
     run("cargo", ["build", "--release", "--locked"]);
-    launch(release);
+    launch(release, flags);
     break;
   case "demo":
     steps = 3;
@@ -257,7 +260,7 @@ switch (command) {
     await close(true);
     say("Building the debug build");
     run("cargo", ["build", "--locked"]);
-    launch(debug, ["--demo"]);
+    launch(debug, ["--demo", ...flags]);
     info("the demo runs next to the real one; it reads nothing of yours");
     break;
   case "stop":

@@ -305,6 +305,8 @@ pub struct Model {
     pub updated_at: Option<i64>,
     pub error: Option<String>,
     pub tracking: tracking::State,
+    /// With the hooks off: the line that turns them on, until its × put it away.
+    pub hooks_tip: bool,
     /// Visible sessions in display order (active first, then idle).
     pub sessions: Vec<SessionRow>,
     /// How many sessions the user hid.
@@ -365,6 +367,8 @@ pub enum Action {
     EndHush,
     /// Skip a newer release (its version): its line goes until a newer one is out.
     SkipUpdate(String),
+    /// Put the line that turns the hooks on away, for good.
+    HideHooksTip,
 }
 
 /// How the session list is shown: the flyout's own state, not the app's.
@@ -925,7 +929,8 @@ pub fn render<'a>(
     }
 
     // Footer links: a newer release first, where it's seen.
-    if m.hidden > 0 || m.tracking == tracking::State::Off || m.update.is_some() {
+    let hooks_tip = m.tracking == tracking::State::Off && m.hooks_tip;
+    if m.hidden > 0 || hooks_tip || m.update.is_some() {
         y += 6.0;
     }
     if let Some(u) = &m.update {
@@ -944,8 +949,11 @@ pub fn render<'a>(
         };
         y += link(&g, &mut hits, pal, &label, None, y, Action::UnhideAll)?;
     }
-    if m.tracking == tracking::State::Off {
-        y += link(&g, &mut hits, pal, t("Turn on instant updates (hooks)"), None, y, Action::EnableTracking)?;
+    if hooks_tip {
+        let h = link(&g, &mut hits, pal, t("Turn on hooks for instant feedback"), None, y, Action::EnableTracking)?;
+        dismiss(&g, &mut hits, pal, y, h, Action::HideHooksTip, t("Don't show again"))?;
+        hits.help(t("Claude Code hooks stay in Settings → Sessions"));
+        y += h;
     }
     let height = y + PAD - 4.0;
     if let (Some(c), Some(hit)) = (c, focus.and_then(|(i, _)| hits.list.get(i))) {
@@ -2350,6 +2358,7 @@ mod tests {
             updated_at: Some(NOW - 60),
             error: Some("Rate limited, retrying later.".into()),
             tracking: tracking::State::Outdated,
+            hooks_tip: true,
             sessions: [Status::NeedsInput, Status::Working, Status::Done, Status::Done, Status::Idle, Status::Working]
                 .iter()
                 .enumerate()
@@ -3210,6 +3219,12 @@ mod tests {
         let l = drawn_hovering_each(&none, &View::default());
         assert!(l.hits.iter().any(|h| h.action == Action::UnhideAll));
         assert!(l.hits.iter().any(|h| h.action == Action::EnableTracking));
+        // Its ×: put away, the line is gone.
+        let tip = l.hits.iter().find(|h| h.action == Action::EnableTracking).unwrap();
+        let hide = l.hits.iter().find(|h| h.action == Action::HideHooksTip).unwrap();
+        assert_eq!((hide.y, hide.desc.name.as_str()), (tip.y, "Don't show again"));
+        let put_away = drawn(&Model { hooks_tip: false, ..none.clone() }, None, &View::default());
+        assert!(!put_away.hits.iter().any(|h| matches!(h.action, Action::EnableTracking | Action::HideHooksTip)));
         let on = Model { tracking: tracking::State::On, hidden: 0, ..none };
         assert!(
             !drawn(&on, None, &View::default())

@@ -513,7 +513,7 @@ impl Sessions {
         (self.list.clone(), self.hidden.len()) != before
     }
 
-    /// The hooks are gone (Instant updates switched off): no session waits for
+    /// The hooks are gone (Claude Code hooks switched off): no session waits for
     /// its `Stop` hook any more, so the end of a turn counts as done again
     /// rather than interrupted. A hook that still arrives marks its session anew.
     pub fn unhook(&mut self) {

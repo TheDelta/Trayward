@@ -579,20 +579,22 @@ impl Layout<'_> {
         Ok(())
     }
 
-    /// A card with a drop-down list on the right: the chosen option in a box,
+    /// A card `h` high with a drop-down list on the right: the chosen option in a box,
     /// all of them under it (over everything else) while it's open.
-    pub(super) fn select_card(
+    #[allow(clippy::too_many_arguments, reason = "a card's place, height, texts, list and options")]
+    pub(super) fn select_card_h(
         &mut self,
         y: f32,
+        h: f32,
         title: &str,
         desc: &str,
         select: Select,
         options: &[(String, Action, bool)],
     ) -> Result<f32> {
         let bw = self.select_w(options)?;
-        let (x, y, w) = self.card(y, CARD_H, title, desc, false, bw)?;
-        self.select_box(x + w - 18.0 - bw, y + CARD_H / 2.0, (bw, 30.0), select, options, None)?;
-        Ok(CARD_H + GAP)
+        let (x, y, w) = self.card(y, h, title, desc, false, bw)?;
+        self.select_box(x + w - 18.0 - bw, y + h / 2.0, (bw, 30.0), select, options, None)?;
+        Ok(h + GAP)
     }
 
     /// A card `h` high with a few small drop-down lists on the right, each with its

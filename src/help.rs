@@ -42,6 +42,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "System: German if Windows' display language is German, English otherwise. Changes at once, no restart.",
     ),
     (
+        "Welcome",
+        "The first start's page again: what Trayward does, the agents it found, and the settings to start with.",
+    ),
+    (
         "Position",
         "Widgets: over Windows' Widgets button, where app buttons never run under it. Needs Widgets on in Windows' taskbar settings.",
     ),
@@ -85,7 +89,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     ("Graphs", "A faint graph behind each value. Off: just the numbers."),
     (
-        "Instant updates",
+        "Claude Code hooks",
         "Adds Trayward's hooks to Claude Code's settings.json; off removes exactly those. Open sessions may need a restart.",
     ),
     (
@@ -103,7 +107,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("Hide archived sessions", "Archived in Claude Code's VS Code extension. Off: they're always listed, faded."),
     (
         "Check sessions every",
-        "How often Claude Code's session list is read. With Instant updates on, most changes show at once anyway.",
+        "How often Claude Code's session list is read. With Claude Code hooks on, most changes show at once anyway.",
     ),
     (
         "Bubble",

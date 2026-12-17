@@ -138,7 +138,7 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         ID_SETTINGS => app::dispatch(Event::OpenSettings),
         ID_ABOUT => {
             app::dispatch(Event::OpenSettings);
-            app::dispatch(Event::SettingsPage(crate::settings_window::PAGES.len() - 1));
+            app::dispatch(Event::SettingsPage(crate::settings_window::page::ABOUT));
         }
         ID_UPDATE => {
             if let Some(u) = update {

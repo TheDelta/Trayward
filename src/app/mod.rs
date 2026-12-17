@@ -206,7 +206,7 @@ pub enum Event {
     /// Copilot's monthly limit, or why it couldn't be read.
     CopilotQuota(copilot::QuotaResult),
     /// Whether Codex's and Copilot's folders exist (looked up off the UI thread).
-    ProvidersFound(bool, bool),
+    ProvidersFound(settings_window::Agents),
     /// The session mailbox now.
     Mailbox(Box<mailbox::Snapshot>),
     /// Why a pasted mailbox folder wasn't taken (or nothing to say).
@@ -459,7 +459,7 @@ struct App {
     /// the state: it stays in use when no session runs below it.
     mailbox_found: Option<String>,
     /// Whether Codex's and Copilot's folders exist, as of opening the settings.
-    providers_found: (bool, bool),
+    providers_found: Option<settings_window::Agents>,
     /// Claude Code isn't used on this PC (no config folder): its limits and errors stay out.
     claude_absent: bool,
     /// "Start with Windows", as of opening the settings or switching it there.
@@ -859,8 +859,8 @@ impl App {
                 self.copilot = sessions;
                 self.refresh_views();
             }
-            Event::ProvidersFound(codex, copilot) => {
-                self.providers_found = (codex, copilot);
+            Event::ProvidersFound(agents) => {
+                self.providers_found = Some(agents);
                 self.refresh_views();
             }
             Event::Mailbox(snap) => {
@@ -1155,7 +1155,12 @@ impl App {
                 // The folders may be on a slow drive: looked up on a thread, shown when known.
                 let ctl = SendHwnd::new(self.ctl);
                 std::thread::spawn(move || {
-                    post_boxed(ctl, POSTED_PROVIDERS, (codex::home().is_some(), copilot::home().is_some()))
+                    let agents = settings_window::Agents {
+                        claude: usage::config_dir().is_dir(),
+                        codex: codex::home().is_some(),
+                        copilot: copilot::home().is_some(),
+                    };
+                    post_boxed(ctl, POSTED_PROVIDERS, agents)
                 });
                 self.autostart = settings::autostart();
                 let model = self.settings_model();
@@ -1295,6 +1300,10 @@ impl App {
             Some(flyout::Action::SkipUpdate(version)) => {
                 self.update_skipped = Some(version);
                 self.save();
+                self.refresh_views();
+            }
+            Some(flyout::Action::HideHooksTip) => {
+                self.set_prefs(settings::Prefs { hooks_tip: false, ..self.prefs.clone() });
                 self.refresh_views();
             }
             Some(flyout::Action::EnableTracking) => {

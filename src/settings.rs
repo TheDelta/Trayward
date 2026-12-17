@@ -94,6 +94,49 @@ fn write_dword(name: &str, v: u32) {
     }
 }
 
+/// The settings' version (`SettingsVersion`): what the settings on this PC have been
+/// through. None, 0, is a first start or a Trayward from before it was kept. Raise it
+/// for a step every user should go through once more, also who updates (and say which
+/// step from which version, like [`WELCOME_SINCE`]).
+pub const SETTINGS_VERSION: u32 = 1;
+
+/// The version that brought the Welcome page: who comes from below it, on the first
+/// start or from an older Trayward, sees it once. Raise it to the new
+/// [`SETTINGS_VERSION`] when the page has something new everyone should see.
+pub const WELCOME_SINCE: u32 = 1;
+// Above the settings' version, the Welcome page would show on every start.
+const _: () = assert!(WELCOME_SINCE <= SETTINGS_VERSION, "WELCOME_SINCE is above SETTINGS_VERSION");
+
+pub fn settings_version() -> u32 {
+    read_dword("SettingsVersion").unwrap_or(0)
+}
+
+pub fn set_settings_version() {
+    write_dword("SettingsVersion", SETTINGS_VERSION);
+}
+
+/// What a start does about the settings' version `seen`: show the Welcome page (it's
+/// from before it), and raise the version to this one's (never lower it: a newer
+/// Trayward ran here and knows more).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Welcome {
+    pub show: bool,
+    pub mark: bool,
+}
+
+pub fn welcome(seen: u32) -> Welcome {
+    Welcome { show: seen < WELCOME_SINCE, mark: seen < SETTINGS_VERSION }
+}
+
+/// The command-line flag that opens the Welcome page on start whatever the version says
+/// (`trayward.exe --welcome`, also after `--demo`): for trying it.
+pub const WELCOME_ARG: &str = "--welcome";
+
+/// Whether `args` (the command line after the exe) ask for the Welcome page.
+pub fn welcome_asked(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter().any(|a| a.as_ref() == WELCOME_ARG)
+}
+
 pub fn interval() -> u32 {
     read_dword("IntervalSeconds").filter(|v| INTERVALS.iter().any(|(s, _)| s == v)).unwrap_or(DEFAULT_INTERVAL)
 }
@@ -592,6 +635,9 @@ pub struct Prefs {
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
     pub update_check: bool,
+    /// The flyout's "Turn on hooks for instant feedback" while they're off; its × puts it
+    /// away for good (the switch stays in Settings → Sessions).
+    pub hooks_tip: bool,
     /// Keep sessions' statistics after Claude Code deletes their transcripts (`keep`).
     pub keep_stats: bool,
     /// Publish to an MQTT broker (`mqtt`).
@@ -829,6 +875,7 @@ impl Prefs {
             ntfy_priorities: [None; 3],
             push: None,
             update_check: true,
+            hooks_tip: true,
             keep_stats: true,
             mqtt: false,
             mqtt_broker: None,
@@ -920,6 +967,7 @@ pub fn prefs() -> Prefs {
         ntfy_priorities: priorities_read(Service::Ntfy),
         push: push_config(),
         update_check: on("UpdateCheck"),
+        hooks_tip: on("HooksTip"),
         keep_stats: on("KeepStats"),
         // Off unless switched on: it connects to the broker.
         mqtt: read_dword("Mqtt") == Some(1),
@@ -1026,6 +1074,7 @@ pub fn set_prefs(p: &Prefs) {
     }
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
+    write_dword("HooksTip", u32::from(p.hooks_tip));
     write_dword("KeepStats", u32::from(p.keep_stats));
     write_dword("Mqtt", u32::from(p.mqtt));
     let m = &p.monitor;
@@ -1083,6 +1132,18 @@ pub fn set_prefs(p: &Prefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Welcome page: once, on the first start and after an update from a Trayward
+    /// without it (both have no version); not again, and not after a newer one ran.
+    #[test]
+    fn welcomes_once_from_an_older_version() {
+        assert_eq!(welcome(0), Welcome { show: true, mark: true });
+        assert_eq!(welcome(SETTINGS_VERSION), Welcome { show: false, mark: false });
+        assert_eq!(welcome(SETTINGS_VERSION + 1), Welcome { show: false, mark: false });
+        // Asked for on the command line, alone or after --demo.
+        assert!(welcome_asked(["--welcome"]) && welcome_asked(["--demo", "--welcome"]));
+        assert!(!welcome_asked(["--demo"]) && !welcome_asked(Vec::<String>::new()));
+    }
 
     #[test]
     fn reads_the_exe_of_a_run_entry() {

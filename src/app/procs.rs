@@ -111,6 +111,15 @@ pub fn run() {
         if tracking::current(&config_dir) == tracking::State::Outdated {
             let _ = tracking::set(&config_dir, true);
         }
+        // The Welcome page on the first start and after an update from a Trayward without
+        // it; the demo never shows it on its own (nor keeps the version).
+        let welcome = match crate::demo::active() {
+            true => settings::Welcome { show: false, mark: false },
+            false => settings::welcome(settings::settings_version()),
+        };
+        if welcome.mark {
+            settings::set_settings_version();
+        }
         let saved = store::load();
         let mailbox_found = saved.mailbox_found.clone();
         let mut flyout = Flyout::new();
@@ -223,7 +232,7 @@ pub fn run() {
             copilot_error: None,
             copilot_quota_on: copilot_quota_on.clone(),
             copilot_poke: copilot_poke.clone(),
-            providers_found: (false, false),
+            providers_found: None,
             claude_absent: false,
             extensions: extensions::Snapshot::default(),
             extensions_on: extensions_on.clone(),
@@ -327,6 +336,10 @@ pub fn run() {
         dispatch(Event::MqttNote(None));
         // Starts the web companion, if it's on.
         with(|a| a.configure_web());
+        if welcome.show || settings::welcome_asked(std::env::args().skip(1)) {
+            dispatch(Event::OpenSettings);
+            dispatch(Event::SettingsPage(crate::settings_window::page::WELCOME));
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -518,7 +531,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_COPILOT_QUOTA => boxed(value).map(|q| Event::CopilotQuota(*q)),
         POSTED_CODEX => boxed(value).map(Event::Codex),
         POSTED_BUTTONS => boxed(value).map(|e| Event::Edges(*e)),
-        POSTED_PROVIDERS => boxed::<(bool, bool)>(value).map(|found| Event::ProvidersFound(found.0, found.1)),
+        POSTED_PROVIDERS => boxed::<crate::settings_window::Agents>(value).map(|a| Event::ProvidersFound(*a)),
         POSTED_TRACKING => boxed(value).map(|s| Event::TrackingChanged(*s)),
         POSTED_SWITCHED => {
             if let Some(Err(e)) = boxed::<Result<(), String>>(value).map(|r| *r) {
