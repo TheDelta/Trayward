@@ -96,7 +96,7 @@ pub fn agent_lines(data: &[u8]) {
     }
     let _ = crate::copilot::yaml_value(&text, "summary");
     let _ = crate::registry::parse_wsl_list(data);
-    let _ = crate::registry::linux_start_time(&text);
+    let _ = crate::os::proc_stat::parse(&text);
     // What an agent wrote, as a reply that goes to Gotify as Markdown (cut to a room the first byte says).
     let room = usize::from(data.first().copied().unwrap_or(0)) * 4;
     // Whatever the reply, what goes out loads nothing: no image, no HTML.
