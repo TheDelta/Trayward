@@ -39,6 +39,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # The core takes the session's D-Bus on Linux (the Secret Service, os/linux/secret.rs):
+      # libdbus's headers to build it (OpenSSL's are on the runner already)
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev
+
       - name: Rust nightly and cargo-fuzz
         run: |
           rustup toolchain install "$NIGHTLY" --profile minimal
