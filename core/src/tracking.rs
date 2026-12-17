@@ -170,14 +170,22 @@ pub fn exe_path() -> Result<String, String> {
 }
 
 pub fn current(config_dir: &Path) -> State {
-    match (read(&settings_path(config_dir)), exe_path()) {
-        (Ok(v), Ok(exe)) => state(&v, &exe),
-        _ => State::Off,
-    }
+    exe_path().map_or(State::Off, |exe| current_for(config_dir, &exe))
+}
+
+/// [`current`] for the hooks of `program` (another program than this one: the Linux app's
+/// settings window asks for its tray's).
+pub fn current_for(config_dir: &Path, program: &str) -> State {
+    read(&settings_path(config_dir)).map_or(State::Off, |v| state(&v, program))
 }
 
 /// Turns tracking on or off by editing the settings file.
 pub fn set(config_dir: &Path, on: bool) -> Result<(), String> {
+    set_for(config_dir, on, &exe_path()?)
+}
+
+/// [`set`], with the hooks running `program` (the Linux app's tray, from its settings window).
+pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String> {
     let path = settings_path(config_dir);
     // The file itself, where the settings are a link to it (dotfiles): the
     // rename would otherwise put a plain file in the link's place.
@@ -200,7 +208,7 @@ pub fn set(config_dir: &Path, on: bool) -> Result<(), String> {
             return Err(format!("{}: {what}; it was left unchanged.", path.display()));
         }
         if on {
-            add(&mut v, &exe_path()?);
+            add(&mut v, program);
         } else {
             remove(&mut v);
         }

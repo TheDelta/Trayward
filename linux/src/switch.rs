@@ -96,8 +96,12 @@ fn shell(pids: &[u32]) -> bool {
 /// The name the script is loaded under in KWin.
 const PLUGIN: &str = "trayward-switch";
 
+/// One switch through KWin at a time: the script's name and file are the same for each.
+static KWIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Loads the script into KWin, runs it and unloads it; whether KWin took it.
 fn kwin(pids: &[u32]) -> bool {
+    let _one = KWIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (Ok(conn), Some(dir)) = (Connection::new_session(), std::env::var_os("XDG_RUNTIME_DIR")) else { return false };
     let file = Path::new(&dir).join("trayward").join("switch.js");
     if std::fs::create_dir_all(file.parent().unwrap_or(Path::new(&dir))).is_err()

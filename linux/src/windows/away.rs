@@ -105,7 +105,7 @@ fn service(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &a
         glib::spawn_future_local(async move {
             match gio::spawn_blocking(|| os::secret::read(PUSH_SECRET)).await {
                 Ok(text) => show(text.and_then(|s| push::Config::load(&s))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be read"))),
+                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
             }
         });
     }
@@ -128,7 +128,7 @@ fn service(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &a
                     tell_tray();
                 }
                 Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be read"))),
+                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
             }
         });
     });
@@ -147,25 +147,35 @@ fn service(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &a
             let message = match sent {
                 Ok(Ok(())) => t("Sent: have a look at your phone").to_string(),
                 Ok(Err(e)) => f("Not sent: {0}", &[&e]),
-                Err(_) => f("Not sent: {0}", &[&"?"]),
+                Err(_) => t("Not sent: the test didn't finish").to_string(),
             };
             to.add_toast(adw::Toast::new(&message));
         });
     });
 
     let to = toasts.clone();
-    remove.connect_clicked(move |_| {
+    remove.connect_clicked(move |button| {
         let (to, show) = (to.clone(), show.clone());
-        glib::spawn_future_local(async move {
-            match gio::spawn_blocking(|| os::secret::delete(PUSH_SECRET)).await {
-                Ok(Ok(())) => {
-                    show(None);
-                    tell_tray();
+        let forget = move || {
+            let (to, show) = (to.clone(), show.clone());
+            glib::spawn_future_local(async move {
+                match gio::spawn_blocking(|| os::secret::delete(PUSH_SECRET)).await {
+                    Ok(Ok(())) => {
+                        show(None);
+                        tell_tray();
+                    }
+                    Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't let it go: {0}", &[&e]))),
+                    Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
                 }
-                Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't let it go: {0}", &[&e]))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be read"))),
-            }
-        });
+            });
+        };
+        super::confirm(
+            button,
+            t("Remove the push service?"),
+            t("Its address is forgotten; to use it again, paste it again."),
+            t("Remove"),
+            forget,
+        );
     });
 }
 

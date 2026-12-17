@@ -206,4 +206,8 @@ pub const DE: Table = &[
     ("The dialog on the PC changed: here's the one it shows now.", "Der Dialog auf dem PC hat sich geändert: Hier ist der, den er jetzt zeigt."),
     ("Permission: the session wants to do this", "Berechtigung: Die Sitzung möchte das tun"),
     ("The session asks you (a question, not a permission)", "Die Sitzung fragt dich (eine Frage, keine Berechtigung)"),
+    // From web/companion.rs:
+    ("Port {0} is taken: choose another", "Port {0} ist belegt: wähle einen anderen"),
+    ("Can't listen: {0}", "Kann nicht lauschen: {0}"),
+    ("The certificate can't be made: {0}", "Das Zertifikat lässt sich nicht erstellen: {0}"),
 ];

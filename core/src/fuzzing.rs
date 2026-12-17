@@ -51,8 +51,15 @@ pub fn transcript(data: &[u8]) {
     }
 }
 
-/// A session list file (`~/.claude/sessions/*.json`), and a hook's input.
+/// A session list file (`~/.claude/sessions/*.json`), and a hook's input; VS Code's files as
+/// the core reads them: its settings (`window.title`), a window's folder as a `file://` URI,
+/// the title it makes, the sessions archived in its database.
 pub fn session(data: &[u8]) {
+    let words = text(data);
+    let _ = crate::vscode::setting_string(&words, "window.title");
+    let _ = crate::vscode::file_uri_path(&words);
+    let _ = crate::vscode::title_prefix(&words, "my-app");
+    let _ = crate::vscode_state::archived_in(data);
     let Ok(v) = serde_json::from_slice::<Value>(data) else { return };
     let _ = crate::registry::parse(&v, None);
     let _ = crate::registry::parse(&v, Some("Ubuntu"));

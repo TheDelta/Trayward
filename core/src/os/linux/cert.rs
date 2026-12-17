@@ -116,6 +116,8 @@ pub fn keep(store: &str, der: &[u8], key: NewKey, name: &str) -> Result<Stored, 
     let dir = folder(store)?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
     let cert = X509::from_der(der).map_err(|e| e.to_string())?;
+    // Read before anything is written: a certificate that can't be kept leaves no files.
+    let not_after = not_after(&cert)?;
     // `<name>_<key>.key` and `.der`: neither part has a `_` or a `.` (see `file_name`).
     let base = format!("{}_{}", file_name(name), file_name(&key.name));
     let pem = key.key.private_key_to_pem_pkcs8().map_err(|e| e.to_string())?;
@@ -125,7 +127,6 @@ pub fn keep(store: &str, der: &[u8], key: NewKey, name: &str) -> Result<Stored, 
         remove(&dir, &base);
         return Err(e);
     }
-    let not_after = not_after(&cert)?;
     Ok(Stored { der: der.to_vec(), cert, key: key.key, not_after })
 }
 

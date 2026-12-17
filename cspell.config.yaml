@@ -82,6 +82,7 @@ words:
   - connack
   - Consolas
   - creds
+  - cscotun
   - davidanson
   - dbus
   - dbusmenu
@@ -162,6 +163,7 @@ words:
   - IDXGI
   - ifaddrs
   - iiay
+  - incusbr
   - inotify
   - Integrationen
   - Introspectable
@@ -176,6 +178,7 @@ words:
   - KEYINFO
   - keyinfo
   - killpg
+  - kube
   - kwin
   - labelledby
   - launchable
@@ -187,12 +190,15 @@ words:
   - libsecret
   - libsqlite
   - libuv
+  - libx
   - linux
   - localtime
   - lpfn
   - lpstr
   - lpsz
   - luid
+  - lxcbr
+  - lxdbr
   - lycheeverse
   - makedepends
   - makepkg
@@ -224,6 +230,7 @@ words:
   - nologo
   - nonblocking
   - nonoverlapping
+  - nordlynx
   - nosniff
   - npkgrel
   - npkgver
@@ -234,6 +241,7 @@ words:
   - oneline
   - openpgp
   - openssl
+  - optdepends
   - ossf
   - pacman
   - pathlib
@@ -317,6 +325,7 @@ words:
   - sonarsource
   - sourcedir
   - sourceforge
+  - spectool
   - splitlines
   - Sqlite
   - sqlite
@@ -356,14 +365,19 @@ words:
   - uninit
   - unmute
   - unown
+  - unsetenv
+  - unsets
   - urlopen
   - userinfo
+  - utun
   - uuid
+  - vboxnet
   - venv
   - Verbindet
   - veth
   - virbr
   - vivaxy
+  - vmnet
   - vram
   - vscdb
   - Waybar

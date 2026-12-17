@@ -29,7 +29,7 @@ fn keep_password(password: Option<String>, toasts: &adw::ToastOverlay) {
                 tell_tray();
             }
             Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
-            Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be read"))),
+            Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
         }
     });
 }
@@ -50,7 +50,8 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
 
     let broker = adw::EntryRow::builder()
         .title(t("Broker: mqtt://user@host:1883, mqtts:// for TLS"))
-        .text(p.mqtt_broker.as_deref().unwrap_or_default())
+        // (Not in the demo: it shows nothing of the user's.)
+        .text(if demo::active() { "" } else { p.mqtt_broker.as_deref().unwrap_or_default() })
         .show_apply_button(true)
         .build();
     let (pr, to) = (prefs.clone(), toasts.clone());
@@ -82,7 +83,19 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     password.connect_apply(move |row| {
         let text = row.text().to_string();
         row.set_text("");
-        keep_password(Some(text).filter(|p| !p.is_empty()), &to);
+        if !text.is_empty() {
+            keep_password(Some(text), &to);
+            return;
+        }
+        // Empty: the saved one goes, once that's what's meant.
+        let to = to.clone();
+        super::confirm(
+            row,
+            t("Remove the broker's password?"),
+            t("It's forgotten from your keyring; to use it again, enter it again."),
+            t("Remove"),
+            move || keep_password(None, &to),
+        );
     });
     group.add(&password);
     if demo::active() {

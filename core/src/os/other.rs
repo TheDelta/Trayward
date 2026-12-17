@@ -1,7 +1,7 @@
 //! Plain fallbacks: the whole platform on any system but Windows and Linux (CI checks it
-//! for FreeBSD), so the logic builds there; and the parts Linux has no own version of yet
-//! (certificates, keys, secrets, the PC's addresses), which `linux/` takes from here. A real
-//! port replaces these with the system's own APIs (see ROADMAP.md, "Other operating systems").
+//! for FreeBSD), so the logic builds there; and the few parts Linux takes from here (randomness
+//! and SHA-256, window titles). A real port replaces these with the system's own APIs (see
+//! ROADMAP.md, "Other operating systems").
 //!
 //! - Processes: a `/proc`, where the system has one, tells whether one runs; nothing else is known.
 //! - Time: UTC, in English.

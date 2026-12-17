@@ -85,6 +85,9 @@ fn show(app: &adw::Application, name: &str) {
     }
     // The settings, on the page asked for (one window for all its pages).
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == SETTINGS) {
+        if let Some(pages) = settings::pages_of(&open).filter(|_| settings::PAGES.contains(&name)) {
+            pages.set_visible_child_name(name);
+        }
         open.present();
         return;
     }
@@ -112,6 +115,23 @@ fn tell_tray() {
         gio::Cancellable::NONE,
         |_| {},
     );
+}
+
+/// Asks before something saved is forgotten, as Remove does everywhere: `heading`, what it
+/// means (`body`), and the red button's `action`; `then` runs only when that's chosen.
+fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str, then: impl Fn() + 'static) {
+    let parent = over.root().and_downcast::<gtk::Window>();
+    let dialog = adw::MessageDialog::new(parent.as_ref(), Some(heading), Some(body));
+    dialog.add_responses(&[("cancel", crate::i18n::t("Cancel")), ("remove", action)]);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "remove" {
+            then();
+        }
+    });
+    dialog.present();
 }
 
 /// A window with a header bar over `content`, and room for short messages (toasts).

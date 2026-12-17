@@ -9,7 +9,7 @@ use crate::pair_window::{self, Shown};
 use crate::settings_window::{ActivityRow, DeviceRow, Status, Tone};
 use crate::web::activity::{Activity, Entry, Kind};
 use crate::web::cert::fingerprint_text;
-use crate::web::companion::{CertInfo, Code, Failure, Phase, Report, State, base_url, pair_url};
+use crate::web::companion::{CertInfo, Code, Phase, Report, State, base_url, pair_url};
 use crate::web::pairing::{Asking, Device};
 use std::net::{IpAddr, SocketAddr};
 
@@ -29,9 +29,7 @@ pub fn status(state: &State) -> Status {
             Status::new(Tone::Warn, t("Only addresses reachable from the internet: not listening"))
         }
         Phase::NoNetwork => Status::new(Tone::Warn, t("No private network: not listening")),
-        Phase::Failed(Failure::PortTaken(port)) => Status::bad(f("Port {0} is taken: choose another", &[port])),
-        Phase::Failed(Failure::Listen(e)) => Status::bad(f("Can't listen: {0}", &[e])),
-        Phase::Failed(Failure::Certificate(e)) => Status::bad(f("The certificate can't be made: {0}", &[e])),
+        Phase::Failed(failure) => Status::bad(failure.text()),
     }
 }
 
@@ -409,6 +407,7 @@ pub fn test_code(now_ms: i64) -> Code {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
+    use crate::web::companion::Failure;
 
     const NOW: i64 = 1_800_000_000_000;
 

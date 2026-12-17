@@ -225,7 +225,7 @@ fn state_json(
         Phase::Starting => ("starting", Vec::new(), None),
         Phase::Listening(addresses) => ("listening", addresses.iter().map(ToString::to_string).collect(), None),
         Phase::NoNetwork => ("no-network", Vec::new(), None),
-        Phase::Failed(why) => ("failed", Vec::new(), Some(format!("{why:?}"))),
+        Phase::Failed(why) => ("failed", Vec::new(), Some(why.text())),
     };
     let fingerprint = |sha: &[u8; 32]| cert::fingerprint_text(sha);
     let cert = state.cert.as_ref().map(|c| {
