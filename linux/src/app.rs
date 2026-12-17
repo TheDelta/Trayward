@@ -6,6 +6,7 @@
 //! waiting for answers, so nothing in it waits long.
 
 use crate::i18n::{f, t};
+use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
 use crate::{autostart, hooks, notify, signals};
@@ -107,6 +108,10 @@ struct App {
     collector: Sender<collector::Request>,
     /// VS Code's command, to open a session's folder there.
     code: Option<PathBuf>,
+    /// How a session's window is brought to the front here, if the desktop lets a program.
+    switch: Option<Way>,
+    /// Trayward's GNOME Shell extension runs: it can bring windows to the front too.
+    shell: bool,
     started: Instant,
     events: Sender<Event>,
     /// Something changed since the view was made.
@@ -182,6 +187,9 @@ impl App {
             next_snapshot: now,
             collector,
             code: os::find_program("code"),
+            // Not in the demo, whose sessions' processes are made up.
+            switch: if demo::active() { None } else { switch::way() },
+            shell: false,
             started: now,
             events,
             changed: true,
@@ -196,6 +204,10 @@ impl App {
             conn.process(Duration::from_millis(250)).map_err(|e| e.to_string())?;
             while conn.process(Duration::ZERO).map_err(|e| e.to_string())? {}
             item.keep_registered(conn);
+            if self.shell != item.shell() {
+                self.shell = item.shell();
+                self.changed = true;
+            }
             for action in item.clicks() {
                 self.act(action, conn);
             }
@@ -223,8 +235,7 @@ impl App {
                 name: s.display_name(),
                 status: s.status,
                 about: s.description().map(str::to_string),
-                // Not in the demo, whose folders are made up.
-                can_open: self.code.is_some() && s.in_vscode() && !s.cwd.is_empty() && !demo::active(),
+                can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
             })
             .collect();
         rows.sort_by_key(|r| r.status.rank());
@@ -285,9 +296,34 @@ impl App {
         }
     }
 
+    /// How a session's window is brought to the front now: the desktop's way, else the GNOME
+    /// Shell extension's while it runs (not in the demo).
+    fn way(&self) -> Option<Way> {
+        self.switch.or((self.shell && !demo::active()).then_some(Way::Shell))
+    }
+
+    /// Whether a session in VS Code's extension opens there (not in the demo, whose folders are
+    /// made up).
+    fn opens_in_vscode(&self, s: &sessions::Session) -> bool {
+        self.code.is_some() && s.in_vscode() && !s.cwd.is_empty() && !demo::active()
+    }
+
+    /// Switches to a session: its window to the front.
+    fn open(&mut self, id: &str) {
+        let Some(s) = self.saved.sessions.get(id) else { return };
+        if self.opens_in_vscode(s) {
+            self.open_in_vscode(id);
+        } else if let (Some(way), Some(pid)) = (self.way(), s.claude_pid) {
+            switch::raise_soon(way, pid);
+            if self.saved.sessions.mark_seen(id, os::now_ms()) {
+                self.save();
+            }
+        }
+    }
+
     /// Opens a session's folder in VS Code (its workspace's, if a window has it open), which
     /// brings that window to the front.
-    fn open(&mut self, id: &str) {
+    fn open_in_vscode(&mut self, id: &str) {
         let (Some(code), Some(s)) = (self.code.clone(), self.saved.sessions.get(id)) else { return };
         let locks = vscode::read_locks(&self.config_dir, true);
         let folder = vscode::workspace_folder(&locks, &s.cwd).unwrap_or_else(|| s.cwd.clone());

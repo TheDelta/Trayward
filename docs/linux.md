@@ -12,19 +12,33 @@ The icon is a StatusNotifierItem, the tray icon most Linux desktops show:
 - **KDE Plasma** (Kubuntu, Fedora KDE, openSUSE, most Arch-based setups, SteamOS),
   **Cinnamon** (Linux Mint), **Xfce**, **Budgie**, **MATE** with its tray, and **Waybar**
   (sway, Hyprland): as they come.
-- **Ubuntu's GNOME**: as it comes (Ubuntu turns on its AppIndicator extension).
-- **GNOME as it comes elsewhere** (Fedora Workstation, Debian, Arch): needs the AppIndicator
-  extension, which shows tray icons in the top bar. On Fedora:
+- **GNOME** (Fedora Workstation, Ubuntu, Debian, Arch): with Trayward's own GNOME Shell
+  extension (below), the bars and their numbers sit in the top bar and its menu is GNOME's own,
+  and clicking a session brings its window to the front. Without it, Ubuntu shows the tray icon
+  as it comes (it turns on its AppIndicator extension); elsewhere GNOME needs the AppIndicator
+  extension (`sudo dnf install gnome-shell-extension-appindicator` on Fedora, then log out and
+  in, and turn on "AppIndicator and KStatusNotifierItem Support" in the Extensions app). With
+  both, only Trayward's own shows.
 
-  ```sh
-  sudo dnf install gnome-shell-extension-appindicator
-  ```
+On GNOME the numbers show next to the bars: `42% 60%`.
 
-  Then log out and in once, and turn on "AppIndicator and KStatusNotifierItem Support" in the
-  Extensions app. A GNOME Shell extension of Trayward's own is on the
-  [roadmap](../ROADMAP.md).
+### Trayward's GNOME Shell extension
 
-On GNOME (with the extension) the numbers show next to the icon too: `42% 60%`.
+It draws what the running Trayward shows (it reads nothing else, and shows nothing while
+Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
+Wayland lets no other program do that. It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
+GNOME's extensions website, install it from the source:
+
+```sh
+cp -r gnome-shell/trayward@thedelta.github.io ~/.local/share/gnome-shell/extensions/
+```
+
+Log out and in once (GNOME on Wayland finds new extensions only at login), then turn it on, in
+the Extensions app or with:
+
+```sh
+gnome-extensions enable trayward@thedelta.github.io
+```
 
 ## Build and run
 
@@ -61,8 +75,15 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **Your sessions**: Claude Code's sessions running on this PC, with their state (working,
   needs you, done, idle) and what they're about. Those that need you come first (KDE also
   shows the icon while one does, when it's hidden). Opening the menu counts as having seen
-  the ones that are done. A session in VS Code opens its window when you click it (on GNOME
-  under Wayland, VS Code may only say it's ready instead of coming to the front).
+  the ones that are done. Click a session to switch to it:
+  - one in VS Code's extension opens its window (on GNOME under Wayland, VS Code may only say
+    it's ready instead of coming to the front);
+  - one in a terminal (or VS Code's terminal) brings that window to the front: on KDE Plasma
+    (Wayland or X11, through a short KWin script), on desktops under X11 (Cinnamon, Xfce, MATE,
+    GNOME on Xorg), and on GNOME on Wayland with Trayward's GNOME Shell extension (without it,
+    such sessions can't be clicked there). A terminal that runs several sessions (one process
+    for all its windows, as GNOME Terminal does) comes to the front with its first window,
+    which may not be the session's tab.
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
   and when a nearly used-up limit is free again. Turn them off in the menu.
@@ -82,8 +103,8 @@ Windows.
 
 ## What's not there yet
 
-- **Switching to a session in a terminal**, and the windows of the Windows app: settings,
-  statistics, the live view, the web companion's pairing (a GTK4 app is planned).
+- **The windows of the Windows app**: settings, statistics, the live view, the web companion's
+  pairing (a GTK4 app is planned).
 - **Codex and Copilot**, MQTT, away mode, merge requests, the GPG timer, the system monitor.
 - **Packages** (`.deb`, `.rpm`, the AUR) and builds for ARM.
 

@@ -1,0 +1,73 @@
+// What the extension makes of Trayward's status, without GNOME's libraries, so Node's test
+// runner can check it (scripts/tests/gnome-shell/). The app sends its view as JSON
+// (linux/src/tray.rs, `panel_json`); anything in it that isn't as expected is left out, never
+// shown as something else.
+
+/** How wide a bar is drawn at 100 %, in the stylesheet's pixels (`.trayward-track`). */
+export const BAR_WIDTH = 22;
+
+const LEVELS = new Set(["normal", "warning", "critical"]);
+const TYPES = new Set(["info", "separator", "action", "toggle"]);
+
+/** A limit's percentage as sent: a finite number from 0 to 100, else none. */
+function percent(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(100, Math.max(0, value))
+    : null;
+}
+
+/** A menu item as sent, or null when it isn't one. */
+function item(value) {
+  if (value === null || typeof value !== "object") return null;
+  const { id, type, label, on } = value;
+  if (!Number.isInteger(id) || !TYPES.has(type)) return null;
+  if (type === "separator") return { id, type };
+  if (typeof label !== "string") return null;
+  return type === "toggle" ? { id, type, label, on: on === true } : { id, type, label };
+}
+
+/** The status from the app's JSON, checked; null when it can't be read. */
+export function parseStatus(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (raw === null || typeof raw !== "object") return null;
+  const pair = (list, each) => [0, 1].map((i) => each(Array.isArray(list) ? list[i] : null));
+  return {
+    bars: pair(raw.bars, percent),
+    levels: pair(raw.levels, (l) => (LEVELS.has(l) ? l : null)),
+    label: typeof raw.label === "string" ? raw.label : "",
+    attention: raw.attention === true,
+    items: Array.isArray(raw.items) ? raw.items.map(item).filter(Boolean) : [],
+  };
+}
+
+/** How wide each bar's fill is, in pixels at `scale`: none for a limit that isn't known. */
+export function barWidths(bars, scale = 1) {
+  return bars.map((b) => (b === null ? 0 : Math.round((b / 100) * BAR_WIDTH * scale)));
+}
+
+/** The style class of a bar's fill at `level`. */
+export function levelClass(level) {
+  return `trayward-${level ?? "normal"}`;
+}
+
+/** Whether two lists of menu items are the same (the menu is made again only when not). */
+export function sameItems(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * The window of the first of `pids` (nearest the session first) that has one, from
+ * `windows` ({ pid, window }, in the order the Shell lists them); null when none has.
+ */
+export function pickWindow(windows, pids) {
+  for (const pid of pids) {
+    const found = windows.find((w) => w.pid === pid);
+    if (found) return found.window;
+  }
+  return null;
+}

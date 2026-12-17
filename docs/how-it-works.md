@@ -1753,5 +1753,13 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                     |
 | `autostart.rs` | "Start at login": the XDG autostart entry                                              |
 | `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                         |
-| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                      |
-| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                        |
+| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                  |
+| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time       |
+
+Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
+`extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in
+`tray.rs`) and raises a session's window when the app asks (`io.github.thedelta.Trayward.Shell`,
+`Raise`); `status.js` is what it decides (checking the status, the bars' widths, which window),
+tested with Node in `scripts/tests/gnome-shell/`.
+| `signals.rs` | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first |
+| `i18n.rs` | Its German (`i18n/de.rs`), on top of the core's |
