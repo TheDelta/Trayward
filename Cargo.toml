@@ -13,11 +13,12 @@ categories = ["development-tools"]
 publish = false
 
 # The Windows app (this package) and the logic it's built on (`core`: providers,
-# parsing, forecasts, statistics, without the UI), which another system's app can
-# share. See AGENTS.md, "Providers and platforms".
+# parsing, forecasts, statistics, without the UI), which another system's app shares:
+# Linux's (`linux/`). See AGENTS.md, "Providers and platforms".
 [workspace]
-members = ["core"]
-# `cargo build`, `test` and `clippy` here cover both.
+members = ["core", "linux"]
+# `cargo build`, `test` and `clippy` here cover both. The Linux app (`linux/`) is built
+# where it runs: `cargo build -p trayward-linux` on Linux (CI's "Core on Linux").
 default-members = [".", "core"]
 
 [workspace.dependencies]

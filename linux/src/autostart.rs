@@ -1,0 +1,78 @@
+//! "Start at login": a `.desktop` file in the user's autostart folder (XDG Autostart),
+//! which every desktop reads when the user logs in, with systemd or without.
+
+use std::path::{Path, PathBuf};
+
+/// `~/.config/autostart/trayward.desktop`.
+fn path() -> Option<PathBuf> {
+    Some(trayward_core::os::config_home()?.join("autostart").join("trayward.desktop"))
+}
+
+/// Whether Trayward starts at login.
+pub fn enabled() -> bool {
+    path().is_some_and(|p| p.is_file())
+}
+
+/// Starts Trayward at login from now on (`on`), or no longer.
+pub fn set(on: bool) -> Result<(), String> {
+    let path = path().ok_or("no config folder")?;
+    if !on {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, entry(&exe)).map_err(|e| e.to_string())
+}
+
+/// The autostart entry that starts `exe`.
+fn entry(exe: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Trayward\n\
+         Comment=Your AI coding agents' usage limits and sessions\n\
+         Exec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        quoted(&exe.to_string_lossy())
+    )
+}
+
+/// An `Exec` argument as the Desktop Entry specification wants it: in double quotes,
+/// with `"`, `` ` ``, `$` and `\` escaped, and `%` doubled (else it'd be a field code).
+fn quoted(arg: &str) -> String {
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    // The file's escapes come first: a backslash is written twice once more.
+    out.replace('\\', "\\\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_an_entry_that_starts_the_program() {
+        let e = entry(Path::new("/home/u/.local/bin/trayward"));
+        assert!(e.starts_with("[Desktop Entry]\nType=Application\nName=Trayward\n"));
+        assert!(e.contains("\nExec=\"/home/u/.local/bin/trayward\"\n"), "{e}");
+    }
+
+    #[test]
+    fn quotes_what_the_specification_says() {
+        assert_eq!(quoted("/opt/my apps/trayward"), "\"/opt/my apps/trayward\"");
+        assert_eq!(quoted("/a$b/50%"), "\"/a\\\\$b/50%%\"");
+        assert_eq!(quoted("/x\"y"), "\"/x\\\\\"y\"");
+    }
+}

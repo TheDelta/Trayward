@@ -82,6 +82,20 @@ impl fmt::Display for FetchError {
     }
 }
 
+/// The longest wait between two refreshes after rate limits in a row.
+pub const MAX_BACKOFF_SECS: u32 = 15 * 60;
+
+/// A server's `Retry-After` counts up to this.
+pub const MAX_RETRY_AFTER_SECS: u32 = 3600;
+
+/// How long to wait before asking for the usage again: the interval, doubled
+/// for each rate limit in a row (within bounds), and at least as long as the
+/// server asked for.
+pub fn fetch_wait(interval: u32, rate_limited: u32, retry_after: Option<u32>) -> u32 {
+    let doubled = interval.saturating_mul(1 << rate_limited.min(4)).clamp(interval, MAX_BACKOFF_SECS.max(interval));
+    doubled.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECS))
+}
+
 /// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder.
 pub fn config_dir() -> PathBuf {
     if let Some(d) = crate::demo::dir() {
@@ -209,6 +223,20 @@ fn model_limit(v: &Value, model: &str) -> Option<ModelLimit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_longer_after_rate_limits() {
+        assert_eq!(fetch_wait(120, 0, None), 120);
+        // Doubled for each one in a row, up to the longest wait.
+        assert_eq!(fetch_wait(120, 1, None), 240);
+        assert_eq!(fetch_wait(120, 9, None), MAX_BACKOFF_SECS);
+        // At least what the server asked for, within reason.
+        assert_eq!(fetch_wait(120, 1, Some(600)), 600);
+        assert_eq!(fetch_wait(120, 1, Some(30)), 240);
+        assert_eq!(fetch_wait(120, 1, Some(999_999)), MAX_RETRY_AFTER_SECS);
+        // An interval above the longest back-off stays.
+        assert_eq!(fetch_wait(1800, 3, None), 1800);
+    }
 
     #[test]
     fn parses_usage_response() {

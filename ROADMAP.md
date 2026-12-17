@@ -25,31 +25,38 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 - **More providers:** more AI coding agents, such as Gemini CLI (see "Providers and platforms" in
   [AGENTS.md](AGENTS.md)).
 - **Other operating systems:** the logic is in its own crate (`core/`), and what it needs from the
-  system goes through `core/src/os/`. Linux first, on GNOME (Fedora, Wayland), where no program can
-  put a window into the top bar and there's no tray without an extension:
-  - next: what the Windows app does without windows (timers, refreshing with back-off, alerts,
-    notifications: `src/app/`) moves into the core, so a second app can share it, a part at a time.
-    Then one reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each
-    parse it, and they differ on a process that ended but wasn't waited for (a zombie); and the
-    rules for paths (case, separators) in one `os` helper, which `vscode.rs` now branches on in
-    four places.
-  - then a `trayward` service (a systemd user service): it reads, receives the hooks over a Unix
-    socket in `$XDG_RUNTIME_DIR` instead of `WM_COPYDATA`, notifies over
-    `org.freedesktop.Notifications`, keeps its settings in a file, and hands the status to a GNOME
-    Shell extension: the bars in the top bar and a menu with limits and sessions, the flyout. The
-    extension is JavaScript, an exception to "one native exe" that has to be written down; it lists
-    the Shell versions it runs on. The same status can go to other panels (Waybar, KDE).
+  system goes through `core/src/os/`. Linux has a preview (`linux/`, docs/linux.md): a tray icon
+  (StatusNotifierItem) that KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and Ubuntu's GNOME show as
+  they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
+  - hooks: the hook mode delivers over a Unix socket in `$XDG_RUNTIME_DIR` instead of
+    `WM_COPYDATA`, and the Linux app installs the hooks as the Windows app does, so sessions'
+    states come as they change.
+  - more of the Windows app's logic without windows moves into the core (alerts' timing, the week's
+    summary, away mode, MQTT), a part at a time, so the Linux app gets them by calling it. Then one
+    reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each parse it, and
+    they differ on a process that ended but wasn't waited for (a zombie); and the rules for paths
+    (case, separators) in one `os` helper, which `vscode.rs` now branches on in four places.
+  - switching to a session: by its window where the desktop lets a program bring one to the
+    front (X11: Mint, Xfce; KDE's KWin over D-Bus; GNOME through the extension below), else its
+    VS Code window (`code <folder>`, as today).
+  - a GNOME Shell extension for GNOME without the AppIndicator extension (Fedora, Debian, Arch):
+    the bars in the top bar and the menu, from the same status; it can also find and raise a
+    session's window. It is JavaScript, an exception to "one native exe" that has to be written
+    down; it lists the Shell versions it runs on.
   - the windows a menu can't hold (settings, statistics, the live view, pairing a phone) are a GTK4
-    app in Rust with libadwaita, GNOME's own look, which the extension opens: it shares the core with
-    the service, runs on any desktop, and doesn't depend on the Shell's JavaScript, which changes
-    with every GNOME release. The crates (gtk4, libadwaita) are MIT; the exception is written down
-    with the extension's.
-  - later on Linux: certificates, secrets (Secret Service) and the PC's addresses, for the web
-    companion and the tokens for `glab` and `gh`; switching to a session; a phone typing into and
+    app in Rust with libadwaita, GNOME's own look, which the menu opens: it shares the core, runs on
+    any desktop, and doesn't depend on the Shell's JavaScript, which changes with every GNOME
+    release. The crates (gtk4, libadwaita) are MIT; the exception is written down with the
+    extension's.
+  - certificates, secrets (the Secret Service: GNOME Keyring, KWallet, KeePassXC) and the PC's
+    addresses, for the web companion and the tokens for `glab` and `gh`; a phone typing into and
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
-    TIOCSTI, so a terminal can't be typed into otherwise), to be extended later; a package (an RPM
-    through COPR rather than Flatpak, whose sandbox would stand between Trayward and the agents'
-    files and tools).
+    TIOCSTI, so a terminal can't be typed into otherwise), to be extended later.
+  - packages: `.deb` and `.rpm` from one recipe through the openSUSE Build Service (Ubuntu, Debian,
+    Mint, Fedora, openSUSE), Fedora's COPR, the AUR, and a plain archive for the rest (immutable
+    systems); built per release, since OpenSSL's major version differs between them (Fedora 45 has
+    4, Ubuntu and Debian 3); x86-64 and ARM64. Not Flatpak: its sandbox would stand between
+    Trayward and the agents' files and tools.
   - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
     app; the drawing behind an interface the flyout, settings and statistics windows can share.
 - **More languages** than English and German.

@@ -40,11 +40,14 @@ words:
   - actionlint
   - Addrs
   - addrs
+  - appindicator
+  - Argb
   - artipacked
   - ascii
   - Authenticode
   - availabilityoffline
   - availabilityonline
+  - Ayatana
   - badssl
   - bdemo
   - Bezier
@@ -57,6 +60,7 @@ words:
   - bufs
   - Cascadia
   - charliermarsh
+  - checkmark
   - chev
   - Claude
   - claude
@@ -74,6 +78,8 @@ words:
   - Consolas
   - creds
   - davidanson
+  - dbus
+  - dbusmenu
   - dechunk
   - Deque
   - Diller
@@ -139,11 +145,14 @@ words:
   - hwnd
   - hwnds
   - IDXGI
+  - iiay
   - inotify
   - Integrationen
+  - Introspectable
   - inuse
   - ipad
   - iphone
+  - isvu
   - IWIC
   - katex
   - keepends
@@ -154,6 +163,7 @@ words:
   - labelledby
   - libadwaita
   - libc
+  - libdbus
   - libfuzzer
   - libsqlite
   - libuv
@@ -168,6 +178,7 @@ words:
   - maxlength
   - mccabe
   - mday
+  - messageitem
   - Monday
   - monday
   - Mosquitto
@@ -197,6 +208,7 @@ words:
   - openpgp
   - openssl
   - ossf
+  - pacman
   - pathlib
   - PBGRA
   - peekable
@@ -266,6 +278,7 @@ words:
   - startswith
   - statsig
   - stdcall
+  - stdintf
   - stdlib
   - strikethrough
   - Strg # Ctrl on German keyboards
@@ -277,6 +290,7 @@ words:
   - taskkill
   - Terminalfenster
   - termios
+  - thedelta
   - Thursday
   - thursday
   - timefmt

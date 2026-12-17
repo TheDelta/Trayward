@@ -4,7 +4,7 @@ use super::{
     App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, SOUND_GAP, STARTUP_QUIET, T_BUBBLE, UPDATE_EVERY_SECS,
     VERSION, now, stats_roots,
 };
-use crate::sessions::{Session, Status};
+use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt, usage};
@@ -689,23 +689,6 @@ impl App {
     }
 }
 
-/// The sessions that just started to need the user or just finished, from each one's
-/// state before and now (sessions seen for the first time aren't in it): every one of
-/// them, those that need the user first, each in the order given.
-fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(T, Status)> {
-    let (mut needs, mut done) = (Vec::new(), Vec::new());
-    for (s, prev, status) in sessions {
-        match (prev, status) {
-            (Status::NeedsInput, Status::NeedsInput) => {}
-            (_, Status::NeedsInput) => needs.push((s, status)),
-            (Status::Working | Status::NeedsInput, Status::Done) => done.push((s, status)),
-            _ => {}
-        }
-    }
-    needs.extend(done);
-    needs
-}
-
 /// How long a push with a reply waits for its transcript to be read, at most (ms).
 const AWAY_WAIT_MS: i64 = 10_000;
 
@@ -758,23 +741,5 @@ mod tests {
         assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
         // Only a session that needs you or is done sends its last reply along.
         assert!(Away::NeedsYou.with_reply() && Away::Done.with_reply() && !Away::Cache.with_reply());
-    }
-
-    /// Every session that changed in one pass is announced (pushed, published), the ones
-    /// that need the user first; not only the last one seen.
-    #[test]
-    fn announces_every_change_of_a_pass() {
-        use Status::{Done, Idle, NeedsInput, Working};
-        let changed = news([
-            ("a", Working, Done),
-            ("b", Working, NeedsInput),
-            ("c", NeedsInput, Done),
-            ("d", Done, NeedsInput),
-            ("e", NeedsInput, NeedsInput),
-            ("f", Idle, Done),
-            ("g", Done, Working),
-        ]);
-        assert_eq!(changed, [("b", NeedsInput), ("d", NeedsInput), ("a", Done), ("c", Done)]);
-        assert!(news(Vec::<(&str, Status, Status)>::new()).is_empty());
     }
 }
