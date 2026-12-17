@@ -186,6 +186,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
+  refresh.rs         when to ask for the usage (back-off, Retry-After, the plan's checks, the rest after
+                     a refresh by hand), for both apps
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
@@ -213,12 +215,13 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
-linux/src/           the Linux app (a preview: docs/linux.md), the program `trayward`, empty on other systems:
+linux/src/           the Linux app (a preview: docs/linux.md), built as `trayward-linux`, empty on other systems:
   main.rs, app.rs    its entry; its state and loop (refreshing, sessions, notifications, the menu's clicks)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
   notify.rs, autostart.rs  notifications (org.freedesktop.Notifications); "Start at login" (XDG autostart)
+  signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
   i18n.rs, i18n/de.rs  its German, on top of the core's
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
@@ -248,14 +251,14 @@ npm run demo -- --welcome               # the demo, opening on the Welcome page 
 ```
 
 In WSL (the repository on a Windows drive) `scripts/run.mjs` does the same with Windows' cargo and
-PowerShell; elsewhere it says that Trayward runs on Windows only.
+PowerShell; elsewhere it says the Windows app runs on Windows only, and how to build the Linux app.
 
 On Linux (the preview, docs/linux.md; OpenSSL's and D-Bus's headers to build):
 
 ```sh
 cargo build --release -p trayward-linux
-./target/release/trayward            # one per login (its D-Bus name)
-./target/release/trayward --demo     # made-up data, a name of its own, saves nothing
+./target/release/trayward-linux          # one per login (its D-Bus name); installed as `trayward`
+./target/release/trayward-linux --demo   # made-up data, a name of its own, saves nothing
 ```
 
 Exit the running Trayward (right-click → Exit, or `npm run stop`) before replacing its exe.

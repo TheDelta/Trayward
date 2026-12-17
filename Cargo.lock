@@ -291,6 +291,7 @@ name = "trayward-linux"
 version = "0.0.0"
 dependencies = [
  "dbus",
+ "libc",
  "serde",
  "serde_json",
  "trayward-core",

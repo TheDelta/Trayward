@@ -17,12 +17,11 @@ pub const DE: Table = &[
     ("Sessions working: {0}", "Arbeitende Sitzungen: {0}"),
     ("{0}: {1} % · resets {2}", "{0}: {1} % · Reset {2}"),
     ("{0}: {1} %", "{0}: {1} %"),
-    ("Working", "Arbeitet"),
-    ("Needs you", "Braucht dich"),
-    ("Done", "Fertig"),
-    ("Idle", "Inaktiv"),
     // From app.rs:
-    ("{0} needs you", "{0} braucht dich"),
-    ("{0} is done", "{0} ist fertig"),
     ("Back to work, Claude is ready.", "Weiter geht's, Claude ist bereit."),
+    ("No D-Bus session: {0}", "Keine D-Bus-Sitzung: {0}"),
+    ("Trayward is running already.", "Trayward läuft schon."),
+    ("No tray found yet. The icon shows once there is one; on GNOME, turn on the AppIndicator extension.",
+     "Noch kein Tray gefunden. Das Symbol erscheint, sobald es eins gibt; unter GNOME die AppIndicator-Erweiterung einschalten."),
+    ("Start at login couldn't be changed", "„Beim Anmelden starten“ ließ sich nicht ändern"),
 ];

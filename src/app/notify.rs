@@ -16,7 +16,7 @@ impl App {
     // ---------- announcements ----------
 
     pub(super) fn statuses(&self) -> HashMap<String, Status> {
-        self.sessions.iter().map(|s| (s.id.clone(), s.status)).collect()
+        self.sessions.states()
     }
 
     /// Plays a sound and shows a bubble for sessions that just started to
@@ -26,19 +26,11 @@ impl App {
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let changed = news(self.sessions.iter().filter(|s| self.listed(s)).filter_map(|s| {
-            // Given back after a tool event of parallel work: announced already.
-            let restored = s.restored && s.status == Status::NeedsInput;
-            before.get(&s.id).filter(|_| !restored).map(|prev| (s, *prev, s.status))
-        }));
+        let changed = self.sessions.announced(before, self.prefs.hide_archived);
         let models: Vec<bubble::Model> = changed
             .into_iter()
             .map(|(s, status)| {
-                let name = s.display_name();
-                let headline = match status {
-                    Status::NeedsInput => i18n::f("{0} needs you", &[&name]),
-                    _ => i18n::f("{0} is done", &[&name]),
-                };
+                let headline = crate::sessions::headline(s, status);
                 bubble::Model {
                     dark: self.dark,
                     session_id: s.id.clone(),
@@ -294,7 +286,7 @@ impl App {
         let Some(u) = self.usage else { return };
         let t = now();
         // Windows that have reset are forgotten.
-        self.warned.retain(|(_, reset)| *reset > t - 3600);
+        crate::alerts::forget_reset(&mut self.warned, t);
         let levels = crate::alerts::Levels {
             weekly: self.prefs.warn_weekly,
             five_hour: self.prefs.warn_five_hour,
@@ -381,9 +373,7 @@ impl App {
         if free.is_empty() || self.quiet() {
             return false;
         }
-        for f in &free {
-            self.warned.push((f.key.to_string(), f.reset));
-        }
+        crate::alerts::mark_freed(&mut self.warned, &free);
         self.mqtt_event("free_again", None, crate::alerts::freed_headline(&free));
         self.play(sound::Kind::Done);
         if self.prefs.bubbles {

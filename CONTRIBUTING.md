@@ -92,7 +92,8 @@ before you start.
 - **New dependencies are rare.** Trayward is the `windows` crate, serde,
   `schannel` (TLS for MQTT and the web companion), `pulldown-cmark` (Markdown in the live view)
   and `qrcodegen` (the web companion's pairing QR code); on Linux the core adds `openssl` (the
-  system's OpenSSL, `openssl-devel` or `libssl-dev` to build) and `libc`. A new
+  system's OpenSSL, `openssl-devel` or `libssl-dev` to build) and `libc`, and the Linux app `dbus`
+  (the system's libdbus, `dbus-devel` or `libdbus-1-dev` to build). A new
   crate needs a good reason, and its license must be MIT or Apache-2.0 (cargo-deny
   checks it, `deny.toml`).
 
@@ -112,7 +113,7 @@ crates), that every crate ships its license text, Prettier, markdownlint, CSpell
 (GitHub Actions), a line-ending check, the Rust tests, the release scripts' tests and the
 web companion's page's tests (Node's `node --test`)
 (`scripts/check.mjs`). CI runs the same, with Rust on Windows on the oldest supported and
-the newest Rust, and Clippy on the core on Linux. What each
+the newest Rust, and Clippy on the core and the Linux app on Linux. What each
 workflow does, and what to do when one fails:
 [.github/workflows/README.md](.github/workflows/README.md).
 

@@ -1,21 +1,24 @@
-//! The app: its state, the loop that runs it, and what it does with each event. Readers
-//! run on threads of their own (the usage on one per refresh, the sessions on the core's
-//! collector) and send their results here; the loop also answers the tray over D-Bus, so
-//! nothing in it waits long.
+//! The app: its state, the loop that runs it, and what it does with each event. What it
+//! decides is the core's (when to refresh, which warnings and announcements come, which
+//! sessions show and in what order); this runs it on Linux. Readers run on threads of
+//! their own (the usage on one per refresh, the sessions on the core's collector) and send
+//! their results here; the loop also answers the tray over D-Bus, and sends without
+//! waiting for answers, so nothing in it waits long.
 
 use crate::i18n::{f, t};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
-use crate::{autostart, notify};
+use crate::{autostart, notify, signals};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use trayward_core::sessions::{Session, Status, news};
+use trayward_core::refresh::{self, Refresh};
+use trayward_core::sessions::{self, Status};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, collector, demo, forecast, os, store, timefmt};
+use trayward_core::{alerts, collector, demo, os, store, vscode};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -25,12 +28,12 @@ const DEMO_BUS_NAME: &str = "io.github.thedelta.Trayward.Demo";
 const INTERVAL_SECS: u32 = 120;
 /// How often the session lists are read.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
-/// Changes seen this soon after the start were there before it: not announced.
-const STARTUP_QUIET: Duration = Duration::from_secs(10);
-/// How often the plan's name is asked for.
-const PLAN_EVERY_SECS: i64 = 6 * 3600;
-/// The warnings the Windows app gives by default (Settings → Limits there).
-const LEVELS: alerts::Levels = alerts::Levels { weekly: 80, five_hour: 90, pace: true };
+/// The view is made again at least this often: its times (resets, "now") move on.
+const VIEW_EVERY: Duration = Duration::from_secs(1);
+/// Archived VS Code sessions are left out of the menu, as the Windows app does by default.
+const HIDE_ARCHIVED: bool = true;
+/// How long `code` may take to hand a folder to the running VS Code.
+const CODE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Unix seconds now.
 fn now() -> i64 {
@@ -39,12 +42,13 @@ fn now() -> i64 {
 
 /// What the readers send the loop.
 enum Event {
-    Fetched(Result<Usage, FetchError>, Option<String>),
+    /// The usage, whether the plan's name was asked for, and the name.
+    Fetched(Result<Usage, FetchError>, bool, Option<String>),
     Snapshot(Box<collector::Snapshot>),
 }
 
 /// The app's own settings, in `~/.config/trayward/settings.json`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
     notifications: bool,
@@ -67,12 +71,15 @@ impl Prefs {
         text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
     }
 
-    /// Best effort: a setting that wasn't saved only comes back as it was.
+    /// Best effort: a setting that wasn't saved only comes back as it was. Written beside
+    /// and moved over it, so an interrupted write leaves the old file whole.
     fn save(&self) {
         let Some(path) = Self::path() else { return };
-        if let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec_pretty(self)) {
-            let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text));
-        }
+        let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec_pretty(self)) else { return };
+        let new = path.with_extension("json.new");
+        let _ = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&new, text))
+            .and_then(|()| std::fs::rename(&new, &path));
     }
 }
 
@@ -82,32 +89,29 @@ struct App {
     saved: store::Saved,
     writer: store::Writer,
     prefs: Prefs,
-    /// In the demo, "Start at login" changes nothing of the user's.
-    demo_autostart: bool,
+    /// Whether it starts at login (read once, then kept: the menu is made often).
+    autostart: bool,
     /// Why there are no fresh numbers.
     problem: Option<FetchError>,
-    plan_checked: Option<i64>,
-    /// Rate limits in a row, for the back-off.
-    rate_limited: u32,
+    refresh: Refresh,
     fetching: bool,
     next_fetch: Instant,
-    /// The server asked to wait until then (`Retry-After`).
-    not_before: Option<Instant>,
     next_snapshot: Instant,
     collector: Sender<collector::Request>,
     /// VS Code's command, to open a session's folder there.
     code: Option<PathBuf>,
     started: Instant,
     events: Sender<Event>,
+    /// Something changed since the view was made.
+    changed: bool,
+    view_at: Instant,
     quit: bool,
 }
 
 /// Runs the app; the exit code.
 pub fn main() -> i32 {
-    if std::env::args().skip(1).any(|a| a == "--demo") {
-        demo::start();
-    }
-    match run() {
+    let demo = std::env::args().skip(1).any(|a| a == "--demo");
+    match run(demo) {
         Ok(()) => 0,
         Err(e) => {
             say(&e);
@@ -122,25 +126,29 @@ fn say(text: &str) {
     eprintln!("trayward: {text}");
 }
 
-fn run() -> Result<(), String> {
-    let conn = LocalConnection::new_session().map_err(|e| format!("no D-Bus session: {e}"))?;
-    let name = if demo::active() { DEMO_BUS_NAME } else { BUS_NAME };
+fn run(demo: bool) -> Result<(), String> {
+    let conn = LocalConnection::new_session().map_err(|e| f("No D-Bus session: {0}", &[&e]))?;
+    let name = if demo { DEMO_BUS_NAME } else { BUS_NAME };
     match conn.request_name(name, false, false, true).map_err(|e| e.to_string())? {
         RequestNameReply::PrimaryOwner => {}
-        _ => return Err("Trayward is running already".into()),
+        _ => return Err(t("Trayward is running already.").to_string()),
     }
+    // Only now: a second demo would otherwise replace the running one's files.
+    if demo {
+        demo::start();
+    }
+    signals::watch();
     let (events, received) = channel();
     let mut app = App::new(events);
     let (item, registered) = Item::start(&conn, app.view())?;
     if !registered {
-        say("no tray found yet; the icon shows once there is one. On GNOME: \
-             `sudo dnf install gnome-shell-extension-appindicator`, then turn on \"AppIndicator and \
-             KStatusNotifierItem Support\" in Extensions (log out and in once)");
+        say(t("No tray found yet. The icon shows once there is one; on GNOME, turn on the AppIndicator extension."));
     }
-    app.run(&conn, &item, &received)?;
+    let ended = app.run(&conn, &item, &received);
+    // However it ended (Quit, a signal, the session's bus gone at logout): saved now.
     app.save();
     app.writer.flush();
-    Ok(())
+    ended
 }
 
 impl App {
@@ -156,25 +164,25 @@ impl App {
             saved: store::load(),
             writer: store::Writer::spawn(),
             prefs: if demo::active() { Prefs::default() } else { Prefs::load() },
-            demo_autostart: false,
+            autostart: !demo::active() && autostart::enabled(),
             problem: None,
-            plan_checked: None,
-            rate_limited: 0,
+            refresh: Refresh::default(),
             fetching: false,
             next_fetch: now,
-            not_before: None,
             next_snapshot: now,
             collector,
             code: os::find_program("code"),
             started: now,
             events,
+            changed: true,
+            view_at: now,
             quit: false,
         }
     }
 
     /// The loop: D-Bus calls, the menu's clicks, the readers' results, the timers.
     fn run(&mut self, conn: &LocalConnection, item: &Item, received: &Receiver<Event>) -> Result<(), String> {
-        while !self.quit {
+        while !self.quit && !signals::stopping() {
             conn.process(Duration::from_millis(250)).map_err(|e| e.to_string())?;
             while conn.process(Duration::ZERO).map_err(|e| e.to_string())? {}
             item.keep_registered(conn);
@@ -185,18 +193,21 @@ impl App {
                 self.handle(event, conn);
             }
             self.tick(conn);
-            item.show(conn, self.view());
+            if self.changed || self.view_at.elapsed() >= VIEW_EVERY {
+                item.show(conn, self.view());
+                self.changed = false;
+                self.view_at = Instant::now();
+            }
         }
         Ok(())
     }
 
     /// What the tray shows now.
     fn view(&self) -> View {
-        let mut rows: Vec<Row> = self
-            .saved
-            .sessions
+        let sessions = &self.saved.sessions;
+        let mut rows: Vec<Row> = sessions
             .iter()
-            .filter(|s| listed(&self.saved.sessions, s))
+            .filter(|s| sessions.shows(s, HIDE_ARCHIVED))
             .map(|s| Row {
                 id: s.id.clone(),
                 name: s.display_name(),
@@ -206,28 +217,26 @@ impl App {
                 can_open: self.code.is_some() && s.in_vscode() && !s.cwd.is_empty() && !demo::active(),
             })
             .collect();
-        rows.sort_by_key(|r| match r.status {
-            Status::NeedsInput => 0,
-            Status::Working => 1,
-            Status::Done => 2,
-            Status::Idle => 3,
-        });
-        let problem = self.problem.as_ref().map(ToString::to_string);
+        rows.sort_by_key(|r| r.status.rank());
         view::build(&view::State {
             usage: self.saved.usage.as_ref(),
-            problem,
+            problem: self.problem.as_ref().map(ToString::to_string),
             rows: &rows,
             now: now(),
             notifications: self.prefs.notifications,
-            autostart: if demo::active() { self.demo_autostart } else { autostart::enabled() },
+            autostart: self.autostart,
         })
     }
 
     fn act(&mut self, action: Action, conn: &LocalConnection) {
+        self.changed = true;
         match action {
             Action::Refresh => {
-                self.next_fetch = Instant::now();
-                self.request_snapshot(true);
+                // Not more often than the usage API takes: a rest between two by hand.
+                if self.refresh.by_hand(os::now_ms()) {
+                    self.next_fetch = Instant::now();
+                    self.request_snapshot(true);
+                }
             }
             Action::Open(id) => self.open(&id),
             Action::Notifications => {
@@ -237,30 +246,54 @@ impl App {
                 }
             }
             Action::Autostart => {
-                if demo::active() {
-                    self.demo_autostart = !self.demo_autostart;
-                } else if let Err(e) = autostart::set(!autostart::enabled()) {
-                    self.notify(conn, "Trayward", &e);
+                // The demo changes nothing of the user's.
+                let changed = if demo::active() { Ok(()) } else { autostart::set(!self.autostart) };
+                match changed {
+                    Ok(()) => self.autostart = !self.autostart,
+                    // Said even with notifications off: it was asked for just now.
+                    Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e),
                 }
             }
+            Action::Opened => self.seen(),
             Action::Quit => self.quit = true,
         }
     }
 
-    /// Opens a session's folder in VS Code, which brings its window to the front.
-    fn open(&mut self, id: &str) {
-        let (Some(code), Some(s)) = (&self.code, self.saved.sessions.get(id)) else { return };
-        if let Ok(mut child) = std::process::Command::new(code).arg(&s.cwd).spawn() {
-            // `code` hands the folder to the running VS Code and ends: waited for, so it
-            // doesn't stay behind as a zombie.
-            std::thread::spawn(move || child.wait());
+    /// The menu was opened: the sessions that are done count as seen.
+    fn seen(&mut self) {
+        let at = os::now_ms();
+        let done: Vec<String> =
+            self.saved.sessions.iter().filter(|s| s.status == Status::Done).map(|s| s.id.clone()).collect();
+        let mut changed = false;
+        for id in done {
+            changed |= self.saved.sessions.mark_seen(&id, at);
         }
-        self.saved.sessions.mark_seen(id, os::now_ms());
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Opens a session's folder in VS Code (its workspace's, if a window has it open), which
+    /// brings that window to the front.
+    fn open(&mut self, id: &str) {
+        let (Some(code), Some(s)) = (self.code.clone(), self.saved.sessions.get(id)) else { return };
+        let locks = vscode::read_locks(&self.config_dir, true);
+        let folder = vscode::workspace_folder(&locks, &s.cwd).unwrap_or_else(|| s.cwd.clone());
+        // A whole path, never one that `code` could take for an option.
+        if !Path::new(&folder).is_absolute() {
+            return;
+        }
+        // `code` hands the folder to the running VS Code and ends: on a thread, with a time limit.
+        std::thread::spawn(move || os::run(code.as_os_str(), &[&folder], CODE_TIMEOUT));
+        if self.saved.sessions.mark_seen(id, os::now_ms()) {
+            self.save();
+        }
     }
 
     fn handle(&mut self, event: Event, conn: &LocalConnection) {
+        self.changed = true;
         match event {
-            Event::Fetched(usage, plan) => self.on_fetched(usage, plan, conn),
+            Event::Fetched(usage, asked, plan) => self.on_fetched(usage, asked, plan, conn),
             Event::Snapshot(snap) => self.on_snapshot(*snap, conn),
         }
     }
@@ -268,8 +301,12 @@ impl App {
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
     fn tick(&mut self, conn: &LocalConnection) {
         let at = Instant::now();
-        if !self.fetching && at >= self.next_fetch && self.not_before.is_none_or(|t| at >= t) {
-            self.fetch();
+        if !self.fetching && at >= self.next_fetch {
+            match self.refresh.held_for(now()) {
+                // The server asked to wait (Retry-After): not before then, whoever asks.
+                Some(wait) => self.next_fetch = at + Duration::from_secs(u64::from(wait)),
+                None => self.fetch(),
+            }
         }
         if at >= self.next_snapshot {
             self.request_snapshot(false);
@@ -281,67 +318,50 @@ impl App {
     fn fetch(&mut self) {
         self.fetching = true;
         let dir = self.config_dir.clone();
-        let plan_due = timefmt::due(self.plan_checked, PLAN_EVERY_SECS, now());
+        let plan_due = self.refresh.plan_due(now());
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let (usage, plan) = if demo::active() {
-                (Ok(demo::usage(now())), Some(demo::plan().to_string()))
+            let (usage, asked, plan) = if demo::active() {
+                (Ok(demo::usage(now())), true, Some(demo::plan().to_string()))
             } else {
                 let usage = usage::fetch(&dir);
-                let plan = if plan_due && usage.is_ok() { usage::fetch_plan(&dir).ok() } else { None };
-                (usage, plan)
+                let asked = plan_due && usage.is_ok();
+                let plan = if asked { usage::fetch_plan(&dir).ok() } else { None };
+                (usage, asked, plan)
             };
-            let _ = events.send(Event::Fetched(usage, plan));
+            let _ = events.send(Event::Fetched(usage, asked, plan));
         });
     }
 
-    fn on_fetched(&mut self, result: Result<Usage, FetchError>, plan: Option<String>, conn: &LocalConnection) {
+    fn on_fetched(
+        &mut self,
+        result: Result<Usage, FetchError>,
+        asked: bool,
+        plan: Option<String>,
+        conn: &LocalConnection,
+    ) {
         self.fetching = false;
-        if plan.is_some() {
-            self.saved.plan = plan;
-            self.plan_checked = Some(now());
-        }
-        let mut retry_after = None;
+        let asked = if asked { refresh::Plan::Asked(plan) } else { refresh::Plan::NotAsked };
+        let saved = &mut self.saved;
+        let wait = self.refresh.fetched(&result, asked, &mut saved.plan, &mut saved.history, INTERVAL_SECS, now());
+        self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
         match result {
             Ok(u) => {
-                if let Some(w) = u.weekly {
-                    if forecast::plan_may_have_changed(self.saved.history.last(), w.used, w.resets_at) {
-                        self.plan_checked = None;
-                    }
-                    let sample = forecast::Sample {
-                        at: now(),
-                        used: w.used,
-                        resets_at: w.resets_at,
-                        plan: self.saved.plan.clone(),
-                    };
-                    forecast::record(&mut self.saved.history, sample);
-                }
                 // A window that reset: said while the old numbers still show it was nearly used up.
                 self.announce_freed(conn);
                 self.saved.usage = Some(u);
                 self.saved.fetched_at = Some(now());
                 self.problem = None;
-                self.rate_limited = 0;
                 self.warn_limits(conn);
                 self.save();
             }
             Err(e) => {
-                if let FetchError::RateLimited(after) = e {
-                    retry_after = after;
-                    self.rate_limited += 1;
-                } else {
-                    self.rate_limited = 0;
-                }
                 if e == FetchError::NotUsed {
                     self.saved.usage = None;
                 }
                 self.problem = Some(e);
             }
         }
-        self.not_before =
-            retry_after.map(|s| Instant::now() + Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
-        let wait = usage::fetch_wait(INTERVAL_SECS, self.rate_limited, retry_after);
-        self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
     }
 
     /// Asks the collector to read the session lists (and the transcripts that changed).
@@ -358,55 +378,45 @@ impl App {
 
     fn on_snapshot(&mut self, snap: collector::Snapshot, conn: &LocalConnection) {
         let at = if snap.listed_at_ms > 0 { snap.listed_at_ms } else { os::now_ms() };
-        let before: Vec<(String, Status)> = self.saved.sessions.iter().map(|s| (s.id.clone(), s.status)).collect();
-        let mut changed = self.saved.sessions.sync(&snap.listed, at);
+        let sessions = &mut self.saved.sessions;
+        let before = sessions.states();
+        let mut changed = sessions.sync(&snap.listed, at);
+        // Those whose Claude Code ended are gone from the menu.
+        changed |= sessions.drop_ended(at);
         for (id, stats) in snap.stats {
-            changed |= self.saved.sessions.set_stats(&id, stats);
+            changed |= sessions.set_stats(&id, stats);
         }
         for (id, name) in snap.workspaces {
-            changed |= self.saved.sessions.set_workspace(&id, name);
+            changed |= sessions.set_workspace(&id, name);
         }
         if let Some(archived) = &snap.archived {
-            changed |= self.saved.sessions.set_archived(archived);
+            changed |= sessions.set_archived(archived);
         }
-        self.announce(&before, conn);
+        if self.started.elapsed() >= refresh::STARTUP_QUIET {
+            let lines: Vec<(String, String)> = sessions
+                .announced(&before, HIDE_ARCHIVED)
+                .into_iter()
+                .map(|(s, status)| (sessions::headline(s, status), s.description().unwrap_or_default().to_string()))
+                .collect();
+            for (headline, body) in lines {
+                self.notify(conn, &headline, &body);
+            }
+        }
         if changed {
             self.save();
         }
     }
 
-    /// A notification for each session that just started to need the user or just finished.
-    fn announce(&mut self, before: &[(String, Status)], conn: &LocalConnection) {
-        if self.started.elapsed() < STARTUP_QUIET {
-            return;
-        }
-        let sessions = &self.saved.sessions;
-        let changed = news(sessions.iter().filter(|s| listed(sessions, s)).filter_map(|s| {
-            let restored = s.restored && s.status == Status::NeedsInput;
-            let prev = before.iter().find(|(id, _)| *id == s.id).map(|(_, st)| *st);
-            prev.filter(|_| !restored).map(|prev| (s, prev, s.status))
-        }));
-        let lines: Vec<(String, String)> = changed
-            .into_iter()
-            .map(|(s, status)| {
-                let name = s.display_name();
-                let headline = if status == Status::NeedsInput {
-                    f("{0} needs you", &[&name])
-                } else {
-                    f("{0} is done", &[&name])
-                };
-                (headline, s.description().unwrap_or_default().to_string())
-            })
-            .collect();
-        for (headline, body) in lines {
-            self.notify(conn, &headline, &body);
-        }
-    }
-
-    /// The first limit warning that's due and wasn't given yet.
+    /// The first limit warning that's due and wasn't given yet. Right after the start it
+    /// waits for the next reading rather than be lost before the desktop shows notifications.
     fn warn_limits(&mut self, conn: &LocalConnection) {
         let Some(u) = self.saved.usage else { return };
-        let due = alerts::warnings(&u, LEVELS, &self.saved.history, now());
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let t = now();
+        alerts::forget_reset(&mut self.saved.warned, t);
+        let due = alerts::warnings(&u, alerts::Levels::default(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.notify(conn, &w.headline, &w.detail);
         }
@@ -415,17 +425,16 @@ impl App {
     /// Limits that were nearly used up and have just reset.
     fn announce_freed(&mut self, conn: &LocalConnection) {
         let Some(u) = self.saved.usage else { return };
-        if self.started.elapsed() < STARTUP_QUIET {
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
             return;
         }
         let free = alerts::freed(&u, &self.saved.warned, now());
         if free.is_empty() {
             return;
         }
-        for f in &free {
-            self.saved.warned.push((f.key.to_string(), f.reset));
-        }
+        alerts::mark_freed(&mut self.saved.warned, &free);
         self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."));
+        self.save();
     }
 
     fn notify(&self, conn: &LocalConnection, headline: &str, body: &str) {
@@ -434,28 +443,11 @@ impl App {
         }
     }
 
-    /// Saves the state soon (not in the demo, which changes nothing of the user's).
+    /// Saves the state soon, all of it as read (not in the demo, which changes nothing of
+    /// the user's).
     fn save(&self) {
-        if demo::active() {
-            return;
+        if !demo::active() {
+            self.writer.save(self.saved.clone());
         }
-        let saved = store::Saved {
-            usage: self.saved.usage,
-            fetched_at: self.saved.fetched_at,
-            plan: self.saved.plan.clone(),
-            history: self.saved.history.clone(),
-            sessions: self.saved.sessions.clone(),
-            warned: self.saved.warned.clone(),
-            // The rest is the Windows app's (weeks, GPG, the web companion): not kept here.
-            ..Default::default()
-        };
-        self.writer.save(saved);
     }
-}
-
-/// Whether the menu lists `s`: not one the user hid, nor one archived in VS Code (unless
-/// it needs the user), as on Windows.
-fn listed(sessions: &trayward_core::sessions::Sessions, s: &Session) -> bool {
-    let archived = s.archived && s.status != Status::NeedsInput;
-    !(sessions.is_hidden(&s.id) || archived)
 }

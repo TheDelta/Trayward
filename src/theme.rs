@@ -177,14 +177,13 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 impl Palette {
-    /// Bar/number colour for a used percentage: normal, warning from 80 %, critical from 95 %.
+    /// Bar/number colour for a used percentage: normal, warning from 80 %, critical from 95 %
+    /// (`usage::Level`, which the Linux icon follows too).
     pub fn level(&self, used: f64) -> Color {
-        if used >= 95.0 {
-            self.crit
-        } else if used >= 80.0 {
-            self.warn
-        } else {
-            self.bar
+        match crate::usage::Level::of(used) {
+            crate::usage::Level::Critical => self.crit,
+            crate::usage::Level::Warning => self.warn,
+            crate::usage::Level::Normal => self.bar,
         }
     }
 

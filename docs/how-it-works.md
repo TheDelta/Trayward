@@ -1730,6 +1730,7 @@ The core, in `core/src/`:
 | `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come      |
 | `gpg.rs`          | The GPG signing key's cache                                                       |
 | `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                               |
+| `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest     |
 | `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                     |
 | `tracking.rs`     | Adding and removing the hooks in Claude Code's settings                           |
 | `store.rs`        | Saved state (and moving it over from the app's earlier name)                      |
@@ -1741,10 +1742,11 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | File           | Contents                                                                               |
 | -------------- | -------------------------------------------------------------------------------------- |
 | `main.rs`      | The program `trayward`; empty on other systems                                         |
-| `app.rs`       | Its state and loop: refreshing with back-off, the sessions, notifications, the menu's  |
+| `app.rs`       | Its state and loop, running the core's decisions: refreshing, sessions, notifications  |
 | `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                        |
 | `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`) |
 | `icon.rs`      | The icon: the two limits drawn as bars                                                 |
 | `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                     |
 | `autostart.rs` | "Start at login": the XDG autostart entry                                              |
+| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                      |
 | `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                        |

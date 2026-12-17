@@ -15,8 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub use trayward_core::os::{
-    ProcEntry, background_thread, now_ms, process_alive, process_image, process_start_time, process_table,
-    system_program, trim_heap,
+    ProcEntry, background_thread, now_ms, process_image, process_start_time, process_table, system_program, trim_heap,
 };
 
 /// A window handle that can be moved to another thread. `HWND` wraps a raw
