@@ -82,6 +82,75 @@ pub fn live_pick(read: Option<&LiveRead>, id: &str, number: u32, reachable: bool
 /// long until it's read again (ms).
 pub const LIVE_LOOK_GAP_MS: i64 = 3_000;
 
+/// What an app keeps of the live view's dialog: the one read last, whether a read is under way,
+/// and a count of the times keys were pressed (a read started before one is dropped).
+#[derive(Debug, Default)]
+pub struct Dialogs {
+    read: Option<LiveRead>,
+    looking: bool,
+    reads: u64,
+}
+
+impl Dialogs {
+    /// Whether session `id`'s dialog is to be read now (it `waits` for the user, keys `pressing`
+    /// in it or not, at `now`, unix ms); if so, a read starts: the number it's to come back with.
+    /// One that doesn't wait any more forgets what was read.
+    pub fn start_look(&mut self, id: &str, waits: bool, pressing: bool, now: i64) -> Option<u64> {
+        if !waits {
+            self.read = None;
+            return None;
+        }
+        if !look_due(self.read.as_ref(), id, now, self.looking, pressing) {
+            return None;
+        }
+        self.looking = true;
+        Some(self.reads)
+    }
+
+    /// The dialog read in session `id` (none found) at `now` by the read numbered `started`;
+    /// kept unless keys were or are pressed there meanwhile ([`read_current`]). Whether it was.
+    pub fn read(&mut self, id: String, dialog: Option<Dialog>, started: u64, pressing: bool, now: i64) -> bool {
+        self.looking = false;
+        let current = read_current(started, self.reads, pressing);
+        if current {
+            self.read = Some((id, dialog, now));
+        }
+        current
+    }
+
+    /// Keys were pressed in session `id`: what was read there may be gone. Whether it was
+    /// dropped.
+    pub fn pressed(&mut self, id: &str) -> bool {
+        self.reads = self.reads.wrapping_add(1);
+        let dropped = self.read.as_ref().is_some_and(|(at, ..)| at == id);
+        if dropped {
+            self.read = None;
+        }
+        dropped
+    }
+
+    /// What a pick of option `number` in session `id`'s live view does ([`live_pick`]: its
+    /// terminal `reachable`, keys `pressing` in it or not). Pressing it, or forgetting what was
+    /// read, drops what was read.
+    pub fn pick(&mut self, id: &str, number: u32, reachable: bool, pressing: bool) -> Pick {
+        let pick = live_pick(self.read.as_ref(), id, number, reachable, pressing);
+        if pick != Pick::Show {
+            self.read = None;
+        }
+        pick
+    }
+
+    /// What the live view shows of session `id`'s dialog while it `waits` ([`live_choices`]).
+    pub fn choices(&self, id: &str, waits: bool) -> (Vec<String>, Vec<(u32, String)>) {
+        live_choices(self.read.as_ref(), id, waits)
+    }
+
+    /// Forgets what was read.
+    pub fn forget(&mut self) {
+        self.read = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +239,39 @@ mod tests {
         // Out of reach, or other keys pressed in it: what was read goes, to be read again.
         assert_eq!(live_pick(Some(&read), "s1", 1, false, false), Pick::Forget);
         assert_eq!(live_pick(Some(&read), "s1", 1, true, true), Pick::Forget);
+    }
+
+    #[test]
+    fn dialogs_keep_what_was_read_until_keys_go() {
+        let mut d = Dialogs::default();
+        // It doesn't wait: nothing read, nothing kept.
+        assert_eq!(d.start_look("s1", false, false, 0), None);
+        let started = d.start_look("s1", true, false, 0).unwrap();
+        // One read at a time.
+        assert_eq!(d.start_look("s1", true, false, 0), None);
+        assert!(d.read("s1".into(), Some(permission()), started, false, 1_000));
+        assert_eq!(d.choices("s1", true).1, [(1, "Yes".to_string()), (3, "No".to_string())]);
+        // Not again a moment later; after the gap, yes.
+        assert_eq!(d.start_look("s1", true, false, 1_000 + LIVE_LOOK_GAP_MS - 1), None);
+        let again = d.start_look("s1", true, false, 1_000 + LIVE_LOOK_GAP_MS).unwrap();
+        // Keys went meanwhile: that read is dropped, and so is what was read.
+        assert!(d.pressed("s1"));
+        assert!(!d.read("s1".into(), Some(permission()), again, false, 5_000));
+        assert!(d.choices("s1", true).1.is_empty());
+        assert!(!d.pressed("s2"));
+        // A pick presses what was read, once.
+        let started = d.start_look("s1", true, false, 9_000).unwrap();
+        d.read("s1".into(), Some(permission()), started, false, 9_000);
+        assert_eq!(d.pick("s1", 2, true, false), Pick::Show);
+        assert!(matches!(d.pick("s1", 1, true, false), Pick::Press(_)));
+        assert_eq!(d.pick("s1", 1, true, false), Pick::Show);
+        // Forgotten, or the session doesn't wait any more.
+        let started = d.start_look("s1", true, false, 20_000).unwrap();
+        d.read("s1".into(), Some(permission()), started, false, 20_000);
+        d.forget();
+        assert!(d.choices("s1", true).1.is_empty());
+        d.read("s1".into(), Some(permission()), started, false, 20_000);
+        assert_eq!(d.start_look("s1", false, false, 30_000), None);
+        assert!(d.choices("s1", true).1.is_empty());
     }
 }
