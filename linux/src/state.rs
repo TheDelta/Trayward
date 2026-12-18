@@ -22,12 +22,27 @@ pub struct State {
 #[serde(default)]
 pub struct Forges {
     pub line: Status,
+    #[serde(deserialize_with = "understood")]
     pub tools: Vec<Tool>,
+    #[serde(deserialize_with = "understood")]
     pub hosts: Vec<Host>,
 }
 
+/// The entries of a list that this version understands: the tray and its windows can be of
+/// different versions for a while (a package updated while the tray runs), and one entry of a
+/// newer shape mustn't cost the window every line it shows.
+fn understood<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
+}
+
 /// `glab` or `gh`, and how it stands.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Tool {
     pub name: String,
     pub line: Status,
@@ -36,10 +51,14 @@ pub struct Tool {
 /// A host a tool knows, and how its login stands.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Host {
+    /// Without one this version knows, the host isn't shown.
     pub forge: Forge,
+    #[serde(default)]
     pub name: String,
     /// Trayward keeps a token of its own for it.
+    #[serde(default)]
     pub token: bool,
+    #[serde(default)]
     pub line: Status,
 }
 
@@ -53,7 +72,8 @@ impl Host {
 
 /// The dialog a session shows in tmux, for its live view: what it asks, and the options that
 /// can be picked there (their numbers and labels).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Dialog {
     /// The session.
     pub id: String,
@@ -98,5 +118,26 @@ mod tests {
         assert_eq!(State::parse(""), State::default());
         assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).gpg, Status::new(Tone::Bad, "x"));
         assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).live, None);
+    }
+
+    /// A tray of another version: what this window doesn't know costs only itself.
+    #[test]
+    fn keeps_what_it_understands_of_another_versions_state() {
+        let newer = r#"{"later":1,"gpg":{"tone":"sparkling","text":"x","more":true},
+            "live":{"id":"s1","asked":"new"},
+            "forge":{"line":{"text":"on"},
+                "tools":[{"name":"glab"},{"name":"gh","line":{"tone":"good","text":"ok"},"path":"/usr/bin/gh"},7],
+                "hosts":[{"forge":"gitea","name":"git.example.com"},{"forge":"github","name":"github.com"}]}}"#;
+        let state = State::parse(newer);
+        // A tone it doesn't know is a plain line, not a lost state.
+        assert_eq!(state.gpg, Status::new(Tone::Plain, "x"));
+        assert_eq!(state.live, Some(Dialog { id: "s1".into(), ..Dialog::default() }));
+        assert_eq!(state.forge.line, Status::new(Tone::Plain, "on"));
+        let tools: Vec<&str> = state.forge.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tools, ["glab", "gh"]);
+        assert_eq!(state.forge.tools[1].line, Status::new(Tone::Good, "ok"));
+        // A forge it doesn't know isn't shown; the others are.
+        assert_eq!(state.forge.hosts.len(), 1);
+        assert_eq!(state.forge.hosts[0].key(), (Forge::GitHub, "github.com".to_string(), false));
     }
 }
