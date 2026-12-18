@@ -395,6 +395,13 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
                 eprintln!("no screen or python3: this test checks nothing here");
                 return None;
             }
+            // Screen 4 (Ubuntu 24.04's) is refused before any key: the core's test checks that.
+            let version = std::process::Command::new("screen").arg("-v").output().ok()?;
+            let major = trayward_core::terminal::gnu_screen::major(&String::from_utf8_lossy(&version.stdout));
+            if major < Some(trayward_core::terminal::gnu_screen::READS_SINCE) {
+                eprintln!("screen older than 5: this test checks nothing here");
+                return None;
+            }
             let n = SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let server = format!("trayward-send-{}-{n}", std::process::id());
             let tmp = std::env::temp_dir().display().to_string();
