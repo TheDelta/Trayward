@@ -135,7 +135,9 @@ Turn on **Start at login** in its menu to keep it: that writes
     which may not be the session's tab.
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
-  and when a nearly used-up limit is free again. Turn them off in the menu.
+  and when a nearly used-up limit is free again; on Monday from 08:00, last week's summary
+  (prompts, tokens written, API value, the time Claude worked), as on Windows. Turn them off in
+  the menu.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -148,7 +150,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace), Claude Code hooks, hiding
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), Claude Code hooks, hiding
 the sessions archived in VS Code, how often the usage is asked for, starting at login and the
 language. A change applies at once.
 
