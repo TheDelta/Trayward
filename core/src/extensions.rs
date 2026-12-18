@@ -107,6 +107,11 @@ impl Extension {
         let age = now - self.changed;
         self.stale_after.filter(|limit| age > *limit).map(|_| age)
     }
+
+    /// `Not updated for 2h`, when its file is out of date ([`Extension::stale`]).
+    pub fn stale_note(&self, now: i64) -> Option<String> {
+        self.stale(now).map(|age| crate::i18n::f("Not updated for {0}", &[&crate::timefmt::ago(age)]))
+    }
 }
 
 /// A file in the folder: its extension, or why it can't be shown.

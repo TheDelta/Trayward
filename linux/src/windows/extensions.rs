@@ -6,7 +6,7 @@
 use super::settings::{changed, switch};
 use crate::i18n::{f, t};
 use crate::prefs::Prefs;
-use crate::state::{ExtensionFile, Mailbox};
+use crate::state::{ExtensionFile, Mailbox, State};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -17,15 +17,21 @@ use trayward_core::mailbox::InboxRow;
 /// The page's groups.
 pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
-    page.add(&mailbox_group(prefs, toasts));
-    page.add(&inboxes_group(prefs));
-    page.add(&own_group(prefs, toasts));
-    page.add(&files_group(prefs, toasts));
+    let groups =
+        [mailbox_group(prefs, toasts), inboxes_group(prefs), own_group(prefs, toasts), files_group(prefs, toasts)];
+    for (group, _) in &groups {
+        page.add(group);
+    }
+    // The tray is asked once for the whole page, and each group shows its part.
+    super::follow_state(&page, move |state| groups.iter().for_each(|(_, show)| show(state)));
     page
 }
 
+/// A group of the page, and how it shows what the tray says.
+type Group = (adw::PreferencesGroup, Box<dyn Fn(&State)>);
+
 /// The mailbox's switch and its folder: how it stands, Paste, and Find it while one is set.
-fn mailbox_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
+fn mailbox_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Group {
     let p = prefs.borrow().clone();
     let group = adw::PreferencesGroup::builder()
         .title(t("Mailbox"))
@@ -53,44 +59,39 @@ fn mailbox_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw:
     group.add(&folder);
 
     let pr = prefs.clone();
-    super::follow_state(&group, move |state| {
+    let show = move |state: &State| {
         super::show_status(&folder, &icon, &state.mailbox.line);
         // Find it: back to looking for it, while a folder is set by hand.
         find.set_visible(pr.borrow().mailbox_dir.is_some());
-    });
-    group
+    };
+    (group, Box::new(show))
 }
 
 /// The mailbox's inboxes: what's unread and handled in each, and whether a session works there.
-fn inboxes_group(prefs: &Rc<RefCell<Prefs>>) -> adw::PreferencesGroup {
+fn inboxes_group(prefs: &Rc<RefCell<Prefs>>) -> Group {
     let group = adw::PreferencesGroup::builder().title(t("Inboxes")).build();
     group.set_visible(false);
-    let shown: Rc<RefCell<(Vec<InboxRow>, Vec<adw::ActionRow>)>> = Rc::default();
+    let shown: super::Rows<Vec<InboxRow>, adw::ActionRow> = super::Rows::default();
     let pr = prefs.clone();
     let rows = group.clone();
-    super::follow_state(&group, move |state| {
+    let show = move |state: &State| {
         let Mailbox { inboxes, .. } = &state.mailbox;
         rows.set_visible(pr.borrow().mailbox && !inboxes.is_empty());
-        let mut shown = shown.borrow_mut();
-        if shown.0 == *inboxes {
-            return;
-        }
-        for row in shown.1.drain(..) {
-            rows.remove(&row);
-        }
-        for inbox in inboxes {
-            // An inbox's name is a folder's: never read as markup.
-            let row = adw::ActionRow::builder().title(inbox.name.as_str()).use_markup(false).build();
-            row.set_subtitle(&inbox_line(inbox));
-            if inbox.unread > 0 {
-                row.add_suffix(&gtk::Image::from_icon_name("mail-unread-symbolic"));
-            }
-            rows.add(&row);
-            shown.1.push(row);
-        }
-        shown.0.clone_from(inboxes);
-    });
-    group
+        shown.renew(inboxes, |old| rows.remove(old), || inboxes.iter().map(|inbox| inbox_row(&rows, inbox)).collect());
+    };
+    (group, Box::new(show))
+}
+
+/// An inbox's row, added to `group`.
+fn inbox_row(group: &adw::PreferencesGroup, inbox: &InboxRow) -> adw::ActionRow {
+    // An inbox's name is a folder's: never read as markup.
+    let row = adw::ActionRow::builder().title(inbox.name.as_str()).use_markup(false).build();
+    row.set_subtitle(&inbox_line(inbox));
+    if inbox.unread > 0 {
+        row.add_suffix(&gtk::Image::from_icon_name("mail-unread-symbolic"));
+    }
+    group.add(&row);
+    row
 }
 
 /// `2 unread · 14h · 26 handled, the last 2h ago · a session works there`.
@@ -111,7 +112,7 @@ fn inbox_line(inbox: &InboxRow) -> String {
 }
 
 /// The own extensions' switch and their folder, with Open.
-fn own_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
+fn own_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Group {
     let p = prefs.borrow().clone();
     let group = adw::PreferencesGroup::builder()
         .title(t("Your custom extensions"))
@@ -134,51 +135,55 @@ fn own_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     let dir: Rc<RefCell<Option<String>>> = Rc::default();
     let (known, to) = (dir.clone(), toasts.clone());
     open.connect_clicked(move |button| open_folder(button, known.borrow().clone(), &to));
-    super::follow_state(&group, move |state| {
+    let show = move |state: &State| {
         super::show_status(&folder, &icon, &state.extensions.line);
         dir.replace(state.extensions.dir.clone());
-    });
-    group
+    };
+    (group, Box::new(show))
 }
 
 /// Each file found: its extension's switch (a new one is off), or what's wrong with it.
-fn files_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
+fn files_group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Group {
     let group = adw::PreferencesGroup::builder().title(t("Files")).build();
     group.set_visible(false);
     let empty = adw::ActionRow::builder().title(t("No extension files found yet")).build();
     group.add(&empty);
-    let shown: Rc<RefCell<(Vec<ExtensionFile>, Vec<adw::PreferencesRow>)>> = Rc::default();
+    let shown: super::Rows<Vec<ExtensionFile>, adw::PreferencesRow> = super::Rows::default();
     let (pr, toasts) = (prefs.clone(), toasts.clone());
     let rows = group.clone();
-    super::follow_state(&group, move |state| {
+    let show = move |state: &State| {
         let files = &state.extensions.files;
         rows.set_visible(pr.borrow().own_extensions);
         empty.set_visible(files.is_empty());
-        let mut shown = shown.borrow_mut();
-        if shown.0 == *files {
-            return;
+        shown.renew(
+            files,
+            |old| rows.remove(old),
+            || files.iter().map(|file| file_row(&rows, &pr, &toasts, file)).collect(),
+        );
+    };
+    (group, Box::new(show))
+}
+
+/// A file's row, added to `group`: its extension's switch, or what's wrong with the file.
+fn file_row(
+    group: &adw::PreferencesGroup,
+    prefs: &Rc<RefCell<Prefs>>,
+    toasts: &adw::ToastOverlay,
+    file: &ExtensionFile,
+) -> adw::PreferencesRow {
+    let row: adw::PreferencesRow = match &file.id {
+        Some(id) => file_switch(prefs, toasts, file, id).upcast(),
+        None => {
+            let row = adw::ActionRow::builder().title(file.label.as_str()).use_markup(false).build();
+            let icon = gtk::Image::new();
+            row.add_suffix(&icon);
+            let line = trayward_core::status::Status::bad(file.detail.clone());
+            super::show_status(&row, &icon, &line);
+            row.upcast()
         }
-        for row in shown.1.drain(..) {
-            rows.remove(&row);
-        }
-        for file in files {
-            let row: adw::PreferencesRow = match &file.id {
-                Some(id) => file_switch(&pr, &toasts, file, id).upcast(),
-                None => {
-                    let row = adw::ActionRow::builder().title(file.label.as_str()).use_markup(false).build();
-                    let icon = gtk::Image::new();
-                    row.add_suffix(&icon);
-                    let line = trayward_core::status::Status::bad(file.detail.clone());
-                    super::show_status(&row, &icon, &line);
-                    row.upcast()
-                }
-            };
-            rows.add(&row);
-            shown.1.push(row);
-        }
-        shown.0.clone_from(files);
-    });
-    group
+    };
+    group.add(&row);
+    row
 }
 
 /// An extension's switch: shown in the menu and the tooltip, or not.
@@ -237,19 +242,23 @@ fn paste_folder(button: &gtk::Button, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::
     });
 }
 
-/// Opens the extensions' folder in the file manager, made first if it isn't there yet.
+/// Opens the extensions' folder in the file manager, made first if it isn't there yet (on a
+/// thread: no folder is touched on the window's own).
 fn open_folder(button: &gtk::Button, dir: Option<String>, toasts: &adw::ToastOverlay) {
     let Some(dir) = dir else { return };
-    let _ = std::fs::create_dir_all(&dir);
     let parent = button.root().and_downcast::<gtk::Window>();
     let to = toasts.clone();
-    gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(
-        parent.as_ref(),
-        gio::Cancellable::NONE,
-        move |done| {
-            if let Err(e) = done {
-                to.add_toast(adw::Toast::new(&f("Couldn't open it: {0}", &[&e])));
-            }
-        },
-    );
+    glib::spawn_future_local(async move {
+        let made = dir.clone();
+        let _ = gio::spawn_blocking(move || std::fs::create_dir_all(made)).await;
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(
+            parent.as_ref(),
+            gio::Cancellable::NONE,
+            move |done| {
+                if let Err(e) = done {
+                    to.add_toast(adw::Toast::new(&f("Couldn't open it: {0}", &[&e])));
+                }
+            },
+        );
+    });
 }

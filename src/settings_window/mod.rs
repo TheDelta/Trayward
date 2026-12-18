@@ -169,7 +169,9 @@ pub struct Model {
     /// What the update check says: "Up to date", "Checking…", an error.
     pub update_status: Status,
     /// How the mailbox's folder stands.
-    pub mailbox_folder: MailboxFolder,
+    pub mailbox_folder: trayward_core::mailbox::Folder,
+    /// The angle of the turning arrow while the folder is looked for.
+    pub mailbox_spin: u16,
     /// Why a pasted mailbox folder wasn't taken, if so.
     pub mailbox_note: Option<String>,
     /// The mailbox's inboxes.
@@ -248,30 +250,6 @@ impl Model {
             (false, true) => settings::Hush::Muted,
             (false, false) => settings::Hush::None,
         }
-    }
-}
-
-/// How the mailbox's folder stands, for its card.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MailboxFolder {
-    /// Being looked for; the spinner's angle.
-    Searching(u16),
-    /// In use: set by hand, or found.
-    Found { path: String, set: bool },
-    /// Not there: the folder set by hand, or none was found.
-    Missing(Option<String>),
-}
-
-impl MailboxFolder {
-    /// Its line (the core's words and tone), whatever angle its spinner is at.
-    pub fn status(&self) -> Status {
-        use trayward_core::mailbox::Folder;
-        match self {
-            MailboxFolder::Searching(_) => Folder::Searching,
-            MailboxFolder::Found { path, set } => Folder::Found { path: path.clone(), set: *set },
-            MailboxFolder::Missing(dir) => Folder::Missing(dir.clone()),
-        }
-        .status()
     }
 }
 
@@ -1053,7 +1031,8 @@ mod tests {
             mqtt_password_set: true,
             update_new: true,
             update_status: Status::new(Tone::Info, "Version 0.12.0 is out"),
-            mailbox_folder: MailboxFolder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
+            mailbox_folder: trayward_core::mailbox::Folder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
+            mailbox_spin: 0,
             mailbox_note: None,
             mailbox_inboxes: (0..9)
                 .map(|i| InboxRow {
