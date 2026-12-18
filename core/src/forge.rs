@@ -859,6 +859,20 @@ pub fn spawn(
     });
 }
 
+/// The words for a pipeline's (or GitHub's checks') state.
+pub fn checks_text(f: Forge, c: Checks) -> &'static str {
+    match (f, c) {
+        (Forge::GitLab, Checks::Running) => crate::i18n::t("Pipeline running"),
+        (Forge::GitLab, Checks::Passed) => crate::i18n::t("Pipeline passed"),
+        (Forge::GitLab, Checks::Failed) => crate::i18n::t("Pipeline failed"),
+        (Forge::GitLab, Checks::Canceled) => crate::i18n::t("Pipeline canceled"),
+        (Forge::GitHub, Checks::Running) => crate::i18n::t("Checks running"),
+        (Forge::GitHub, Checks::Passed) => crate::i18n::t("Checks passed"),
+        (Forge::GitHub, Checks::Failed) => crate::i18n::t("Checks failed"),
+        (Forge::GitHub, Checks::Canceled) => crate::i18n::t("Checks canceled"),
+    }
+}
+
 /// What changed for the user between two snapshots: a pipeline finished, or a
 /// merge or pull request was merged. Each change once, by its URL.
 pub fn news(before: &Snapshot, now: &Snapshot) -> Vec<(Change, News)> {
@@ -895,6 +909,115 @@ pub fn news(before: &Snapshot, now: &Snapshot) -> Vec<(Change, News)> {
     out
 }
 
+/// The words for how a request stands: merged or closed, else its pipeline's (or checks')
+/// state, else a draft or open.
+pub fn state_text(c: &Change) -> String {
+    match (c.state, c.checks) {
+        (State::Merged, _) => crate::i18n::t("Merged").to_string(),
+        (State::Closed, _) => crate::i18n::t("Closed").to_string(),
+        (_, Some(k)) => checks_text(c.forge, k).to_string(),
+        (_, None) if c.draft => crate::i18n::t("Draft").to_string(),
+        (_, None) => crate::i18n::t("open").to_string(),
+    }
+}
+
+/// How many characters of a request's title a session's line shows.
+pub const LINE_TITLE: usize = 24;
+
+/// A session's line for its branch: its request, with a short title unless it would only repeat
+/// the session's own (`session_title`), and how it stands (`!39 Fix the flaky login… · Pipeline
+/// failed`); else the branch's own pipeline (`main · Pipeline passed`, GitLab).
+pub fn branch_line(b: &Branch, session_title: &str) -> Option<String> {
+    let f = crate::i18n::f;
+    match &b.change {
+        Some(c) => {
+            let state = state_text(c);
+            Some(match short_title(&c.title, LINE_TITLE).filter(|_| !same_topic(&c.title, session_title)) {
+                Some(title) => f("{0} {1} · {2}", &[&c.reference(), &title, &state]),
+                None => f("{0} · {1}", &[&c.reference(), &state]),
+            })
+        }
+        None => b.checks.map(|k| f("{0} · {1}", &[&b.name, &checks_text(Forge::GitLab, k)])),
+    }
+}
+
+/// Whether one title already says the other (ignoring case, spaces and punctuation): then a
+/// session's line doesn't repeat the session's title.
+pub fn same_topic(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a))
+}
+
+/// A title cut to about `max` characters, at a word if one ends late enough, with "…" when cut.
+/// None for an empty title.
+pub fn short_title(title: &str, max: usize) -> Option<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    if title.chars().count() <= max {
+        return Some(title.to_string());
+    }
+    let cut: String = title.chars().take(max.saturating_sub(1)).collect();
+    // Keep whole words when that loses little.
+    let cut = match cut.rsplit_once(' ') {
+        Some((words, _)) if words.chars().count() >= max * 2 / 3 => words,
+        _ => cut.as_str(),
+    };
+    Some(format!("{}…", cut.trim_end()))
+}
+
+/// The one notification for what changed ([`news`]): the most urgent change (a failed pipeline
+/// first), and how many more came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announcement {
+    pub change: Change,
+    pub what: News,
+    pub more: usize,
+}
+
+impl Announcement {
+    /// Of `news`, none when nothing changed.
+    pub fn of(mut news: Vec<(Change, News)>) -> Option<Announcement> {
+        news.sort_by_key(|(c, what)| (*what != News::Failed, c.url.clone()));
+        let more = news.len().saturating_sub(1);
+        let (change, what) = news.into_iter().next()?;
+        Some(Announcement { change, what, more })
+    }
+
+    /// A pipeline failed: it needs the user.
+    pub fn failed(&self) -> bool {
+        self.what == News::Failed
+    }
+
+    /// What happened: the pipeline's (or checks') end, or "Merged".
+    pub fn label(&self) -> String {
+        let c = &self.change;
+        match self.what {
+            News::Passed => checks_text(c.forge, Checks::Passed).to_string(),
+            News::Failed => checks_text(c.forge, Checks::Failed).to_string(),
+            News::Canceled => checks_text(c.forge, Checks::Canceled).to_string(),
+            News::Merged => crate::i18n::t("Merged").to_string(),
+        }
+    }
+
+    /// The request: `!42 Checkout flow redesign`.
+    pub fn headline(&self) -> String {
+        let c = &self.change;
+        if c.title.is_empty() { c.reference() } else { format!("{} {}", c.reference(), c.title) }
+    }
+
+    /// The project, without its group; and how many more changed.
+    pub fn detail(&self) -> String {
+        let project = self.change.project.rsplit('/').next().unwrap_or_default();
+        match self.more {
+            0 => project.to_string(),
+            n => crate::i18n::f("{0} · {1} more", &[&project, &n]),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
     Passed,
@@ -906,6 +1029,91 @@ pub enum News {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_line_says_how_its_request_stands() {
+        let change = |state, checks, draft| Change {
+            forge: Forge::GitLab,
+            number: 39,
+            title: "Fix the flaky login test in CI".into(),
+            url: "https://gitlab.example/g/p/-/merge_requests/39".into(),
+            project: "g/p".into(),
+            state,
+            draft,
+            checks,
+            checks_at: 0,
+            updated: 0,
+            branch: "fix-login".into(),
+        };
+        let line = |c: Option<Change>, checks, title: &str| {
+            branch_line(&Branch { name: "main".into(), change: c, checks, checks_at: 0 }, title)
+        };
+        let failed = Some(change(State::Open, Some(Checks::Failed), false));
+        assert_eq!(line(failed.clone(), None, "Shop").as_deref(), Some("!39 Fix the flaky login… · Pipeline failed"));
+        // The session's title already says it: not twice.
+        assert_eq!(line(failed, None, "fix the flaky login test in CI").as_deref(), Some("!39 · Pipeline failed"));
+        let merged = Some(change(State::Merged, Some(Checks::Passed), false));
+        assert_eq!(line(merged, None, "Shop").as_deref(), Some("!39 Fix the flaky login… · Merged"));
+        let closed = Some(change(State::Closed, None, false));
+        assert_eq!(line(closed, None, "Shop").as_deref(), Some("!39 Fix the flaky login… · Closed"));
+        let draft = Some(change(State::Open, None, true));
+        assert_eq!(line(draft, None, "Shop").as_deref(), Some("!39 Fix the flaky login… · Draft"));
+        let open = Some(change(State::Open, None, false));
+        assert_eq!(line(open, None, "Shop").as_deref(), Some("!39 Fix the flaky login… · open"));
+        // No request: the branch's pipeline, or nothing.
+        assert_eq!(line(None, Some(Checks::Passed), "Shop").as_deref(), Some("main · Pipeline passed"));
+        assert_eq!(line(None, None, "Shop"), None);
+    }
+
+    #[test]
+    fn titles_are_shortened_at_a_word() {
+        assert!(same_topic("Fix the flaky login test", "Fix the flaky login test"));
+        assert!(same_topic("fix: flaky login", "Fix flaky login (CI)"));
+        assert!(!same_topic("Move CI to GitHub Actions", "Release notes for 2.4"));
+        assert!(!same_topic("", "anything"));
+        assert_eq!(short_title("", 24), None);
+        assert_eq!(short_title("  Fix login  ", 24).as_deref(), Some("Fix login"));
+        assert_eq!(short_title("Fix the flaky login test", 24).as_deref(), Some("Fix the flaky login test"));
+        // Cut at a word when it ends late enough, else mid-word.
+        assert_eq!(short_title("Move CI to GitHub Actions and more", 24).as_deref(), Some("Move CI to GitHub…"));
+        // Cut words aren't words: the spell check skips these lines.
+        // cspell:disable-next-line
+        assert_eq!(short_title("Supercalifragilisticexpialidocious", 24).as_deref(), Some("Supercalifragilisticexp…"));
+        // cspell:disable-next-line
+        assert_eq!(short_title("Ünïcödé títlé wïth áccents everywhere", 12).as_deref(), Some("Ünïcödé tít…"));
+        assert_eq!(short_title("ab", 0).as_deref(), Some("…"));
+    }
+
+    #[test]
+    fn one_notification_says_the_most_urgent_change_and_how_many_more() {
+        let change = |n: u64, project: &str, title: &str| Change {
+            forge: Forge::GitHub,
+            number: n,
+            title: title.into(),
+            url: format!("https://github.com/o/r/pull/{n}"),
+            project: project.into(),
+            state: State::Open,
+            draft: false,
+            checks: None,
+            checks_at: 0,
+            updated: 0,
+            branch: String::new(),
+        };
+        assert_eq!(Announcement::of(Vec::new()), None);
+        let news = vec![
+            (change(1, "o/r", "Docs"), News::Merged),
+            (change(2, "o/r", ""), News::Failed),
+            (change(3, "o/r", "Tests"), News::Passed),
+        ];
+        let a = Announcement::of(news).unwrap();
+        assert!(a.failed());
+        assert_eq!((a.headline(), a.label(), a.detail()), ("#2".into(), "Checks failed".into(), "r · 2 more".into()));
+        let one = Announcement::of(vec![(change(1, "g/sub/app", "Docs"), News::Merged)]).unwrap();
+        assert!(!one.failed());
+        assert_eq!((one.headline(), one.label(), one.detail()), ("#1 Docs".into(), "Merged".into(), "app".into()));
+        let canceled = Announcement::of(vec![(change(4, "p", "x"), News::Canceled)]).unwrap();
+        assert_eq!(canceled.label(), "Checks canceled");
+    }
 
     #[test]
     fn names_its_tokens_in_the_credential_store() {

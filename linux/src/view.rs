@@ -58,6 +58,10 @@ pub enum Action {
     Opened,
     /// Not a click: the settings window asks the web companion something.
     Web(crate::web::Ask),
+    /// Opens a merge or pull request's page in the browser.
+    Link(String),
+    /// Not a click: the settings window kept or removed a token, GitLab and GitHub are asked again.
+    Recheck,
 }
 
 /// A session as the menu lists it.
@@ -70,6 +74,32 @@ pub struct Row {
     pub about: Option<String>,
     /// It can be switched to: its window comes to the front.
     pub can_open: bool,
+    /// What its branch has on GitLab or GitHub: `!42 Pipeline failed`.
+    pub change: Option<String>,
+}
+
+/// One of the user's own merge or pull requests, as the menu lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// `!42 Fix the login · Pipeline failed`.
+    pub line: String,
+    pub url: String,
+}
+
+impl Change {
+    pub fn of(c: &trayward_core::forge::Change) -> Change {
+        let mut line = c.reference();
+        if !c.title.is_empty() {
+            line = format!("{line} {}", short(&c.title, 48));
+        }
+        if c.draft {
+            line = format!("{line} · {}", t("Draft"));
+        }
+        if let Some(k) = c.checks {
+            line = format!("{line} · {}", trayward_core::forge::checks_text(c.forge, k));
+        }
+        Change { line, url: c.url.clone() }
+    }
 }
 
 /// What the view is made from.
@@ -91,6 +121,8 @@ pub struct State<'a> {
     pub others: &'a [(String, Limit)],
     /// The GPG signing key's timer, while it's switched on and has looked.
     pub gpg: Option<Countdown>,
+    /// The user's own open merge and pull requests in the sessions' projects, while shown.
+    pub mine: &'a [Change],
 }
 
 /// The view of `s`.
@@ -120,6 +152,11 @@ pub fn build(s: &State) -> View {
     for row in s.rows {
         let line = session_line(row);
         menu.push(if row.can_open { Entry::Action(line, Action::Open(row.id.clone())) } else { Entry::Info(line) });
+    }
+    if !s.mine.is_empty() {
+        menu.push(Entry::Separator);
+        menu.push(Entry::Info(t("Your merge and pull requests").to_string()));
+        menu.extend(s.mine.iter().map(|c| Entry::Action(c.line.clone(), Action::Link(c.url.clone()))));
     }
     if let Some(key) = &s.gpg {
         menu.push(Entry::Separator);
@@ -170,11 +207,15 @@ fn gpg_line(key: &Countdown) -> String {
     format!("{} · {}", key.label(), key.note())
 }
 
-/// `shop · Needs you · Fix the login`.
+/// `shop · Needs you · !42 Pipeline failed · Fix the login`.
 fn session_line(row: &Row) -> String {
     let state = row.status.label();
     let about = row.about.as_deref().map(|a| short(a, 48));
-    [Some(row.name.as_str()), Some(state), about.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [Some(row.name.as_str()), Some(state), row.change.as_deref(), about.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// `text` on one line, cut to `max` characters with `…`.
@@ -202,7 +243,14 @@ mod tests {
     }
 
     fn row(name: &str, status: Status, can_open: bool) -> Row {
-        Row { id: format!("id-{name}"), name: name.into(), status, about: Some("Fix the login".into()), can_open }
+        Row {
+            id: format!("id-{name}"),
+            name: name.into(),
+            status,
+            about: Some("Fix the login".into()),
+            can_open,
+            change: None,
+        }
     }
 
     #[test]
@@ -222,6 +270,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
@@ -258,6 +307,7 @@ mod tests {
             others: &others,
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
         assert_eq!(v.menu[3], Entry::Separator);
@@ -279,6 +329,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
@@ -296,6 +347,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
@@ -316,6 +368,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
@@ -336,6 +389,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
@@ -363,6 +417,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         };
         let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
         let without = build(&state(false));
@@ -388,6 +443,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg,
+            mine: &[],
         };
         let line = |v: &View| {
             v.menu.iter().find_map(|e| matches!(e, Entry::Info(l) if l.starts_with("GPG")).then(|| e.clone()))
@@ -403,6 +459,70 @@ mod tests {
         );
         // Locked, the tooltip has nothing to say about it.
         assert!(!locked.tooltip.iter().any(|l| l.starts_with("GPG")));
+    }
+
+    #[test]
+    fn lists_the_users_requests_and_a_sessions_branch() {
+        use trayward_core::forge::{Change as Request, Checks, Forge, State as Open};
+        i18n::set(Choice::English);
+        let request = Request {
+            forge: Forge::GitLab,
+            number: 42,
+            title: "Fix the login".into(),
+            url: "https://gitlab.example.com/group/shop/-/merge_requests/42".into(),
+            project: "group/shop".into(),
+            state: Open::Open,
+            draft: false,
+            checks: Some(Checks::Failed),
+            checks_at: 0,
+            updated: 0,
+            branch: "login".into(),
+        };
+        let mine = [Change::of(&request), Change::of(&Request { draft: true, checks: None, ..request.clone() })];
+        let mut row = row("shop", Status::Working, false);
+        row.change = Some("!42 Pipeline failed".into());
+        let rows = [row];
+        let v = build(&State {
+            usage: None,
+            problem: None,
+            rows: &rows,
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+            windows: false,
+            others: &[],
+            pairing: false,
+            gpg: None,
+            mine: &mine,
+        });
+        assert_eq!(v.menu[2], Entry::Info("shop · Working · !42 Pipeline failed · Fix the login".into()));
+        let at = v.menu.iter().position(|e| *e == Entry::Info("Your merge and pull requests".into())).unwrap();
+        assert_eq!(
+            v.menu[at + 1],
+            Entry::Action("!42 Fix the login · Pipeline failed".into(), Action::Link(request.url.clone()))
+        );
+        assert_eq!(v.menu[at + 2], Entry::Action("!42 Fix the login · Draft".into(), Action::Link(request.url)));
+        // None of the user's: no heading either.
+        let none = build(&State { mine: &[], ..State { rows: &rows, ..empty() } });
+        assert!(!none.menu.contains(&Entry::Info("Your merge and pull requests".into())));
+    }
+
+    fn empty() -> State<'static> {
+        State {
+            usage: None,
+            problem: None,
+            rows: &[],
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+            windows: false,
+            others: &[],
+            pairing: false,
+            gpg: None,
+            mine: &[],
+        }
     }
 
     #[test]
@@ -428,6 +548,7 @@ mod tests {
             others: &[],
             pairing: false,
             gpg: None,
+            mine: &[],
         });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));
