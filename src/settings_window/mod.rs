@@ -218,16 +218,8 @@ pub struct Web {
     pub activity: Vec<ActivityRow>,
 }
 
-/// An entry of the web companion's activity log, as the settings list it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActivityRow {
-    /// Who did what: "Pixel sent: run the tests".
-    pub headline: String,
-    /// When, in which session, why not, how often.
-    pub detail: String,
-    /// Done (green), not done (yellow), a wrong PIN or a right lost (red).
-    pub tone: Tone,
-}
+/// An entry of the web companion's activity log, as the settings list it (the core's).
+pub use trayward_core::web::activity::Row as ActivityRow;
 
 /// A paired device, as the settings list it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1064,8 +1056,8 @@ mod tests {
                 note: None,
                 pin_set: true,
                 // More entries than a page of the log lists.
-                activity: crate::web_companion::activity_rows(
-                    &crate::web_companion::demo_activity(1_800_000_000_000),
+                activity: trayward_core::web::activity::rows(
+                    &trayward_core::web::activity::demo(1_800_000_000_000),
                     1_800_000_000_000,
                 )
                 .into_iter()

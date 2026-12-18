@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use trayward_core::live;
+use trayward_core::web::activity::{self, Activity};
 use trayward_core::web::companion::{self, Code, Command, Phase, Report, State, System};
 use trayward_core::web::data::{self, FeedJson};
 use trayward_core::web::events::Topic;
@@ -42,6 +43,8 @@ pub enum Ask {
     Renew,
     /// Removes every device and the certificates, and switches off.
     Forget,
+    /// Forgets the activity log (the user agreed): the tray's, not the companion's.
+    ClearLog,
 }
 
 /// The companion as the tray runs it.
@@ -68,7 +71,7 @@ impl Web {
     }
 
     /// [`Web::start`] with its certificates in `store` (a test's own).
-    fn start_in(store: &str, devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
+    pub(crate) fn start_in(store: &str, devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
         let page = Arc::new(Page::new(site::FILES));
         let commands = companion::spawn(System::new(store, page.clone()), devices, post);
         Web {
@@ -124,6 +127,8 @@ impl Web {
             Ask::MaySend(id, allow) => Command::MaySend(id, allow),
             Ask::Renew => Command::Renew,
             Ask::Forget => Command::Forget,
+            // The tray keeps the log: nothing for the companion.
+            Ask::ClearLog => return,
         };
         self.send(command);
     }
@@ -225,10 +230,12 @@ impl Web {
     }
 
     /// How it stands, for the settings window: its phase, the addresses, the certificates'
-    /// fingerprints, the paired `devices`, the pairing code and a phone that asks.
-    pub fn json(&self, devices: &[Device], now_ms: i64) -> String {
+    /// fingerprints, the paired `devices`, the pairing code, a phone that asks, and what phones
+    /// did and tried (`log`, the newest first).
+    pub fn json(&self, devices: &[Device], log: &Activity, now_ms: i64) -> String {
         let mut v = state_json(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms);
         v["pin"] = json!(self.pin);
+        v["activity"] = json!(activity::rows(log, now_ms));
         v.to_string()
     }
 
@@ -236,6 +243,12 @@ impl Web {
     pub fn stop(&self) {
         self.send(Command::Stop);
     }
+}
+
+/// What the settings window shows in the demo, where nothing listens: the core's made-up
+/// activity log, as on Windows.
+pub fn demo_json(now_ms: i64) -> String {
+    json!({ "activity": activity::rows(&activity::demo(now_ms), now_ms) }).to_string()
 }
 
 /// [`Web::json`]: what the settings window shows, never a device's key.
@@ -405,9 +418,19 @@ mod tests {
         web.report(Report::Code(Err("no network".into())));
         let devices = vec![Device { id: "d1".into(), ..Device::default() }];
         assert_eq!(web.report(Report::Devices(devices.clone())), Some(devices.clone()));
-        let v: Value = serde_json::from_str(&web.json(&devices, 0)).unwrap();
+        let now = 1_800_000_000_000;
+        let v: Value = serde_json::from_str(&web.json(&devices, &activity::demo(now), now)).unwrap();
         assert_eq!((v["phase"].as_str(), v["pin"].as_bool()), (Some("off"), Some(false)));
         assert_eq!(v["code"]["error"], "no network");
+        // What phones did, the newest first, as the window lists it (its tone by name).
+        let log: Vec<activity::Row> = serde_json::from_value(v["activity"].clone()).unwrap();
+        assert_eq!((log.len(), log[0].headline.as_str()), (6, "Pixel 9 stopped the turn"));
+        assert_eq!(v["activity"][4]["tone"], "bad");
+        // The demo's window gets the made-up log alone: no phase, nothing listens.
+        let demo: Value = serde_json::from_str(&demo_json(now)).unwrap();
+        assert_eq!((demo["phase"].as_str(), demo["activity"].as_array().map(Vec::len)), (None, Some(6)));
+        // Clearing the log is the tray's: the companion is told nothing.
+        web.ask(Ask::ClearLog);
         // Off: the page gets nothing, no live view is read.
         let status = data::Status::default();
         web.publish(&status, 0);
