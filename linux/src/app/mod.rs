@@ -14,7 +14,7 @@ use crate::view::{self, Action, Row, View};
 use crate::{autostart, hooks, idle, signals, state};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -218,11 +218,34 @@ struct App {
     /// The values the system monitor samples (its bits), and its last second.
     monitor_on: Arc<std::sync::atomic::AtomicU8>,
     monitor: Option<trayward_core::sysmon::Sample>,
+    /// The sessions archived in VS Code, read for last week's summary (the program reads VS
+    /// Code's state; a test reads nothing of the PC's).
+    archived: fn() -> Option<HashSet<String>>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
     view_at: Instant,
     quit: bool,
+}
+
+/// What an app is made of that the program wires up (threads, what it read at its start, the
+/// programs it found) and a test stands in for; the rest starts the same for both.
+struct Parts {
+    config_dir: PathBuf,
+    saved: store::Saved,
+    prefs: Prefs,
+    autostart: bool,
+    collector: Sender<collector::Request>,
+    code: Option<PathBuf>,
+    windows: Option<PathBuf>,
+    switch: Option<Way>,
+    archived: fn() -> Option<HashSet<String>>,
+    mqtt: mqtt::Publisher,
+    readers: Readers,
+    web: Option<crate::web::Web>,
+    forges: Forges,
+    monitor_on: Arc<std::sync::atomic::AtomicU8>,
+    events: Sender<Event>,
 }
 
 /// Sends a push on a thread of its own. The reply only goes into the request: it's never
@@ -267,6 +290,58 @@ fn say(text: &str) {
 }
 
 impl App {
+    /// The app at its start, from its `parts`.
+    fn of(parts: Parts) -> App {
+        let now = Instant::now();
+        App {
+            config_dir: parts.config_dir,
+            gpg: gpg::Timer::new(parts.saved.gpg_unlocked),
+            saved: parts.saved,
+            writer: store::Writer::spawn(),
+            prefs: parts.prefs,
+            autostart: parts.autostart,
+            tracking: None,
+            problem: None,
+            refresh: Refresh::default(),
+            fetching: false,
+            next_fetch: now,
+            next_snapshot: now,
+            collector: parts.collector,
+            code: parts.code,
+            windows: parts.windows,
+            switch: parts.switch,
+            shell: false,
+            started: now,
+            week_pending: None,
+            sounds: chimes::Gate::default(),
+            push: None,
+            away: away::Waiting::default(),
+            read_at: None,
+            mqtt: parts.mqtt,
+            mqtt_password: None,
+            mqtt_error: None,
+            codex: codex::Snapshot::default(),
+            copilot: Vec::new(),
+            copilot_quota: None,
+            readers: parts.readers,
+            idle: idle::Watch::spawn(),
+            cache_warned: HashMap::new(),
+            web: parts.web,
+            web_pin: None,
+            sending: crate::send::Sending::default(),
+            gpg_check: None,
+            forges: parts.forges,
+            live: crate::live::Live::default(),
+            monitor_on: parts.monitor_on,
+            monitor: None,
+            archived: parts.archived,
+            events: parts.events,
+            changed: true,
+            view_at: now,
+            quit: false,
+        }
+    }
+
     /// What the tray shows now.
     fn view(&self) -> View {
         let sessions = &self.saved.sessions;
@@ -1277,10 +1352,10 @@ impl App {
         };
         self.week_pending = Some(monday);
         let roots = [Source { distro: None, config_dir: self.config_dir.clone() }];
-        let events = self.events.clone();
+        let (events, archived) = (self.events.clone(), self.archived);
         std::thread::spawn(move || {
             let offsets = timefmt::offsets();
-            let archived = vscode_state::archived_sessions().unwrap_or_default();
+            let archived = archived().unwrap_or_default();
             let week = alerts::count_week(&roots, alerts::summary_span(monday, t, &offsets), &offsets, &archived);
             let _ = events.send(Event::Week(monday, Box::new(week)));
         });
@@ -1343,61 +1418,34 @@ mod tests {
             let (events, received) = channel();
             let (collector, requests) = channel();
             let (mqtt, commands) = channel();
-            let now = Instant::now();
             let flag = || Arc::new(AtomicBool::new(false));
-            let app = App {
+            let mut app = App::of(Parts {
                 // A folder that isn't there: Claude Code isn't used here, nothing is asked online.
                 config_dir: dir.path().join("claude"),
                 saved: store::Saved::default(),
-                writer: store::Writer::spawn(),
                 prefs,
                 autostart: false,
-                tracking: None,
-                problem: None,
-                refresh: Refresh::default(),
-                fetching: false,
-                next_fetch: now,
-                next_snapshot: now,
                 collector,
                 code: None,
                 windows: None,
                 switch: None,
-                shell: false,
-                // Long enough ago that what comes is news.
-                started: now.checked_sub(refresh::STARTUP_QUIET * 2).unwrap(),
-                week_pending: None,
-                sounds: chimes::Gate::default(),
-                push: None,
-                away: away::Waiting::default(),
-                read_at: None,
+                // Nothing of VS Code's on this PC is read.
+                archived: || None,
                 mqtt: mqtt::Publisher::new(mqtt),
-                mqtt_password: None,
-                mqtt_error: None,
-                codex: codex::Snapshot::default(),
-                copilot: Vec::new(),
-                copilot_quota: None,
                 readers: Readers { codex: flag(), copilot: flag(), quota: flag(), poke: flag() },
-                idle: idle::Watch::spawn(),
-                cache_warned: HashMap::new(),
                 web: None,
-                web_pin: None,
-                sending: crate::send::Sending::default(),
-                gpg: gpg::Timer::new(None),
-                gpg_check: None,
                 forges: Forges {
                     on: flag(),
                     poke: Arc::new(AtomicU64::new(0)),
                     folders: Arc::default(),
                     last: forge::Snapshot::default(),
                 },
-                live: crate::live::Live::default(),
                 monitor_on: Arc::default(),
-                monitor: None,
                 events,
-                changed: false,
-                view_at: now,
-                quit: false,
-            };
+            });
+            // Long enough ago that what comes is news.
+            app.started = Instant::now().checked_sub(refresh::STARTUP_QUIET * 2).unwrap();
+            app.changed = false;
             Some(Test {
                 app,
                 events: received,
