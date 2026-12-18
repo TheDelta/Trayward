@@ -42,6 +42,47 @@ pub fn storage_label(name: &str) -> Option<&'static str> {
     }))
 }
 
+/// A list's orders: all of them, each one's name, and whether it starts with the most first
+/// (picked again, it turns): names and titles start A to Z, numbers and times the most first.
+pub trait Order: Copy + PartialEq + 'static {
+    /// Every order, as a list offers them.
+    const ORDERS: &'static [Self];
+    /// Its name, in the app's language.
+    fn label(self) -> &'static str;
+    /// Whether a list sorted by it starts with the most first.
+    fn most_first(self) -> bool;
+}
+
+impl Order for SessionSort {
+    const ORDERS: &'static [SessionSort] = &SessionSort::ALL;
+    fn label(self) -> &'static str {
+        SessionSort::label(self)
+    }
+    fn most_first(self) -> bool {
+        self != SessionSort::Title
+    }
+}
+
+impl Order for FileSort {
+    const ORDERS: &'static [FileSort] = &FileSort::ALL;
+    fn label(self) -> &'static str {
+        FileSort::label(self)
+    }
+    fn most_first(self) -> bool {
+        self != FileSort::Name
+    }
+}
+
+impl Order for ProjectSort {
+    const ORDERS: &'static [ProjectSort] = &ProjectSort::ALL;
+    fn label(self) -> &'static str {
+        ProjectSort::label(self)
+    }
+    fn most_first(self) -> bool {
+        self != ProjectSort::Name
+    }
+}
+
 /// What the list of sessions is sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionSort {
@@ -199,6 +240,16 @@ pub fn sort_projects(rows: &mut [&ProjectInfo], by: ProjectSort, desc: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_start_a_to_z_and_numbers_the_most_first() {
+        assert!(SessionSort::ORDERS.iter().all(|o| o.most_first() == (*o != SessionSort::Title)));
+        assert!(FileSort::ORDERS.iter().all(|o| o.most_first() == (*o != FileSort::Name)));
+        assert!(ProjectSort::ORDERS.iter().all(|o| o.most_first() == (*o != ProjectSort::Name)));
+        assert_eq!(Order::label(FileSort::Name), FileSort::Name.label());
+        assert_eq!(Order::label(SessionSort::Title), SessionSort::Title.label());
+        assert_eq!(Order::label(ProjectSort::Name), ProjectSort::Name.label());
+    }
     use crate::i18n::{self, Choice};
 
     fn session(title: &str, last: i64, prompts: u32, errors: u32) -> SessionInfo {
