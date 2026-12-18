@@ -1,5 +1,6 @@
 //! The windows a menu can't hold, as `trayward-gtk` (GTK4 and libadwaita, GNOME's look, on any
-//! desktop): the settings (`settings.rs`) and the statistics (`statistics.rs`). The tray's
+//! desktop): the settings (`settings.rs`), the statistics (`statistics.rs`) and a session's live
+//! view (`live.rs`, `trayward-gtk live <session>`). The tray's
 //! menu starts the program with the window's name; a second start hands it to the one that
 //! runs (GApplication), which shows that window or brings it to the front.
 //!
@@ -9,6 +10,7 @@
 
 mod away;
 mod format;
+mod live;
 mod mqtt;
 mod settings;
 mod statistics;
@@ -28,6 +30,8 @@ const SETTINGS: &str = "settings";
 const STATISTICS: &str = "statistics";
 /// Pairing a phone with the web companion.
 const PAIR: &str = "pair";
+/// A session's live view: `live <session id>`.
+const LIVE: &str = "live";
 
 /// Runs the windows' program; the exit code.
 pub fn main() -> i32 {
@@ -43,12 +47,15 @@ pub fn main() -> i32 {
         .build();
     app.connect_command_line(|app, line| {
         let args: Vec<String> = line.arguments().iter().filter_map(|a| a.to_str().map(str::to_string)).collect();
-        show(app, which(&args));
+        show(app, which(&args), live_id(&args));
         glib::ExitCode::SUCCESS
     });
     // GApplication reads options it knows; ours are words it hands on as they are.
     let which = which(&args);
-    let code = app.run_with_args(&[args.first().map_or("trayward-gtk", String::as_str), which]);
+    let mut forwarded = vec![args.first().map_or("trayward-gtk", String::as_str), which];
+    let id = live_id(&args);
+    forwarded.extend(id.as_deref().filter(|_| which == LIVE));
+    let code = app.run_with_args(&forwarded);
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
 }
 
@@ -58,6 +65,8 @@ fn which(args: &[String]) -> &'static str {
     let asks = |name: &str| args.iter().skip(1).any(|a| a == name);
     if asks(STATISTICS) {
         STATISTICS
+    } else if asks(LIVE) {
+        LIVE
     } else if asks(PAIR) {
         PAIR
     } else {
@@ -65,8 +74,27 @@ fn which(args: &[String]) -> &'static str {
     }
 }
 
-/// Shows the window `name`: the one that's open, or a new one.
-fn show(app: &adw::Application, name: &str) {
+/// The session whose live view the arguments ask for: the word after `live`.
+fn live_id(args: &[String]) -> Option<String> {
+    args.iter().skip(1).skip_while(|a| *a != LIVE).nth(1).cloned()
+}
+
+/// Shows session `id`'s live view: the one that's open, or a new one.
+fn show_live(app: &adw::Application, id: &str) {
+    match app.windows().into_iter().find(|w| w.widget_name() == format!("live:{id}")) {
+        Some(open) => open.present(),
+        None => live::window(app, id).present(),
+    }
+}
+
+/// Shows the window `name` (for a live view, of session `id`): the one that's open, or a new one.
+fn show(app: &adw::Application, name: &str, id: Option<String>) {
+    if name == LIVE {
+        if let Some(id) = id {
+            show_live(app, &id);
+        }
+        return;
+    }
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == name) {
         open.present();
         return;
@@ -170,6 +198,9 @@ mod tests {
         assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
         assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
         assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
+        let live = args(&["trayward-gtk", "live", "0b8f-11"]);
+        assert_eq!((which(&live), live_id(&live).as_deref()), (LIVE, Some("0b8f-11")));
+        assert_eq!(live_id(&args(&["trayward-gtk", "live"])), None);
         // The program's own name is no request.
         assert_eq!(which(&args(&["statistics"])), SETTINGS);
     }

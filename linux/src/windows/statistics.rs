@@ -1,56 +1,79 @@
 //! The statistics window: what Claude Code did in a period (today, the last 7 or 30 days, all
 //! time), from its transcripts as the core counts them (`trayward_core::stats::overview`):
 //! the totals, the projects, the models, the tools and commands, the sessions that wrote the
-//! most. Counting can take seconds: it runs on a thread, with a spinner meanwhile.
+//! most. A project or a session opens a page of its own, and so do the weeks; a session's page
+//! opens its live view (`live.rs`). Counting can take seconds: it runs on a thread, with a
+//! spinner meanwhile.
 
 use super::format::{count, duration};
-use super::frame;
 use crate::i18n::{f, t};
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::collections::HashSet;
+use trayward_core::alerts::{self, Week};
 use trayward_core::registry::Source;
-use trayward_core::stats::{self, Overview, Period};
+use trayward_core::stats::{self, Overview, Period, SessionData};
 use trayward_core::transcripts::tokens;
-use trayward_core::{os, timefmt, usage, vscode_state};
+use trayward_core::{os, store, timefmt, usage, vscode_state};
 
 /// How many of a list are shown.
 const TOP: usize = 10;
 
-/// The statistics window.
+/// The statistics window: the period's overview, and the pages it opens over it.
 pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
+    let nav = adw::NavigationView::new();
     let header = adw::HeaderBar::new();
     let periods = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     periods.add_css_class("linked");
     header.set_title_widget(Some(&periods));
+    let weeks = gtk::Button::builder().icon_name("x-office-calendar-symbolic").tooltip_text(t("Weeks")).build();
+    header.pack_end(&weeks);
+    let (stack, scroll) = loading();
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&stack));
+    nav.add(&adw::NavigationPage::builder().title(t("Statistics")).child(&view).build());
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title(t("Trayward statistics"))
+        .default_width(720)
+        .default_height(760)
+        .content(&nav)
+        .build();
+
+    let mut first: Option<gtk::ToggleButton> = None;
+    for period in Period::ALL {
+        let button = gtk::ToggleButton::with_label(t(period.label()));
+        button.set_group(first.as_ref());
+        let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
+        button.connect_toggled(move |b| {
+            if b.is_active() {
+                load(period, &stack, &scroll, &nav);
+            }
+        });
+        periods.append(&button);
+        first.get_or_insert(button);
+    }
+    let to = nav.clone();
+    weeks.connect_clicked(move |_| push(&to, t("Weeks"), count_weeks, |w, _| weeks_page(w)));
+    // The last 7 days first, as on Windows.
+    if let Some(week) = periods.first_child().and_then(|c| c.next_sibling()).and_downcast::<gtk::ToggleButton>() {
+        week.set_active(true);
+    }
+    window
+}
+
+/// A spinner, and in its place once there's something to show, a scrolled page.
+fn loading() -> (gtk::Stack, gtk::ScrolledWindow) {
     let stack = gtk::Stack::new();
     let spinner = gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build();
     let waiting = gtk::Box::new(gtk::Orientation::Vertical, 0);
     waiting.set_valign(gtk::Align::Center);
     waiting.append(&spinner);
     stack.add_named(&waiting, Some("waiting"));
-    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
     stack.add_named(&scroll, Some("shown"));
-    let (window, _toasts) = frame(app, t("Trayward statistics"), (720, 760), &header, &stack);
-
-    let mut first: Option<gtk::ToggleButton> = None;
-    for period in Period::ALL {
-        let button = gtk::ToggleButton::with_label(t(period.label()));
-        button.set_group(first.as_ref());
-        let (stack, scroll) = (stack.clone(), scroll.clone());
-        button.connect_toggled(move |b| {
-            if b.is_active() {
-                load(period, &stack, &scroll);
-            }
-        });
-        periods.append(&button);
-        first.get_or_insert(button);
-    }
-    // The last 7 days first, as on Windows.
-    if let Some(week) = periods.first_child().and_then(|c| c.next_sibling()).and_downcast::<gtk::ToggleButton>() {
-        week.set_active(true);
-    }
-    window
+    (stack, scroll)
 }
 
 thread_local! {
@@ -59,31 +82,66 @@ thread_local! {
 }
 
 /// Counts `period` on a thread and shows it, unless another period was asked for meanwhile.
-fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow) {
+fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &adw::NavigationView) {
     stack.set_visible_child_name("waiting");
     let asked = ASKED.with(|a| {
         a.set(a.get() + 1);
         a.get()
     });
-    let (stack, scroll) = (stack.clone(), scroll.clone());
+    let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
     glib::spawn_future_local(async move {
         let Ok(o) = gio::spawn_blocking(move || count_period(period)).await else { return };
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
-        scroll.set_child(Some(&page(&o)));
+        scroll.set_child(Some(&page(&o, None, &nav)));
         stack.set_visible_child_name("shown");
     });
 }
 
+/// Pushes a page titled `title` over the others: a spinner while `work` runs on a thread, then
+/// what `build` makes of its answer (it can push more pages on `nav`).
+fn push<T: Send + 'static>(
+    nav: &adw::NavigationView,
+    title: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    build: impl FnOnce(&T, &adw::NavigationView) -> gtk::Widget + 'static,
+) {
+    let (stack, scroll) = loading();
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&stack));
+    nav.push(&adw::NavigationPage::builder().title(title).child(&view).build());
+    let nav = nav.clone();
+    glib::spawn_future_local(async move {
+        let Ok(found) = gio::spawn_blocking(work).await else { return };
+        scroll.set_child(Some(&build(&found, &nav)));
+        stack.set_visible_child_name("shown");
+    });
+}
+
+/// This PC's Claude Code.
+fn roots() -> [Source; 1] {
+    [Source { distro: None, config_dir: usage::config_dir() }]
+}
+
 /// Everything in `period`, over this PC's Claude Code.
 fn count_period(period: Period) -> Overview {
-    let roots = [Source { distro: None, config_dir: usage::config_dir() }];
     let now = os::now_ms() / 1000;
     let offset = timefmt::offsets();
     let from = period.start(stats::day_start_at(now, &offset), &offset);
-    let archived: HashSet<String> = vscode_state::archived_sessions().unwrap_or_default();
-    stats::overview(&roots, from, now + 1, &offset, &archived)
+    stats::overview(&roots(), from, now + 1, &offset, &archived())
+}
+
+/// The sessions archived in VS Code.
+fn archived() -> HashSet<String> {
+    vscode_state::archived_sessions().unwrap_or_default()
+}
+
+/// The weeks, newest first: as counted from the transcripts, and those the tray kept (whose
+/// transcripts may be gone).
+fn count_weeks() -> Vec<Week> {
+    alerts::all_weeks(&store::read().weeks, stats::weeks(&roots(), &timefmt::offsets()))
 }
 
 /// A row: a title, what it's about and its number, all shown as text (never as markup: names
@@ -99,17 +157,36 @@ fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::ActionRow {
     row
 }
 
+/// [`row`] that opens a page: `open` when it's activated.
+fn opens(row: adw::ActionRow, open: impl Fn() + 'static) -> adw::ActionRow {
+    row.set_activatable(true);
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row.connect_activated(move |_| open());
+    row
+}
+
 fn group(title: &str) -> adw::PreferencesGroup {
     adw::PreferencesGroup::builder().title(title).build()
 }
 
-/// The page of an overview.
-fn page(o: &Overview) -> gtk::Widget {
+/// A page's content, clamped to a readable width.
+fn content() -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
     content.set_margin_top(24);
     content.set_margin_bottom(24);
     content.set_margin_start(12);
     content.set_margin_end(12);
+    content
+}
+
+fn clamped(content: &gtk::Box) -> gtk::Widget {
+    adw::Clamp::builder().maximum_size(720).child(content).build().upcast()
+}
+
+/// The page of an overview: of all projects, or of `project`'s sessions (whose projects aren't
+/// listed). A project and a session open their pages over it.
+fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::Widget {
+    let content = content();
     let s = &o.summary;
     if o.sessions == 0 && s.prompts == 0 {
         let empty = adw::StatusPage::builder()
@@ -134,12 +211,22 @@ fn page(o: &Overview) -> gtk::Widget {
     totals.add(&row(t("Errors"), None, &count(u64::from(s.errors))));
     content.append(&totals);
 
-    if !o.projects.is_empty() {
+    if project.is_none() && !o.projects.is_empty() {
         let projects = group(t("Projects"));
         for p in o.projects.iter().take(TOP) {
             let sessions =
                 if p.sessions == 1 { f("{0} session", &[&p.sessions]) } else { f("{0} sessions", &[&p.sessions]) };
-            projects.add(&row(&p.name, Some(&sessions), &tokens(p.output)));
+            let (name, from, to, nav) = (p.name.clone(), o.from, o.to, nav.clone());
+            let open = move || {
+                let project = name.clone();
+                let work = move || {
+                    let offset = timefmt::offsets();
+                    stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
+                };
+                let name = name.clone();
+                push(&nav, &name.clone(), work, move |o, nav| page(o, Some(&name), nav));
+            };
+            projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
         }
         content.append(&projects);
     }
@@ -163,9 +250,172 @@ fn page(o: &Overview) -> gtk::Widget {
     if !o.top.is_empty() {
         let top = group(t("Sessions that wrote the most"));
         for session in o.top.iter().take(TOP) {
-            top.add(&row(&session.title, Some(&session.project), &tokens(session.output)));
+            let (id, title, nav) = (session.id.clone(), session.title.clone(), nav.clone());
+            let open = move || open_session(&nav, &id, &title);
+            top.add(&opens(row(&session.title, Some(&session.project), &tokens(session.output)), open));
         }
         content.append(&top);
     }
-    adw::Clamp::builder().maximum_size(720).child(&content).build().upcast()
+    clamped(&content)
+}
+
+/// Pushes session `id`'s page (titled `title`), counted on a thread.
+fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
+    let id = id.to_string();
+    // Whether it runs now: only then does it have a live view.
+    let work = move || {
+        let running = trayward_core::registry::list(&roots()[0]).is_some_and(|l| l.iter().any(|l| l.id == id));
+        (stats::session(&roots(), &id), running)
+    };
+    push(nav, title, work, |(d, running), _| match d {
+        Some(d) => session_page(d, *running),
+        None => adw::StatusPage::builder()
+            .icon_name("dialog-question-symbolic")
+            .title(t("This session's transcript is gone"))
+            .build()
+            .upcast(),
+    });
+}
+
+/// When something was: its local day and time.
+fn when(unix: i64) -> String {
+    format!("{} {}", os::local_date(unix), os::local_time(unix, false))
+}
+
+/// One session's page: its numbers, when it ran, its models and subagents, the space its files
+/// take, the command that resumes it in its folder (not once its transcript is gone), and its
+/// live view while it runs (`running`; Copilot's have none).
+fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
+    let content = content();
+    let s = &d.summary;
+    let about = group(t("This session"));
+    if let Some(cwd) = &d.stats.cwd {
+        about.add(&row(t("Project"), Some(cwd), &stats::project_name(cwd)));
+    }
+    if let (Some(first), Some(last)) = (d.stats.first_at, d.stats.last_at) {
+        about.add(&row(t("Started"), None, &when(first)));
+        about.add(&row(t("Last activity"), None, &when(last)));
+    }
+    about.add(&row(t("Prompts"), None, &count(u64::from(s.prompts))));
+    about.add(&row(t("Tokens written"), Some(t("Claude's replies, subagents included")), &tokens(s.output())));
+    about.add(&row(t("At API prices"), None, &stats::dollars(s.total_cost())));
+    about.add(&row(t("Time working"), None, &duration(s.working_secs())));
+    about.add(&row(t("Tool calls"), None, &count(u64::from(s.tool_calls))));
+    about.add(&row(t("Errors"), None, &count(u64::from(s.errors))));
+    if s.added + s.removed > 0 {
+        about.add(&row(t("Lines added and removed"), None, &format!("+{} −{}", count(s.added), count(s.removed))));
+    }
+    if d.kept {
+        about.set_description(Some(t("Its transcript is gone: these are the numbers Trayward kept.")));
+    }
+    content.append(&about);
+
+    if !d.models.is_empty() {
+        let models = group(t("Models"));
+        for m in &d.models {
+            models.add(&row(&m.name, Some(&stats::dollars(m.cost)), &tokens(m.output)));
+        }
+        content.append(&models);
+    }
+    if !d.agents.is_empty() {
+        let agents = group(t("Subagents"));
+        for a in d.agents.iter().take(TOP) {
+            let kind = match &a.model {
+                Some(model) => format!("{} · {model}", a.kind),
+                None => a.kind.clone(),
+            };
+            agents.add(&row(&a.description, Some(&kind), &tokens(a.output)));
+        }
+        content.append(&agents);
+    }
+    if !d.storage.is_empty() {
+        let storage = group(t("Space on disk"));
+        for u in &d.storage {
+            storage.add(&row(&storage_label(&u.label), None, &stats::bytes(u.size.bytes)));
+        }
+        content.append(&storage);
+    }
+
+    let more = group(t("More"));
+    let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
+    let live = running && !d.kept && !d.id.starts_with(trayward_core::copilot::ID_PREFIX);
+    if let Some(cwd) = resume {
+        more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
+    }
+    if live {
+        let live = adw::ActionRow::builder()
+            .title(t("Live view"))
+            .subtitle(t("Its prompts, replies and tool calls as they come"))
+            .build();
+        let id = d.id.clone();
+        let live = opens(live, move || {
+            let app = gio::Application::default().and_downcast::<adw::Application>();
+            if let Some(app) = app {
+                super::show_live(&app, &id);
+            }
+        });
+        more.add(&live);
+    }
+    if resume.is_some() || live {
+        content.append(&more);
+    }
+    clamped(&content)
+}
+
+/// The command that resumes a session, to copy.
+fn resume_row(resume: String) -> adw::ActionRow {
+    let command = adw::ActionRow::builder().title(t("Resume it")).subtitle(&resume).use_markup(false).build();
+    command.set_subtitle_selectable(true);
+    let copy = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(t("Copy"))
+        .valign(gtk::Align::Center)
+        .build();
+    copy.connect_clicked(move |button| {
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(&resume);
+        }
+        button.set_icon_name("object-select-symbolic");
+    });
+    command.add_suffix(&copy);
+    command
+}
+
+/// What a session's files are, in the app's language (a folder of its own by its name).
+fn storage_label(label: &str) -> String {
+    match label {
+        "Transcript" => t("Transcript"),
+        "Subagent transcripts" => t("Subagent transcripts"),
+        "Saved tool output" => t("Saved tool output"),
+        "File history" => t("File history"),
+        "Session environment" => t("Session environment"),
+        other => return other.to_string(),
+    }
+    .to_string()
+}
+
+/// The weeks, newest first: Monday to Sunday, each with what Claude did in it.
+fn weeks_page(weeks: &[Week]) -> gtk::Widget {
+    let content = content();
+    let list = adw::PreferencesGroup::builder().description(t("Monday to Sunday, newest first")).build();
+    let shown: Vec<&Week> = weeks.iter().filter(|w| w.prompts > 0 || w.tokens > 0).collect();
+    if shown.is_empty() {
+        return adw::StatusPage::builder()
+            .icon_name("x-office-calendar-symbolic")
+            .title(t("No weeks yet"))
+            .description(t("Claude Code's sessions show here once there are some."))
+            .build()
+            .upcast();
+    }
+    for w in shown {
+        let title = format!("{} – {}", os::local_date(w.start), os::local_date(w.start + 6 * 86_400));
+        let prompts = if w.prompts == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&w.prompts]) };
+        let sessions =
+            if w.sessions == 1 { f("{0} session", &[&w.sessions]) } else { f("{0} sessions", &[&w.sessions]) };
+        let worked = f("Claude worked {0}", &[&duration(w.working)]);
+        let about = [prompts, sessions, worked, stats::dollars(w.cost)].join(" · ");
+        list.add(&row(&title, Some(&about), &tokens(w.tokens)));
+    }
+    content.append(&list);
+    clamped(&content)
 }
