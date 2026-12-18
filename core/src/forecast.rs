@@ -89,6 +89,10 @@ pub enum Budget {
 /// Sunday; the days without one share what the others leave, adaptive or even.
 pub type DayBudgets = [Option<u8>; 7];
 
+/// How a week is split into its days where nothing else is chosen: what's left spread over the
+/// days to come, no day with a budget of its own.
+pub const DEFAULT_SPLIT: (Budget, Option<DayBudgets>) = (Budget::Adaptive, None);
+
 /// Budgets as typed: none when no day has one.
 pub fn own_budgets(typed: DayBudgets) -> Option<DayBudgets> {
     typed.iter().any(Option::is_some).then_some(typed)
@@ -483,7 +487,7 @@ pub fn day_spans(start: i64, end: i64, offset: Offset) -> [(i64, i64); 7] {
 /// The plan with days from UTC midnight and adaptive budgets: for what doesn't
 /// depend on the days (the pace, when the limit runs out), and for tests.
 pub fn plan(history: &[Sample], used: f64, resets_at: i64, now: i64) -> Plan {
-    plan_with(history, used, resets_at, now, (Budget::Adaptive, None), &|_| 0)
+    plan_with(history, used, resets_at, now, DEFAULT_SPLIT, &|_| 0)
 }
 
 /// The plan with the days' budgets set as `split` says: adaptive or even, and the

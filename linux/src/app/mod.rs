@@ -908,7 +908,7 @@ impl App {
                 // A window that just ended: kept with its days, for the statistics' weeks from reset
                 // to reset (the days split as on Windows by default).
                 if u.weekly.is_some() && !demo::active() {
-                    let split = (forecast::Budget::Adaptive, None);
+                    let split = forecast::DEFAULT_SPLIT;
                     let saved = &mut self.saved;
                     forecast::save_limit_weeks(
                         &mut saved.limit_weeks,

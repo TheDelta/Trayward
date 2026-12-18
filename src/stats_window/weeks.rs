@@ -163,9 +163,11 @@ fn limit_week_row(
     Ok(())
 }
 
-/// The limit's weeks as CSV, in the list's order (the core's `export::limit_weeks`).
-pub(super) fn limit_csv(l: &[forecast::LimitWeek], order: &Order) -> (String, String) {
-    ("limit-weeks".to_string(), trayward_core::export::limit_weeks(&limit_rows(l, order)))
+/// The limit's weeks as CSV, in the list's order (the core's `export::limit_weeks`), and the
+/// file's name, made as every list's is.
+pub(super) fn limit_csv(l: &[forecast::LimitWeek], order: &Order, now: i64) -> (String, String) {
+    let name = trayward_core::export::file_name("limit-weeks", now);
+    (name, trayward_core::export::limit_weeks(&limit_rows(l, order)))
 }
 
 /// The weeks in the order the list shows them (and the CSV has them).

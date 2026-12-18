@@ -171,7 +171,7 @@ struct Weeks {
 fn count_weeks() -> Weeks {
     let saved = store::read();
     let now = os::now_ms() / 1000;
-    let split = (forecast::Budget::Adaptive, None);
+    let split = forecast::DEFAULT_SPLIT;
     let weekly = saved.usage.and_then(|u| u.weekly);
     let current = forecast::current_limit_week(&saved.history, weekly, now, split, &timefmt::utc_offset);
     Weeks {
@@ -366,11 +366,9 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::files(&roots(), from, to);
             push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-                let list = lists::List {
-                    search: Some(found::file_matches as fn(&stats::FileRow, &str) -> bool),
-                    sort: Some(lists::Sort { first: FileSort::Edits, sort: found::sort_files }),
-                    export: Some(lists::Export { kind: "files", csv: csv::files }),
-                };
+                let list = lists::List::searched(found::file_matches)
+                    .sorted(FileSort::Edits, found::sort_files)
+                    .saved("files", csv::files);
                 lists::page(f.clone(), list, lists::file_row)
             });
         }
@@ -415,11 +413,9 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::sessions(&roots(), &archived());
             push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
                 let nav = nav.clone();
-                let offers = lists::List {
-                    search: Some(found::session_matches as fn(&SessionInfo, &str) -> bool),
-                    sort: Some(lists::Sort { first: SessionSort::Recent, sort: found::sort_sessions }),
-                    export: Some(lists::Export { kind: "sessions", csv: csv::sessions }),
-                };
+                let offers = lists::List::searched(found::session_matches)
+                    .sorted(SessionSort::Recent, found::sort_sessions)
+                    .saved("sessions", csv::sessions);
                 lists::page(list.clone(), offers, move |s| {
                     let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
                     opens(lists::session_row(s), move || open_session(&nav, &id, &title))
@@ -434,11 +430,9 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::projects(&stats::sessions(&roots(), &archived()));
             push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
                 let nav = nav.clone();
-                let offers = lists::List {
-                    search: Some(found::project_matches as fn(&stats::ProjectInfo, &str) -> bool),
-                    sort: Some(lists::Sort { first: ProjectSort::Recent, sort: found::sort_projects }),
-                    export: Some(lists::Export { kind: "projects", csv: csv::projects }),
-                };
+                let offers = lists::List::searched(found::project_matches)
+                    .sorted(ProjectSort::Recent, found::sort_projects)
+                    .saved("projects", csv::projects);
                 lists::page(list.clone(), offers, move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
                     opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
@@ -692,7 +686,8 @@ fn about(text: &str, list: gtk::Widget) -> gtk::Widget {
 
 /// Every week, Monday to Sunday, the latest first: what the weekly summary says of it.
 fn calendar_weeks(weeks: &[Week]) -> gtk::Widget {
-    let shown: Vec<Week> = weeks.iter().filter(|w| w.prompts > 0 || w.tokens > 0).cloned().collect();
+    // Every week, as on Windows: one nothing was done in has its line too.
+    let shown = weeks.to_vec();
     if shown.is_empty() {
         return adw::StatusPage::builder()
             .icon_name("x-office-calendar-symbolic")
@@ -701,11 +696,9 @@ fn calendar_weeks(weeks: &[Week]) -> gtk::Widget {
             .build()
             .upcast();
     }
-    let offers = super::lists::List {
-        search: None,
-        sort: Some(super::lists::Sort { first: WeekSort::Recent, sort: trayward_core::lists::sort_weeks }),
-        export: Some(super::lists::Export { kind: "weeks", csv: csv::weeks }),
-    };
+    let offers = super::lists::List::plain()
+        .sorted(WeekSort::Recent, trayward_core::lists::sort_weeks)
+        .saved("weeks", csv::weeks);
     let list = super::lists::page(shown, offers, |w| {
         let title = format!("{} – {}", os::local_date(w.start), os::local_date(w.start + 6 * 86_400));
         let prompts = if w.prompts == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&w.prompts]) };
@@ -729,11 +722,9 @@ fn limit_weeks(limits: &[LimitWeek], now: i64) -> gtk::Widget {
             .build()
             .upcast();
     }
-    let offers = super::lists::List {
-        search: None,
-        sort: Some(super::lists::Sort { first: LimitSort::Recent, sort: trayward_core::lists::sort_limit_weeks }),
-        export: Some(super::lists::Export { kind: "limit-weeks", csv: csv::limit_weeks }),
-    };
+    let offers = super::lists::List::plain()
+        .sorted(LimitSort::Recent, trayward_core::lists::sort_limit_weeks)
+        .saved("limit-weeks", csv::limit_weeks);
     let list = super::lists::page(limits.to_vec(), offers, move |w| {
         use trayward_core::lists::{busiest_day, limit_week_dates, limit_week_note};
         let days = f("busiest day {0} · days over {1}", &[&busiest_day(w), &w.days_over()]);
