@@ -225,7 +225,7 @@ struct App {
     /// What the activity log remembers between the companion's reports (the log itself is kept
     /// in `saved`).
     web_log: web::activity::Recorder,
-    /// The jobs phones hand over: which sessions keys go into, which run in tmux.
+    /// The jobs phones hand over: which sessions keys go into, whose terminals take keys.
     sending: crate::send::Sending,
     /// How long the GPG signing key stays unlocked, as far as is known.
     gpg: gpg::Timer,
@@ -873,13 +873,13 @@ impl App {
         self.look_live();
     }
 
-    /// While a live view is open and its session waits for the user in tmux: the dialog there,
-    /// read on a thread of its own now and then (the core's rules).
+    /// While a live view is open and its session waits for the user in a terminal keys reach: the
+    /// dialog there, read on a thread of its own now and then (the core's rules).
     fn look_live(&mut self) {
         let Some(id) = self.live.following().map(str::to_string) else { return };
         let Some(s) = self.saved.sessions.get(&id) else { return };
         let waits = s.status == Status::NeedsInput;
-        let place = crate::send::place(s).filter(|p| self.sending.reach.tmux(*p));
+        let place = crate::send::place(s).filter(|p| self.sending.reach.reachable(*p));
         let pressing = self.sending.pressing(&id);
         let Some(started) = self.live.start_look(&id, waits && place.is_some(), pressing) else { return };
         let Some(place) = place else { return };
@@ -893,7 +893,8 @@ impl App {
     /// Option `number` of session `id`'s dialog, picked in its live view: its key is pressed if
     /// the dialog is still the one read; a notification says when it couldn't be.
     fn answer_live(&mut self, id: &str, number: u32) {
-        let place = self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.tmux(*p));
+        let place =
+            self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.reachable(*p));
         let pick = self.live.pick(id, number, place.is_some(), self.sending.pressing(id));
         let (trayward_core::terminal::live::Pick::Press(answer), Some(place)) = (pick, place) else { return };
         self.sending.press(id);
@@ -1272,7 +1273,7 @@ impl App {
                 agents: s.agents.len(),
                 watching: None,
                 live: true,
-                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.tmux(p)),
+                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
             })
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {

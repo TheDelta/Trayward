@@ -1,9 +1,10 @@
 //! The live view's dialog on the tray's side: while a live view (`trayward-gtk live <id>`) is
 //! open, it asks the tray every second (`App1.Look`); while its session waits for the user in
-//! tmux, the tray reads the dialog there (again every few seconds, the core's rules in
-//! `trayward_core::terminal::live`) and tells the window what it asks and which options it may
-//! pick (`App1.State`). A pick (`App1.Answer`) presses its key, if the dialog is still the one
-//! read. The user is at the PC: no waiting for the keyboard to rest.
+//! a terminal keys reach (tmux, GNU screen, kitty, WezTerm), the tray reads the dialog there
+//! (again every few seconds, the core's rules in `trayward_core::terminal::live`) and tells the
+//! window what it asks and which options it may pick (`App1.State`). A pick (`App1.Answer`)
+//! presses its key, if the dialog is still the one read. The user is at the PC: no waiting for
+//! the keyboard to rest.
 
 use std::time::{Duration, Instant};
 use trayward_core::os;

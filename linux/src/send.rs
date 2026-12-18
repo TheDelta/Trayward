@@ -1,11 +1,13 @@
 //! Typing into a session from a phone (experimental, off until switched on, with a PIN): the
 //! web companion hands over a phone's job (a text, its dialog read or answered, its turn
 //! stopped) once the phone's right, its PIN and the text are checked, and waits for what became
-//! of it. Here it's done only in a session that runs in tmux on this PC: the core decides first
-//! (`trayward_core::terminal::jobs`), then its checks run before and after each key
-//! (`trayward_core::terminal`: nobody at the PC, an empty input line, the dialog the answer is
-//! for), and tmux presses the keys ([`Tmux`]). A terminal that isn't tmux can't be typed into
-//! from outside. The tray shows each job as a notification, so nothing is typed unseen.
+//! of it. Here it's done only in a session whose terminal takes keys from outside: a tmux pane,
+//! a GNU screen window, a kitty window (with remote control on) or a WezTerm pane on this PC
+//! ([`Pane`]). The core decides first (`trayward_core::terminal::jobs`), then its checks run
+//! before and after each key (`trayward_core::terminal`: nobody at the PC, an empty input line,
+//! the dialog the answer is for), and that terminal's program presses the keys. Other terminals
+//! take no keys from outside. The tray shows each job as a notification, so nothing is typed
+//! unseen.
 
 use crate::idle;
 use std::collections::HashMap;
@@ -15,7 +17,9 @@ use std::time::{Duration, Instant};
 use trayward_core::os;
 use trayward_core::sessions::Session;
 use trayward_core::terminal::jobs::{self, Jobs, Situation};
-use trayward_core::terminal::tmux::{self, Resolved, Sh, Tmux};
+use trayward_core::terminal::pane::Pane;
+use trayward_core::terminal::reach;
+use trayward_core::terminal::tmux::{self, Resolved, Sh};
 use trayward_core::terminal::{self as keys, Typed};
 use trayward_core::web::page::{Done, Job};
 use trayward_core::web::router::{Answer, NotNow};
@@ -49,7 +53,8 @@ pub fn place(s: &Session) -> Option<Place> {
 
 /// How long finding a session's pane may take when no phone waits for it.
 const LOOK_TIME: Duration = Duration::from_secs(10);
-/// After finding out failed (not that it isn't in tmux), it's asked again after this long.
+/// After finding out failed (not that its terminal can't be reached), it's asked again after this
+/// long.
 const RETRY: Duration = Duration::from_secs(60);
 /// Places kept, at most: more, and all are forgotten (and found out again).
 const KEPT: usize = 256;
@@ -59,12 +64,13 @@ const KEPT: usize = 256;
 enum Known {
     /// Being found out.
     Asking,
-    /// A tmux pane, or not; after a failure, until when that holds.
-    Tmux(bool, Option<Instant>),
+    /// A pane keys reach, or not; after a failure, until when that holds.
+    Reached(bool, Option<Instant>),
 }
 
-/// Whether sessions run in tmux, found out on a thread of its own (one run of the core's
-/// script each) and kept by place: a process's terminal doesn't change.
+/// Whether sessions' terminals take keys from outside, found out on a thread of its own (a run
+/// of the core's script, and of the terminal's program, each) and kept by place: a process's
+/// terminal doesn't change.
 #[derive(Clone, Default)]
 pub struct Reach(Arc<Mutex<HashMap<Place, Known>>>);
 
@@ -73,13 +79,13 @@ impl Reach {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether `place`'s terminal is a tmux pane; until that's known, not (it's found out on
-    /// the side, and the page offers sending once it is).
-    pub fn tmux(&self, place: Place) -> bool {
+    /// Whether `place`'s terminal takes keys from outside; until that's known, not (it's found
+    /// out on the side, and the page offers sending once it is).
+    pub fn reachable(&self, place: Place) -> bool {
         let mut known = self.lock();
         match known.get(&place) {
             Some(Known::Asking) => return false,
-            Some(Known::Tmux(tmux, again)) if again.is_none_or(|at| Instant::now() < at) => return *tmux,
+            Some(Known::Reached(reached, again)) if again.is_none_or(|at| Instant::now() < at) => return *reached,
             _ => {}
         }
         if known.len() >= KEPT {
@@ -97,22 +103,25 @@ impl Reach {
 }
 
 /// What finding a place's pane says for good, or for a while ([`RETRY`]) after a failure.
-fn known_of(found: &Result<Tmux<Sh>, Typed>) -> Known {
+fn known_of(found: &Result<Pane<Sh>, Typed>) -> Known {
     match found {
-        Ok(_) => Known::Tmux(true, None),
-        Err(Typed::Unreachable | Typed::Gone) => Known::Tmux(false, None),
-        Err(_) => Known::Tmux(false, Some(Instant::now() + RETRY)),
+        Ok(_) => Known::Reached(true, None),
+        Err(Typed::Unreachable | Typed::Gone) => Known::Reached(false, None),
+        Err(_) => Known::Reached(false, Some(Instant::now() + RETRY)),
     }
 }
 
-/// The tmux pane `place`'s Claude Code runs in, if it's still that process (and, with `keys`,
-/// the program in front in its terminal), found by `until`; another terminal can't be reached.
-fn target(place: Place, until: Instant, keys: bool) -> Result<Tmux<Sh>, Typed> {
+/// The pane `place`'s Claude Code runs in, if it's still that process (and, with `keys`, the
+/// program in front in its terminal), found by `until`: a tmux pane, else a screen, kitty or
+/// WezTerm pane its environment names and that terminal confirms ([`reach::find`]); another
+/// terminal can't be reached.
+fn target(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Typed> {
     // Its name as it is now: the start time says whether it's the same process.
     let comm = std::fs::read_to_string(format!("/proc/{}/comm", place.pid)).map_err(|_| Typed::Gone)?;
     match tmux::resolve(&Sh, place.pid, Some(place.started), comm.trim(), keys, until)? {
-        Resolved::Tmux(socket, pane) => Ok(Tmux::new(Sh, socket, pane, until)),
-        Resolved::Tty(_) | Resolved::VsCode => Err(Typed::Unreachable),
+        Resolved::Tmux(socket, pane) => Ok(Pane::new(Sh, socket, pane, until)),
+        Resolved::Tty(tty) => reach::find(&Sh, place.pid, &tty, until),
+        Resolved::VsCode => Err(Typed::Unreachable),
     }
 }
 
@@ -158,7 +167,7 @@ impl Sending {
         switches: &Switches,
         through: impl FnOnce(After) + Send + 'static,
     ) -> Option<String> {
-        let place = s.and_then(place).filter(|p| switches.sending && self.reach.tmux(*p));
+        let place = s.and_then(place).filter(|p| switches.sending && self.reach.reachable(*p));
         let situation = Situation {
             late: Instant::now() > deadline,
             kept: switches.kept,
@@ -231,7 +240,7 @@ impl Sending {
     }
 }
 
-/// The dialog `place`'s session shows in its tmux pane, for the live view (none found, or out
+/// The dialog `place`'s session shows in its pane, for the live view (none found, or out
 /// of reach).
 pub fn look(place: Place) -> Option<Dialog> {
     let pane = target(place, Instant::now() + LOOK_TIME, false).ok()?;
@@ -276,14 +285,14 @@ mod tests {
         assert_eq!(place(&wsl), None);
     }
 
-    /// Another terminal than tmux, or a process gone: not for good; a failure: for a while.
+    /// A terminal keys can't reach, or a process gone: not for good; a failure: for a while.
     #[test]
     fn keeps_what_it_found_out() {
-        assert_eq!(known_of(&Err(Typed::Unreachable)), Known::Tmux(false, None));
-        assert_eq!(known_of(&Err(Typed::Gone)), Known::Tmux(false, None));
+        assert_eq!(known_of(&Err(Typed::Unreachable)), Known::Reached(false, None));
+        assert_eq!(known_of(&Err(Typed::Gone)), Known::Reached(false, None));
         let failed = known_of(&Err(Typed::Failed("it took too long".into())));
-        assert!(matches!(failed, Known::Tmux(false, Some(at)) if at > Instant::now()));
-        // A process that isn't there: not tmux, without a script run.
+        assert!(matches!(failed, Known::Reached(false, Some(at)) if at > Instant::now()));
+        // A process that isn't there: not reached, without a script run.
         assert!(matches!(
             target(Place { pid: u32::MAX, started: 1 }, Instant::now() + LOOK_TIME, false),
             Err(Typed::Gone)
@@ -304,7 +313,7 @@ mod tests {
         let on = Switches { kept: true, sending: true, answering: false };
         assert!(sending.job(job.clone(), reply.clone(), later, None, &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Gone));
-        // Its terminal not known to be tmux (yet): not here.
+        // Its terminal not known to take keys (yet): not here.
         assert!(sending.job(job, reply, later, Some(&s), &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Elsewhere));
     }
@@ -322,12 +331,15 @@ mod tests {
     static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A stand-in for Claude Code in a real tmux pane, on a tmux server of the test's own (never
-    /// the user's): a Python program that draws its input line (`line`), a permission dialog
-    /// (`dialog`) or a turn running (`working`), and logs each read. Stopped when dropped.
+    /// the user's), or in a GNU screen window (its sockets in a folder of the test's own): a
+    /// Python program that draws its input line (`line`), a permission dialog (`dialog`) or a turn
+    /// running (`working`), and logs each read. Stopped when dropped.
     struct Pane {
         server: String,
         log: String,
         pid: u32,
+        /// In screen: the folder of its sockets.
+        screen: Option<String>,
     }
 
     const FAKE: &str = r#"import json, os, sys, tty
@@ -345,7 +357,8 @@ if mode == "dialog":
 else:
     draw()
 tty.setraw(0)
-open(log + ".ready", "w").close()
+with open(log + ".ready", "w") as f:
+    f.write(str(os.getpid()))
 while True:
     data = os.read(0, 4096).decode("utf-8", "replace")
     with open(log, "a") as f:
@@ -373,7 +386,26 @@ i=0; while [ ! -e "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 sleep 0.2
 tmux -L "$s" display-message -p '#{pane_pid}'"#;
             let pid = sh(start, &[&server, &log, mode, FAKE]).trim().parse().unwrap();
-            Some(Pane { server, log, pid })
+            Some(Pane { server, log, pid, screen: None })
+        }
+
+        /// The stand-in in a GNU screen window; none where screen or Python isn't installed.
+        fn start_in_screen(mode: &str) -> Option<Pane> {
+            if os::find_program("screen").is_none() || os::find_program("python3").is_none() {
+                eprintln!("no screen or python3: this test checks nothing here");
+                return None;
+            }
+            let n = SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let server = format!("trayward-send-{}-{n}", std::process::id());
+            let tmp = std::env::temp_dir().display().to_string();
+            let (log, sockets) = (format!("{tmp}/{server}.log"), format!("{tmp}/{server}.screens"));
+            let start = r#"s=$1; l=$2; m=$3; f=$4; d=$5
+mkdir -m 700 "$d" && SCREENDIR=$d screen -S "$s" -d -m python3 -c "$f" "$l" "$m" || exit 1
+i=0; while [ ! -s "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+sleep 0.2
+cat "$l.ready""#;
+            let pid = sh(start, &[&server, &log, mode, FAKE, &sockets]).trim().parse().unwrap();
+            Some(Pane { server, log, pid, screen: Some(sockets) })
         }
 
         /// The session as the tray knows it: Claude Code's process is the pane's.
@@ -393,7 +425,13 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
 
     impl Drop for Pane {
         fn drop(&mut self) {
-            sh(r#"tmux -L "$1" kill-server; rm -f "$2" "$2.ready""#, &[&self.server, &self.log]);
+            match &self.screen {
+                Some(sockets) => {
+                    let quit = r#"SCREENDIR=$3 screen -S "$1" -X quit; rm -rf "$2" "$2.ready" "$3""#;
+                    sh(quit, &[&self.server, &self.log, sockets])
+                }
+                None => sh(r#"tmux -L "$1" kill-server; rm -f "$2" "$2.ready""#, &[&self.server, &self.log]),
+            };
         }
     }
 
@@ -428,14 +466,14 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
         (said, after.recv_timeout(Duration::from_secs(1)).ok())
     }
 
-    /// A Sending that asks the test's PC, once it knows the pane is tmux (found out on the side,
+    /// A Sending that asks the test's PC, once it knows the pane is reached (found out on the side,
     /// as the page's status does).
     fn sending_for(s: &Session) -> Sending {
         let sending = Sending { pc: || Box::new(Away), ..Sending::default() };
         let at = place(s).unwrap();
         let found = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
-            sending.reach.tmux(at)
+            sending.reach.reachable(at)
         });
         assert!(found, "its pane wasn't found");
         sending
@@ -459,6 +497,19 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
         assert!(sending.job(job("more"), reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Busy));
         assert_eq!(pane.read().concat(), format!("{text}\r"));
+    }
+
+    /// The same in a GNU screen window: its pane found from the process's environment, and the
+    /// screen that holds it.
+    #[test]
+    fn types_a_phones_text_into_screen() {
+        let Some(pane) = Pane::start_in_screen("line") else { return };
+        let s = pane.session(Status::Idle);
+        let mut sending = sending_for(&s);
+        let job = Job::Send(Sent { id: "s1".into(), text: "it's \"$HOME\" ^M; done".into(), device: Phone::default() });
+        let (said, typed) = run(&mut sending, job, &s);
+        assert_eq!((said, typed), (Ok(Done::Sent), Some(Typed::Sent)), "{:?}", pane.read());
+        assert_eq!(pane.read().concat(), "it's \"$HOME\" ^M; done\r");
     }
 
     /// A turn stopped with Esc, from the phone.

@@ -1257,6 +1257,26 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   WSL window included, and is tried before that window's check. **Go to session** looks for the
   console of a tmux client that shows the pane's session (`tmux list-clients`).
 
+  **Other terminals on Linux** (`terminal::reach`): a session that's in no tmux pane may be in a
+  terminal that takes keys and gives its text from outside, named in its `/proc/<pid>/environ`
+  (only a process of the user's own), the innermost first: a **GNU screen** window (`STY`,
+  `WINDOW`, `SCREENDIR`; taken only while that screen's server, the `STY`'s pid, is one of the
+  session's parents), a **kitty** window (`KITTY_WINDOW_ID` and `KITTY_LISTEN_ON`, which kitty
+  sets only with its remote control listening on a socket; taken only while `kitten @ ls` shows
+  the session's process in front in that window, or that window's own process among its
+  parents), a **WezTerm** pane (`WEZTERM_PANE` and `WEZTERM_UNIX_SOCKET`; taken only while
+  `wezterm cli list` shows that pane on the session's terminal). Each name must be plain (an
+  absolute path, digits) and goes to the program as an argument. Each runs the same script as tmux
+  (`terminal::pane`), with its own way to read and type: screen with `hardcopy` (into a file of
+  its own, removed) and `stuff` (a text's `\`, `^` and `$` escaped, which screen would read; no
+  text with characters past 16 bits, such as emoji, which screen breaks), kitty with `kitten @
+get-text` and `send-text --stdin` (taken as it is) and `send-key`, WezTerm with `wezterm cli
+get-text` and `send-text --no-paste` (not as a paste), keys as the bytes a terminal sends. The
+  text goes in an environment variable and through standard input, never on a command line. The
+  same hash of what the checks read holds keys back when the pane changed since it was read.
+  Other terminals (GNOME Terminal, Konsole, Alacritty) take no keys from outside; zellij's actions
+  reach only the pane in focus.
+
   The settings keep the PIN's hash encrypted for the Windows account (DPAPI, like the MQTT
   password), and each device's right with the device (`Device::may_send`, in the state file).
 
@@ -1749,7 +1769,7 @@ The core, in `core/src/`:
 | `web/`            | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                     |
 | `web/data.rs`     | The page's status and live views as JSON                                                                              |
 | `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed                                     |
-| `terminal/`       | Keys in a session's terminal: the checks before and after each key, tmux panes, whether a phone's job is done         |
+| `terminal/`       | Keys in a session's terminal: the checks before and after each key, tmux, screen, kitty and WezTerm panes, jobs       |
 | `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                          |
 | `gpg.rs`          | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                   |
 | `status.rs`       | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                     |
@@ -1766,30 +1786,30 @@ The core, in `core/src/`:
 
 The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 
-| File           | Contents                                                                                |
-| -------------- | --------------------------------------------------------------------------------------- |
-| `lib.rs`       | What the two programs share; empty on other systems                                     |
-| `main.rs`      | The program `trayward`, the tray                                                        |
-| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write   |
-| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows         |
-| `windows/`     | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view        |
-| `app/`         | Its state and loop, running the core's decisions: refreshing, sessions, notifications   |
-| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                         |
-| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)  |
-| `icon.rs`      | The icon: the two limits drawn as bars                                                  |
-| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                      |
-| `autostart.rs` | "Start at login": the XDG autostart entry                                               |
-| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                          |
-| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                   |
-| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time        |
-| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                       |
-| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                         |
-| `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows) |
-| `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                |
-| `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)   |
-| `send.rs`      | Typing from a phone into a session that runs in tmux, as the core decides and checks    |
-| `state.rs`     | What the tray tells its windows (`App1.State`): status lines, the live view's dialog    |
-| `app/files.rs` | The session mailbox and the user's own extensions: the core's readers, what they read   |
+| File           | Contents                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `lib.rs`       | What the two programs share; empty on other systems                                      |
+| `main.rs`      | The program `trayward`, the tray                                                         |
+| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write    |
+| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows          |
+| `windows/`     | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view         |
+| `app/`         | Its state and loop, running the core's decisions: refreshing, sessions, notifications    |
+| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                          |
+| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)   |
+| `icon.rs`      | The icon: the two limits drawn as bars                                                   |
+| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                       |
+| `autostart.rs` | "Start at login": the XDG autostart entry                                                |
+| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                           |
+| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                    |
+| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time         |
+| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                        |
+| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                          |
+| `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows)  |
+| `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                 |
+| `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)    |
+| `send.rs`      | Typing from a phone into a session in tmux, screen, kitty or WezTerm, as the core checks |
+| `state.rs`     | What the tray tells its windows (`App1.State`): status lines, the live view's dialog     |
+| `app/files.rs` | The session mailbox and the user's own extensions: the core's readers, what they read    |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in

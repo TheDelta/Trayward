@@ -1,6 +1,7 @@
 //! Keys in a session's terminal: the checks before and after each key Trayward presses there
 //! for a phone or the live view, the same for every terminal it reaches ([`Term`]: a console on
-//! Windows, a tmux pane in WSL or on Linux, [`tmux`]).
+//! Windows, a tmux pane in WSL or on Linux, [`tmux`]; on Linux also a GNU screen, kitty or
+//! WezTerm pane, [`reach`]).
 //!
 //! It types only when nobody used the PC for a moment ([`AT_PC`], [`Pc`]) and the screen shows
 //! Claude Code's input line empty, and presses Enter only when the line then shows the text
@@ -8,9 +9,14 @@
 //! only while it's the one the answer is for, a turn stopped only while one runs. Else nothing
 //! is pressed, and it says why ([`Typed`]).
 
+pub mod gnu_screen;
 pub mod jobs;
+pub mod kitty;
 pub mod live;
+pub mod pane;
+pub mod reach;
 pub mod tmux;
+pub mod wezterm;
 
 use crate::web::router::Answer;
 use crate::web::screen::{self, Dialog, DialogKind, Line};
@@ -151,8 +157,9 @@ pub enum Key<'a> {
 }
 
 /// A terminal Trayward reads and presses keys in: on Windows the console its helper is attached
-/// to, or a tmux pane in WSL or on Linux ([`tmux::Tmux`]). The checks before and after each key
-/// are the same for every one (`type_checked` and the others).
+/// to, or a pane a program types into from outside, tmux in WSL or on Linux, screen, kitty or
+/// WezTerm on Linux ([`pane::Pane`]). The checks before and after each key are the same for
+/// every one (`type_checked` and the others).
 pub trait Term {
     /// What it shows now: its visible rows, top to bottom.
     fn screen(&self) -> std::io::Result<Vec<String>>;
