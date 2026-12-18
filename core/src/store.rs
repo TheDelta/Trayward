@@ -325,6 +325,11 @@ mod tests {
         assert_eq!(read_from(Some(&dir.join("missing.json"))).plan, None);
         assert_eq!(read_from(None).plan, None);
         let _ = std::fs::remove_dir_all(&dir);
+        // This PC's own file, as the windows read it: whatever is there (if anything), it's only read.
+        let state = super::path();
+        let before = state.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let _ = read();
+        assert_eq!(state.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()), before);
     }
 
     fn test_dir(name: &str) -> PathBuf {
