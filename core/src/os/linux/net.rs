@@ -45,17 +45,16 @@ pub fn addresses() -> Vec<LocalAddress> {
         while let Some(node) = at.as_ref() {
             at = node.ifa_next;
             let up = node.ifa_flags & (libc::IFF_UP as u32) != 0;
-            if !up || node.ifa_addr.is_null() || node.ifa_name.is_null() {
-                continue;
-            }
+            // An interface without an address (or a name) has nothing to listen on.
+            let Some(addr) = node.ifa_addr.as_ref().filter(|_| up && !node.ifa_name.is_null()) else { continue };
             let name = std::ffi::CStr::from_ptr(node.ifa_name).to_string_lossy();
-            let ip = match i32::from((*node.ifa_addr).sa_family) {
+            let ip = match i32::from(addr.sa_family) {
                 libc::AF_INET => {
-                    let a = &*node.ifa_addr.cast::<libc::sockaddr_in>();
+                    let Some(a) = node.ifa_addr.cast::<libc::sockaddr_in>().as_ref() else { continue };
                     IpAddr::V4(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)))
                 }
                 libc::AF_INET6 => {
-                    let a = &*node.ifa_addr.cast::<libc::sockaddr_in6>();
+                    let Some(a) = node.ifa_addr.cast::<libc::sockaddr_in6>().as_ref() else { continue };
                     IpAddr::V6(Ipv6Addr::from(a.sin6_addr.s6_addr))
                 }
                 _ => continue,
