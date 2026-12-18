@@ -95,6 +95,8 @@ pub struct Prefs {
     /// The broker, as `mqtt[s]://[user@]host[:port]`: without its password, which is in the
     /// Secret Service ([`MQTT_SECRET`]).
     pub mqtt_broker: Option<String>,
+    /// How long the GPG key that signs git commits stays unlocked, in the menu.
+    pub gpg_timer: bool,
     pub language: Language,
 }
 
@@ -125,6 +127,7 @@ impl Default for Prefs {
             web_answer: false,
             mqtt: false,
             mqtt_broker: None,
+            gpg_timer: false,
             language: Language::System,
         }
     }

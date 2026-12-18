@@ -191,6 +191,7 @@ pub const DE: Table = &[
     ("A notification when your pace would use up the week before it resets",
      "Eine Benachrichtigung, wenn dein Tempo die Woche vor dem Reset aufbrauchen würde"),
     ("Hide archived sessions", "Archivierte Sitzungen ausblenden"),
+    ("GPG key timer", "GPG-Schlüssel-Timer"),
     ("Other agents", "Andere Agenten"),
     ("Read from their own files, without signing in. Codex's limits are as of its last use.", "Aus ihren eigenen Dateien gelesen, ohne Anmeldung. Die Limits von Codex sind vom letzten Gebrauch."),
     ("OpenAI's Codex CLI: its limits and sessions", "Codex CLI von OpenAI: seine Limits und Sitzungen"),

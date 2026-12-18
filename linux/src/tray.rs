@@ -67,6 +67,8 @@ pub struct ItemState {
     shell: bool,
     /// How the web companion stands, as JSON for the settings window.
     web: String,
+    /// How what the settings window shows stands (JSON), for `App1.State`.
+    state: String,
 }
 
 impl ItemState {
@@ -81,6 +83,7 @@ impl ItemState {
             clicks: Vec::new(),
             shell: false,
             web: "{}".to_string(),
+            state: "{}".to_string(),
         };
         state.set(view);
         state
@@ -146,6 +149,7 @@ impl ItemState {
                 self.clicks.push(Action::Reload);
                 Ok(msg.method_return())
             }
+            (APP, "State") if path == PANEL_PATH => Ok(msg.method_return().append1(clean(&self.state))),
             // Ping and the like, as the library answers them; everything else is unknown.
             _ => return dbus::channel::default_reply(msg),
         };
@@ -485,7 +489,11 @@ fn introspect(path: &str) -> String {
 <method name="Opened"/>
 <signal name="Changed"/>
 </interface>
-<interface name="io.github.thedelta.Trayward.App1"><method name="Reload"/></interface>
+<interface name="io.github.thedelta.Trayward.App1">
+<method name="Reload"/>
+<method name="State"><arg type="s" name="state" direction="out"/></method>
+<signal name="Changed"/>
+</interface>
 <interface name="io.github.thedelta.Trayward.Web1">
 <method name="State"><arg type="s" name="state" direction="out"/></method>
 <method name="Pair"/><method name="CancelPair"/>
@@ -561,8 +569,12 @@ impl Item {
             MatchRule::new_method_call(),
             Box::new(move |msg, conn| {
                 // The web companion's pairing only for Trayward's own settings window: another
-                // program of the user's could otherwise read the code and allow its own phone.
-                if msg.interface().as_deref() == Some(WEB) && !settings_window_calls(conn, &msg, &known) {
+                // program of the user's could otherwise read the code and allow its own phone. The
+                // settings' state (logins to GitLab and GitHub, the GPG key) only for it too.
+                let interface = msg.interface();
+                let theirs = interface.as_deref() == Some(WEB)
+                    || (interface.as_deref() == Some(APP) && msg.member().as_deref() == Some("State"));
+                if theirs && !settings_window_calls(conn, &msg, &known) {
                     let denied =
                         MethodErr::from(("org.freedesktop.DBus.Error.AccessDenied", "Not Trayward's settings window"));
                     let _ = conn.send(denied.to_message(&msg));
@@ -636,6 +648,19 @@ impl Item {
         }
         state.web = json;
         if let Ok(signal) = Message::new_signal(PANEL_PATH, WEB, "Changed") {
+            let _ = conn.send(signal);
+        }
+    }
+
+    /// How what the settings window shows stands (JSON): kept for it, which hears of a change
+    /// (`App1.Changed`) and asks for it.
+    pub fn set_state(&self, conn: &LocalConnection, json: String) {
+        let mut state = self.state.borrow_mut();
+        if state.state == json {
+            return;
+        }
+        state.state = json;
+        if let Ok(signal) = Message::new_signal(PANEL_PATH, APP, "Changed") {
             let _ = conn.send(signal);
         }
     }

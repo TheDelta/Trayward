@@ -228,7 +228,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      WSL from Windows, `sh` on Linux), jobs.rs (whether a phone's job is done, before any key,
                      and what the phone and the PC hear)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
-  gpg.rs             the GPG signing key's cache
+  status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
+  gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
