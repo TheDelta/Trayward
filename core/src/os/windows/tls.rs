@@ -13,6 +13,7 @@
 //!   default suites, CBC ones among them; the phones' browsers all speak it (Chrome on
 //!   Android, Safari since iOS 12.2).
 
+use crate::os::tls_server::{Polled, Session};
 use schannel::RawPointer;
 use schannel::schannel_cred::{Direction, Protocol, SchannelCred};
 use schannel::tls_stream::{Builder, CertValidationResult, HandshakeError};
@@ -47,41 +48,16 @@ impl TlsStream {
     }
 }
 
-/// The server's side of a TLS connection. Its reads wait at most the socket's read time
-/// limit, then say `WouldBlock` (what was read so far is kept): the caller looks at
-/// the time and whether to stop, and reads on. (On Windows, a socket shut down from
-/// another thread doesn't wake a read waiting on it: the reading thread has to look.)
-/// Past its deadline ([`ServerStream::set_deadline`]) a read says `WouldBlock` at once.
-pub struct ServerStream(schannel::tls_stream::TlsStream<Polled>);
+/// The server's side of a TLS connection (the same on every system: `os::tls_server`).
+pub type ServerStream = crate::os::tls_server::ServerStream<schannel::tls_stream::TlsStream<Polled>>;
 
-/// A TCP stream whose reads that run out of time say `WouldBlock`, and from its deadline
-/// on read nothing more. The deadline holds also in the middle of a TLS record, where
-/// SChannel reads on by itself while bytes come: a client that sends one now and then
-/// would otherwise keep it reading.
-struct Polled {
-    tcp: TcpStream,
-    until: Option<Instant>,
-}
-
-impl Read for Polled {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        self.tcp.read(out).map_err(|e| match e.kind() {
-            io::ErrorKind::TimedOut => io::ErrorKind::WouldBlock.into(),
-            _ => e,
-        })
-    }
-}
-
-impl Write for Polled {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.tcp.write(data)
+impl Session for schannel::tls_stream::TlsStream<Polled> {
+    fn polled(&mut self) -> &mut Polled {
+        self.get_mut()
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.tcp.flush()
+    fn close(&mut self) {
+        let _ = self.shutdown();
     }
 }
 
@@ -97,7 +73,7 @@ impl ServerStream {
         let mut made = Builder::new().accept(cred.0.clone(), Polled { tcp, until: Some(until) });
         loop {
             match made {
-                Ok(stream) => return Ok(ServerStream(stream)),
+                Ok(stream) => return Ok(crate::os::tls_server::ServerStream(stream)),
                 Err(HandshakeError::Failure(e)) => return Err(e),
                 Err(HandshakeError::Interrupted(_)) if Instant::now() >= until || !go_on() => {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -106,35 +82,9 @@ impl ServerStream {
             }
         }
     }
-
-    /// From `until` on, reads get nothing more: they say `WouldBlock` at once.
-    pub fn set_deadline(&mut self, until: Instant) {
-        self.0.get_mut().until = Some(until);
-    }
-
-    /// Ends the connection the TLS way (a close notification), before it closes.
-    pub fn close(&mut self) {
-        let _ = self.0.shutdown();
-    }
 }
 
-impl Read for ServerStream {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.0.read(out)
-    }
-}
-
-impl Write for ServerStream {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-/// A server's credentials: its certificate and key, for [`ServerStream::accept`].
+/// A server's credentials: its certificate and key, for `ServerStream::accept`.
 #[derive(Clone)]
 pub struct ServerCred(SchannelCred);
 

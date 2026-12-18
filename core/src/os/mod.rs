@@ -5,9 +5,9 @@
 //! another system only needs its own module next to `windows`.
 //!
 //! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform the app runs on today.
-//! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL, the Secret Service), for an app
-//!   there; the parts it has no own version of yet (certificates, the PC's addresses) are
-//!   `other.rs`'s.
+//! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL for TLS and certificates, the
+//!   Secret Service, the PC's addresses), for an app there; the few parts it has no own version
+//!   of (randomness and SHA-256, window titles) are `other.rs`'s.
 //! - `other.rs`: plain fallbacks (UTC time, no process details, no HTTPS, TLS or
 //!   certificates), so this crate builds on any other system (CI checks FreeBSD); Linux
 //!   takes the few it has no own version of from here.
@@ -32,6 +32,8 @@ mod platform;
 mod paths;
 pub mod proc_stat;
 pub mod sqlite;
+#[cfg(any(windows, target_os = "linux"))]
+mod tls_server;
 
 pub use paths::PathRules;
 pub use platform::crypto::{random, sha256};

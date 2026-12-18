@@ -1358,7 +1358,7 @@ mod tests {
 
     /// The real system's side on 127.0.0.1 only: certificates in a store of the test's
     /// own, a server, pairing, removing; nothing on the network.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn the_system_makes_certificates_and_runs_the_server() {
         use crate::os::cert::testing::TestStore;

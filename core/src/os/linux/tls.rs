@@ -4,13 +4,68 @@
 //! - As a client, for `mqtts://` and HTTPS (`http.rs`): the server's certificate is
 //!   checked by OpenSSL, its chain against the system's certificate authorities and its
 //!   name against the host. Unlike on Windows, whether it was revoked isn't asked.
-//! - As a server, for the web companion: not yet (`other.rs`'s fallback).
+//! - As a server, for the web companion: TLS 1.3 only, with the certificate and key
+//!   Trayward made (`cert.rs`).
 
-use openssl::ssl::{HandshakeError, SslConnector, SslMethod, SslStream, SslVersion};
+use crate::os::tls_server::{Polled, Session};
+use openssl::ssl::{HandshakeError, SslAcceptor, SslConnector, SslMethod, SslStream, SslVersion};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Instant;
 
-pub use super::fallback::tls::{ServerCred, ServerStream};
+/// The server's side of a TLS connection (the same on every system: `os::tls_server`).
+pub type ServerStream = crate::os::tls_server::ServerStream<SslStream<Polled>>;
+
+impl Session for SslStream<Polled> {
+    fn polled(&mut self) -> &mut Polled {
+        self.get_mut()
+    }
+
+    fn close(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+impl ServerStream {
+    /// Makes the server's side of the handshake over `tcp`, until `until`, while `go_on()`
+    /// says so (asked each time a read waited).
+    pub fn accept(
+        tcp: TcpStream,
+        cred: &ServerCred,
+        until: Instant,
+        go_on: impl Fn() -> bool,
+    ) -> io::Result<ServerStream> {
+        let mut made = cred.0.accept(Polled { tcp, until: Some(until) });
+        loop {
+            match made {
+                Ok(stream) => return Ok(crate::os::tls_server::ServerStream(stream)),
+                Err(HandshakeError::SetupFailure(e)) => return Err(io::Error::other(e)),
+                Err(HandshakeError::Failure(m)) => return Err(io::Error::other(m.into_error())),
+                Err(HandshakeError::WouldBlock(_)) if Instant::now() >= until || !go_on() => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Err(HandshakeError::WouldBlock(mid)) => made = mid.handshake(),
+            }
+        }
+    }
+}
+
+/// A server's credentials: its certificate and key, for `ServerStream::accept`.
+#[derive(Clone)]
+pub struct ServerCred(Arc<SslAcceptor>);
+
+impl ServerCred {
+    pub fn new(cert: &super::cert::Stored) -> io::Result<ServerCred> {
+        // TLS 1.3 only, as on Windows.
+        let mut b = SslAcceptor::mozilla_modern_v5(SslMethod::tls_server()).map_err(io::Error::other)?;
+        b.set_min_proto_version(Some(SslVersion::TLS1_3)).map_err(io::Error::other)?;
+        b.set_private_key(cert.key()).map_err(io::Error::other)?;
+        b.set_certificate(cert.cert()).map_err(io::Error::other)?;
+        b.check_private_key().map_err(io::Error::other)?;
+        Ok(ServerCred(Arc::new(b.build())))
+    }
+}
 
 /// A TLS connection. Reads and writes plain bytes; what goes over the wire is encrypted.
 pub struct TlsStream(SslStream<TcpStream>);
@@ -167,5 +222,46 @@ mod tests {
         let (ca, port, server) = testing::serve(b"");
         assert!(connect_trusting(tcp(port), "example.org", Some(&ca)).is_err());
         server.join().unwrap();
+    }
+
+    /// The web companion's server side: Trayward's own CA and server certificate (in a store
+    /// of the test's own), TLS 1.3, and a client that trusts only that CA.
+    #[test]
+    fn serves_with_its_own_certificate() {
+        use crate::os::cert::testing::TestStore;
+        let store = TestStore::new("tls");
+        let now = crate::os::now_ms() / 1000;
+        let named: std::net::IpAddr = "192.168.1.20".parse().unwrap();
+        let certificate = crate::web::cert::get_or_create(&store.0, &[named], now).unwrap();
+        let cred = ServerCred::new(certificate.stored()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+            let until = Instant::now() + std::time::Duration::from_secs(10);
+            let mut tls = ServerStream::accept(socket, &cred, until, || true).unwrap();
+            let mut got = [0u8; 5];
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            let mut read = 0;
+            while read < got.len() && Instant::now() < deadline {
+                match tls.read(&mut got[read..]) {
+                    Ok(n) => read += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            tls.write_all(b"hello back").unwrap();
+            tls.close();
+            got
+        });
+        let ca = openssl::x509::X509::from_der(certificate.ca_der()).unwrap();
+        let mut tls = connect_trusting(tcp(port), "192.168.1.20", Some(&ca)).unwrap();
+        assert_eq!(tls.0.ssl().version_str(), "TLSv1.3");
+        tls.write_all(b"hello").unwrap();
+        let mut back = Vec::new();
+        let _ = tls.read_to_end(&mut back);
+        assert_eq!(back, b"hello back");
+        assert_eq!(&server.join().unwrap(), b"hello");
     }
 }

@@ -1,14 +1,16 @@
 //! Linux: processes (`/proc`), local time (the C library's time zone), the display
 //! language (`LANGUAGE`, `LC_*`, `LANG`), changes in a folder (inotify), HTTPS and TLS
-//! over the system's OpenSSL, secrets in the desktop's Secret Service. What Linux has no own
-//! version of yet (certificates and keys, the PC's addresses: the web companion) comes from
-//! `other.rs`'s fallbacks.
+//! over the system's OpenSSL (as a client and, for the web companion, as a server with the
+//! certificates and keys Trayward makes, `cert.rs`), secrets in the desktop's Secret Service,
+//! the PC's addresses (`net.rs`). Randomness, SHA-256 and window titles come from `other.rs`.
 
 use super::ProcEntry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub mod cert;
 pub mod http;
+pub mod net;
 pub mod secret;
 pub mod tls;
 
@@ -16,7 +18,7 @@ pub mod tls;
 #[path = "../other.rs"]
 mod fallback;
 
-pub use fallback::{cert, crypto, net, window_titles};
+pub use fallback::{crypto, window_titles};
 
 /// A system library loaded at run time (see `os::sqlite`), by its versioned name
 /// (`libsqlite3.so.0`) from the system's library folders.
