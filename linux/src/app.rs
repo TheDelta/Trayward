@@ -16,6 +16,7 @@ use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -31,7 +32,8 @@ use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::{
-    alerts, codex, collector, copilot, demo, gpg, os, status, store, timefmt, tracking, vscode, vscode_state, web,
+    alerts, codex, collector, copilot, demo, forge, gpg, os, status, store, timefmt, tracking, vscode, vscode_state,
+    web,
 };
 
 /// One Trayward per login: the name it takes on the session's bus.
@@ -82,6 +84,55 @@ enum Event {
     WebJob(Box<web::page::Job>, crate::send::Reply, Instant),
     /// A job's keys are through: what they did.
     WebTyped(Box<(web::page::Job, trayward_core::terminal::Typed)>),
+    /// What GitLab and GitHub say of the sessions' branches and the user's requests.
+    Forge(Box<forge::Snapshot>),
+}
+
+/// The reader of merge and pull requests (the core's), and what it's told.
+struct Forges {
+    on: Arc<AtomicBool>,
+    /// Counted up to ask right away (a token pasted, the sessions' folders changed).
+    poke: Arc<AtomicU64>,
+    /// The folders the sessions are in.
+    folders: Arc<Mutex<Vec<String>>>,
+    /// What they said last.
+    last: forge::Snapshot,
+}
+
+impl Forges {
+    /// Starts the reader, asking while `on`; what it reads goes to `events`.
+    fn spawn(on: bool, events: &Sender<Event>) -> Forges {
+        let f = Forges {
+            on: Arc::new(AtomicBool::new(on)),
+            poke: Arc::new(AtomicU64::new(0)),
+            folders: Arc::new(Mutex::new(Vec::new())),
+            last: forge::Snapshot::default(),
+        };
+        let to = events.clone();
+        let send = move |snap| {
+            let _ = to.send(Event::Forge(Box::new(snap)));
+        };
+        forge::spawn(send, f.on.clone(), f.poke.clone(), f.folders.clone());
+        f
+    }
+
+    /// Asks right away.
+    fn poke(&self) {
+        self.poke.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Tells the reader which folders the sessions are in; asks again when they changed.
+    fn set_folders(&self, mut folders: Vec<String>) {
+        folders.retain(|f| !f.is_empty());
+        folders.sort();
+        folders.dedup();
+        if let Ok(mut current) = self.folders.lock() {
+            if *current != folders {
+                *current = folders;
+                self.poke();
+            }
+        }
+    }
 }
 
 /// Whether the other agents' readers look (the settings), shared with their threads.
@@ -207,6 +258,8 @@ struct App {
     gpg: gpg::Timer,
     /// How the GPG key timer's setup stands, for the settings window (none until it was looked at).
     gpg_check: Option<gpg::Check>,
+    /// Merge and pull requests: the reader and what it said.
+    forges: Forges,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -245,6 +298,18 @@ fn send_push(config: push::Config, line: String, reply: Option<String>, priority
 /// How Claude Code's hooks stand for this app's tray program.
 pub fn hooks_state(config_dir: &Path) -> tracking::State {
     crate::program::tray().map_or(tracking::State::Off, |tray| tracking::current_for(config_dir, &tray))
+}
+
+/// Opens a request's page in the browser (`xdg-open`): only an `https://` address, as on Windows.
+fn open_link(url: &str) {
+    let Some(opener) = os::find_program("xdg-open").filter(|_| url.starts_with("https://")) else { return };
+    let url = url.to_string();
+    std::thread::spawn(move || os::run(opener.as_os_str(), &[&url], CODE_TIMEOUT));
+}
+
+/// A status line as the settings window takes it: its tone and its text, translated.
+fn line(s: status::Status) -> serde_json::Value {
+    serde_json::json!({ "tone": tone_name(s.tone), "text": trayward_core::i18n::tr(&s.text) })
 }
 
 /// A status line's tone as the settings window names it.
@@ -322,6 +387,7 @@ impl App {
         let readers = Readers::spawn(&prefs, &events);
         let saved = store::load();
         let gpg = gpg::Timer::new(saved.gpg_unlocked);
+        let forges = Forges::spawn(prefs.forge, &events);
         let web = (!demo::active()).then(|| {
             let to = events.clone();
             let web = crate::web::Web::start(saved.web_devices.clone(), move |report| {
@@ -379,6 +445,7 @@ impl App {
             sending: crate::send::Sending::default(),
             gpg,
             gpg_check: None,
+            forges,
             events,
             changed: true,
             view_at: now,
@@ -427,6 +494,7 @@ impl App {
                 status: s.status,
                 about: s.description().map(str::to_string),
                 can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
+                change: self.branch_line(&s.cwd),
             })
             .collect();
         rows.extend(self.other_sessions().map(|(s, provider)| Row {
@@ -435,7 +503,10 @@ impl App {
             status: s.status,
             about: Some(s.title.clone()).filter(|t| !t.is_empty()),
             can_open: false,
+            change: self.branch_line(&s.cwd),
         }));
+        let mine: Vec<view::Change> =
+            if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         rows.sort_by_key(|r| r.status.rank());
         let others = self.other_limits();
         view::build(&view::State {
@@ -450,14 +521,79 @@ impl App {
             others: &others,
             pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
             gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
+            mine: &mine,
         })
     }
 
+    /// What a session's branch has, for its line in the menu: its request and how its pipeline
+    /// stands (`!42 · Pipeline failed`), or the branch's pipeline alone.
+    fn branch_line(&self, folder: &str) -> Option<String> {
+        if !self.prefs.forge {
+            return None;
+        }
+        let b = self.forges.last.sessions.get(folder)?;
+        let change = b.change.as_ref().filter(|c| c.state == forge::State::Open);
+        let (forge, checks) = match change {
+            Some(c) => (c.forge, c.checks),
+            None => (forge::Forge::GitLab, b.checks),
+        };
+        let checks = checks.map(|k| forge::checks_text(forge, k));
+        let parts: Vec<String> =
+            [change.map(forge::Change::reference), checks.map(str::to_string)].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// GitLab's and GitHub's news: a notification for each pipeline of the user's that ended and
+    /// each request that was merged (a failed one first, with the sound of a session that needs
+    /// the user), unless switched off. Not right after the start.
+    fn on_forge(&mut self, next: forge::Snapshot, conn: &LocalConnection) {
+        let news = forge::news(&self.forges.last, &next);
+        self.forges.last = next;
+        if !self.prefs.forge || !self.prefs.forge_notify || self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let Some(failed) = news.first().map(|(_, what)| *what == forge::News::Failed) else { return };
+        let mut sound = Some(self.sound(if failed { Kind::NeedsYou } else { Kind::Done }));
+        for (c, what) in news {
+            let state = match what {
+                forge::News::Passed => forge::checks_text(c.forge, forge::Checks::Passed),
+                forge::News::Failed => forge::checks_text(c.forge, forge::Checks::Failed),
+                forge::News::Canceled => forge::checks_text(c.forge, forge::Checks::Canceled),
+                forge::News::Merged => t("Merged"),
+            };
+            let headline = if c.title.is_empty() { c.reference() } else { format!("{} {}", c.reference(), c.title) };
+            let body = format!("{state} · {}", c.project);
+            self.notify(conn, &headline, &body, sound.take().unwrap_or(Sound::Silent));
+        }
+    }
+
     /// How what the settings window shows stands (JSON, `App1.State`): the GPG key timer's
-    /// setup, as its status line.
+    /// setup, and how `glab` and `gh` stand with their hosts, as status lines.
     fn state_json(&self) -> serde_json::Value {
-        let line = |s: status::Status| serde_json::json!({ "tone": tone_name(s.tone), "text": trayward_core::i18n::tr(&s.text) });
-        serde_json::json!({ "gpg": line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)) })
+        let tools = &self.forges.last.tools;
+        let forge_name = |f: forge::Forge| if f == forge::Forge::GitLab { "gitlab" } else { "github" };
+        let programs: Vec<serde_json::Value> = [(forge::Forge::GitLab, &tools.glab), (forge::Forge::GitHub, &tools.gh)]
+            .into_iter()
+            .map(|(f, tool)| serde_json::json!({ "name": forge::program(f), "line": line(status::tool_status(f, tool)) }))
+            .collect();
+        let hosts: Vec<serde_json::Value> = status::host_rows(tools)
+            .into_iter()
+            .map(|(f, host)| {
+                let line = line(status::host_status(f, &host, tools, now()));
+                serde_json::json!({ "forge": forge_name(f), "name": host.name, "token": host.token, "line": line })
+            })
+            .collect();
+        serde_json::json!({
+            "gpg": line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
+            "forge": { "line": line(status::forge_status(self.prefs.forge, tools)), "tools": programs, "hosts": hosts },
+        })
+    }
+
+    /// The folders the sessions shown are in, for the reader of merge and pull requests.
+    fn forge_folders(&self) -> Vec<String> {
+        let sessions = &self.saved.sessions;
+        let claude = sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived)).map(|s| s.cwd.clone());
+        claude.chain(self.other_sessions().map(|(s, _)| s.cwd.clone())).collect()
     }
 
     /// Codex's and Copilot's sessions while they're shown, with whose they are.
@@ -576,6 +712,8 @@ impl App {
             }
             Action::Hooks => self.set_tracking(conn),
             Action::Opened => self.seen(),
+            Action::Link(url) => open_link(&url),
+            Action::Recheck => self.forges.poke(),
             Action::Quit => self.quit = true,
         }
     }
@@ -616,6 +754,7 @@ impl App {
         self.read_secrets();
         self.configure_mqtt();
         self.readers.set(&self.prefs);
+        self.forges.on.store(self.prefs.forge, Ordering::Relaxed);
         self.idle.set(self.prefs.away);
         self.configure_web();
         if self.tracking.is_some() {
@@ -735,6 +874,7 @@ impl App {
                 self.sending.through(&job, &typed);
                 self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
             }
+            Event::Forge(snap) => self.on_forge(*snap, conn),
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
                 let error = status.err();
@@ -912,6 +1052,7 @@ impl App {
         self.announce(&before, conn);
         self.read_at = None;
         self.send_away(Some(at));
+        self.forges.set_folders(self.forge_folders());
         if changed {
             self.save();
         }

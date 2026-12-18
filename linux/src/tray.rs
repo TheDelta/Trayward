@@ -150,6 +150,11 @@ impl ItemState {
                 Ok(msg.method_return())
             }
             (APP, "State") if path == PANEL_PATH => Ok(msg.method_return().append1(clean(&self.state))),
+            // A token was kept or removed: GitLab and GitHub are asked again.
+            (APP, "Recheck") if path == PANEL_PATH => {
+                self.clicks.push(Action::Recheck);
+                Ok(msg.method_return())
+            }
             // Ping and the like, as the library answers them; everything else is unknown.
             _ => return dbus::channel::default_reply(msg),
         };
@@ -491,6 +496,7 @@ fn introspect(path: &str) -> String {
 </interface>
 <interface name="io.github.thedelta.Trayward.App1">
 <method name="Reload"/>
+<method name="Recheck"/>
 <method name="State"><arg type="s" name="state" direction="out"/></method>
 <signal name="Changed"/>
 </interface>

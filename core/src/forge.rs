@@ -859,6 +859,20 @@ pub fn spawn(
     });
 }
 
+/// The words for a pipeline's (or GitHub's checks') state.
+pub fn checks_text(f: Forge, c: Checks) -> &'static str {
+    match (f, c) {
+        (Forge::GitLab, Checks::Running) => crate::i18n::t("Pipeline running"),
+        (Forge::GitLab, Checks::Passed) => crate::i18n::t("Pipeline passed"),
+        (Forge::GitLab, Checks::Failed) => crate::i18n::t("Pipeline failed"),
+        (Forge::GitLab, Checks::Canceled) => crate::i18n::t("Pipeline canceled"),
+        (Forge::GitHub, Checks::Running) => crate::i18n::t("Checks running"),
+        (Forge::GitHub, Checks::Passed) => crate::i18n::t("Checks passed"),
+        (Forge::GitHub, Checks::Failed) => crate::i18n::t("Checks failed"),
+        (Forge::GitHub, Checks::Canceled) => crate::i18n::t("Checks canceled"),
+    }
+}
+
 /// What changed for the user between two snapshots: a pipeline finished, or a
 /// merge or pull request was merged. Each change once, by its URL.
 pub fn news(before: &Snapshot, now: &Snapshot) -> Vec<(Change, News)> {
