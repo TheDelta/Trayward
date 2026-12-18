@@ -261,6 +261,7 @@ words:
   - pollfd
   - Polybar
   - popd
+  - posix
   - ppid
   - premajor
   - preminor

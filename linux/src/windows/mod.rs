@@ -79,13 +79,19 @@ fn live_id(args: &[String]) -> Option<String> {
     args.iter().skip(1).skip_while(|a| *a != LIVE).nth(1).cloned()
 }
 
+/// Shows session `id`'s live view: the one that's open, or a new one.
+fn show_live(app: &adw::Application, id: &str) {
+    match app.windows().into_iter().find(|w| w.widget_name() == format!("live:{id}")) {
+        Some(open) => open.present(),
+        None => live::window(app, id).present(),
+    }
+}
+
 /// Shows the window `name` (for a live view, of session `id`): the one that's open, or a new one.
 fn show(app: &adw::Application, name: &str, id: Option<String>) {
     if name == LIVE {
-        let Some(id) = id else { return };
-        match app.windows().into_iter().find(|w| w.widget_name() == format!("live:{id}")) {
-            Some(open) => open.present(),
-            None => live::window(app, &id).present(),
+        if let Some(id) = id {
+            show_live(app, &id);
         }
         return;
     }

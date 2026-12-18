@@ -30,6 +30,7 @@ pub mod os;
 pub mod push;
 pub mod refresh;
 pub mod registry;
+pub mod resume;
 pub mod rich;
 pub mod sessions;
 pub mod setup;
