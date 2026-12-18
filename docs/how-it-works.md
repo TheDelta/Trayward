@@ -164,7 +164,11 @@ that runs the session), the session is idle again, since the list's time; a turn
 before shows as done again, and seen (you answered its subagent), and its running agents still show.
 
 The hook prints nothing and always exits 0, so it never changes what Claude does. It sends a small
-message to the running app (`WM_COPYDATA`) and is gone in a few milliseconds. With hooks, a turn
+message to the running app and is gone in a few milliseconds: on Windows a `WM_COPYDATA` to its
+window, on Linux over a Unix socket in the login's runtime folder
+(`$XDG_RUNTIME_DIR/trayward/hook.sock`, which only you can reach). Both ends check the other: the
+app takes messages only from your own processes, and the hook sends only to a Trayward that runs
+from its own program. With hooks, a turn
 you interrupt with Esc (no `Stop` hook fires) shows as idle instead of done.
 
 Turning the hooks off removes exactly these entries and nothing else. If the hooks name another
@@ -1748,5 +1752,6 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `icon.rs`      | The icon: the two limits drawn as bars                                                 |
 | `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                     |
 | `autostart.rs` | "Start at login": the XDG autostart entry                                              |
+| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                         |
 | `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                      |
 | `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                        |

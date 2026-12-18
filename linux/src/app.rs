@@ -8,17 +8,19 @@
 use crate::i18n::{f, t};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
-use crate::{autostart, notify, signals};
+use crate::{autostart, hooks, notify, signals};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+use trayward_core::hook::HookMessage;
 use trayward_core::refresh::{self, Refresh};
 use trayward_core::sessions::{self, Status};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, collector, demo, os, store, vscode};
+use trayward_core::{alerts, collector, demo, os, store, tracking, vscode};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -45,6 +47,8 @@ enum Event {
     /// The usage, whether the plan's name was asked for, and the name.
     Fetched(Result<Usage, FetchError>, bool, Option<String>),
     Snapshot(Box<collector::Snapshot>),
+    /// A hook's event: a session's state as it changes (`hooks.rs`).
+    Hook(Box<HookMessage>),
 }
 
 /// The app's own settings, in `~/.config/trayward/settings.json`.
@@ -91,6 +95,9 @@ struct App {
     prefs: Prefs,
     /// Whether it starts at login (read once, then kept: the menu is made often).
     autostart: bool,
+    /// Whether Claude Code's hooks report to this app ("Claude Code hooks"); `None` where they
+    /// can't: in the demo, or without the socket they report to.
+    tracking: Option<tracking::State>,
     /// Why there are no fresh numbers.
     problem: Option<FetchError>,
     refresh: Refresh,
@@ -139,7 +146,9 @@ fn run(demo: bool) -> Result<(), String> {
     }
     signals::watch();
     let (events, received) = channel();
-    let mut app = App::new(events);
+    let mut app = App::new(events.clone());
+    // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
+    let _hooks = if demo { None } else { app.listen(events) };
     let (item, registered) = Item::start(&conn, app.view())?;
     if !registered {
         say(t("No tray found yet. The icon shows once there is one; on GNOME, turn on the AppIndicator extension."));
@@ -165,6 +174,7 @@ impl App {
             writer: store::Writer::spawn(),
             prefs: if demo::active() { Prefs::default() } else { Prefs::load() },
             autostart: !demo::active() && autostart::enabled(),
+            tracking: None,
             problem: None,
             refresh: Refresh::default(),
             fetching: false,
@@ -225,6 +235,7 @@ impl App {
             now: now(),
             notifications: self.prefs.notifications,
             autostart: self.autostart,
+            instant: self.tracking.map(|s| s == tracking::State::On),
         })
     }
 
@@ -254,6 +265,7 @@ impl App {
                     Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e),
                 }
             }
+            Action::Hooks => self.set_tracking(conn),
             Action::Opened => self.seen(),
             Action::Quit => self.quit = true,
         }
@@ -295,7 +307,45 @@ impl App {
         match event {
             Event::Fetched(usage, asked, plan) => self.on_fetched(usage, asked, plan, conn),
             Event::Snapshot(snap) => self.on_snapshot(*snap, conn),
+            Event::Hook(m) => {
+                let before = self.saved.sessions.states();
+                if self.saved.sessions.apply(&m) {
+                    self.announce(&before, conn);
+                    self.save();
+                }
+            }
         }
+    }
+
+    /// Listens for Claude Code's hooks, and points them at this program if they were set up
+    /// for one that moved. Without the socket there are no hooks to offer.
+    fn listen(&mut self, events: Sender<Event>) -> Option<hooks::Listener> {
+        let listener = hooks::listen(move |m| {
+            let _ = events.send(Event::Hook(Box::new(m)));
+        });
+        match listener {
+            Ok(l) => {
+                if tracking::current(&self.config_dir) == tracking::State::Outdated {
+                    let _ = tracking::set(&self.config_dir, true);
+                }
+                self.tracking = Some(tracking::current(&self.config_dir));
+                Some(l)
+            }
+            Err(e) => {
+                say(&f("Claude Code hooks aren't available: {0}", &[&e]));
+                None
+            }
+        }
+    }
+
+    /// Claude Code hooks on or off: Trayward's hooks in Claude Code's settings, added or removed.
+    fn set_tracking(&mut self, conn: &LocalConnection) {
+        let Some(state) = self.tracking else { return };
+        if let Err(e) = tracking::set(&self.config_dir, state != tracking::State::On) {
+            // Said even with notifications off: it was asked for just now.
+            notify::show(conn, t("Couldn't change the Claude Code hooks"), &e);
+        }
+        self.tracking = Some(tracking::current(&self.config_dir));
     }
 
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
@@ -392,18 +442,26 @@ impl App {
         if let Some(archived) = &snap.archived {
             changed |= sessions.set_archived(archived);
         }
-        if self.started.elapsed() >= refresh::STARTUP_QUIET {
-            let lines: Vec<(String, String)> = sessions
-                .announced(&before, HIDE_ARCHIVED)
-                .into_iter()
-                .map(|(s, status)| (sessions::headline(s, status), s.description().unwrap_or_default().to_string()))
-                .collect();
-            for (headline, body) in lines {
-                self.notify(conn, &headline, &body);
-            }
-        }
+        self.announce(&before, conn);
         if changed {
             self.save();
+        }
+    }
+
+    /// Says which sessions came to need the user or got done since `before`; not right after
+    /// the start, when what's found isn't news.
+    fn announce(&self, before: &HashMap<String, Status>, conn: &LocalConnection) {
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let sessions = &self.saved.sessions;
+        let lines: Vec<(String, String)> = sessions
+            .announced(before, HIDE_ARCHIVED)
+            .into_iter()
+            .map(|(s, status)| (sessions::headline(s, status), s.description().unwrap_or_default().to_string()))
+            .collect();
+        for (headline, body) in lines {
+            self.notify(conn, &headline, &body);
         }
     }
 

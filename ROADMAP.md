@@ -28,9 +28,6 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   system goes through `core/src/os/`. Linux has a preview (`linux/`, docs/linux.md): a tray icon
   (StatusNotifierItem) that KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and Ubuntu's GNOME show as
   they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
-  - hooks: the hook mode delivers over a Unix socket in `$XDG_RUNTIME_DIR` instead of
-    `WM_COPYDATA`, and the Linux app installs the hooks as the Windows app does, so sessions'
-    states come as they change.
   - more of the Windows app's logic without windows moves into the core (the week's summary, away
     mode, MQTT, the sounds' timing), a part at a time, so the Linux app gets them by calling it. Then one
     reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each parse it, and

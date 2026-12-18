@@ -112,7 +112,9 @@ words:
   - gemergt
   - getcwd
   - getenv
+  - getsockopt
   - gettid
+  - getuid
   - gitdir
   - gitea
   - gitee
@@ -272,6 +274,7 @@ words:
   - signingkey
   - Sigstore
   - Sockaddr
+  - socklen
   - sonarlint
   - sonarsource
   - sourceforge
@@ -307,6 +310,7 @@ words:
   - trayward
   - Traywards
   - tzset
+  - ucred
   - unicode
   - uninit
   - unmute
