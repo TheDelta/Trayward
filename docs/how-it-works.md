@@ -1783,6 +1783,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                |
 | `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)   |
 | `send.rs`      | Typing from a phone into a session that runs in tmux, as the core decides and checks    |
+| `state.rs`     | What the tray tells its windows (`App1.State`): status lines, the live view's dialog    |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in

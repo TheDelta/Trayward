@@ -334,21 +334,7 @@ mod tests {
         let now = 1_794_398_400;
         let u = usage(now);
         let rows = [row("shop", Status::NeedsInput, true), row("api", Status::Working, false)];
-        let v = build(&State {
-            usage: Some(&u),
-            problem: None,
-            rows: &rows,
-            now,
-            notifications: true,
-            autostart: false,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let v = build(&State { usage: Some(&u), rows: &rows, now, autostart: false, ..empty() });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
         assert!(v.attention);
@@ -372,21 +358,7 @@ mod tests {
         let now = 1_794_398_400;
         let u = usage(now);
         let others = [("Codex weekly".to_string(), Limit { used: 12.0, resets_at: None })];
-        let v = build(&State {
-            usage: Some(&u),
-            problem: None,
-            rows: &[],
-            now,
-            notifications: true,
-            autostart: false,
-            instant: None,
-            windows: false,
-            others: &others,
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let v = build(&State { usage: Some(&u), now, autostart: false, others: &others, ..empty() });
         assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
         assert_eq!(v.menu[3], Entry::Separator);
         // The icon's bars stay Claude's.
@@ -395,40 +367,12 @@ mod tests {
 
     #[test]
     fn says_why_there_are_no_numbers() {
-        let v = build(&State {
-            usage: None,
-            problem: Some("No login".into()),
-            rows: &[],
-            now: 0,
-            notifications: false,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let v = build(&State { problem: Some("No login".into()), notifications: false, ..empty() });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
         assert_eq!(v.menu[0], Entry::Info("No login".into()));
         assert_eq!(v.menu[2], Entry::Info("No sessions right now".into()));
-        let nothing = build(&State {
-            usage: None,
-            problem: None,
-            rows: &[],
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let nothing = build(&empty());
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
 
@@ -436,21 +380,7 @@ mod tests {
     fn a_reset_that_passed_shows_no_time() {
         let now = 1_794_398_400;
         let u = Usage { five_hour: Some(Limit { used: 80.0, resets_at: Some(now - 1) }), ..Default::default() };
-        let v = build(&State {
-            usage: Some(&u),
-            problem: None,
-            rows: &[],
-            now,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let v = build(&State { usage: Some(&u), now, ..empty() });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
         assert_eq!(v.label, "0%");
@@ -458,21 +388,7 @@ mod tests {
 
     #[test]
     fn instant_updates_show_where_they_can_be_had() {
-        let state = |instant| State {
-            usage: None,
-            problem: None,
-            rows: &[],
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        };
+        let state = |instant| State { instant, ..empty() };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
         assert_eq!(
@@ -487,21 +403,7 @@ mod tests {
 
     #[test]
     fn the_windows_open_from_the_menu_where_they_are_installed() {
-        let state = |windows| State {
-            usage: None,
-            problem: None,
-            rows: &[],
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        };
+        let state = |windows| State { windows, ..empty() };
         let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
         let without = build(&state(false));
         assert!(!has(&without, Action::Settings) && !has(&without, Action::Statistics));
@@ -514,21 +416,7 @@ mod tests {
     fn says_how_long_the_gpg_key_stays_unlocked() {
         i18n::set(Choice::English);
         let key = |unlocked, left| Countdown { unlocked, left, total: 600, at_least: false };
-        let state = |gpg| State {
-            usage: None,
-            problem: None,
-            rows: &[],
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg,
-            mine: &[],
-            monitor: None,
-        };
+        let state = |gpg| State { gpg, ..empty() };
         let line = |v: &View| {
             v.menu.iter().find_map(|e| matches!(e, Entry::Info(l) if l.starts_with("GPG")).then(|| e.clone()))
         };
@@ -566,21 +454,7 @@ mod tests {
         let mut row = row("shop", Status::Working, false);
         row.change = Some("!42 Pipeline failed".into());
         let rows = [row];
-        let v = build(&State {
-            usage: None,
-            problem: None,
-            rows: &rows,
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &mine,
-            monitor: None,
-        });
+        let v = build(&State { rows: &rows, mine: &mine, ..empty() });
         assert_eq!(v.menu[2], Entry::Info("shop · Working · !42 Pipeline failed · Fix the login".into()));
         let at = v.menu.iter().position(|e| *e == Entry::Info("Your merge and pull requests".into())).unwrap();
         assert_eq!(
@@ -589,10 +463,11 @@ mod tests {
         );
         assert_eq!(v.menu[at + 2], Entry::Action("!42 Fix the login · Draft".into(), Action::Link(request.url)));
         // None of the user's: no heading either.
-        let none = build(&State { mine: &[], ..State { rows: &rows, ..empty() } });
+        let none = build(&State { rows: &rows, ..empty() });
         assert!(!none.menu.contains(&Entry::Info("Your merge and pull requests".into())));
     }
 
+    /// A state with nothing to show: each test sets what it's about.
     fn empty() -> State<'static> {
         State {
             usage: None,
@@ -672,21 +547,7 @@ mod tests {
     fn speaks_german() {
         i18n::set(Choice::German);
         let rows = [row("shop", Status::Done, false)];
-        let v = build(&State {
-            usage: None,
-            problem: None,
-            rows: &rows,
-            now: 0,
-            notifications: true,
-            autostart: true,
-            instant: None,
-            windows: false,
-            others: &[],
-            pairing: false,
-            gpg: None,
-            mine: &[],
-            monitor: None,
-        });
+        let v = build(&State { rows: &rows, ..empty() });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));
         assert_eq!(v.menu.last(), Some(&Entry::Action("Beenden".into(), Action::Quit)));

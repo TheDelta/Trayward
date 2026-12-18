@@ -18,6 +18,12 @@ pub fn t(s: &'static str) -> &'static str {
     core::t_in(&GERMAN, s)
 }
 
+/// `s` in the current language, for text that isn't a literal here (a name the core gives in
+/// English: a kind of push, a priority).
+pub fn tr(s: &str) -> String {
+    core::tr_in(&GERMAN, s)
+}
+
 /// `template` in the current language, with `{0}`, `{1}`, … replaced by `args`.
 pub fn f(template: &'static str, args: &[&dyn std::fmt::Display]) -> String {
     core::fill(t(template), args)

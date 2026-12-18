@@ -117,6 +117,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn says_nothing_until_asked_and_forgets_when_switched_off() {
+        let watch = Watch::spawn();
+        assert_eq!(watch.secs(), None, "not asked yet");
+        // What was read, a little while ago: that plus the time since.
+        store(&watch.last, Some((30, Instant::now() - Duration::from_secs(5))));
+        assert!(watch.secs().is_some_and(|s| (35..=36).contains(&s)), "{:?}", watch.secs());
+        watch.set(false);
+        assert_eq!(watch.secs(), None, "off forgets it at once");
+    }
+
+    #[test]
     fn kde_answers_in_milliseconds() {
         let secs = Duration::from_secs;
         assert_eq!(screensaver_idle(90_000, "KDE"), secs(90));

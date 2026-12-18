@@ -54,14 +54,11 @@ impl Live {
     }
 
     /// What the window shows of the followed session's dialog (it `waits` for the user or
-    /// not): `{"id", "text": [...], "options": [[number, label], ...]}`, or null.
-    pub fn json(&self, waits: bool) -> serde_json::Value {
-        let Some(id) = self.following() else { return serde_json::Value::Null };
+    /// not): none without options to pick.
+    pub fn dialog(&self, waits: bool) -> Option<crate::state::Dialog> {
+        let id = self.following()?;
         let (text, options) = self.dialogs.choices(id, waits);
-        if options.is_empty() {
-            return serde_json::Value::Null;
-        }
-        serde_json::json!({ "id": id, "text": text, "options": options })
+        (!options.is_empty()).then(|| crate::state::Dialog { id: id.to_string(), text, options })
     }
 }
 
@@ -83,7 +80,7 @@ mod tests {
     fn reads_and_answers_only_while_the_window_asks() {
         let mut live = Live::default();
         // No window asked: nothing to show.
-        assert!(live.json(true).is_null());
+        assert_eq!(live.dialog(true), None);
         live.asked("s1".into());
         assert_eq!(live.following(), Some("s1"));
         // It doesn't wait: nothing is read.
@@ -92,16 +89,17 @@ mod tests {
         // One read at a time.
         assert_eq!(live.start_look("s1", true, false), None);
         live.read("s1".into(), Some(permission()), started, false);
-        let shown = live.json(true);
-        assert_eq!(shown["id"], "s1");
-        assert_eq!(shown["options"], serde_json::json!([[1, "Yes"], [3, "No"]]), "nothing that lasts");
+        let shown = live.dialog(true).unwrap();
+        assert_eq!(shown.id, "s1");
+        assert_eq!(shown.options, [(1, "Yes".to_string()), (3, "No".to_string())], "nothing that lasts");
+        assert_eq!(live.dialog(false), None, "once it doesn't wait");
         // Not again right away.
         assert_eq!(live.start_look("s1", true, false), None);
         // A pick of an option it doesn't offer shows what was read; one it does presses.
         assert_eq!(live.pick("s1", 2, true, false), Pick::Show);
         let Pick::Press(answer) = live.pick("s1", 3, true, false) else { panic!("pressed") };
         assert_eq!(answer.label, "No");
-        assert!(live.json(true).is_null(), "what was read goes with the answer");
+        assert_eq!(live.dialog(true), None, "what was read goes with the answer");
     }
 
     #[test]
@@ -111,15 +109,15 @@ mod tests {
         let started = live.start_look("s1", true, false).unwrap();
         live.pressed("s1");
         live.read("s1".into(), Some(permission()), started, false);
-        assert!(live.json(true).is_null());
+        assert_eq!(live.dialog(true), None);
         // Keys pressed now: the same.
         let started = live.start_look("s1", true, false).unwrap();
         live.read("s1".into(), Some(permission()), started, true);
-        assert!(live.json(true).is_null());
+        assert_eq!(live.dialog(true), None);
         // Out of reach: what was read goes, to be read again.
         let started = live.start_look("s1", true, false).unwrap();
         live.read("s1".into(), Some(permission()), started, false);
         assert_eq!(live.pick("s1", 1, false, false), Pick::Forget);
-        assert!(live.json(true).is_null());
+        assert_eq!(live.dialog(true), None);
     }
 }

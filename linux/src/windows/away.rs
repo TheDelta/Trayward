@@ -5,7 +5,7 @@
 
 use super::settings::{changed, choice, switch};
 use super::tell_tray;
-use crate::i18n::{f, t};
+use crate::i18n::{f, t, tr};
 use crate::prefs::{AWAY_MINUTES, PUSH_SECRET, Prefs};
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -75,18 +75,9 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     group
 }
 
-/// A priority as the list shows it: ntfy's by name (its 3, "default" in ntfy, is Normal here:
-/// Default is sending none), Gotify's as numbers.
+/// A priority as the list shows it ([`push::Service::priority_name`]): Gotify's as numbers.
 fn priority_name(service: push::Service, n: u8) -> String {
-    let name = match (service, n) {
-        (push::Service::Ntfy, 1) => t("Min"),
-        (push::Service::Ntfy, 2) => t("Low"),
-        (push::Service::Ntfy, 3) => t("Normal"),
-        (push::Service::Ntfy, 4) => t("High"),
-        (push::Service::Ntfy, 5) => t("Urgent"),
-        _ => return n.to_string(),
-    };
-    name.to_string()
+    service.priority_name(n).map_or_else(|| n.to_string(), tr)
 }
 
 /// The priority each kind of push goes with, for the saved service while it takes one.
@@ -100,11 +91,10 @@ struct Priorities {
 impl Priorities {
     fn new(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Rc<Priorities> {
         use trayward_core::away::Kind;
-        let titles = [(Kind::NeedsYou, t("Needs you")), (Kind::Done, t("Done")), (Kind::Cache, t("Cache runs out"))];
-        let rows = titles
+        let rows = Kind::ALL
             .into_iter()
-            .map(|(kind, title)| {
-                let row = adw::ComboRow::builder().title(title).visible(false).build();
+            .map(|kind| {
+                let row = adw::ComboRow::builder().title(tr(kind.label())).visible(false).build();
                 group.add(&row);
                 (kind, row, RefCell::new(None))
             })
@@ -135,10 +125,7 @@ impl Priorities {
             let now = self.prefs.borrow().priorities.get(service, *kind);
             let at = values.iter().position(|v| *v == now).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
             row.set_selected(at);
-            row.set_subtitle(&match service {
-                push::Service::Ntfy => t("ntfy priority").to_string(),
-                _ => t("Gotify priority").to_string(),
-            });
+            row.set_subtitle(&tr(service.priority_title().unwrap_or_default()));
             row.set_visible(true);
             let (me, kind) = (Rc::downgrade(self), *kind);
             let id = row.connect_selected_notify(move |row| {

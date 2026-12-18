@@ -972,30 +972,14 @@ fn priority_card(l: &mut Layout, y: f32, h: f32, service: Service, p: &settings:
                 .flatten()
                 .map(|n| (priority_label(service, n), Action::Priority(service, kind, Some(n)), chosen == Some(n))),
         );
-        let label = match kind {
-            settings::Away::NeedsYou => "Needs you",
-            settings::Away::Done => "Done",
-            settings::Away::Cache => "Cache runs out",
-        };
-        (label, Select::Priority(service, kind), options)
+        (kind.label(), Select::Priority(service, kind), options)
     });
-    // ntfy's name is written in lower case, as ntfy writes it.
-    let title = if service == Service::Ntfy { "ntfy priority" } else { "Gotify priority" };
-    l.selects_card(y, h, title, "", &lists)
+    l.selects_card(y, h, service.priority_title().unwrap_or_default(), "", &lists)
 }
 
-/// A priority as its drop-down list shows it: Gotify's as numbers, ntfy's 1 to 5
-/// by name (its 3, "default" in ntfy, is Normal here: Default is sending none).
+/// A priority as its drop-down list shows it ([`Service::priority_name`]): Gotify's as numbers.
 fn priority_label(service: Service, n: u8) -> String {
-    let name = match (service, n) {
-        (Service::Ntfy, 1) => "Min",
-        (Service::Ntfy, 2) => "Low",
-        (Service::Ntfy, 3) => "Normal",
-        (Service::Ntfy, 4) => "High",
-        (Service::Ntfy, 5) => "Urgent",
-        _ => return n.to_string(),
-    };
-    name.to_string()
+    service.priority_name(n).map_or_else(|| n.to_string(), str::to_string)
 }
 
 #[cfg(test)]

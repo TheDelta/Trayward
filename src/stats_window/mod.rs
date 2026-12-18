@@ -1423,13 +1423,14 @@ pub fn explore(path: &Path, select: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::lists::{MAX_ROWS, matches, storage_label};
+    use super::lists::{MAX_ROWS, storage_label};
     use super::session::{agent_rows, counted, session_tallies, setup_rows};
     use super::ui::{activity_lines, bucket_label, bucket_title, local_path, percent, when};
     use super::weeks::limit_rows;
     use super::*;
     use crate::i18n;
     use crate::stats::{Activity, DAY, HOUR, Turn};
+    use trayward_core::lists::matches;
 
     #[test]
     fn explorer_only_gets_whole_local_paths() {

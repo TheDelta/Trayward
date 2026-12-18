@@ -6,9 +6,11 @@
 use crate::i18n::{f, t};
 
 /// How a status line stands: its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tone {
     /// Nothing to say about it (grey, like any description).
+    #[default]
     Plain,
     /// Under way: connecting, sending, checking (blue).
     Busy,
@@ -22,8 +24,10 @@ pub enum Tone {
     Bad,
 }
 
-/// A status line in a card's description, in its tone's colour.
-#[derive(Clone, Debug, PartialEq)]
+/// A status line in a card's description, in its tone's colour (as JSON too: the Linux tray
+/// sends its settings window the lines it shows).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Status {
     pub tone: Tone,
     pub text: String,

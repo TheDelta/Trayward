@@ -60,6 +60,44 @@ impl Values {
     }
 }
 
+/// The system monitor's switches, as both apps keep them: on or off as a whole, each value, how
+/// it shows, and graphs behind them (Windows' widget draws them; Linux's tray has none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Monitor {
+    /// The monitor as a whole; off keeps which values were chosen.
+    pub on: bool,
+    pub cpu: bool,
+    pub ram: bool,
+    pub gpu: bool,
+    pub net: bool,
+    pub disk: bool,
+    pub graphs: bool,
+    /// Memory in GB instead of percent.
+    pub ram_gb: bool,
+    /// The GPU's video memory in GB instead of how busy it is.
+    pub gpu_memory: bool,
+    /// The disks' read and write rates instead of how busy they are.
+    pub disk_rates: bool,
+}
+
+impl Monitor {
+    /// The values sampled, as bits ([`Values::bits`]): none while the monitor is off.
+    pub fn bits(&self) -> u8 {
+        if self.on { self.chosen() } else { 0 }
+    }
+
+    /// The values chosen, as bits, whether the monitor is on or not.
+    pub fn chosen(&self) -> u8 {
+        self.values().bits()
+    }
+
+    /// The values chosen, whether the monitor is on or not.
+    pub fn values(&self) -> Values {
+        Values { cpu: self.cpu, ram: self.ram, gpu: self.gpu, net: self.net, disk: self.disk }
+    }
+}
+
 /// An amount of memory, in GB as Task Manager counts them (1024³ bytes):
 /// `7.8 GB`, `21.4 GB`, `128 GB`.
 pub fn gb(bytes: f64) -> String {
@@ -200,6 +238,19 @@ mod tests {
         assert_eq!(gb(21.44 * GIB), "21.4 GB");
         assert_eq!(gb(128.0 * GIB), "128 GB");
         assert_eq!(gb(-1.0), "0.0 GB");
+    }
+
+    #[test]
+    fn the_monitor_samples_what_is_chosen_while_it_is_on() {
+        let some = Monitor { cpu: true, net: true, ..Monitor::default() };
+        assert_eq!(some.chosen(), CPU | NET);
+        assert_eq!(some.bits(), 0, "off: nothing sampled");
+        let on = Monitor { on: true, ..some };
+        assert_eq!(on.bits(), CPU | NET);
+        assert_eq!(on.values(), Values { cpu: true, net: true, ..Values::default() });
+        // Kept as JSON (Linux's settings), what's missing as its default.
+        let back: Monitor = serde_json::from_str(r#"{"on":true,"ram":true}"#).unwrap();
+        assert_eq!(back, Monitor { on: true, ram: true, ..Monitor::default() });
     }
 
     #[test]
