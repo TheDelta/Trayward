@@ -637,9 +637,7 @@ pub(super) fn local_path(path: &str, distro: Option<&String>) -> PathBuf {
     }
 }
 
-pub(super) fn file_name(path: &str) -> &str {
-    path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path)
-}
+pub(super) use trayward_core::lists::file_name;
 
 pub(super) fn parent(path: &str) -> &str {
     let p = path.trim_end_matches(['\\', '/']);

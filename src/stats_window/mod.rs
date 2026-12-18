@@ -20,6 +20,7 @@ use crate::theme;
 use crate::timefmt;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+pub use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -201,105 +202,6 @@ impl Page {
             ) => a == b,
             _ => false,
         }
-    }
-}
-
-/// What the list of all sessions is sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionSort {
-    Recent,
-    Prompts,
-    Tokens,
-    Cost,
-    Size,
-    Length,
-    Failures,
-    Title,
-}
-
-impl SessionSort {
-    const ALL: [SessionSort; 8] = [
-        SessionSort::Recent,
-        SessionSort::Prompts,
-        SessionSort::Tokens,
-        SessionSort::Cost,
-        SessionSort::Size,
-        SessionSort::Length,
-        SessionSort::Failures,
-        SessionSort::Title,
-    ];
-
-    fn label(self) -> &'static str {
-        t(match self {
-            SessionSort::Recent => "Recent",
-            SessionSort::Prompts => "Prompts",
-            SessionSort::Tokens => "Tokens",
-            SessionSort::Cost => "API value",
-            SessionSort::Size => "Size",
-            SessionSort::Length => "Duration",
-            SessionSort::Failures => "Failures",
-            SessionSort::Title => "Title",
-        })
-    }
-}
-
-/// What the list of files is sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileSort {
-    Edits,
-    Lines,
-    Reads,
-    Recent,
-    Name,
-}
-
-impl FileSort {
-    const ALL: [FileSort; 5] = [FileSort::Edits, FileSort::Lines, FileSort::Reads, FileSort::Recent, FileSort::Name];
-
-    fn label(self) -> &'static str {
-        t(match self {
-            FileSort::Edits => "Edits",
-            FileSort::Lines => "Lines",
-            FileSort::Reads => "Reads",
-            FileSort::Recent => "Recent",
-            FileSort::Name => "Name",
-        })
-    }
-}
-
-/// What the list of projects is sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectSort {
-    Recent,
-    Sessions,
-    Prompts,
-    Tokens,
-    Cost,
-    Failures,
-    Name,
-}
-
-impl ProjectSort {
-    const ALL: [ProjectSort; 7] = [
-        ProjectSort::Recent,
-        ProjectSort::Sessions,
-        ProjectSort::Prompts,
-        ProjectSort::Tokens,
-        ProjectSort::Cost,
-        ProjectSort::Failures,
-        ProjectSort::Name,
-    ];
-
-    fn label(self) -> &'static str {
-        t(match self {
-            ProjectSort::Recent => "Recent",
-            ProjectSort::Sessions => "Sessions",
-            ProjectSort::Prompts => "Prompts",
-            ProjectSort::Tokens => "Tokens",
-            ProjectSort::Cost => "API value",
-            ProjectSort::Failures => "Failures",
-            ProjectSort::Name => "Name",
-        })
     }
 }
 

@@ -2300,6 +2300,11 @@ pub struct Storage {
     pub projects: Vec<Usage>,
 }
 
+/// What this PC's own Claude Code folder is called next to WSL's: the system's name.
+fn this_system() -> String {
+    if cfg!(windows) { "Windows" } else { "Linux" }.to_string()
+}
+
 /// How much space Claude Code's files take in each of `roots`.
 pub fn storage(roots: &[Source]) -> Vec<Storage> {
     roots
@@ -2307,7 +2312,7 @@ pub fn storage(roots: &[Source]) -> Vec<Storage> {
         .filter_map(|source| {
             let entries = std::fs::read_dir(&source.config_dir).ok()?;
             let mut s = Storage {
-                label: source.distro.as_ref().map_or("Windows".to_string(), |d| format!("WSL · {d}")),
+                label: source.distro.as_ref().map_or(this_system(), |d| format!("WSL · {d}")),
                 dir: source.config_dir.clone(),
                 total: Size::default(),
                 entries: Vec::new(),

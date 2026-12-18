@@ -227,7 +227,10 @@ totals (sessions, prompts, tokens written, what it would have cost at API prices
 worked, tool calls and errors), a chart of when Claude wrote and the week's busiest hours, the
 projects, the models, the tools and commands used most, and the sessions that wrote the most.
 They're counted from Claude Code's transcripts on this PC, as on Windows. The lists of the
-period's tool calls and files, and of every session and project, are searched as you type. A
+period's tool calls and files, its longest turns and common failures (each opens the calls that
+failed alike), and of every session and project, are searched as you type; files, sessions and
+projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
+own folders take, and each project's transcripts. A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
 grew, its models and subagents, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks, Monday to Sunday.
@@ -248,8 +251,6 @@ distribution's packages update it.
 
 ## What's not there yet
 
-- **More of the Windows app's windows**: the statistics' longest turns, failures and storage
-  pages, and sorting the lists.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 
