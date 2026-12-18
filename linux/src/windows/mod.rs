@@ -9,6 +9,7 @@
 //! (`App1.Reload` over D-Bus).
 
 mod away;
+mod forge;
 mod format;
 mod live;
 mod mqtt;

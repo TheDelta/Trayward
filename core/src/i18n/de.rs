@@ -283,4 +283,13 @@ pub const DE: Table = &[
     ("locks in about {0}", "sperrt in etwa {0}"),
     ("for now", "vorerst"),
     ("asks for the passphrase on the next commit", "fragt beim nächsten Commit nach der Passphrase"),
+    // From forge.rs:
+    ("Pipeline running", "Pipeline läuft"),
+    ("Pipeline passed", "Pipeline erfolgreich"),
+    ("Pipeline failed", "Pipeline fehlgeschlagen"),
+    ("Pipeline canceled", "Pipeline abgebrochen"),
+    ("Checks running", "Checks laufen"),
+    ("Checks passed", "Checks erfolgreich"),
+    ("Checks failed", "Checks fehlgeschlagen"),
+    ("Checks canceled", "Checks abgebrochen"),
 ];

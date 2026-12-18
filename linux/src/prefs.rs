@@ -97,6 +97,11 @@ pub struct Prefs {
     pub mqtt_broker: Option<String>,
     /// How long the GPG key that signs git commits stays unlocked, in the menu.
     pub gpg_timer: bool,
+    /// Merge and pull requests and their pipelines, through `glab` and `gh` (off: they talk to
+    /// GitLab and GitHub).
+    pub forge: bool,
+    /// A notification when a pipeline of the user's ends or a request of theirs is merged.
+    pub forge_notify: bool,
     pub language: Language,
 }
 
@@ -128,6 +133,8 @@ impl Default for Prefs {
             mqtt: false,
             mqtt_broker: None,
             gpg_timer: false,
+            forge: false,
+            forge_notify: true,
             language: Language::System,
         }
     }
