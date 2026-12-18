@@ -180,7 +180,9 @@ fn sending(
     let p = prefs.borrow().clone();
     let send = switch(
         t("Phones may type"),
-        t("Into a session that runs in tmux, after the PIN; each text shows here as a notification"),
+        t(
+            "Into a session that runs in tmux, GNU screen, kitty or WezTerm, after the PIN; each text shows here as a notification",
+        ),
         p.web_send,
     );
     let (pr, to) = (prefs.clone(), toasts.clone());

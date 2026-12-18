@@ -102,7 +102,7 @@ impl Host {
     }
 }
 
-/// The dialog a session shows in tmux, for its live view: what it asks, and the options that
+/// The dialog a session shows in a terminal keys reach, for its live view: what it asks, and the options that
 /// can be picked there (their numbers and labels).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

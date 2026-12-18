@@ -126,6 +126,7 @@ words:
   - getcwd
   - getenv
   - getifaddrs
+  - getpid
   - getsockopt
   - gettid
   - getuid
@@ -214,6 +215,7 @@ words:
   - messageitem
   - metainfo
   - metainfodir
+  - mktemp
   - Monday
   - monday
   - mosquitto
@@ -399,6 +401,7 @@ words:
   - Waybar
   - wayland
   - wday
+  - wezterm
   - winget
   - Winsock
   - winsqlite
@@ -411,4 +414,5 @@ words:
   - Xlib
   - xlink
   - Xorg
+  - zellij
   - zizmor
