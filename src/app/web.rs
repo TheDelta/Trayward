@@ -372,15 +372,15 @@ impl App {
                 self.save();
             }
             Report::SendTaken(phone) => {
-                let tries = crate::web::send::PIN_TRIES.to_string();
-                let headline = i18n::f("{0} may no longer send text: {1} wrong PINs", &[&phone.name, &tries]);
+                // "A phone" for one that gave no name, as the log says it.
+                let (headline, detail) = crate::web::activity::taken_notice(&phone.name);
                 self.show_bubble(bubble::Model {
                     dark: self.dark,
                     session_id: String::new(),
                     status: Status::NeedsInput,
                     urgent: true,
                     headline,
-                    detail: i18n::t("Allow it again in the web companion's settings, if it was you.").into(),
+                    detail,
                     badge: None,
                 });
             }

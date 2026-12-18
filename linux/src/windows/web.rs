@@ -297,8 +297,7 @@ fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::Swit
 /// core's rows), with Clear log; filled again only when it changed.
 struct Log {
     expander: adw::ExpanderRow,
-    rows: RefCell<Vec<adw::ActionRow>>,
-    shown: RefCell<Value>,
+    rows: super::Rows<Value, adw::ActionRow>,
 }
 
 impl Log {
@@ -310,28 +309,26 @@ impl Log {
             ))
             .build();
         group.add(&expander);
-        Log { expander, rows: RefCell::default(), shown: RefCell::new(Value::Bool(false)) }
+        Log { expander, rows: super::Rows::default() }
     }
 
     /// Shows `activity` (the tray's rows), unless it's what shows already.
     fn show(&self, activity: &Value) {
-        if *self.shown.borrow() == *activity {
-            return;
-        }
-        self.shown.replace(activity.clone());
-        for row in self.rows.borrow_mut().drain(..) {
-            self.expander.remove(&row);
-        }
+        self.rows.renew(activity, |old| self.expander.remove(old), || self.rows_of(activity));
+    }
+
+    /// The rows of `activity`, added to the list: one per entry and Clear log, or that there's
+    /// nothing yet.
+    fn rows_of(&self, activity: &Value) -> Vec<adw::ActionRow> {
         let entries: Vec<Row> = serde_json::from_value(activity.clone()).unwrap_or_default();
-        let mut rows = self.rows.borrow_mut();
+        let mut rows = Vec::new();
         if entries.is_empty() {
             let none = adw::ActionRow::builder()
                 .title(t("Nothing yet: what phones send, answer or try shows here."))
                 .use_markup(false)
                 .build();
             self.expander.add_row(&none);
-            rows.push(none);
-            return;
+            return vec![none];
         }
         for entry in &entries {
             let row = adw::ActionRow::builder().title(&entry.headline).use_markup(false).build();
@@ -356,6 +353,7 @@ impl Log {
         });
         self.expander.add_row(&clear);
         rows.push(clear);
+        rows
     }
 }
 

@@ -1154,10 +1154,8 @@ impl App {
         }
         if let web::companion::Report::SendTaken(phone) = &report {
             // Said even with notifications off, as each job is: a phone tried PINs.
-            let tries = web::send::PIN_TRIES.to_string();
-            let headline = f("{0} may no longer send text: {1} wrong PINs", &[&phone.name, &tries]);
-            let body = t("Allow it again in the web companion's settings, if it was you.");
-            notify::show(conn, &headline, body, self.sound(Kind::NeedsYou));
+            let (headline, body) = web::activity::taken_notice(&phone.name);
+            notify::show(conn, &headline, &body, self.sound(Kind::NeedsYou));
         }
         let Some(web) = &mut self.web else { return };
         let asked = web.asking().map(|a| a.check.clone());
