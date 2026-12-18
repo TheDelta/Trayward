@@ -69,7 +69,7 @@ fn phase_text(s: &Value) -> String {
         },
         Some("starting") => t("Starting…").to_string(),
         Some("no-network") => t("No private network: it listens once there is one").to_string(),
-        Some("failed") => f("Didn't start: {0}", &[&s["failure"].as_str().unwrap_or("?")]),
+        Some("failed") => s["failure"].as_str().unwrap_or_default().to_string(),
         Some(_) => t("Off").to_string(),
         None if demo::active() => t("Not in the demo: it doesn't listen").to_string(),
         None => t("Trayward isn't running").to_string(),
@@ -95,10 +95,18 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     port.set_subtitle(t("No other program may use it"));
     port.set_value(f64::from(p.web_port));
     let (pr, to) = (prefs.clone(), toasts.clone());
+    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     port.connect_value_notify(move |row| {
-        if let Ok(v) = format!("{:.0}", row.value()).parse::<u16>() {
-            changed(&pr, &to, |p| p.web_port = v);
+        let Ok(v) = format!("{:.0}", row.value()).parse::<u16>() else { return };
+        if let Some(earlier) = pending.borrow_mut().take() {
+            earlier.remove();
         }
+        let (pr, to, done) = (pr.clone(), to.clone(), pending.clone());
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            done.borrow_mut().take();
+            changed(&pr, &to, |p| p.web_port = v);
+        });
+        *pending.borrow_mut() = Some(id);
     });
     on.bind_property("active", &port, "sensitive").sync_create().build();
     group.add(&port);
@@ -193,9 +201,19 @@ fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, dev
             .tooltip_text(t("Remove"))
             .valign(gtk::Align::Center)
             .build();
-        remove.add_css_class("flat");
+        remove.add_css_class("destructive-action");
         let id = d["id"].as_str().unwrap_or_default().to_string();
-        remove.connect_clicked(move |_| call("Revoke", Some(&(id.as_str(),).to_variant())));
+        let name = d["name"].as_str().unwrap_or("?").to_string();
+        remove.connect_clicked(move |button| {
+            let id = id.clone();
+            super::confirm(
+                button,
+                &f("Remove {0}?", &[&name]),
+                t("It can't see this PC's sessions any more; to use it again, pair it again."),
+                t("Remove"),
+                move || call("Revoke", Some(&(id.as_str(),).to_variant())),
+            );
+        });
         row.add_suffix(&remove);
         expander.add_row(&row);
         rows.push(row);
@@ -203,7 +221,15 @@ fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, dev
     if list.len() > 1 {
         let all = adw::ActionRow::builder().title(t("Remove all")).activatable(true).build();
         all.add_css_class("error");
-        all.connect_activated(|_| call("RevokeAll", None));
+        all.connect_activated(|row| {
+            super::confirm(
+                row,
+                t("Remove all paired phones?"),
+                t("None of them can see this PC's sessions any more; to use one again, pair it again."),
+                t("Remove all"),
+                || call("RevokeAll", None),
+            );
+        });
         expander.add_row(&all);
         rows.push(all);
     }
@@ -222,10 +248,8 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
         window.set_transient_for(Some(p));
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for margin in [12, 24] {
-        content.set_margin_top(margin);
-        content.set_margin_bottom(margin);
-    }
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
     content.set_margin_start(24);
     content.set_margin_end(24);
     let header = adw::HeaderBar::new();
@@ -363,6 +387,6 @@ mod tests {
             "Listening on https://192.168.1.20:47832"
         );
         assert_eq!(phase_text(&json!({"phase": "off"})), "Off");
-        assert!(phase_text(&json!({"phase": "failed", "failure": "Port"})).ends_with("Port"));
+        assert_eq!(phase_text(&json!({"phase": "failed", "failure": "Port 1 is taken"})), "Port 1 is taken");
     }
 }

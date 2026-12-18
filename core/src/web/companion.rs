@@ -170,6 +170,17 @@ pub enum Failure {
     Certificate(String),
 }
 
+impl Failure {
+    /// What the settings say of it.
+    pub fn text(&self) -> String {
+        match self {
+            Failure::PortTaken(port) => crate::i18n::f("Port {0} is taken: choose another", &[port]),
+            Failure::Listen(e) => crate::i18n::f("Can't listen: {0}", &[e]),
+            Failure::Certificate(e) => crate::i18n::f("The certificate can't be made: {0}", &[e]),
+        }
+    }
+}
+
 impl From<StartError> for Failure {
     fn from(e: StartError) -> Failure {
         match e {

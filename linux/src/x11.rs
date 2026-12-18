@@ -63,6 +63,15 @@ type GetProperty = unsafe extern "C" fn(
 type Free = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SendEvent = unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut Event) -> c_int;
 type Flush = unsafe extern "C" fn(*mut Display) -> c_int;
+/// An X error handler: what Xlib calls on an error the server sends back.
+type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
+type SetErrorHandler = unsafe extern "C" fn(Option<ErrorHandler>) -> Option<ErrorHandler>;
+
+/// Ignores an X error: a window that closed between reading the list and asking about it says
+/// `BadWindow`, and Xlib's own handler would end the whole program over it.
+unsafe extern "C" fn ignore_error(_: *mut Display, _: *mut c_void) -> c_int {
+    0
+}
 
 /// Xlib's functions used here, from the loaded library (which outlives them: `_lib`).
 struct Xlib {
@@ -82,6 +91,10 @@ impl Xlib {
         let lib = Library::load("libX11.so.6")?;
         // SAFETY: each symbol is Xlib's function of that name, given its documented C type.
         unsafe {
+            let set_handler = std::mem::transmute::<*const (), SetErrorHandler>(lib.symbol("XSetErrorHandler")?);
+            // Process-wide, set before any display is opened here; GTK's windows run in their own
+            // program (`trayward-gtk`), so nothing else in this one has a handler of its own.
+            set_handler(Some(ignore_error));
             Some(Xlib {
                 open: std::mem::transmute::<*const (), OpenDisplay>(lib.symbol("XOpenDisplay")?),
                 close: std::mem::transmute::<*const (), CloseDisplay>(lib.symbol("XCloseDisplay")?),

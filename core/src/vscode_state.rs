@@ -25,7 +25,7 @@ fn databases() -> Vec<PathBuf> {
 }
 
 /// Archived session ids from the extension's global state JSON.
-fn archived_in(json: &[u8]) -> HashSet<String> {
+pub(crate) fn archived_in(json: &[u8]) -> HashSet<String> {
     serde_json::from_slice::<Value>(json)
         .ok()
         .and_then(|v| v.get("hiddenSessionIds").and_then(Value::as_array).cloned())

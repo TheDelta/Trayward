@@ -15,14 +15,15 @@ pub fn enabled() -> bool {
 
 /// Starts Trayward at login from now on (`on`), or no longer.
 pub fn set(on: bool) -> Result<(), String> {
-    let path = path().ok_or("no config folder")?;
+    let path = path().ok_or_else(|| crate::i18n::t("There's no folder for settings (HOME isn't set)").to_string())?;
     if !on {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         };
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The tray's program, also when the settings window asks.
+    let exe = PathBuf::from(crate::program::tray()?);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

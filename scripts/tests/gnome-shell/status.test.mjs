@@ -8,6 +8,7 @@ import {
   barWidths,
   levelClass,
   parseStatus,
+  mayRaise,
   pickWindow,
   sameItems,
 } from "../../../gnome-shell/trayward@thedelta.github.io/status.js";
@@ -102,4 +103,19 @@ test("the window is the nearest process's that has one", () => {
   assert.equal(pickWindow(windows, [900, 7, 40]), "session manager");
   assert.equal(pickWindow(windows, [900]), null);
   assert.equal(pickWindow([], [40]), null);
+});
+
+test("only Trayward's own process may ask for a window", () => {
+  assert.equal(mayRaise(40, [40], "/usr/bin/trayward"), true);
+  assert.equal(mayRaise(40, [7, 40], "/home/u/dev/target/debug/trayward"), true);
+  assert.equal(mayRaise(40, [40], "/usr/bin/trayward (deleted)"), true);
+  // Another process, or another program that took the name.
+  assert.equal(mayRaise(41, [40], "/usr/bin/trayward"), false);
+  assert.equal(mayRaise(40, [40], "/usr/bin/python3"), false);
+  assert.equal(mayRaise(40, [40], "/tmp/trayward-evil"), false);
+  // What the bus or /proc didn't say.
+  assert.equal(mayRaise(40, [40], null), false);
+  assert.equal(mayRaise(undefined, [40], "/usr/bin/trayward"), false);
+  assert.equal(mayRaise(0, [0], "/usr/bin/trayward"), false);
+  assert.equal(mayRaise(40, null, "/usr/bin/trayward"), false);
 });

@@ -26,7 +26,7 @@
     "build": "node scripts/run.mjs build",
     "check": "node scripts/check.mjs",
     "format": "node scripts/check.mjs --fix",
-    "test": "cargo test --locked && python -m unittest discover -s scripts/tests && npm run test:web",
+    "test": "cargo test --locked && python -m unittest discover -s scripts/tests && npm run test:web && npm run test:gnome-shell",
     "test:web": "node --test --experimental-test-coverage --test-coverage-include=assets/web/*.js --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 scripts/tests/web/*.test.mjs",
     "test:gnome-shell": "node --test --experimental-test-coverage --test-coverage-include=gnome-shell/**/status.js --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 scripts/tests/gnome-shell/*.test.mjs"
   },

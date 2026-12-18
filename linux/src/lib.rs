@@ -27,6 +27,8 @@ pub mod notify;
 #[cfg(target_os = "linux")]
 pub mod prefs;
 #[cfg(target_os = "linux")]
+pub mod program;
+#[cfg(target_os = "linux")]
 pub mod signals;
 #[cfg(target_os = "linux")]
 pub mod switch;

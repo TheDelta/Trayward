@@ -8,3 +8,5 @@ __pycache__/
 /.vscode/*
 !/.vscode/extensions.json
 .coverage
+# Written by the Linux recipes (scripts/licenses.py --linux)
+/THIRD-PARTY-LICENSES.txt

@@ -126,9 +126,19 @@ impl Prefs {
         Self::from_json(text.as_deref().unwrap_or_default())
     }
 
+    /// The settings in `text`: each one that can't be read (another version's choice, a typo) is
+    /// its default, and the others are kept: the next save doesn't lose them.
     fn from_json(text: &[u8]) -> Prefs {
-        let read: Prefs = serde_json::from_slice(text).unwrap_or_default();
-        read.checked()
+        let Ok(serde_json::Value::Object(read)) = serde_json::from_slice(text) else { return Prefs::default() };
+        let mut kept = serde_json::Map::new();
+        for (key, value) in read {
+            let mut one = kept.clone();
+            one.insert(key.clone(), value.clone());
+            if serde_json::from_value::<Prefs>(serde_json::Value::Object(one)).is_ok() {
+                kept.insert(key, value);
+            }
+        }
+        serde_json::from_value::<Prefs>(serde_json::Value::Object(kept)).unwrap_or_default().checked()
     }
 
     /// Each setting one of its choices: one that isn't is its default.
@@ -168,7 +178,8 @@ impl Prefs {
         let path = Self::path().ok_or("no folder for settings (HOME isn't set)")?;
         let dir = path.parent().ok_or("no folder for settings")?;
         let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let new = path.with_extension("json.new");
+        // A file of this program's own: the tray and the settings window may both save.
+        let new = path.with_extension(format!("json.{}.new", std::process::id()));
         std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(&new, text))
             .and_then(|()| std::fs::rename(&new, &path))
@@ -204,8 +215,14 @@ mod tests {
         let p = Prefs::from_json(
             br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "elvish", "extra": 1}"#,
         );
-        // The language can't be read: the whole file's defaults then, as serde reads it.
-        assert_eq!(p, Prefs::default());
+        // The language can't be read: it's the default, and the rest is kept (or checked).
+        assert_eq!(p.language, Language::System);
+        assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 0));
+        // A value of the wrong kind: that one's default, the others kept.
+        let p = Prefs::from_json(br#"{"notifications": "yes", "away": true, "mqtt_broker": "mqtt://ha"}"#);
+        assert!(p.notifications && p.away);
+        assert_eq!(p.mqtt_broker.as_deref(), Some("mqtt://ha"));
+        assert_eq!(Prefs::from_json(b"not json"), Prefs::default());
         let p = Prefs::from_json(
             br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "german", "away_minutes": 7}"#,
         );

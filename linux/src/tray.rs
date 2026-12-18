@@ -500,6 +500,34 @@ fn introspect(path: &str) -> String {
     )
 }
 
+/// Whether `msg` comes from Trayward's settings window (`trayward-gtk` next to this program):
+/// the bus says which process sent it, `/proc` which program that process runs. Kept per sender in
+/// `known`: the bus never gives a connection's unique name to another, so asking once is enough
+/// (and the loop waits for the bus only on a sender's first call).
+fn settings_window_calls(conn: &LocalConnection, msg: &Message, known: &RefCell<HashMap<String, bool>>) -> bool {
+    let Some(sender) = msg.sender() else { return false };
+    if let Some(&ok) = known.borrow().get(&*sender) {
+        return ok;
+    }
+    let ok = asks_from_settings_window(conn, &sender);
+    let mut known = known.borrow_mut();
+    // Old windows' names: a few are enough, they never come back.
+    if known.len() >= 32 {
+        known.clear();
+    }
+    known.insert(sender.to_string(), ok);
+    ok
+}
+
+fn asks_from_settings_window(conn: &LocalConnection, sender: &str) -> bool {
+    let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", std::time::Duration::from_millis(500));
+    let pid: Result<(u32,), _> = bus.method_call(BUS, "GetConnectionUnixProcessID", (sender,));
+    let Ok((pid,)) = pid else { return false };
+    let Some(theirs) = trayward_core::os::process_image(pid) else { return false };
+    let ours = std::env::current_exe().ok().map(|me| me.with_file_name("trayward-gtk"));
+    ours.is_some_and(|ours| std::fs::canonicalize(&ours).is_ok_and(|ours| ours == theirs))
+}
+
 /// The tray item on a connection: its name, its objects, and the tray it registered with.
 pub struct Item {
     state: Rc<RefCell<ItemState>>,
@@ -523,9 +551,18 @@ impl Item {
         conn.request_name(name.as_str(), false, true, true).map_err(|e| e.to_string())?;
         let state = Rc::new(RefCell::new(ItemState::new(view)));
         let answering = Rc::clone(&state);
+        let known = RefCell::new(HashMap::new());
         conn.start_receive(
             MatchRule::new_method_call(),
             Box::new(move |msg, conn| {
+                // The web companion's pairing only for Trayward's own settings window: another
+                // program of the user's could otherwise read the code and allow its own phone.
+                if msg.interface().as_deref() == Some(WEB) && !settings_window_calls(conn, &msg, &known) {
+                    let denied =
+                        MethodErr::from(("org.freedesktop.DBus.Error.AccessDenied", "Not Trayward's settings window"));
+                    let _ = conn.send(denied.to_message(&msg));
+                    return true;
+                }
                 if let Some(reply) = answering.borrow_mut().answer(&msg).filter(|_| !msg.get_no_reply()) {
                     let _ = conn.send(reply);
                 }
@@ -585,7 +622,6 @@ impl Item {
         self.state.borrow().shell
     }
 
-    /// The menu's clicks since the last call.
     /// How the web companion stands (JSON): kept for the settings window, which hears of a
     /// change (`Web1.Changed`) and asks for it.
     pub fn set_web(&self, conn: &LocalConnection, json: String) {
@@ -599,6 +635,7 @@ impl Item {
         }
     }
 
+    /// The menu's clicks since the last call.
     pub fn clicks(&self) -> Vec<Action> {
         std::mem::take(&mut self.state.borrow_mut().clicks)
     }

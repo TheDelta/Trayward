@@ -183,6 +183,8 @@ struct App {
     copilot: Vec<codex::Session>,
     copilot_quota: Option<copilot::Quota>,
     readers: Readers,
+    /// How long nobody has used the PC, asked on a thread while away mode is on.
+    idle: idle::Watch,
     /// The web companion, while the app runs (never in the demo, which listens nowhere).
     web: Option<crate::web::Web>,
     events: Sender<Event>,
@@ -220,6 +222,11 @@ fn send_push(config: push::Config, line: String, reply: Option<String>) {
     });
 }
 
+/// How Claude Code's hooks stand for this app's tray program.
+pub fn hooks_state(config_dir: &Path) -> tracking::State {
+    crate::program::tray().map_or(tracking::State::Off, |tray| tracking::current_for(config_dir, &tray))
+}
+
 /// A line for whoever started it from a terminal (at login, nobody reads it).
 #[allow(clippy::print_stderr, reason = "the one way to say why it can't run, when started from a terminal")]
 fn say(text: &str) {
@@ -245,6 +252,7 @@ fn run(demo: bool) -> Result<(), String> {
     let _hooks = if demo { None } else { app.listen(events) };
     app.read_secrets();
     app.configure_web();
+    app.idle.set(app.prefs.away);
     let (item, registered) = Item::start(&conn, app.view())?;
     // Trayward's GNOME Shell extension shows it without a tray.
     if !registered && !item.shell() {
@@ -319,6 +327,7 @@ impl App {
             copilot: Vec::new(),
             copilot_quota: None,
             readers,
+            idle: idle::Watch::spawn(),
             web,
             events,
             changed: true,
@@ -447,7 +456,7 @@ impl App {
             let played = if sound_of(status) == kind { sound.take() } else { None };
             self.notify(conn, &headline, &s.title, played.unwrap_or(Sound::Silent));
             // Their readers don't keep what the agent wrote: no reply goes along.
-            self.push_away(conn, &headline, away::Kind::of(status), None);
+            self.push_away(&headline, away::Kind::of(status), None);
             let event = if status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt.event(event, Some(&format!("{name} · {}", s.project())), &headline);
         }
@@ -543,9 +552,10 @@ impl App {
         self.read_secrets();
         self.configure_mqtt();
         self.readers.set(&self.prefs);
+        self.idle.set(self.prefs.away);
         self.configure_web();
         if self.tracking.is_some() {
-            self.tracking = Some(tracking::current(&self.config_dir));
+            self.tracking = Some(hooks_state(&self.config_dir));
         }
         // A shorter interval: the next refresh comes sooner.
         let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
@@ -639,7 +649,7 @@ impl App {
             Event::CopilotQuota(answer) => {
                 match answer {
                     Ok(quota) => self.copilot_quota = quota,
-                    // Kept as it was; why it failed is said once to whoever started it from a terminal.
+                    // Kept as it was; why it failed is said to whoever started it from a terminal.
                     Err(e) => say(&f("Copilot's limit: {0}", &[&e])),
                 }
                 self.warn_copilot(conn);
@@ -669,10 +679,10 @@ impl App {
         });
         match listener {
             Ok(l) => {
-                if tracking::current(&self.config_dir) == tracking::State::Outdated {
-                    let _ = tracking::set(&self.config_dir, true);
+                if hooks_state(&self.config_dir) == tracking::State::Outdated {
+                    let _ = crate::program::tray().and_then(|tray| tracking::set_for(&self.config_dir, true, &tray));
                 }
-                self.tracking = Some(tracking::current(&self.config_dir));
+                self.tracking = Some(hooks_state(&self.config_dir));
                 Some(l)
             }
             Err(e) => {
@@ -685,11 +695,12 @@ impl App {
     /// Claude Code hooks on or off: Trayward's hooks in Claude Code's settings, added or removed.
     fn set_tracking(&mut self, conn: &LocalConnection) {
         let Some(state) = self.tracking else { return };
-        if let Err(e) = tracking::set(&self.config_dir, state != tracking::State::On) {
+        let on = state != tracking::State::On;
+        if let Err(e) = crate::program::tray().and_then(|tray| tracking::set_for(&self.config_dir, on, &tray)) {
             // Said even with notifications off: it was asked for just now.
             notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
         }
-        self.tracking = Some(tracking::current(&self.config_dir));
+        self.tracking = Some(hooks_state(&self.config_dir));
     }
 
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
@@ -825,7 +836,7 @@ impl App {
             let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt.event(kind, name.as_deref(), &headline);
             // Each one goes to the phone too, while the user is away.
-            self.push_away(conn, &headline, away::Kind::of(status), Some(&id));
+            self.push_away(&headline, away::Kind::of(status), Some(&id));
         }
     }
 
@@ -857,13 +868,13 @@ impl App {
     /// notification: the settings window answers it).
     fn on_web(&mut self, report: web::companion::Report, conn: &LocalConnection) {
         let Some(web) = &mut self.web else { return };
-        let asked = web.asking().is_some();
+        let asked = web.asking().map(|a| a.check.clone());
         if let Some(devices) = web.report(report) {
             self.saved.web_devices = devices;
             self.save();
         }
         let asking = self.web.as_ref().and_then(|w| w.asking()).map(|a| (a.name.clone(), a.check.clone()));
-        if let (Some((name, check)), false) = (asking, asked) {
+        if let Some((name, check)) = asking.filter(|(_, check)| asked.as_ref() != Some(check)) {
             let headline = f("{0} asks to pair", &[&name]);
             let body = f("Allow it in Trayward's settings if your phone shows {0} too.", &[&check]);
             let sound = self.sound(Kind::NeedsYou);
@@ -1043,10 +1054,10 @@ impl App {
     /// the user goes to their phone too, and one that's done when the settings say so (the
     /// core's rules). `session`: the session whose last reply goes along when that's on; such
     /// a push waits until its transcript has been read past the change (`send_away`).
-    fn push_away(&mut self, conn: &LocalConnection, text: &str, kind: away::Kind, session: Option<&str>) {
+    fn push_away(&mut self, text: &str, kind: away::Kind, session: Option<&str>) {
         let settings = self.prefs.away();
-        // (The desktop is asked how long it's been idle only when a push could go.)
-        if !settings.on || self.push.is_none() || !away::wanted(&settings, kind, false, idle::secs(conn)) {
+        // (How long it's been idle comes from the idle watch's thread: nothing waits here.)
+        if !settings.on || self.push.is_none() || !away::wanted(&settings, kind, false, self.idle.secs()) {
             return;
         }
         let Some(config) = self.push.clone() else { return };

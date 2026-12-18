@@ -31,12 +31,12 @@ id=io.github.thedelta.Trayward
 uuid=trayward@thedelta.github.io
 to="$destdir$prefix"
 
-if [ ! -x "$root/$target/trayward-linux" ] && [ ! -x "$target/trayward-linux" ]; then
-  echo "install.sh: no build in $target: cargo build --release --locked -p trayward-linux --features gtk" >&2
-  exit 1
-fi
 # cargo's folder, given as it is or under the root
 case "$target" in /*) built=$target ;; *) built="$root/$target" ;; esac
+if [ ! -x "$built/trayward-linux" ]; then
+  echo "install.sh: no build in $built: cargo build --release --locked -p trayward-linux --features gtk" >&2
+  exit 1
+fi
 
 install -Dm755 "$built/trayward-linux" "$to/bin/trayward"
 if [ -x "$built/trayward-gtk" ]; then
@@ -46,6 +46,10 @@ install -Dm644 "$root/packaging/linux/$id.desktop" "$to/share/applications/$id.d
 install -Dm644 "$root/packaging/linux/$id.metainfo.xml" "$to/share/metainfo/$id.metainfo.xml"
 install -Dm644 "$root/assets/web/icon.svg" "$to/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 "$root/LICENSE" "$to/share/licenses/trayward/LICENSE"
+# The crates' licenses, when the recipe wrote them (scripts/licenses.py --linux)
+if [ -f "$root/THIRD-PARTY-LICENSES.txt" ]; then
+  install -Dm644 "$root/THIRD-PARTY-LICENSES.txt" "$to/share/licenses/trayward/THIRD-PARTY-LICENSES.txt"
+fi
 if [ "$extension" = yes ]; then
   for f in metadata.json extension.js status.js stylesheet.css; do
     install -Dm644 "$root/gnome-shell/$uuid/$f" "$to/share/gnome-shell/extensions/$uuid/$f"

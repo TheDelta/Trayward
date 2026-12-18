@@ -9,6 +9,7 @@
 
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
+import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Meta from "gi://Meta";
 import St from "gi://St";
@@ -18,7 +19,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
-import { barWidths, levelClass, parseStatus, pickWindow, sameItems } from "./status.js";
+import { barWidths, levelClass, mayRaise, parseStatus, pickWindow, sameItems } from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
 /** The demo's (`trayward --demo`), which runs next to the real one. */
@@ -51,8 +52,44 @@ function verticalBox(params) {
   );
 }
 
-/** Brings the window of the first of `pids` that has one to the front; whether one had. */
-function raise(pids) {
+/** The process behind a connection on the session's bus (its unique name), as the bus says. */
+function processOf(name) {
+  return new Promise((resolve, reject) => {
+    Gio.DBus.session.call(
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "GetConnectionUnixProcessID",
+      new GLib.Variant("(s)", [name]),
+      new GLib.VariantType("(u)"),
+      Gio.DBusCallFlags.NONE,
+      -1,
+      null,
+      (connection, result) => {
+        try {
+          resolve(connection.call_finish(result).deepUnpack()[0]);
+        } catch (e) {
+          reject(e);
+        }
+      },
+    );
+  });
+}
+
+/** The program a process runs (its /proc/<pid>/exe), or null. */
+function programOf(pid) {
+  try {
+    return GLib.file_read_link(`/proc/${pid}/exe`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Brings the window of the first of `pids` that has one to the front; whether one had. `time`:
+ * when it was asked for (the shell's event time then), which the activation goes by.
+ */
+function raise(pids, time = global.get_current_time()) {
   if (!Array.isArray(pids) || !pids.every(Number.isInteger)) return false;
   const windows = global
     .get_window_actors()
@@ -61,15 +98,16 @@ function raise(pids) {
     .map((window) => ({ pid: window.get_pid(), window }));
   const window = pickWindow(windows, pids);
   if (!window) return false;
-  Main.activateWindow(window, global.get_current_time());
+  Main.activateWindow(window, time);
   return true;
 }
 
 const Indicator = GObject.registerClass(
   class Indicator extends PanelMenu.Button {
-    _init(proxy) {
+    _init(proxy, refresh) {
       super._init(0.5, "Trayward");
       this._proxy = proxy;
+      this._refresh = refresh;
       this._items = null;
       const box = new St.BoxLayout({ style_class: "trayward-box" });
       const bars = verticalBox({
@@ -125,7 +163,12 @@ const Indicator = GObject.registerClass(
           entry = new PopupMenu.PopupSeparatorMenuItem();
         } else if (item.type === "toggle") {
           entry = new PopupMenu.PopupSwitchMenuItem(item.label, item.on);
-          entry.connect("toggled", () => this._activate(item.id));
+          // The switch shows what Trayward says once it answers: a change it couldn't make
+          // (the settings file unwritable) puts the switch back.
+          entry.connect("toggled", () => {
+            this._items = null;
+            this._activate(item.id);
+          });
         } else if (item.type === "action") {
           entry = new PopupMenu.PopupMenuItem(item.label);
           entry.connect("activate", () => this._activate(item.id));
@@ -141,7 +184,10 @@ const Indicator = GObject.registerClass(
     }
 
     _activate(id) {
-      this._proxy.ActivateAsync(id).catch(() => {});
+      this._proxy
+        .ActivateAsync(id)
+        .then(() => this._refresh())
+        .catch(() => {});
     }
   },
 );
@@ -154,12 +200,20 @@ class Source {
   constructor(name, role) {
     this._name = name;
     this._role = role;
+    /** Its connection's unique name while it runs: only it may ask for a window (`Raise`). */
+    this.owner = null;
     this._watch = Gio.bus_watch_name(
       Gio.BusType.SESSION,
       name,
       Gio.BusNameWatcherFlags.NONE,
-      () => this._appeared(),
-      () => this._vanished(),
+      (_connection, _name, owner) => {
+        this.owner = owner;
+        this._appeared();
+      },
+      () => {
+        this.owner = null;
+        this._vanished();
+      },
     );
   }
 
@@ -172,7 +226,7 @@ class Source {
     this._vanished();
     this._proxy = new PanelProxy(Gio.DBus.session, this._name, PANEL_PATH, (p, error) => {
       if (error || this._proxy !== p) return;
-      this._indicator = new Indicator(p);
+      this._indicator = new Indicator(p, () => void this._refresh());
       Main.panel.addToStatusArea(this._role, this._indicator);
       this._changed = p.connectSignal("Changed", () => void this._refresh());
       void this._refresh();
@@ -202,7 +256,34 @@ class Source {
 
 export default class TraywardExtension extends Extension {
   enable() {
-    this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, { Raise: raise });
+    // Only a running Trayward may ask (status.js, mayRaise): another program of the user's could
+    // otherwise bring any window to the front past Wayland's focus rules.
+    // (Trayward asks from a connection of its own, on a thread: the process counts, as the bus
+    // says it, not the connection that holds Trayward's name.)
+    const raiseFor = async (params, invocation, time) => {
+      const owners = (this._sources ?? []).map((s) => s.owner).filter(Boolean);
+      let trayward = false;
+      try {
+        const asker = await processOf(invocation.get_sender());
+        const pids = await Promise.all(owners.map(processOf));
+        trayward = mayRaise(asker, pids, programOf(asker));
+      } catch {
+        trayward = false;
+      }
+      if (!trayward) {
+        invocation.return_dbus_error(
+          "org.freedesktop.DBus.Error.AccessDenied",
+          "Only Trayward may ask",
+        );
+        return;
+      }
+      invocation.return_value(new GLib.Variant("(b)", [raise(params[0], time)]));
+    };
+    this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, {
+      // The time is taken now: by the time the asker is checked, it's no longer the request's.
+      RaiseAsync: (params, invocation) =>
+        void raiseFor(params, invocation, global.get_current_time()),
+    });
     this._shell.export(Gio.DBus.session, SHELL_PATH);
     this._shellName = Gio.bus_own_name_on_connection(
       Gio.DBus.session,
