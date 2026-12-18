@@ -45,6 +45,37 @@ impl Language {
     }
 }
 
+/// The system monitor (off, as on Windows): which values, and how each shows next to the limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Monitor {
+    /// The monitor as a whole; off keeps which values were chosen.
+    pub on: bool,
+    pub cpu: bool,
+    pub ram: bool,
+    pub gpu: bool,
+    pub net: bool,
+    pub disk: bool,
+    /// Memory in GB instead of percent.
+    pub ram_gb: bool,
+    /// The GPU's video memory in GB instead of how busy it is.
+    pub gpu_memory: bool,
+    /// The disks' read and write rates instead of how busy they are.
+    pub disk_rates: bool,
+}
+
+impl Monitor {
+    /// The values chosen, whether the monitor is on or not.
+    pub fn values(&self) -> trayward_core::sysmon::Values {
+        trayward_core::sysmon::Values { cpu: self.cpu, ram: self.ram, gpu: self.gpu, net: self.net, disk: self.disk }
+    }
+
+    /// The values sampled: none while the monitor is off.
+    pub fn bits(&self) -> u8 {
+        if self.on { self.values().bits() } else { 0 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -102,6 +133,8 @@ pub struct Prefs {
     pub forge: bool,
     /// A notification when a pipeline of the user's ends or a request of theirs is merged.
     pub forge_notify: bool,
+    /// The system monitor: the PC's load next to the limits and in the tooltip.
+    pub monitor: Monitor,
     pub language: Language,
 }
 
@@ -135,6 +168,7 @@ impl Default for Prefs {
             gpg_timer: false,
             forge: false,
             forge_notify: true,
+            monitor: Monitor::default(),
             language: Language::System,
         }
     }

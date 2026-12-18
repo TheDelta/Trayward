@@ -191,6 +191,13 @@ Turn on **Start at login** in its menu to keep it: that writes
   notification when a pipeline of yours ends or a request is merged (the most urgent, and how many
   more; a click opens it); a switch turns those off. Install `glab` and `gh` from your
   system's packages.
+- **The system monitor** (off until you switch it on, in the settings): your PC's load next to the
+  limits, `42% 60% │ CPU 24%  RAM 58%  ↑820 KB/s ↓1.2 MB/s`, where the top bar or tray shows text
+  (GNOME, with Trayward's extension or AppIndicator; KDE Plasma shows no text by its icon), and in
+  detail in the tooltip, once a second: CPU, memory, the GPU, the network and the disks, each off
+  or one of two ways, as on Windows. It reads `/proc` and `/sys` (the hardware network adapters and
+  whole disks only); the GPU's numbers come from AMD's driver or NVIDIA's (NVML), and Intel's
+  graphics show none. Nothing is read while it's off.
 - **The GPG key timer** (off until you switch it on, in the settings): when git signs your commits
   with GnuPG (`commit.gpgsign`), how long the key stays unlocked, in the menu: `GPG key unlocked ·
 locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent doesn't say how
@@ -212,7 +219,7 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
 Claude Code hooks, hiding the sessions archived in VS Code, the GPG key timer, Codex and Copilot, how often the usage
 is asked for, starting at login and the language; on pages of their own GitLab and GitHub (merge
-and pull requests, the tools' logins, Trayward's tokens), away mode and its push service, MQTT and
+and pull requests, the tools' logins, Trayward's tokens), the system monitor, away mode and its push service, MQTT and
 the web companion. A change applies at once.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
@@ -237,7 +244,6 @@ distribution's packages update it.
 
 - **More of the Windows app's windows**: the statistics' lists of tool calls, files and
   sessions, its charts; answering a dialog from the live view.
-- The system monitor.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

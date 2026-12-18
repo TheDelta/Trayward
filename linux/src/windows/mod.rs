@@ -12,6 +12,7 @@ mod away;
 mod forge;
 mod format;
 mod live;
+mod monitor;
 mod mqtt;
 mod settings;
 mod statistics;

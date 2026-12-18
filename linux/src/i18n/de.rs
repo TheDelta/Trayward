@@ -169,6 +169,16 @@ pub const DE: Table = &[
     ("When a pipeline of yours ends or a request is merged", "Wenn eine deiner Pipelines endet oder ein Request gemergt wird"),
     ("glab and gh use their own login, or a token you paste for Trayward alone. It's kept in your keyring and goes to the tool only while it runs.", "glab und gh nutzen ihre eigene Anmeldung, oder ein Token, das du nur für Trayward einfügst. Es liegt in deinem Schlüsselbund und geht nur an das Werkzeug, während es läuft."),
     ("Your merge and pull requests", "Deine Merge- und Pull-Requests"),
+    // From windows/monitor.rs:
+    ("System monitor", "Systemmonitor"),
+    ("Processor use", "Prozessorauslastung"),
+    ("Memory (RAM)", "Arbeitsspeicher (RAM)"),
+    ("In use, in percent or GB", "Belegt, in Prozent oder GB"),
+    ("Busiest engine (%) or video memory (GB)", "Meistgenutzte Engine (%) oder Grafikspeicher (GB)"),
+    ("Sent ↑ and received ↓ per second", "Gesendet ↑ und empfangen ↓ pro Sekunde"),
+    ("Busy time (%) or read and write rates", "Aktive Zeit (%) oder Lese-/Schreibrate"),
+    ("Read/write", "Lesen/Schreiben"),
+    ("Your PC's load next to the limits (where the top bar or tray shows text) and in the tooltip", "Die Last deines PCs neben den Limits (wo die obere Leiste oder der Infobereich Text zeigt) und im Tooltip"),
     // From windows/mqtt.rs:
     ("Limits and sessions to your broker, for Home Assistant: it finds the entities by itself. Only names and states go out, no prompts.", "Limits und Sitzungen an deinen Broker, für Home Assistant: Es findet die Entitäten von selbst. Es gehen nur Namen und Zustände raus, keine Prompts."),
     ("Publish to the broker below", "An den Broker unten senden"),
