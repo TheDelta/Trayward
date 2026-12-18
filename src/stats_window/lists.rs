@@ -13,28 +13,8 @@ use super::{
     Action, DOWNLOAD, FOLDER, FileSort, Filter, GAP, Listing, Order, Page, ProjectSort, SessionSort, View, W, X0, memo,
 };
 
-/// What a folder or file of Claude Code's own is for, if it's a known one.
-pub(super) fn storage_label(name: &str) -> Option<&'static str> {
-    Some(t(match name {
-        "projects" => "Transcripts",
-        "file-history" => "File history (undo)",
-        "shell-snapshots" => "Shell snapshots",
-        "session-env" => "Session environments",
-        "plugins" => "Plugins",
-        "skills" => "Skills",
-        "todos" => "To-do lists",
-        "plans" => "Plans",
-        "cache" => "Cache",
-        "backups" => "Backups",
-        "debug" => "Debug logs",
-        "statsig" => "Feature flags",
-        "ide" => "IDE connections",
-        "sessions" => "Running sessions",
-        "history.jsonl" => "Prompt history",
-        "settings.json" => "Settings",
-        _ => return None,
-    }))
-}
+/// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
+pub(super) use trayward_core::lists::storage_label;
 
 /// Every project: its sessions summed, the latest used first. A project leads to its page.
 pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32) -> Result<f32> {
@@ -416,12 +396,7 @@ fn list_tools(ui: &Ui, y: f32, search: &str) -> Result<f32> {
 }
 
 /// Case-insensitive match of `search` in any of `fields`.
-pub(super) fn matches(search: &str, fields: &[&str]) -> bool {
-    search.is_empty() || {
-        let s = search.to_lowercase();
-        fields.iter().any(|f| f.to_lowercase().contains(&s))
-    }
-}
+pub(super) use trayward_core::lists::matches;
 
 /// The sort pills of a list: the selected one shows its direction.
 pub(super) fn sort_items<T: Copy + PartialEq>(
@@ -474,36 +449,14 @@ pub(super) fn indices<T>(all: &[T], picked: &[&T]) -> Vec<usize> {
 
 pub(super) fn file_rows<'a>(l: &'a Listing<FileRow>, search: &str, order: &Order) -> Vec<&'a FileRow> {
     let mut rows: Vec<&FileRow> = l.items.iter().filter(|f| matches(search, &[&f.path])).collect();
-    rows.sort_by(|a, b| {
-        let o = match order.files {
-            FileSort::Edits => a.edits.cmp(&b.edits).then(a.reads.cmp(&b.reads)),
-            FileSort::Lines => (a.added + a.removed).cmp(&(b.added + b.removed)),
-            FileSort::Reads => a.reads.cmp(&b.reads),
-            FileSort::Recent => a.last_at.cmp(&b.last_at),
-            FileSort::Name => file_name(&a.path).to_lowercase().cmp(&file_name(&b.path).to_lowercase()),
-        };
-        if order.files_desc { o.reverse() } else { o }
-    });
+    trayward_core::lists::sort_files(&mut rows, order.files, order.files_desc);
     rows
 }
 
 /// The projects in the order the list shows them (and the CSV has them).
 pub(super) fn project_rows<'a>(l: &'a [stats::ProjectInfo], order: &Order) -> Vec<&'a stats::ProjectInfo> {
     let mut rows: Vec<&stats::ProjectInfo> = l.iter().collect();
-    rows.sort_by(|a, b| {
-        let o = match order.projects {
-            ProjectSort::Recent => a.last_at.cmp(&b.last_at),
-            ProjectSort::Sessions => a.sessions.cmp(&b.sessions),
-            ProjectSort::Prompts => a.prompts.cmp(&b.prompts),
-            ProjectSort::Tokens => a.output.cmp(&b.output),
-            ProjectSort::Cost => a.cost.total_cmp(&b.cost),
-            ProjectSort::Failures => a.errors.cmp(&b.errors),
-            ProjectSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        };
-        // Equal ones: the one used last first, then by name, whichever way the sort goes.
-        let o = if order.projects_desc { o.reverse() } else { o };
-        o.then(b.last_at.cmp(&a.last_at)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    trayward_core::lists::sort_projects(&mut rows, order.projects, order.projects_desc);
     rows
 }
 
@@ -518,21 +471,7 @@ pub(super) fn session_rows<'a>(
         .filter(|s| archived.is_none_or(|a| s.archived == a))
         .filter(|s| matches(search, &[&s.title, &s.project, &s.id, s.distro.as_deref().unwrap_or("")]))
         .collect();
-    let length = |s: &SessionInfo| s.last_at.zip(s.first_at).map_or(0, |(l, f)| l - f);
-    rows.sort_by(|a, b| {
-        let o = match order.sessions {
-            SessionSort::Recent => a.last_at.cmp(&b.last_at),
-            SessionSort::Prompts => a.prompts.cmp(&b.prompts),
-            SessionSort::Tokens => a.output.cmp(&b.output),
-            SessionSort::Cost => a.cost.total_cmp(&b.cost),
-            SessionSort::Size => a.size.bytes.cmp(&b.size.bytes),
-            SessionSort::Length => length(a).cmp(&length(b)),
-            SessionSort::Failures => a.errors.cmp(&b.errors),
-            SessionSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-        };
-        let o = o.then(a.last_at.cmp(&b.last_at));
-        if order.sessions_desc { o.reverse() } else { o }
-    });
+    trayward_core::lists::sort_sessions(&mut rows, order.sessions, order.sessions_desc);
     rows
 }
 

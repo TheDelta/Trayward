@@ -22,6 +22,7 @@ pub mod hook;
 pub mod i18n;
 pub mod jsonl;
 pub mod keep;
+pub mod lists;
 pub mod live;
 pub mod mailbox;
 pub mod markdown;

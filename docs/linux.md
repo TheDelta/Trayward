@@ -28,8 +28,8 @@ It draws what the running Trayward shows (it reads nothing else, and shows nothi
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
-`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
-GNOME's extensions website, install it from the source:
+`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
+website, install it from the source:
 
 ```sh
 cp -r gnome-shell/trayward@thedelta.github.io ~/.local/share/gnome-shell/extensions/
@@ -227,7 +227,10 @@ totals (sessions, prompts, tokens written, what it would have cost at API prices
 worked, tool calls and errors), a chart of when Claude wrote and the week's busiest hours, the
 projects, the models, the tools and commands used most, and the sessions that wrote the most.
 They're counted from Claude Code's transcripts on this PC, as on Windows. The lists of the
-period's tool calls and files, and of every session and project, are searched as you type. A
+period's tool calls and files, its longest turns and common failures (each opens the calls that
+failed alike), and of every session and project, are searched as you type; files, sessions and
+projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
+own folders take, and each project's transcripts. A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
 grew, its models and subagents, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks, Monday to Sunday.
@@ -248,9 +251,13 @@ distribution's packages update it.
 
 ## What's not there yet
 
-- **More of the Windows app's windows**: the statistics' longest turns, failures and storage
-  pages, and sorting the lists.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
+- **The session mailbox** and **your own extensions** (Windows' Extensions page).
+- **The web companion's activity log**: what phones did and tried, in the settings.
+- In the statistics, **the weeks from one limit reset to the next** (Monday to Sunday only) and
+  **exporting a list as CSV**.
+- **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
+  from outside.
 
 What comes when is in the [roadmap](../ROADMAP.md).

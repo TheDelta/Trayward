@@ -30,9 +30,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
   - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
     tried on the Shell versions it lists besides 51.
-  - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' longest turns,
-    failures and storage pages, sorting its lists, and the Windows app's other settings as the
-    Linux app gets them.
+  - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the Windows app's other settings
+    as the Linux app gets them.
   - a phone typing into sessions in other terminals than tmux: none takes keys from outside
     (Fedora's kernel turns off TIOCSTI); a terminal's own interface would be needed (Kitty's
     remote control, WezTerm's CLI), each opted into. Typing into tmux works.
