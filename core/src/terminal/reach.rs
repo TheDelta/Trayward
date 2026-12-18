@@ -96,7 +96,7 @@ fn asked(shell: &impl Shell, script: &str, place: &str, until: Instant) -> Resul
 }
 
 /// Whether the pane `kind` names at `place` is process `pid`'s, on terminal `tty`, with its
-/// parents `up`.
+/// parents `up`. A screen 4 window is the session's but can't be read: that says so.
 fn holds(
     shell: &impl Shell,
     (kind, place, pane): (Kind, &str, &str),
@@ -104,7 +104,17 @@ fn holds(
     until: Instant,
 ) -> Result<bool, Typed> {
     Ok(match kind {
-        Kind::Screen => gnu_screen::holds(pane, up),
+        Kind::Screen if !gnu_screen::holds(pane, up) => false,
+        Kind::Screen => match gnu_screen::major(&asked(shell, gnu_screen::VERSION_SCRIPT, place, until)?) {
+            Some(major) if major >= gnu_screen::READS_SINCE => true,
+            Some(_) => {
+                return Err(Typed::Failed(
+                    t("typing into GNU screen needs version 5 or newer: version 4 can't show its window's text")
+                        .to_string(),
+                ));
+            }
+            None => false,
+        },
         Kind::Kitty => kitty::holds(&asked(shell, kitty::LS_SCRIPT, place, until)?, pane, pid, up),
         Kind::WezTerm => wezterm::holds(&asked(shell, wezterm::LIST_SCRIPT, place, until)?, pane, tty),
         Kind::Tmux => false,
@@ -180,6 +190,26 @@ mod tests {
         assert_eq!(holds(&Says(Some((true, true, list))), wez, session, until), Ok(true));
         let screen = (Kind::Screen, "-", "250.work#0");
         assert_eq!(holds(&Says(None), screen, session, until), Ok(false), "asks no program: 250 isn't screen");
+        // A screen that's a parent: asked which one it is; screen 4 can't be read.
+        let up = [(250, "claude".to_string()), (200, "screen".to_string())];
+        let (screen, session) = ((Kind::Screen, "-", "200.work#0"), (250, "/dev/pts/3", &up[..]));
+        let five = Says(Some((
+            true,
+            true,
+            "Screen version 5.0.3 (build on 2026-11-27 00:00:00)
+",
+        )));
+        assert_eq!(holds(&five, screen, session, until), Ok(true));
+        let four = Says(Some((
+            true,
+            true,
+            "Screen version 4.09.01 (GNU) 20-Aug-23
+",
+        )));
+        assert!(matches!(holds(&four, screen, session, until), Err(Typed::Failed(why)) if why.contains("version 5")));
+        assert_eq!(holds(&Says(Some((true, true, "what?"))), screen, session, until), Ok(false));
+        assert_eq!(holds(&Says(Some((false, true, ""))), screen, session, until), Ok(false), "no screen to ask");
+        assert!(matches!(holds(&Says(Some((true, false, ""))), screen, session, until), Err(Typed::Failed(_))));
         assert_eq!(holds(&Says(None), (Kind::Tmux, "/tmp/t", "%1"), session, until), Ok(false));
     }
 
@@ -386,6 +416,19 @@ while True:
             let sockets = dir.at("sockets");
             std::fs::create_dir(&sockets).unwrap();
             set_mode(&sockets, 0o700);
+            // Screen 4 (Ubuntu 24.04's) copies its window cut to a byte a character: found, and
+            // refused with why, nothing read or typed.
+            let version = Command::new("screen").arg("-v").output().unwrap();
+            if gnu_screen::major(&String::from_utf8_lossy(&version.stdout)) < Some(gnu_screen::READS_SINCE) {
+                let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "old");
+                let pid = ready(&log);
+                let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap().to_string_lossy().into_owned();
+                let found = find(&Sh, pid, &tty, Instant::now() + Duration::from_secs(60));
+                assert!(matches!(&found, Err(Typed::Failed(why)) if why.contains("version 5")), "{:?}", found.err());
+                assert_eq!(read(&log), Vec::<String>::new());
+                drop(end);
+                return;
+            }
             // Screen keeps characters in 16 bits: a text with an emoji isn't typed at all.
             let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "e");
             let pane = found(ready(&log), Kind::Screen);

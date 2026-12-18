@@ -176,8 +176,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   lets no program type into another terminal's window, so only a session in a terminal that takes
   keys from outside can be typed into:
   - **tmux** (`tmux new -s work`, then `claude`), shown in any terminal;
-  - **GNU screen** (`screen -S work`, then `claude`), shown in any terminal; a text with emoji
-    isn't typed, since screen can't type such characters;
+  - **GNU screen** 5 or newer (`screen -S work`, then `claude`), shown in any terminal; a text
+    with emoji isn't typed, since screen can't type such characters. Screen 4 (Ubuntu 24.04 has
+    4.9) copies its window's text with each character cut to one byte, so nothing can be read or
+    typed there;
   - **kitty**, once its remote control listens on a socket: in `kitty.conf`,
     `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty`, then restart kitty;
   - **WezTerm**, as it comes (`wezterm cli`).
