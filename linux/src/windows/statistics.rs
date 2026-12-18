@@ -314,7 +314,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::files(&roots(), from, to);
             push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-                let sort = lists::sorts(&FileSort::ALL, FileSort::label, FileSort::Edits, lists::sort_files);
+                let sort = lists::sorts(FileSort::Edits, trayward_core::lists::sort_files);
                 lists::page(f.clone(), lists::file_matches, Some(sort), lists::file_row)
             });
         }
@@ -373,8 +373,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::sessions(&roots(), &archived());
             push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
                 let nav = nav.clone();
-                let sort =
-                    lists::sorts(&SessionSort::ALL, SessionSort::label, SessionSort::Recent, lists::sort_sessions);
+                let sort = lists::sorts(SessionSort::Recent, trayward_core::lists::sort_sessions);
                 lists::page(list.clone(), lists::session_matches, Some(sort), move |s| {
                     let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
                     opens(lists::session_row(s), move || open_session(&nav, &id, &title))
@@ -389,8 +388,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::projects(&stats::sessions(&roots(), &archived()));
             push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
                 let nav = nav.clone();
-                let sort =
-                    lists::sorts(&ProjectSort::ALL, ProjectSort::label, ProjectSort::Recent, lists::sort_projects);
+                let sort = lists::sorts(ProjectSort::Recent, trayward_core::lists::sort_projects);
                 lists::page(list.clone(), lists::project_matches, Some(sort), move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
                     opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))

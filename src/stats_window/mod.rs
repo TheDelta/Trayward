@@ -20,6 +20,7 @@ use crate::theme;
 use crate::timefmt;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use trayward_core::lists::Order as _;
 pub use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -1149,21 +1150,21 @@ impl StatsWindow {
             Action::SortSessions(s) => {
                 let o = &mut self.order;
                 // The selected one again turns the direction; titles start A to Z.
-                o.sessions_desc = if o.sessions == s { !o.sessions_desc } else { s != SessionSort::Title };
+                o.sessions_desc = if o.sessions == s { !o.sessions_desc } else { s.most_first() };
                 o.sessions = s;
                 self.relayout();
                 None
             }
             Action::SortFiles(s) => {
                 let o = &mut self.order;
-                o.files_desc = if o.files == s { !o.files_desc } else { s != FileSort::Name };
+                o.files_desc = if o.files == s { !o.files_desc } else { s.most_first() };
                 o.files = s;
                 self.relayout();
                 None
             }
             Action::SortProjects(s) => {
                 let o = &mut self.order;
-                o.projects_desc = if o.projects == s { !o.projects_desc } else { s != ProjectSort::Name };
+                o.projects_desc = if o.projects == s { !o.projects_desc } else { s.most_first() };
                 o.projects = s;
                 self.relayout();
                 None

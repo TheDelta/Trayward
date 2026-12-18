@@ -7,7 +7,7 @@ use super::format::{count, duration};
 use crate::i18n::{f, t};
 use adw::prelude::*;
 use std::rc::Rc;
-use trayward_core::lists::{self, FileSort, ProjectSort, SessionSort};
+use trayward_core::lists::{self, Order};
 use trayward_core::os;
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use trayward_core::transcripts::tokens;
@@ -15,13 +15,18 @@ use trayward_core::transcripts::tokens;
 /// How many rows a list shows at most.
 pub const SHOWN: usize = 200;
 
-/// How a list can be sorted: the names of its orders (the core's), the one it starts with, and
-/// what sorts its rows by one of them (its number), the most first or not.
+/// How a list can be sorted: the names of its orders (the core's), the one it starts with,
+/// whether each starts with the most first, and what sorts its rows by one of them (by its
+/// number), the most first or not.
 pub struct Sort<T> {
     pub names: Vec<&'static str>,
     pub first: usize,
-    pub sort: fn(&mut [&T], usize, bool),
+    pub most_first: Rc<dyn Fn(usize) -> bool>,
+    pub sort: Sorter<T>,
 }
+
+/// Sorts rows by an order's number, the most first or not.
+pub type Sorter<T> = Rc<dyn Fn(&mut [&T], usize, bool)>;
 
 /// A list page of `items`: a search field over the rows `row` makes of those `matches` takes, and
 /// with `sort`, a choice of how they're sorted and which way.
@@ -50,9 +55,10 @@ pub fn page<T: 'static>(
         note.set_text(t("Nothing in this period"));
         list.set_visible(false);
     }
-    // How it's sorted: by which order, the most first.
-    let by = Rc::new(std::cell::Cell::new((sort.as_ref().map_or(0, |s| s.first), true)));
-    let sorter = sort.as_ref().map(|s| s.sort);
+    // How it's sorted: by which order, the most first or not.
+    let first = sort.as_ref().map_or((0, true), |s| (s.first, (s.most_first)(s.first)));
+    let by = Rc::new(std::cell::Cell::new(first));
+    let sorter = sort.as_ref().map(|s| s.sort.clone());
     let (items, row) = (Rc::new(items), Rc::new(row));
     let fill: Rc<dyn Fn()> = {
         let (list, note, search, by) = (list.clone(), note.clone(), search.clone(), by.clone());
@@ -62,7 +68,7 @@ pub fn page<T: 'static>(
             }
             let query = search.text().trim().to_lowercase();
             let mut found: Vec<&T> = items.iter().filter(|i| query.is_empty() || matches(i, &query)).collect();
-            if let Some(sort) = sorter {
+            if let Some(sort) = &sorter {
                 let (order, desc) = by.get();
                 sort(&mut found, order, desc);
             }
@@ -78,15 +84,10 @@ pub fn page<T: 'static>(
         let names = gtk::StringList::new(&sort.names);
         let choice = gtk::DropDown::builder().model(&names).selected(u32::try_from(sort.first).unwrap_or(0)).build();
         choice.set_tooltip_text(Some(t("Sort by")));
-        let (to, refill) = (by.clone(), fill.clone());
-        choice.connect_selected_notify(move |c| {
-            to.set((usize::try_from(c.selected()).unwrap_or(0), to.get().1));
-            refill();
-        });
         let way = gtk::ToggleButton::builder()
-            .icon_name("view-sort-descending-symbolic")
+            .icon_name(if first.1 { "view-sort-descending-symbolic" } else { "view-sort-ascending-symbolic" })
             .tooltip_text(t("The most first"))
-            .active(true)
+            .active(first.1)
             .build();
         let (to, refill) = (by.clone(), fill.clone());
         way.connect_toggled(move |b| {
@@ -98,6 +99,19 @@ pub fn page<T: 'static>(
             to.set((to.get().0, b.is_active()));
             refill();
         });
+        // Another order starts its own way, as on Windows: names A to Z, the rest the most first.
+        let (to, refill, turn, most_first) = (by.clone(), fill.clone(), way.clone(), sort.most_first.clone());
+        choice.connect_selected_notify(move |c| {
+            let order = usize::try_from(c.selected()).unwrap_or(0);
+            let desc = most_first(order);
+            to.set((order, desc));
+            if turn.is_active() == desc {
+                refill();
+            } else {
+                // Its own handler sorts again.
+                turn.set_active(desc);
+            }
+        });
         tools.append(&choice);
         tools.append(&way);
     }
@@ -106,36 +120,15 @@ pub fn page<T: 'static>(
     adw::Clamp::builder().maximum_size(720).child(&content).build().upcast()
 }
 
-/// Sorting by the core's orders: `ALL` of them, by their names, the list sorted by `sort`.
-pub fn sorts<T, O: Copy + PartialEq + 'static>(
-    all: &'static [O],
-    label: fn(O) -> &'static str,
-    first: O,
-    sort: fn(&mut [&T], usize, bool),
-) -> Sort<T> {
+/// Sorting by the core's orders ([`Order`]), starting with `first`, the rows sorted by `sort`.
+pub fn sorts<T: 'static, O: Order>(first: O, sort: fn(&mut [&T], O, bool)) -> Sort<T> {
+    let all = O::ORDERS;
     Sort {
-        names: all.iter().map(|o| label(*o)).collect(),
+        names: all.iter().map(|o| o.label()).collect(),
         first: all.iter().position(|o| *o == first).unwrap_or(0),
-        sort,
+        most_first: Rc::new(move |n| all.get(n).is_none_or(|o| o.most_first())),
+        sort: Rc::new(move |rows, n, desc| sort(rows, all.get(n).copied().unwrap_or(first), desc)),
     }
-}
-
-/// Sorts sessions by the core's order number `n`.
-pub fn sort_sessions(rows: &mut [&SessionInfo], n: usize, desc: bool) {
-    let by = SessionSort::ALL.get(n).copied().unwrap_or(SessionSort::Recent);
-    lists::sort_sessions(rows, by, desc);
-}
-
-/// Sorts files by the core's order number `n`.
-pub fn sort_files(rows: &mut [&FileRow], n: usize, desc: bool) {
-    let by = FileSort::ALL.get(n).copied().unwrap_or(FileSort::Edits);
-    lists::sort_files(rows, by, desc);
-}
-
-/// Sorts projects by the core's order number `n`.
-pub fn sort_projects(rows: &mut [&ProjectInfo], n: usize, desc: bool) {
-    let by = ProjectSort::ALL.get(n).copied().unwrap_or(ProjectSort::Recent);
-    lists::sort_projects(rows, by, desc);
 }
 
 /// What the note over a list says: how many there are, and how many of them show.

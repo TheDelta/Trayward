@@ -28,8 +28,8 @@ It draws what the running Trayward shows (it reads nothing else, and shows nothi
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
-`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
-GNOME's extensions website, install it from the source:
+`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
+website, install it from the source:
 
 ```sh
 cp -r gnome-shell/trayward@thedelta.github.io ~/.local/share/gnome-shell/extensions/
@@ -253,5 +253,11 @@ distribution's packages update it.
 
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
+- **The session mailbox** and **your own extensions** (Windows' Extensions page).
+- **The web companion's activity log**: what phones did and tried, in the settings.
+- In the statistics, **the weeks from one limit reset to the next** (Monday to Sunday only) and
+  **exporting a list as CSV**.
+- **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
+  from outside.
 
 What comes when is in the [roadmap](../ROADMAP.md).
