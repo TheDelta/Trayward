@@ -8,13 +8,13 @@
 //! from outside. The tray shows each job as a notification, so nothing is typed unseen.
 
 use crate::idle;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use trayward_core::os;
 use trayward_core::sessions::Session;
-use trayward_core::terminal::jobs::{self, Ask, Standing};
+use trayward_core::terminal::jobs::{self, Jobs, Situation};
 use trayward_core::terminal::tmux::{self, Resolved, Sh, Tmux};
 use trayward_core::terminal::{self as keys, Typed};
 use trayward_core::web::page::{Done, Job};
@@ -120,10 +120,8 @@ pub struct Switches {
 /// The jobs phones hand over, as the tray keeps them.
 #[derive(Default)]
 pub struct Sending {
-    /// Sessions keys go into right now: one job at a time in each.
-    pressing: HashSet<String>,
-    /// When a text last went to each session (unix ms).
-    sent_at: HashMap<String, i64>,
+    /// Sessions keys go into right now, and when a text last went to each.
+    jobs: Jobs,
     pub reach: Reach,
 }
 
@@ -141,36 +139,24 @@ impl Sending {
         switches: &Switches,
         through: impl FnOnce(Job, Typed) + Send + 'static,
     ) -> Option<String> {
-        let (ask, id) = Ask::of(&job);
-        let id = id.to_string();
-        let now = os::now_ms();
-        self.sent_at.retain(|_, at| jobs::lately(*at, now, jobs::SESSION_GAP_MS));
         let place = s.and_then(place).filter(|p| switches.sending && self.reach.tmux(*p));
-        let standing = Standing {
+        let situation = Situation {
             late: Instant::now() > deadline,
             kept: switches.kept,
             sending: switches.sending,
+            answering: switches.answering,
             status: s.map(|s| s.status),
             terminal: place.is_some(),
-            answering: switches.answering,
             gone: place.is_some_and(|p| !os::process_alive(p.pid, Some(p.started))),
-            sent_lately: self.sent_at.contains_key(&id),
-            pressing: self.pressing.contains(&id),
         };
-        let place = match (jobs::admit(ask, &standing), place) {
-            (Ok(()), Some(place)) => place,
+        let (ask, place) = match (self.jobs.admit(&job, situation, os::now_ms()), place) {
+            (Ok(ask), Some(place)) => (ask, place),
             (verdict, _) => {
                 let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
                 let _ = reply.send(Err(not));
-                return why.map(|why| jobs::refusal(ask, why));
+                return why;
             }
         };
-        if ask == Ask::Text {
-            self.sent_at.insert(id.clone(), now);
-        }
-        if ask.presses() {
-            self.pressing.insert(id);
-        }
         // Keys go nowhere once the server has told the phone it failed.
         let until = jobs::keys_until(deadline);
         std::thread::spawn(move || {
@@ -203,7 +189,7 @@ impl Sending {
 
     /// A job's keys are through: the next one may go in its session.
     pub fn through(&mut self, job: &Job, typed: &Typed) {
-        jobs::release(job, typed, &mut self.pressing, &mut self.sent_at);
+        self.jobs.release(job, typed);
     }
 }
 
