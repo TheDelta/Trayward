@@ -1785,6 +1785,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)   |
 | `send.rs`      | Typing from a phone into a session that runs in tmux, as the core decides and checks    |
 | `state.rs`     | What the tray tells its windows (`App1.State`): status lines, the live view's dialog    |
+| `app/files.rs` | The session mailbox and the user's own extensions: the core's readers, what they read   |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in

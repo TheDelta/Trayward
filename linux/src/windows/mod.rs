@@ -11,6 +11,7 @@
 mod away;
 mod charts;
 mod export;
+mod extensions;
 mod forge;
 mod format;
 mod lists;
@@ -280,6 +281,7 @@ mod tests {
         assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
         assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
         assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
+        assert_eq!(which(&args(&["trayward-gtk", "extensions"])), "extensions");
         assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
         let live = args(&["trayward-gtk", "live", "0b8f-11"]);
         assert_eq!((which(&live), live_id(&live).as_deref()), (LIVE, Some("0b8f-11")));

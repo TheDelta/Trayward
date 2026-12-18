@@ -1,7 +1,8 @@
 //! The settings window: the Linux app's settings (`prefs.rs`), Claude Code hooks (Trayward's
 //! hooks in Claude Code's settings), GitLab and GitHub (`forge.rs`), the system monitor
 //! (`monitor.rs`), away mode (`away.rs`), MQTT
-//! (`mqtt.rs`) and starting at login, in GNOME's
+//! (`mqtt.rs`), the session mailbox and the user's own extensions (`extensions.rs`) and starting
+//! at login, in GNOME's
 //! preference rows. Each change is saved at once and the tray told; the demo changes nothing
 //! of the user's.
 
@@ -15,7 +16,7 @@ use std::rc::Rc;
 use trayward_core::{demo, tracking, usage};
 
 /// The settings' pages, by the name a window is opened on (`trayward-gtk web`).
-pub const PAGES: [&str; 6] = ["general", "forge", "monitor", "away", "mqtt", "web"];
+pub const PAGES: [&str; 7] = ["general", "forge", "monitor", "away", "mqtt", "web", "extensions"];
 
 /// The settings window's pages (its view stack), to show another.
 pub fn pages_of(window: &impl IsA<gtk::Widget>) -> Option<adw::ViewStack> {
@@ -59,6 +60,8 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     stack.add_titled_with_icon(&mqtt, Some("mqtt"), "MQTT", "network-transmit-receive-symbolic");
     let web = one(super::web::group(&prefs, &toasts));
     stack.add_titled_with_icon(&web, Some("web"), t("Web companion"), "web-browser-symbolic");
+    let extensions = super::extensions::page(&prefs, &toasts);
+    stack.add_titled_with_icon(&extensions, Some("extensions"), t("Extensions"), "application-x-addon-symbolic");
     stack.set_visible_child_name(if PAGES.contains(&on) { on } else { "general" });
     window
 }

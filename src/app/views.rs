@@ -216,16 +216,10 @@ impl App {
             rows.push((i18n::t("Copilot monthly").to_string(), limit(q.limit, true)));
         }
         if self.prefs.mailbox && self.mailbox.root.is_some() {
-            let waiting: Vec<&str> =
-                self.mailbox.inboxes.iter().filter(|b| b.unread_count > 0).map(|b| b.name.as_str()).collect();
-            let text = match self.mailbox.unread() {
-                0 => i18n::t("All handled").to_string(),
-                n => i18n::f("{0} unread · {1}", &[&n, &waiting.join(", ")]),
-            };
-            if !waiting.is_empty() {
+            if self.mailbox.unread() > 0 {
                 warnings.push(rows.len());
             }
-            rows.push((i18n::t("Mailbox").to_string(), text));
+            rows.push((i18n::t("Mailbox").to_string(), self.mailbox.summary()));
         }
         let [needs, done, working] = self.session_counts();
         let mut parts = Vec::new();
@@ -282,8 +276,7 @@ impl App {
 
     /// The user's own extensions that are shown: switched on, each of them too.
     fn extensions_shown(&self) -> impl Iterator<Item = &extensions::Extension> {
-        let on = self.prefs.own_extensions;
-        self.extensions.extensions().filter(move |e| on && self.prefs.extensions_on.contains(&e.id))
+        self.extensions.shown(self.prefs.own_extensions, &self.prefs.extensions_on)
     }
 
     /// The system monitor's last second in detail, for the tooltip: each
@@ -683,34 +676,20 @@ impl App {
             let angle = if self.prefs.animations { ((elapsed.as_millis() * 360 / 1000) % 360) as u16 } else { 0 };
             return MailboxFolder::Searching(angle);
         }
-        match &self.mailbox.root {
-            Some(root) => {
-                MailboxFolder::Found { path: root.display().to_string(), set: self.prefs.mailbox_dir.is_some() }
-            }
-            None => MailboxFolder::Missing(self.prefs.mailbox_dir.clone()),
+        use trayward_core::mailbox::Folder;
+        match Folder::of(&self.mailbox, self.prefs.mailbox_dir.as_deref(), false) {
+            Folder::Found { path, set } => MailboxFolder::Found { path, set },
+            Folder::Missing(dir) => MailboxFolder::Missing(dir),
+            Folder::Searching => MailboxFolder::Searching(0),
         }
     }
 
     /// The mailbox's inboxes for the settings: what's unread and handled, and
     /// whether a session runs in the project folder of that name.
     fn inbox_rows(&self) -> Vec<settings_window::InboxRow> {
-        let t = now();
-        let folder = |cwd: &str| std::path::Path::new(cwd).file_name().map(|n| n.to_string_lossy().to_lowercase());
-        let mut running: Vec<String> =
-            self.sessions.iter().filter(|s| self.listed(s)).filter_map(|s| folder(&s.cwd)).collect();
-        running.extend(self.other_sessions().filter_map(|(s, _)| folder(&s.cwd)));
-        self.mailbox
-            .inboxes
-            .iter()
-            .map(|b| settings_window::InboxRow {
-                name: b.name.clone(),
-                unread: b.unread_count,
-                waiting: b.waiting_since().map(|at| timefmt::ago(t - at)),
-                done: b.done,
-                last_done: b.last_done.map(|at| timefmt::ago(t - at)),
-                session: running.contains(&b.name.to_lowercase()),
-            })
-            .collect()
+        let claude = self.sessions.iter().filter(|s| self.listed(s)).map(|s| s.cwd.as_str());
+        let running = claude.chain(self.other_sessions().map(|(s, _)| s.cwd.as_str()));
+        trayward_core::mailbox::inbox_rows(&self.mailbox, running, now())
     }
 
     /// Puts "✉ 2" in front of a session row's details when the inbox of its
@@ -719,15 +698,7 @@ impl App {
         if !self.prefs.mailbox {
             return;
         }
-        let project = std::path::Path::new(cwd).file_name().map(|n| n.to_string_lossy().into_owned());
-        let unread = project.and_then(|p| self.mailbox.inbox(&p)).map_or(0, |i| i.unread_count);
-        if unread > 0 {
-            row.details = if row.details.is_empty() {
-                format!("✉ {unread}")
-            } else {
-                format!("✉ {unread} · {}", row.details)
-            };
-        }
+        row.details = trayward_core::mailbox::mark(&row.details, self.mailbox.unread_in(cwd));
     }
 
     /// The GPG key's remaining time for the widget's bottom line.

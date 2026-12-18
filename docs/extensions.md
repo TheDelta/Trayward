@@ -2,7 +2,7 @@
 
 Programs of your own can show what they do in Trayward: a backup's progress, when a job runs next,
 whether a build passed. Each writes a JSON file; Trayward reads it and shows its rows in the widget's
-tooltip and in the flyout.
+tooltip and in the flyout (on Linux, in the tray's menu and tooltip).
 
 Trayward only **reads** these files. Nothing in them is run, opened, clicked or sent anywhere: a file
 can't start a program, open a link, show a notification or reach your network. It can only say
@@ -13,7 +13,7 @@ as a service, by hand); Trayward never starts it.
 
 1. Settings → **Extensions** → **Your custom extensions**. This adds the **Custom extensions** page.
 2. Your program writes its file into `%LOCALAPPDATA%\Trayward\extensions\` (**Open** on that page
-   shows the folder).
+   shows the folder); on Linux into `~/.local/share/trayward/extensions/` (Settings → Extensions).
 3. The file appears on that page with its label, id and description, switched off. Switch it on:
    its rows show in the tooltip and the flyout.
 

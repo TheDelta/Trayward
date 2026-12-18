@@ -1,9 +1,10 @@
 //! What the tray tells its windows over `App1.State` (JSON): the settings' status lines (the GPG
-//! key timer's setup, merge and pull requests, `glab` and `gh`, each host's login) and the live
-//! view's dialog. The same types on both ends, so neither names a field or a tone by hand.
+//! key timer's setup, merge and pull requests, `glab` and `gh`, each host's login, the mailbox's
+//! folder and inboxes, the extensions' files) and the live view's dialog. The same types on both ends, so neither names a field or a tone by hand.
 
 use serde::{Deserialize, Serialize};
 use trayward_core::forge::Forge;
+use trayward_core::mailbox::InboxRow;
 use trayward_core::status::Status;
 
 /// How what the settings and the live view show stands.
@@ -15,6 +16,37 @@ pub struct State {
     /// The GPG key timer's setup.
     pub gpg: Status,
     pub forge: Forges,
+    pub mailbox: Mailbox,
+    pub extensions: Extensions,
+}
+
+/// How the session mailbox stands, while it's on: its folder, and its inboxes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mailbox {
+    pub line: Status,
+    pub inboxes: Vec<InboxRow>,
+}
+
+/// The user's own extensions: their folder, how it stands, and each file read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extensions {
+    pub line: Status,
+    /// The folder, to open it (also before there's anything in it).
+    pub dir: Option<String>,
+    pub files: Vec<ExtensionFile>,
+}
+
+/// A file in the extensions' folder: its extension, switched on and off by its id, or (no id) a
+/// file that can't be shown and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionFile {
+    pub id: Option<String>,
+    /// The extension's label, or the file's name.
+    pub label: String,
+    /// The id, file and description, or what's wrong with the file.
+    pub detail: String,
 }
 
 /// How merge and pull requests stand: on or off and why, each tool, each host's login.
@@ -107,6 +139,18 @@ mod tests {
                     token: true,
                     line: Status::new(Tone::Busy, "Checking…"),
                 }],
+            },
+            mailbox: Mailbox {
+                line: Status::new(Tone::Good, "✓ /m"),
+                inboxes: vec![InboxRow { name: "shop".into(), unread: 2, session: true, ..InboxRow::default() }],
+            },
+            extensions: Extensions {
+                line: Status::new(Tone::Plain, "/x"),
+                dir: Some("/x".into()),
+                files: vec![
+                    ExtensionFile { id: Some("a".into()), label: "A".into(), detail: "a · a.json".into() },
+                    ExtensionFile { id: None, label: "b.json".into(), detail: "not JSON".into() },
+                ],
             },
         };
         let json = serde_json::to_string(&state).unwrap();

@@ -891,8 +891,7 @@ Switch on answering from the phone?",
         }
         Action::PasteMailbox => {
             // A path as Explorer copies it ("Copy as path" puts quotes around it).
-            let text = win::clipboard_text().unwrap_or_default();
-            let path = text.trim().trim_matches('"').trim().to_string();
+            let path = mailbox::pasted(&win::clipboard_text().unwrap_or_default());
             // Looked at on a thread: a network folder can take a minute to answer (a NAS
             // that's off), and one in WSL starts its distribution.
             let Some(ctl) = with(|a| SendHwnd::new(a.ctl)) else { return };
