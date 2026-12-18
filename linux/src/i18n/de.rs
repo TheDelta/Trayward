@@ -149,7 +149,6 @@ pub const DE: Table = &[
     ("Not saved: {0}", "Nicht gespeichert: {0}"),
     ("Remove Trayward's token for {0}? {1} then uses its own login there again.", "Traywards Token für {0} entfernen? {1} nutzt dort dann wieder seine eigene Anmeldung."),
     ("Token removed, checking…", "Token entfernt, wird geprüft…"),
-    ("Open", "Öffnen"),
     ("Logins", "Anmeldungen"),
     ("Your open merge and pull requests in the sessions' projects, and how the sessions' branches' pipelines stand, through glab and gh with their logins", "Deine offenen Merge- und Pull-Requests in den Projekten der Sitzungen, und wie die Pipelines der Branches der Sitzungen stehen, über glab und gh mit deren Anmeldung"),
     ("When a pipeline of yours ends or a request is merged", "Wenn eine deiner Pipelines endet oder ein Request gemergt wird"),
@@ -170,7 +169,6 @@ pub const DE: Table = &[
     // From windows/charts.rs and windows/lists.rs:
     ("Search", "Suchen"),
     ("archived", "archiviert"),
-    ("Files", "Dateien"),
     ("Busiest hours", "Die geschäftigsten Stunden"),
     ("Prompts and replies by weekday and hour", "Prompts und Antworten nach Wochentag und Stunde"),
     ("When Claude wrote", "Wann Claude geschrieben hat"),
@@ -293,4 +291,13 @@ pub const DE: Table = &[
     ("Sessions that wrote the most", "Sitzungen, die am meisten erzeugt haben"),
     // From windows/format.rs:
     ("{0}d {1}h", "{0}T {1}h"),
+    // From windows/extensions.rs:
+    ("For sessions that can't message each other: they leave Markdown messages in each other's inbox folders. The menu shows what's unread and what was handled; Trayward only reads the folder.", "Für Sitzungen, die sich keine Nachrichten schicken können: Sie legen einander Markdown-Nachrichten in die Postfach-Ordner. Das Menü zeigt, was ungelesen ist und was erledigt wurde; Trayward liest den Ordner nur."),
+    ("Inboxes", "Postfächer"),
+    ("{0} handled, the last {1} ago", "{0} erledigt, zuletzt vor {1}"),
+    ("{0} handled", "{0} erledigt"),
+    ("a session works there", "eine Sitzung arbeitet dort"),
+    ("Programs of your own show what they do in the menu and the tooltip: each writes a JSON file into this folder. Trayward only reads it; nothing in it is run, opened or sent anywhere. docs/extensions.md has the format, and an example.", "Eigene Programme zeigen im Menü und im Tooltip, was sie tun: Jedes schreibt eine JSON-Datei in diesen Ordner. Trayward liest sie nur; nichts darin wird ausgeführt, geöffnet oder irgendwohin gesendet. docs/extensions.md hat das Format und ein Beispiel."),
+    ("No extension files found yet", "Noch keine Erweiterungsdateien gefunden"),
+    ("Couldn't open it: {0}", "Konnte nicht geöffnet werden: {0}"),
 ];

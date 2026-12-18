@@ -262,19 +262,21 @@ pub enum MailboxFolder {
     Missing(Option<String>),
 }
 
-/// One inbox of the mailbox, as the settings list it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct InboxRow {
-    pub name: String,
-    pub unread: usize,
-    /// How long the oldest unread message has waited, e.g. "14h".
-    pub waiting: Option<String>,
-    pub done: usize,
-    /// How long ago the last one was handled, e.g. "2h".
-    pub last_done: Option<String>,
-    /// A session runs in the project folder of this name.
-    pub session: bool,
+impl MailboxFolder {
+    /// Its line (the core's words and tone), whatever angle its spinner is at.
+    pub fn status(&self) -> Status {
+        use trayward_core::mailbox::Folder;
+        match self {
+            MailboxFolder::Searching(_) => Folder::Searching,
+            MailboxFolder::Found { path, set } => Folder::Found { path: path.clone(), set: *set },
+            MailboxFolder::Missing(dir) => Folder::Missing(dir.clone()),
+        }
+        .status()
+    }
 }
+
+/// One inbox of the mailbox, as the settings list it (the core's).
+pub use trayward_core::mailbox::InboxRow;
 
 /// A text field of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

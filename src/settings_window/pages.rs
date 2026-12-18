@@ -424,20 +424,11 @@ pub(super) fn render<'a>(
                 // green tick), or missing (yellow, with how to set it).
                 let (desc, style) = match (&m.mailbox_note, &m.mailbox_folder) {
                     (Some(note), _) => (note.clone(), DescStyle { color: pal.warn, spin: None }),
-                    (None, MailboxFolder::Searching(angle)) => {
-                        (t("Looking for it…").to_string(), DescStyle { color: pal.accent, spin: Some(*angle) })
+                    (None, folder) => {
+                        let line = folder.status();
+                        let spin = if let MailboxFolder::Searching(angle) = folder { Some(*angle) } else { None };
+                        (line.text, DescStyle { color: tone_color(pal, line.tone), spin })
                     }
-                    (None, MailboxFolder::Found { path, set }) => {
-                        let text = if *set { f("✓ {0}", &[path]) } else { f("✓ Found: {0}", &[path]) };
-                        (text, DescStyle { color: pal.done, spin: None })
-                    }
-                    (None, MailboxFolder::Missing(Some(dir))) => {
-                        (f("Not there: {0}", &[dir]), DescStyle { color: pal.warn, spin: None })
-                    }
-                    (None, MailboxFolder::Missing(None)) => (
-                        t("Not found: copy its folder's path, then Paste").to_string(),
-                        DescStyle { color: pal.warn, spin: None },
-                    ),
                 };
                 let mut options = vec![("Paste".to_string(), Action::PasteMailbox, false)];
                 if p.mailbox_dir.is_some() {
@@ -474,13 +465,11 @@ pub(super) fn render<'a>(
                 c.text(&intro, x + 4.0, y, pal.text_dim);
             }
             y += intro.height + 12.0;
-            let dir = snap.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
-            let desc = if snap.more > 0 {
-                l.desc_style = Some(DescStyle { color: pal.warn, spin: None });
-                f("Only the first {0} files (by name) are read", &[&crate::extensions::MAX_FILES])
-            } else {
-                dir
-            };
+            let line = snap.folder_status();
+            if line.tone != Tone::Plain {
+                l.desc_style = Some(DescStyle { color: tone_color(pal, line.tone), spin: None });
+            }
+            let desc = line.text;
             let open = [("Open".to_string(), Action::ExtensionsFolder, false)];
             y += l.buttons_card(y, "Extensions folder", &desc, &open)?;
             // Each extension found: its switch by its id (a new one is off), or what's wrong with its file.
@@ -488,10 +477,7 @@ pub(super) fn render<'a>(
                 l.verbatim = true;
                 y += match &file.read {
                     Ok(e) => {
-                        let mut desc = format!("{} · {}", e.id, file.name);
-                        if !e.description.is_empty() {
-                            desc = format!("{desc} · {}", e.description);
-                        }
+                        let desc = file.detail();
                         let on = p.extensions_on.contains(&e.id);
                         l.toggle_card_h(y, H, &e.label, &desc, on, Action::Extension(e.id.clone()))?
                     }

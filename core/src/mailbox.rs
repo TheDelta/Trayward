@@ -13,6 +13,8 @@
 //! Trayward only reads it: what's unread, since when, and what was handled.
 //! Nothing is moved, written or sent anywhere.
 
+use crate::i18n::{f, t};
+use crate::status::{Status, Tone};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -94,6 +96,135 @@ impl Snapshot {
     /// The inbox of the project folder `name`.
     pub fn inbox(&self, name: &str) -> Option<&Inbox> {
         self.inboxes.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+
+    /// How many messages wait for the session working in `cwd`: in the inbox of its folder's name.
+    pub fn unread_in(&self, cwd: &str) -> usize {
+        project(cwd).and_then(|p| self.inbox(&p)).map_or(0, |i| i.unread_count)
+    }
+
+    /// The inboxes with unread messages, by name.
+    pub fn waiting(&self) -> Vec<&str> {
+        self.inboxes.iter().filter(|b| b.unread_count > 0).map(|b| b.name.as_str()).collect()
+    }
+
+    /// What the tooltip says of it: `3 unread · shop, api`, or `All handled`.
+    pub fn summary(&self) -> String {
+        match self.unread() {
+            0 => t("All handled").to_string(),
+            n => f("{0} unread · {1}", &[&n, &self.waiting().join(", ")]),
+        }
+    }
+}
+
+/// `cwd`'s folder name: the project whose inbox it is.
+fn project(cwd: &str) -> Option<String> {
+    // A WSL session's folder is a Linux path, a Windows one has backslashes: either is cut.
+    let name = cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The folder in pasted text, as a path: Explorer's "Copy as path" puts quotes around it, a Linux
+/// file manager copies a `file://` address. Empty when there's none.
+pub fn pasted(text: &str) -> String {
+    let text = text.trim().trim_matches('"').trim();
+    let Some(address) = text.strip_prefix("file://") else { return text.to_string() };
+    // `file:///home/me/my%20box`: the path after the host (none, or this PC's), its escapes undone.
+    let path = address.find('/').and_then(|at| address.get(at..)).unwrap_or_default();
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match (b, hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// A session's details with `✉ 2` in front when `unread` messages wait in its inbox.
+pub fn mark(details: &str, unread: usize) -> String {
+    match (unread, details.is_empty()) {
+        (0, _) => details.to_string(),
+        (n, true) => format!("✉ {n}"),
+        (n, false) => format!("✉ {n} · {details}"),
+    }
+}
+
+/// An inbox as the settings list it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct InboxRow {
+    pub name: String,
+    pub unread: usize,
+    /// How long the oldest unread message has waited, e.g. "14h".
+    pub waiting: Option<String>,
+    pub done: usize,
+    /// How long ago the last one was handled, e.g. "2h".
+    pub last_done: Option<String>,
+    /// A session runs in the project folder of this name.
+    pub session: bool,
+}
+
+/// The inboxes of `snap` for the settings at `now`: what's unread and handled, and whether one of
+/// the sessions' folders (`running`) has the inbox's name.
+pub fn inbox_rows<'a>(snap: &Snapshot, running: impl IntoIterator<Item = &'a str>, now: i64) -> Vec<InboxRow> {
+    let running: Vec<String> = running.into_iter().filter_map(project).map(|p| p.to_lowercase()).collect();
+    snap.inboxes
+        .iter()
+        .map(|b| InboxRow {
+            name: b.name.clone(),
+            unread: b.unread_count,
+            waiting: b.waiting_since().map(|at| crate::timefmt::ago(now - at)),
+            done: b.done,
+            last_done: b.last_done.map(|at| crate::timefmt::ago(now - at)),
+            session: running.contains(&b.name.to_lowercase()),
+        })
+        .collect()
+}
+
+/// How the mailbox's folder stands, for the settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Folder {
+    /// Being looked for.
+    Searching,
+    /// In use: set by hand (`set`), or found.
+    Found { path: String, set: bool },
+    /// Not there: the folder set by hand, or none was found.
+    Missing(Option<String>),
+}
+
+impl Folder {
+    /// How it stands with `snap` read from the folder `set` by hand (none: looked for), while
+    /// `searching` (switched on, and its reader hasn't answered yet).
+    pub fn of(snap: &Snapshot, set: Option<&str>, searching: bool) -> Folder {
+        if searching {
+            return Folder::Searching;
+        }
+        match &snap.root {
+            Some(root) => Folder::Found { path: root.display().to_string(), set: set.is_some() },
+            None => Folder::Missing(set.map(str::to_string)),
+        }
+    }
+
+    /// Its line in the settings: looked for (blue), in use (green), missing (yellow, with how to
+    /// set it).
+    pub fn status(&self) -> Status {
+        match self {
+            Folder::Searching => Status::new(Tone::Busy, t("Looking for it…")),
+            Folder::Found { path, set: true } => Status::new(Tone::Good, f("✓ {0}", &[path])),
+            Folder::Found { path, set: false } => Status::new(Tone::Good, f("✓ Found: {0}", &[path])),
+            Folder::Missing(Some(dir)) => Status::new(Tone::Warn, f("Not there: {0}", &[dir])),
+            Folder::Missing(None) => Status::new(Tone::Warn, t("Not found: copy its folder's path, then Paste")),
+        }
     }
 }
 
@@ -385,6 +516,92 @@ mod tests {
             groups.iter().map(|(f, l)| (f.as_str(), l.iter().map(|m| m.at).collect())).collect();
         // The sender with the most first, each one's newest first; no sender: "?".
         assert_eq!(summary, [("api", vec![3, 1]), ("?", vec![2]), ("ops", vec![4])]);
+    }
+
+    /// A mailbox with two inboxes: `shop` with two unread (the oldest from `at`), `api` all handled.
+    fn two_inboxes(at: i64) -> Snapshot {
+        let message =
+            |at| Message { path: PathBuf::new(), from: Some("api".into()), topic: "dns".into(), at, reply: false };
+        let inbox = |name: &str| Inbox {
+            name: name.into(),
+            path: PathBuf::from(name),
+            unread: Vec::new(),
+            unread_count: 0,
+            done: 0,
+            last_done: None,
+        };
+        Snapshot {
+            root: Some(PathBuf::from("/m")),
+            inboxes: vec![
+                Inbox { unread: vec![message(at), message(at + 60)], unread_count: 2, ..inbox("shop") },
+                Inbox { done: 3, last_done: Some(at), ..inbox("api") },
+            ],
+        }
+    }
+
+    #[test]
+    fn says_what_waits_and_for_whom() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let now = 1_800_000_000;
+        let snap = two_inboxes(now - 3600);
+        assert_eq!(snap.summary(), "2 unread · shop");
+        assert_eq!(Snapshot { inboxes: vec![snap.inboxes[1].clone()], ..snap.clone() }.summary(), "All handled");
+        // A session's folder by its name, Linux's or Windows', any case.
+        assert_eq!(snap.unread_in("/home/me/Shop/"), 2);
+        assert_eq!(snap.unread_in(r"C:\dev\shop"), 2);
+        assert_eq!(snap.unread_in("/home/me/api"), 0);
+        assert_eq!(snap.unread_in(""), 0);
+        assert_eq!(mark("Fix it", 2), "✉ 2 · Fix it");
+        assert_eq!(mark("", 1), "✉ 1");
+        assert_eq!(mark("Fix it", 0), "Fix it");
+        // A folder pasted: as Explorer copies it, or a file manager's address.
+        assert_eq!(pasted(" \"C:\\work\\.claude-mailbox\" \n"), r"C:\work\.claude-mailbox");
+        assert_eq!(pasted("file:///home/me/my%20box/%C3%A4"), "/home/me/my box/ä");
+        assert_eq!(pasted("file://pc/home/me/x%2"), "/home/me/x%2");
+        assert_eq!(pasted("file://%FF"), "");
+        assert_eq!(pasted("file:///x/%FF"), "");
+        assert_eq!(pasted("  "), "");
+        let rows = inbox_rows(&snap, ["/home/me/api", ""], now);
+        assert_eq!(
+            rows[0],
+            InboxRow { name: "shop".into(), unread: 2, waiting: Some("1h".into()), ..Default::default() }
+        );
+        assert_eq!(
+            rows[1],
+            InboxRow { name: "api".into(), done: 3, last_done: Some("1h".into()), session: true, ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn says_how_its_folder_stands() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let found = two_inboxes(0);
+        let none = Snapshot::default();
+        assert_eq!(Folder::of(&found, None, true), Folder::Searching);
+        assert_eq!(Folder::of(&found, None, false), Folder::Found { path: "/m".into(), set: false });
+        assert_eq!(Folder::of(&found, Some("/m"), false), Folder::Found { path: "/m".into(), set: true });
+        assert_eq!(Folder::of(&none, Some("/x"), false), Folder::Missing(Some("/x".into())));
+        let lines: Vec<(Tone, String)> = [
+            Folder::Searching,
+            Folder::of(&found, None, false),
+            Folder::of(&found, Some("/m"), false),
+            Folder::of(&none, Some("/x"), false),
+            Folder::of(&none, None, false),
+        ]
+        .iter()
+        .map(Folder::status)
+        .map(|s| (s.tone, s.text))
+        .collect();
+        assert_eq!(
+            lines,
+            [
+                (Tone::Busy, "Looking for it…".into()),
+                (Tone::Good, "✓ Found: /m".into()),
+                (Tone::Good, "✓ /m".into()),
+                (Tone::Warn, "Not there: /x".into()),
+                (Tone::Warn, "Not found: copy its folder's path, then Paste".into()),
+            ]
+        );
     }
 
     #[test]

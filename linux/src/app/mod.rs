@@ -36,6 +36,7 @@ use trayward_core::{
     vscode_state, web,
 };
 
+mod files;
 mod run;
 pub use run::main;
 
@@ -85,6 +86,10 @@ enum Event {
     Forge(Box<forge::Snapshot>),
     /// The system monitor's second.
     Monitor(Box<trayward_core::sysmon::Sample>),
+    /// The session mailbox now.
+    Mailbox(Box<trayward_core::mailbox::Snapshot>),
+    /// The user's own extensions' folder now.
+    Extensions(Box<trayward_core::extensions::Snapshot>),
     /// The live view's session's dialog as read (none found), by the read with that number.
     LiveDialog(String, Option<Box<trayward_core::web::screen::Dialog>>, u64),
     /// An answer picked in the live view is through: the session, the option, what the keys did.
@@ -221,6 +226,10 @@ struct App {
     /// The sessions archived in VS Code, read for last week's summary (the program reads VS
     /// Code's state; a test reads nothing of the PC's).
     archived: fn() -> Option<HashSet<String>>,
+    /// The session mailbox: its reader and what it read.
+    mail: files::Mail,
+    /// The user's own extensions: their reader and what it read.
+    own: files::Own,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -245,6 +254,8 @@ struct Parts {
     web: Option<crate::web::Web>,
     forges: Forges,
     monitor_on: Arc<std::sync::atomic::AtomicU8>,
+    mail: files::Mail,
+    own: files::Own,
     events: Sender<Event>,
 }
 
@@ -335,6 +346,8 @@ impl App {
             monitor_on: parts.monitor_on,
             monitor: None,
             archived: parts.archived,
+            mail: parts.mail,
+            own: parts.own,
             events: parts.events,
             changed: true,
             view_at: now,
@@ -356,6 +369,7 @@ impl App {
                 can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
                 change: self.branch_line(&s.cwd, &s.display_name()),
                 live: true,
+                mail: self.mail_for(&s.cwd),
             })
             .collect();
         rows.extend(self.other_sessions().map(|(s, provider)| Row {
@@ -366,11 +380,13 @@ impl App {
             can_open: false,
             change: self.branch_line(&s.cwd, &s.title),
             live: false,
+            mail: self.mail_for(&s.cwd),
         }));
         let mine: Vec<view::Change> =
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         rows.sort_by_key(|r| r.status.rank());
         let others = self.other_limits();
+        let extensions = self.extensions_shown();
         view::build(&view::State {
             usage: self.saved.usage.as_ref(),
             problem: self.problem.as_ref().map(ToString::to_string),
@@ -385,6 +401,8 @@ impl App {
             gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
             mine: &mine,
             monitor: self.monitor.map(|s| (self.prefs.monitor, s)),
+            mailbox: self.mailbox_shown(),
+            extensions: &extensions,
         })
     }
 
@@ -440,6 +458,8 @@ impl App {
             live: self.live.dialog(self.live.following().is_some_and(waits)),
             gpg: line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
             forge: state::Forges { line: line(status::forge_status(self.prefs.forge, tools)), tools: programs, hosts },
+            mailbox: self.mailbox_state(),
+            extensions: self.extensions_state(),
         }
     }
 
@@ -570,6 +590,7 @@ impl App {
             Action::Hooks => self.set_tracking(conn),
             Action::Opened => self.seen(),
             Action::Link(url) => open_link(&url),
+            Action::Folder(path) => files::open_folder(&path),
             Action::Recheck => self.forges.poke(),
             Action::Quit => self.quit = true,
         }
@@ -605,8 +626,10 @@ impl App {
         if demo::active() {
             return;
         }
-        let gpg_was = self.prefs.gpg_timer;
-        self.prefs = Prefs::load();
+        let before = std::mem::replace(&mut self.prefs, Prefs::load());
+        let gpg_was = before.gpg_timer;
+        self.mail.set(&before, &self.prefs);
+        self.own.set(&before, &self.prefs);
         trayward_core::i18n::set(self.prefs.language.choice());
         // The GPG key timer switched: looked at now, not at its next turn.
         if self.prefs.gpg_timer != gpg_was {
@@ -756,6 +779,8 @@ impl App {
             }
             // A sample can still come after it was switched off.
             Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
+            Event::Mailbox(snap) => self.on_mailbox(*snap),
+            Event::Extensions(snap) => self.on_extensions(*snap),
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
                 let error = status.err();
@@ -1432,6 +1457,7 @@ mod tests {
             let (collector, requests) = channel();
             let (mqtt, commands) = channel();
             let flag = || Arc::new(AtomicBool::new(false));
+            let (mail, own) = (files::Mail::new(&prefs), files::Own::new(&prefs));
             let mut app = App::of(Parts {
                 // A folder that isn't there: Claude Code isn't used here, nothing is asked online.
                 config_dir: dir.path().join("claude"),
@@ -1454,6 +1480,8 @@ mod tests {
                     last: forge::Snapshot::default(),
                 },
                 monitor_on: Arc::default(),
+                mail,
+                own,
                 events,
             });
             // Long enough ago that what comes is news.
@@ -1758,6 +1786,112 @@ mod tests {
         assert!(t.shown(1).iter().any(|s| s.contains("Not answered: Yes")));
         t.app.act(Action::Quit, &t.conn);
         assert!(t.app.quit);
+    }
+
+    #[test]
+    fn the_mailbox_shows_whats_unread_while_on() {
+        use trayward_core::mailbox::{Inbox, Message, Snapshot};
+        use trayward_core::status::Tone;
+        trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+        let Some(mut t) = Test::new(Prefs { mailbox: true, ..Prefs::default() }) else { return };
+        // Switched on: looked for until its reader answers.
+        assert_eq!(t.app.window_state().mailbox.line.tone, Tone::Busy);
+        t.hook("shop", "UserPromptSubmit", None);
+        let message =
+            Message { path: PathBuf::new(), from: Some("api".into()), topic: "dns".into(), at: now(), reply: false };
+        let snap = Snapshot {
+            root: Some(PathBuf::from("/m")),
+            inboxes: vec![Inbox {
+                name: "shop".into(),
+                path: PathBuf::from("/m/shop"),
+                unread: vec![message],
+                unread_count: 1,
+                done: 0,
+                last_done: None,
+            }],
+        };
+        t.app.handle(Event::Mailbox(Box::new(snap.clone())), &t.conn);
+        // The folder found is kept for the next start.
+        assert_eq!(t.app.saved.mailbox_found.as_deref(), Some("/m"));
+        let menu = format!("{:?}", t.app.view().menu);
+        assert!(menu.contains("Mailbox · 1 unread") && menu.contains("shop · Working · ✉ 1"), "{menu}");
+        let state = t.app.window_state().mailbox;
+        assert_eq!((state.line.tone, state.line.text.as_str()), (Tone::Good, "✓ Found: /m"));
+        assert_eq!((state.inboxes.len(), state.inboxes[0].session), (1, true));
+        // Clicking an inbox opens only a folder that's there.
+        t.app.act(Action::Folder(PathBuf::from("/m/shop")), &t.conn);
+        t.app.act(Action::Folder(PathBuf::from("relative")), &t.conn);
+
+        // Another folder set: looked for again, nothing of the old one shown meanwhile; one set by
+        // hand isn't kept as found.
+        let before = t.app.prefs.clone();
+        let set = Prefs { mailbox_dir: Some("/n".into()), ..before.clone() };
+        t.app.mail.set(&before, &set);
+        t.app.prefs = set.clone();
+        assert!(t.app.view().menu.iter().all(|e| !format!("{e:?}").contains("Mailbox")));
+        let other = Snapshot { root: Some(PathBuf::from("/n")), inboxes: Vec::new() };
+        t.app.handle(Event::Mailbox(Box::new(other)), &t.conn);
+        assert_eq!(t.app.saved.mailbox_found.as_deref(), Some("/m"));
+        assert_eq!(t.app.window_state().mailbox.line.text, "✓ /n");
+        t.app.handle(Event::Mailbox(Box::default()), &t.conn);
+        assert_eq!(t.app.window_state().mailbox.line.text, "Not there: /n");
+
+        // Off: nothing of it, also not what its reader sends just after.
+        let off = Prefs { mailbox: false, ..set.clone() };
+        t.app.mail.set(&set, &off);
+        t.app.prefs = off;
+        assert!(!t.app.mail.on.load(Ordering::Relaxed) && t.app.mail.poke.load(Ordering::Relaxed));
+        t.app.handle(Event::Mailbox(Box::new(snap)), &t.conn);
+        assert_eq!(t.app.mailbox_shown(), None);
+        assert_eq!(t.app.window_state().mailbox, state::Mailbox::default());
+        assert!(!format!("{:?}", t.app.view().menu).contains('✉'));
+    }
+
+    #[test]
+    fn the_users_extensions_show_and_do_nothing_else() {
+        use trayward_core::extensions::{File, Snapshot};
+        trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+        let prefs = Prefs { own_extensions: true, extensions_on: vec!["nas-backup".into()], ..Prefs::default() };
+        let Some(mut t) = Test::new(prefs) else { return };
+        let file = r#"{"version": 1, "id": "nas-backup", "label": "Backup",
+            "flyout": [{"label": "Photos", "type": "text", "value": "Copying", "link": "https://x"}]}"#;
+        let other = r#"{"version": 1, "id": "other", "label": "Other",
+            "flyout": [{"label": "Lights", "type": "text", "value": "On"}]}"#;
+        let snap = Snapshot {
+            dir: Some(PathBuf::from("/x")),
+            files: vec![
+                File { name: "backup.json".into(), read: trayward_core::extensions::parse(file, now()) },
+                File { name: "other.json".into(), read: trayward_core::extensions::parse(other, now()) },
+                File { name: "bad.json".into(), read: Err("not JSON".into()) },
+            ],
+            more: 0,
+        };
+        t.app.handle(Event::Extensions(Box::new(snap.clone())), &t.conn);
+        let menu = t.app.view().menu;
+        assert!(menu.contains(&view::Entry::Info("Photos: Copying".into())), "{menu:?}");
+        // Only the one switched on.
+        assert!(!format!("{menu:?}").contains("Lights"));
+        // Nothing it says opens, runs or sends anything: no notification, nothing to click.
+        assert!(!format!("{menu:?}").contains("https://x"));
+        assert!(t.shown(0).is_empty() && t.events.try_recv().is_err());
+        let state = t.app.window_state().extensions;
+        let ids: Vec<Option<&str>> = state.files.iter().map(|f| f.id.as_deref()).collect();
+        assert_eq!(ids, [Some("nas-backup"), Some("other"), None]);
+        assert_eq!(state.files[2].detail, "not JSON");
+        assert!(state.dir.is_some());
+
+        // Switched off: the folder is no longer read, nothing of it kept or shown.
+        let before = t.app.prefs.clone();
+        let off = Prefs { own_extensions: false, ..before.clone() };
+        t.app.own.set(&before, &off);
+        t.app.prefs = off.clone();
+        assert!(!t.app.own.on.load(Ordering::Relaxed) && t.app.own.poke.load(Ordering::Relaxed));
+        t.app.handle(Event::Extensions(Box::new(snap)), &t.conn);
+        assert!(t.app.extensions_shown().is_empty() && t.app.window_state().extensions.files.is_empty());
+        // The same settings again: nothing to look at anew.
+        t.app.own.poke.store(false, Ordering::Relaxed);
+        t.app.own.set(&off, &off);
+        assert!(!t.app.own.poke.load(Ordering::Relaxed));
     }
 
     #[test]
