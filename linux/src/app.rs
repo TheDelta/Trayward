@@ -16,9 +16,9 @@ use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use trayward_core::away;
 use trayward_core::hook::HookMessage;
@@ -28,6 +28,7 @@ use trayward_core::refresh::{self, Refresh};
 use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
+use trayward_core::terminal::jobs;
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::{alerts, codex, collector, copilot, demo, os, store, timefmt, tracking, vscode, vscode_state, web};
 
@@ -72,6 +73,13 @@ enum Event {
     Web(Box<web::companion::Report>),
     /// A live view's feed for the page: the session, the watch's number, the feed.
     WebFeed(String, u64, serde_json::Value),
+    /// The PIN phones send text with, as read from the Secret Service.
+    WebPin(Option<Box<web::send::Pin>>),
+    /// A phone's job for a session's terminal, where to say what became of it, and by when it
+    /// must start (the server stops waiting then).
+    WebJob(Box<web::page::Job>, crate::send::Reply, Instant),
+    /// A job's keys are through: what they did.
+    WebTyped(Box<(web::page::Job, trayward_core::terminal::Typed)>),
 }
 
 /// Whether the other agents' readers look (the settings), shared with their threads.
@@ -189,6 +197,10 @@ struct App {
     cache_warned: HashMap<String, i64>,
     /// The web companion, while the app runs (never in the demo, which listens nowhere).
     web: Option<crate::web::Web>,
+    /// The PIN phones send text with, once read from the Secret Service.
+    web_pin: Option<web::send::Pin>,
+    /// The jobs phones hand over: which sessions keys go into, which run in tmux.
+    sending: crate::send::Sending,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -294,9 +306,22 @@ impl App {
         let saved = store::load();
         let web = (!demo::active()).then(|| {
             let to = events.clone();
-            crate::web::Web::start(saved.web_devices.clone(), move |report| {
+            let web = crate::web::Web::start(saved.web_devices.clone(), move |report| {
                 let _ = to.send(Event::Web(Box::new(report)));
-            })
+            });
+            // What a phone asks of a session's terminal goes to the loop, which has it done (or
+            // not); the request's thread waits for what became of it.
+            let to = Mutex::new(events.clone());
+            web.set_sender(Box::new(move |job| {
+                let (reply, answer) = channel();
+                let deadline = Instant::now() + jobs::START_BY;
+                let sent = to.lock().map(|to| to.send(Event::WebJob(Box::new(job), reply, deadline)));
+                if !matches!(sent, Ok(Ok(()))) {
+                    return Err(web::router::NotNow::Failed);
+                }
+                answer.recv_timeout(jobs::SEND_WAIT).unwrap_or(Err(web::router::NotNow::Failed))
+            }));
+            web
         });
         App {
             config_dir,
@@ -332,6 +357,8 @@ impl App {
             idle: idle::Watch::spawn(),
             cache_warned: HashMap::new(),
             web,
+            web_pin: None,
+            sending: crate::send::Sending::default(),
             events,
             changed: true,
             view_at: now,
@@ -663,6 +690,17 @@ impl App {
                     web.feed(&id, number, feed);
                 }
             }
+            Event::WebPin(pin) => {
+                self.web_pin = pin.map(|p| *p);
+                self.configure_web();
+                self.changed = true;
+            }
+            Event::WebJob(job, reply, deadline) => self.on_web_job(*job, reply, deadline, conn),
+            Event::WebTyped(done) => {
+                let (job, typed) = *done;
+                self.sending.through(&job, &typed);
+                self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
+            }
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
                 let error = status.err();
@@ -878,15 +916,62 @@ impl App {
             let _ = events.send(Event::Push(config.map(Box::new)));
             let password = os::secret::read(crate::prefs::MQTT_SECRET);
             let _ = events.send(Event::MqttPassword(password));
+            let pin = os::secret::read(crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p));
+            let _ = events.send(Event::WebPin(pin.map(Box::new)));
         });
     }
 
-    /// Tells the web companion whether it's on, and its port.
+    /// Tells the web companion whether it's on, its port, and whether phones may type (with
+    /// the PIN, once it's read) and answer.
     fn configure_web(&mut self) {
-        let (on, port) = (self.prefs.web, self.prefs.web_port);
+        let (on, port, answering) = (self.prefs.web, self.prefs.web_port, self.prefs.web_answer);
+        let pin = self.web_pin.clone().filter(|_| self.prefs.web_send);
         if let Some(web) = &mut self.web {
-            web.configure(on, port);
+            web.configure(on, port, pin, answering);
         }
+    }
+
+    /// Phones may type now: sending switched on, with a PIN.
+    fn web_sending(&self) -> bool {
+        self.prefs.web_send && self.web_pin.is_some()
+    }
+
+    /// A phone asks something of a session's terminal: done as `send.rs` and the core decide.
+    /// Every job but reading a dialog shows a notification on the PC, done or not.
+    fn on_web_job(
+        &mut self,
+        job: web::page::Job,
+        reply: crate::send::Reply,
+        deadline: Instant,
+        conn: &LocalConnection,
+    ) {
+        let switches = crate::send::Switches {
+            kept: self.web.is_some() && self.prefs.web,
+            sending: self.web_sending(),
+            answering: self.prefs.web_answer,
+        };
+        let id = jobs::Ask::of(&job).1.to_string();
+        let to = self.events.clone();
+        let through = move |job, typed| {
+            let _ = to.send(Event::WebTyped(Box::new((job, typed))));
+        };
+        let session = self.saved.sessions.get(&id);
+        if let Some(why) = self.sending.job(job.clone(), reply, deadline, session, &switches, through) {
+            self.job_ended(&job, Some(why), conn);
+        }
+    }
+
+    /// A phone's job ended: done, or not and why (`failed`), in a notification, whatever the
+    /// notification settings: nothing is typed unseen.
+    fn job_ended(&self, job: &web::page::Job, failed: Option<String>, conn: &LocalConnection) {
+        let Some(headline) = jobs::headline(job, failed.is_none()) else { return };
+        let id = jobs::Ask::of(job).1;
+        let session = self.saved.sessions.get(id).map(|s| match s.description() {
+            Some(about) => format!("{} · {about}", s.display_name()),
+            None => s.display_name(),
+        });
+        let body = [session, failed].into_iter().flatten().collect::<Vec<_>>().join("\n");
+        notify::show(conn, &headline, &body, Sound::Silent);
     }
 
     /// What the web companion reports: devices to save, a phone that asks to pair (said in a
@@ -983,7 +1068,7 @@ impl App {
                 agents: s.agents.len(),
                 watching: None,
                 live: true,
-                terminal: false,
+                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.tmux(p)),
             })
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {

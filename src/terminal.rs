@@ -33,15 +33,21 @@
 //! attached, it writes key presses into the console's input, as a keyboard would, then
 //! Enter. The text reaches it in an environment variable of its own process, never on the
 //! command line, which other programs can read. It types only when nobody used the PC for a
-//! moment ([`AT_PC`]) and the screen shows Claude Code's input line empty, and presses Enter
-//! only when the line then shows the text whole and the PC still wasn't used
-//! (`trayward_core::web::screen`); else the text isn't sent, and it says why ([`Typed`]).
+//! moment and the screen shows Claude Code's input line empty, and presses Enter only when the
+//! line then shows the text whole and the PC still wasn't used: the core's checks
+//! (`trayward_core::terminal`), the same for a tmux pane in WSL; else the text isn't sent, and
+//! it says why ([`Typed`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use trayward_core::terminal::tmux::{self, Resolved, Shell, TTY_SCRIPT, Tmux, resolved};
+use trayward_core::terminal::{
+    DIALOG, Key, PART, PART_GAP, Pc, Term, answer_checked, dialog_of, look_line, stop_checked, type_checked,
+};
+pub use trayward_core::terminal::{Press, TYPE_TIMEOUT, Typed};
 use trayward_core::web::router::Answer;
-use trayward_core::web::screen::{self, Dialog, DialogKind, Line};
+use trayward_core::web::screen::{self, Dialog};
 use windows::Win32::Foundation::{FALSE, HWND, TRUE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Console::{
@@ -89,8 +95,6 @@ const TEXT_VAR: &str = "TRAYWARD_TYPE_TEXT";
 /// The helper's first argument to read the dialog a session shows: `look <pid> <its start
 /// time or 0>`; it writes [`DIALOG`] and the dialog as JSON, or why not.
 const LOOK: &str = "look";
-/// What the helper's line starts with when it read a dialog.
-const DIALOG: &str = "dialog";
 /// The helper's first argument to answer it: `answer <pid> <its start time or 0>`, with the
 /// answer as JSON in [`ANSWER_VAR`].
 const ANSWER: &str = "answer";
@@ -104,27 +108,56 @@ const STOP: &str = "stop";
 /// The helper's environment variable with the app's language ([`lang_word`]): the reasons it
 /// writes are shown in it.
 const LANG_VAR: &str = "TRAYWARD_LANGUAGE";
-/// After an answer's key, how often and how far apart the helper looks whether its dialog
-/// went (1.5 seconds in all): only then was it taken.
-const ANSWER_LOOKS: u32 = 6;
-const ANSWER_LOOK_GAP: Duration = Duration::from_millis(250);
-/// How long typing gets.
-pub const TYPE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The pause between the text and Enter: both at once look like a paste to Claude Code,
-/// which keeps a pasted Enter as a line break, and the text would wait there unsent. It's
-/// also the time Claude Code gets to show the text, before the screen is read again.
-const ENTER_AFTER: Duration = Duration::from_millis(400);
-/// Someone used the PC's keyboard or mouse less than this ago: they may be typing in that
-/// terminal, and a text would go in with theirs. Nothing is typed.
-const AT_PC: Duration = Duration::from_secs(10);
-/// The text goes in parts of this many characters, a moment apart, as fast typing would:
-/// a long text at once may look like a paste to Claude Code, which then shows it folded
-/// away, not as typed.
-const PART: usize = 16;
-/// The moment between the parts.
-const PART_GAP: Duration = Duration::from_millis(10);
-/// Before a line break's Enter, and after it: time for Claude Code to show the line.
-const LINE_LOOK: Duration = Duration::from_millis(150);
+/// The PC as Windows says: how long since its keyboard or mouse was last used.
+struct WinPc;
+
+impl Pc for WinPc {
+    fn idle(&self) -> Option<Duration> {
+        crate::win::last_input().map(|_| Duration::from_millis(crate::win::idle_ms()))
+    }
+}
+
+/// A WSL distribution, which a tmux pane's scripts run in (`wsl.exe -d <it> -e sh -c …`); what
+/// goes in the environment reaches it through `WSLENV`, as it is.
+pub struct Wsl(pub String);
+
+impl Shell for Wsl {
+    fn run(
+        &self,
+        script: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        time: Duration,
+    ) -> Result<trayward_core::os::Output, String> {
+        let wsl = trayward_core::os::system_program("wsl.exe").ok_or("wsl.exe")?;
+        let mut all = vec!["-d", self.0.as_str(), "-e", "sh", "-c", script, "sh"];
+        all.extend_from_slice(args);
+        let names: Vec<String> = env.iter().map(|(name, _)| format!("{name}/u")).collect();
+        let wslenv = match std::env::var("WSLENV") {
+            Ok(had) if !had.is_empty() => std::iter::once(had).chain(names).collect::<Vec<_>>().join(":"),
+            _ => names.join(":"),
+        };
+        let mut env = env.to_vec();
+        if !env.is_empty() {
+            env.push(("WSLENV", &wslenv));
+        }
+        trayward_core::os::run_env(wsl.as_os_str(), &all, &env, time)
+    }
+}
+
+/// Why a text wasn't sent, a dialog not answered or a turn not stopped (`press`), for the
+/// user (none: it was): the core's words, but for a terminal Windows can't reach.
+pub fn typed_why(press: Press, typed: &Typed) -> Option<String> {
+    match typed {
+        Typed::Unreachable => Some(
+            crate::i18n::t(
+                "Its terminal is in VS Code's WSL window, which Trayward can't type into or read. Started in tmux there, it can.",
+            )
+            .to_string(),
+        ),
+        _ => trayward_core::terminal::typed_why(press, typed),
+    }
+}
 
 /// When the helper started (see [`HELPER_DEADLINE`], and [`Console`]'s time).
 static HELPER_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -279,77 +312,6 @@ pub fn helper(args: &[String]) -> i32 {
     0
 }
 
-/// What became of a text the helper was to type, and the word it writes for it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Typed {
-    /// Typed and sent (Enter pressed): `typed`.
-    Sent,
-    /// The session has no console to attach to (any more): `gone`.
-    Gone,
-    /// Someone used the PC a moment ago ([`AT_PC`]): nothing typed. `in_use`.
-    InUse,
-    /// Claude Code's input line holds a text already: nothing typed. `draft`.
-    Draft,
-    /// No empty input line on the screen (a menu or dialog in its place): nothing typed.
-    /// `unseen`.
-    Unseen,
-    /// Typed, but the line didn't show it whole, or the PC was used meanwhile: not sent,
-    /// it waits in the input line. `unsent`. (An answer: its key pressed, but the dialog is
-    /// still there.)
-    Unsent,
-    /// No dialog a phone can answer on the screen: `none`.
-    NoDialog,
-    /// Not the dialog the answer was for, or not an option a phone may pick: `changed`.
-    Changed,
-    /// No turn running to stop: `idle`.
-    Idle,
-    /// A turn runs (its footer says Esc stops it), and a dialog it brings up would take the
-    /// keys: nothing typed. `busy`.
-    Busy,
-    /// Its terminal is no console on Windows (one of VS Code's WSL window): `unreachable`.
-    Unreachable,
-    /// It couldn't be typed, and why: `failed <why>`.
-    Failed(String),
-}
-
-impl Typed {
-    fn line(&self) -> String {
-        match self {
-            Typed::Sent => "typed".into(),
-            Typed::Gone => "gone".into(),
-            Typed::InUse => "in_use".into(),
-            Typed::Draft => "draft".into(),
-            Typed::Unseen => "unseen".into(),
-            Typed::Unsent => "unsent".into(),
-            Typed::NoDialog => "none".into(),
-            Typed::Changed => "changed".into(),
-            Typed::Idle => "idle".into(),
-            Typed::Busy => "busy".into(),
-            Typed::Unreachable => "unreachable".into(),
-            Typed::Failed(why) => format!("failed {why}"),
-        }
-    }
-
-    /// What the helper wrote. Nothing at all means it ended before it could write: its
-    /// console closed while it was attached, so the terminal is gone.
-    fn parse(text: &str) -> Typed {
-        match text.trim() {
-            "typed" => Typed::Sent,
-            "gone" | "" => Typed::Gone,
-            "in_use" => Typed::InUse,
-            "draft" => Typed::Draft,
-            "unseen" => Typed::Unseen,
-            "unsent" => Typed::Unsent,
-            "none" => Typed::NoDialog,
-            "changed" => Typed::Changed,
-            "idle" => Typed::Idle,
-            "busy" => Typed::Busy,
-            "unreachable" => Typed::Unreachable,
-            other => Typed::Failed(other.strip_prefix("failed ").unwrap_or(other).to_string()),
-        }
-    }
-}
-
 /// The helper that works in a session's console: attaches to the console of process `pid`
 /// (if it's still the one that started then, `started`: else the pid is another's by now)
 /// and, by `mode`, types the text of [`TEXT_VAR`] and Enter if it may ([`type_checked`]),
@@ -373,11 +335,11 @@ fn console_helper(mode: &str, pid: Option<&String>, started: Option<&String>) ->
             Err(e) => return Typed::Failed(e.to_string()).line(),
         };
         match mode {
-            TYPE => type_checked(&console, &std::env::var(TEXT_VAR).unwrap_or_default(), Some(AT_PC)).line(),
+            TYPE => type_checked(&console, &std::env::var(TEXT_VAR).unwrap_or_default(), Some(&WinPc)).line(),
             LOOK => look_line(&console),
             STOP => stop_checked(&console).line(),
             _ => match serde_json::from_str::<Answer>(&std::env::var(ANSWER_VAR).unwrap_or_default()) {
-                Ok(answer) => answer_checked(&console, &answer, (mode == ANSWER).then_some(AT_PC)).line(),
+                Ok(answer) => answer_checked(&console, &answer, (mode == ANSWER).then_some(&WinPc as &dyn Pc)).line(),
                 Err(e) => Typed::Failed(e.to_string()).line(),
             },
         }
@@ -429,394 +391,6 @@ fn in_console(pid: u32, started: Option<u64>, work: impl FnOnce() -> String) -> 
                 said
             }
         }
-    }
-}
-
-/// A key Trayward presses in a session's terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Key<'a> {
-    /// Text, typed as it is (no line break in it), in parts; none after a dialog came up,
-    /// which would take them (a digit picks an option).
-    Text(&'a str),
-    /// Text typed into a dialog's field (no line break in it), in parts: a dialog shows, the
-    /// one it's for.
-    Field(&'a str),
-    Enter,
-    Escape,
-    Up,
-    Down,
-    Left,
-    Right,
-    Backspace,
-}
-
-/// A terminal Trayward reads and presses keys in: the console it's attached to on Windows
-/// ([`Console`]), or a tmux pane in WSL ([`Tmux`]). The checks before and after each key are
-/// the same for both (`type_checked` and the others).
-trait Term {
-    /// What it shows now: its visible rows, top to bottom.
-    fn screen(&self) -> std::io::Result<Vec<String>>;
-
-    /// Presses `keys`, one after the other.
-    fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()>;
-
-    /// Presses `keys`, waits `wait` for the session to draw what they did, and reads the
-    /// screen.
-    fn press_look(&self, keys: &[Key<'_>], wait: Duration) -> std::io::Result<Vec<String>> {
-        self.press(keys)?;
-        std::thread::sleep(wait);
-        self.screen()
-    }
-
-    /// Whether `runs` key presses and screen reads, with `waits` between them, end in the time
-    /// it has: a console's helper what's left of its [`TYPE_TIMEOUT`] (it starts only in time
-    /// to use it all, [`target_of`]), a tmux pane what's left of its job.
-    fn in_time(&self, runs: u32, waits: Duration) -> bool;
-}
-
-/// Stops the turn the session in `term` works on: Esc, if it shows a turn running (its
-/// footer says Esc stops it, and no dialog is in its input line's place, which Esc would
-/// refuse); then it looks whether the turn stopped. Not held back while the PC is in use:
-/// stopping takes nothing away that's typed there.
-fn stop_checked(term: &impl Term) -> Typed {
-    let Ok(rows) = term.screen() else { return Typed::Unseen };
-    if !screen::working(&rows) {
-        return Typed::Idle;
-    }
-    // A draft in the line: Esc would close its suggestions, or switch vim's mode, instead.
-    if matches!(screen::input_line(&rows), Line::Holds(_)) {
-        return Typed::Draft;
-    }
-    if let Err(e) = term.press(&[Key::Escape]) {
-        return Typed::Failed(e.to_string());
-    }
-    // Stopped once the screen shows no turn running: one that can't be read shows nothing.
-    let mut read = false;
-    for _ in 0..ANSWER_LOOKS {
-        std::thread::sleep(ANSWER_LOOK_GAP);
-        match term.screen() {
-            Ok(rows) if !screen::working(&rows) => return Typed::Sent,
-            Ok(_) => read = true,
-            Err(_) => {}
-        }
-    }
-    if read { Typed::Unsent } else { unread() }
-}
-
-/// After a key, the screen couldn't be read: whether the key was taken isn't known.
-fn unread() -> Typed {
-    Typed::Failed(crate::i18n::t("its screen couldn't be read after the key").to_string())
-}
-
-/// The screen after a key, looked at a few times if it can't be read at once ([`unread`]).
-fn screen_after(term: &impl Term) -> Result<Vec<String>, Typed> {
-    for n in 0..ANSWER_LOOKS {
-        if n > 0 {
-            std::thread::sleep(ANSWER_LOOK_GAP);
-        }
-        if let Ok(rows) = term.screen() {
-            return Ok(rows);
-        }
-    }
-    Err(unread())
-}
-
-/// The dialog `term` shows that a phone can answer; none when there's none.
-fn dialog_of(term: &impl Term) -> Result<Option<Dialog>, Typed> {
-    term.screen().map(|rows| screen::dialog(&rows)).map_err(|e| Typed::Failed(e.to_string()))
-}
-
-/// [`dialog_of`] as the helper writes it: `dialog <JSON>`, or `none`.
-fn look_line(term: &impl Term) -> String {
-    match dialog_of(term) {
-        Ok(Some(dialog)) => match serde_json::to_string(&dialog) {
-            Ok(json) => format!("{DIALOG} {json}"),
-            Err(e) => Typed::Failed(e.to_string()).line(),
-        },
-        Ok(None) => Typed::NoDialog.line(),
-        Err(typed) => typed.line(),
-    }
-}
-
-/// Answers the dialog `term` shows with `answer`, if it may: nobody used the PC for `at_pc`
-/// (none: not asked, for a test), the dialog is the one the answer is for (its key), and the
-/// option is one a phone may pick, with that label. An option goes by its number key (in a
-/// question, the cursor moved to it first: [`move_to`]); `Submit`
-/// (of a question that ticks several) by ↓ to it and Enter; a question's field by ↓ to it, the
-/// text typed in and, once it shows there whole, Enter ([`fill`]). Then it looks whether the
-/// dialog took it: still the same, its cursor where it was, the key wasn't taken (`Unsent`).
-fn answer_checked(term: &impl Term, answer: &Answer, at_pc: Option<Duration>) -> Typed {
-    if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
-        return Typed::InUse;
-    }
-    let rows = match term.screen() {
-        Ok(rows) => rows,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
-    let Some(shown) = screen::dialog(&rows) else { return Typed::NoDialog };
-    if let Some(tab) = answer.tab {
-        return to_tab(term, &rows, &shown, answer, tab);
-    }
-    let picks = shown.answers().into_iter().find(|c| c.number == answer.number && c.label == answer.label).cloned();
-    // A text for the field, and only for it.
-    let picks = picks.filter(|c| c.typed == answer.text.is_some());
-    let (Some(choice), true) = (picks, shown.key().as_deref() == Some(answer.key.as_str())) else {
-        return Typed::Changed;
-    };
-    // What the dialog is just before the last key, and its cursor: taken, either changes.
-    let (before, at) = match (&answer.text, choice.number) {
-        (Some(text), number) => match fill(term, &rows, &shown, number, text, at_pc) {
-            Ok(before) => before,
-            Err(typed) => return typed,
-        },
-        (None, screen::SUBMIT) => match move_to(term, &rows, &shown, screen::SUBMIT) {
-            Ok(_) => (shown.key(), Some(screen::SUBMIT)),
-            Err(typed) => return typed,
-        },
-        (None, number) => {
-            let Some(digit) = char::from_digit(number, 10) else { return Typed::Changed };
-            // In a question the cursor goes to the option first: on its field a digit is typed
-            // into it, on Submit it does nothing.
-            let rows = match shown.kind {
-                DialogKind::Question => match move_to(term, &rows, &shown, number) {
-                    Ok(rows) => rows,
-                    Err(typed) => return typed,
-                },
-                DialogKind::Permission => rows,
-            };
-            if let Err(e) = term.press(&[Key::Text(&digit.to_string())]) {
-                return Typed::Failed(e.to_string());
-            }
-            (shown.key(), screen::cursor(&rows))
-        }
-    };
-    if choice.number == screen::SUBMIT || answer.text.is_some() {
-        if let Err(e) = term.press(&[Key::Enter]) {
-            return Typed::Failed(e.to_string());
-        }
-    }
-    // Taken: gone, or another (the next question, an option ticked), or its cursor moved on.
-    // Claude Code may take a moment to show it, so look a few times. A screen that can't be
-    // read shows nothing taken.
-    let mut read = false;
-    for _ in 0..ANSWER_LOOKS {
-        std::thread::sleep(ANSWER_LOOK_GAP);
-        let Ok(rows) = term.screen() else { continue };
-        read = true;
-        if screen::dialog(&rows).and_then(|d| d.key()) != before || screen::cursor(&rows) != at {
-            return Typed::Sent;
-        }
-    }
-    if read { Typed::Unsent } else { unread() }
-}
-
-/// Goes to tab `tab` of several questions at once (`shown`, read from `rows`), if it's the
-/// tab `answer` says and the dialog the one it's for: the cursor to the first option first (on a
-/// field's text the arrows would move in it), then ← as many times as there are tabs (they stop
-/// at the first: which one shows isn't read, a terminal's colour says), and → to it. Gone to,
-/// once a dialog shows after.
-fn to_tab(term: &impl Term, rows: &[String], shown: &Dialog, answer: &Answer, tab: u32) -> Typed {
-    let index = usize::try_from(tab).unwrap_or(usize::MAX);
-    let named = shown.tabs.get(index).is_some_and(|t| t.label == answer.label);
-    if !named || shown.key().as_deref() != Some(answer.key.as_str()) {
-        return Typed::Changed;
-    }
-    if let Err(typed) = move_to(term, rows, shown, 1) {
-        return typed;
-    }
-    let mut keys = vec![Key::Left; shown.tabs.len()];
-    keys.extend(std::iter::repeat_n(Key::Right, index));
-    match term.press_look(&keys, LINE_LOOK) {
-        Ok(rows) if screen::dialog(&rows).is_some() => Typed::Sent,
-        Ok(_) => Typed::Unsent,
-        Err(e) => Typed::Failed(e.to_string()),
-    }
-}
-
-/// Moves the cursor of `shown`, read from `rows`, to option `number` ([`screen::SUBMIT`] for
-/// `Submit`) with ↓ or ↑: the screen then, once it shows the same dialog with its cursor there;
-/// else why not (the cursor moved, nothing else: `Unsent`).
-fn move_to(term: &impl Term, rows: &[String], shown: &Dialog, number: u32) -> Result<Vec<String>, Typed> {
-    let place = |n: Option<u32>| n.and_then(|n| shown.options.iter().position(|c| c.number == n));
-    let (Some(from), Some(to)) = (place(screen::cursor(rows)), place(Some(number))) else {
-        return Err(Typed::Unseen);
-    };
-    if from == to {
-        return Ok(rows.to_vec());
-    }
-    let key = if to > from { Key::Down } else { Key::Up };
-    let keys = vec![key; from.abs_diff(to)];
-    let after = term.press_look(&keys, LINE_LOOK).map_err(|e| Typed::Failed(e.to_string()))?;
-    let same = screen::dialog(&after).and_then(|d| d.key()) == shown.key();
-    if same && screen::cursor(&after) == Some(number) { Ok(after) } else { Err(Typed::Unsent) }
-}
-
-/// Types `text` into the field of `shown` (option `number`, its last), read from `rows`: the
-/// cursor moved there ([`move_to`]), the text typed, and the screen read; Enter is left to the
-/// caller, if the field shows the text whole, the rest of the dialog is as it was and the PC
-/// wasn't used (`at_pc`). What the dialog is then, and its cursor (on the field); else why not:
-/// before any key, why; after, what was typed waits in the field (`Unsent`).
-fn fill(
-    term: &impl Term,
-    rows: &[String],
-    shown: &Dialog,
-    number: u32,
-    text: &str,
-    at_pc: Option<Duration>,
-) -> Result<(Option<String>, Option<u32>), Typed> {
-    // All of it in the time it has, or nothing: the arrows, the text, Enter, their looks.
-    let (runs, waits) = typing_cost(text);
-    if !term.in_time(runs.saturating_add(1), waits.saturating_add(LINE_LOOK)) {
-        return Err(Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string()));
-    }
-    let before = crate::win::last_input();
-    let rows = move_to(term, rows, shown, number)?;
-    let held = term.press_look(&[Key::Field(text)], ENTER_AFTER).map_err(|_| Typed::Unsent)?;
-    // The same dialog but for the field: what it asks, and its other options.
-    let others = |d: &Dialog| -> Vec<(u32, String)> {
-        d.options.iter().filter(|c| c.number != number).map(|c| (c.number, c.label.clone())).collect()
-    };
-    let now = screen::dialog(&held);
-    let same = now.as_ref().is_some_and(|d| d.text == shown.text && others(d) == others(shown));
-    let used = at_pc.is_some() && crate::win::last_input() != before;
-    if !same || used || !screen::field_shows(&held, number, text) || screen::cursor(&held) != screen::cursor(&rows) {
-        return Err(Typed::Unsent);
-    }
-    Ok((now.and_then(|d| d.key()), Some(number)))
-}
-
-/// What typing `text` takes ([`type_checked`]): its runs of keys and screen reads, and the
-/// waits between them. Each line break: its line and its Enter, each looked at; then the last
-/// line, Enter, a look.
-fn typing_cost(text: &str) -> (u32, Duration) {
-    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
-    let parts = u32::try_from(text.chars().count() / PART).unwrap_or(u32::MAX);
-    let waits = LINE_LOOK
-        .saturating_mul(breaks.saturating_mul(2))
-        .saturating_add(ENTER_AFTER.saturating_mul(2))
-        .saturating_add(PART_GAP.saturating_mul(parts.saturating_mul(2)));
-    (breaks.saturating_mul(2).saturating_add(3), waits)
-}
-
-/// Types `text` into `term` and presses Enter, if it may: nobody used the PC for `at_pc`
-/// (none: not asked, for a test), the screen shows Claude Code's input line empty; Enter
-/// only when the line then shows the text whole and the PC wasn't used.
-fn type_checked(term: &impl Term, text: &str, at_pc: Option<Duration>) -> Typed {
-    if at_pc.is_some_and(|wait| u128::from(crate::win::idle_ms()) < wait.as_millis()) {
-        return Typed::InUse;
-    }
-    // A turn that runs can bring up a dialog any moment, which would take the rest of the
-    // keys (a digit picks an option): none typed then, whatever the session list said. A
-    // screen that can't be read says why, not that something else showed.
-    let rows = match term.screen() {
-        Ok(rows) => rows,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
-    if screen::working(&rows) {
-        return Typed::Busy;
-    }
-    // A dialog on the screen takes the keys (a digit picks an option), whatever else shows.
-    if screen::dialog(&rows).is_some() {
-        return Typed::Unseen;
-    }
-    let held = match screen::input_line(&rows) {
-        Line::Empty => None,
-        Line::Holds(held) => Some(held),
-        Line::Unseen => return Typed::Unseen,
-    };
-    // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
-    // A line that holds something: a key and Backspace more, each looked at (below).
-    let (runs, waits) = typing_cost(text);
-    let (runs, waits) = match held {
-        Some(_) => (runs.saturating_add(2), waits.saturating_add(LINE_LOOK.saturating_mul(2))),
-        None => (runs, waits),
-    };
-    if !term.in_time(runs, waits) {
-        return Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string());
-    }
-    let before = crate::win::last_input();
-    let used = || at_pc.is_some() && crate::win::last_input() != before;
-    let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
-    // A run of keys that failed: before any key went in, why; after, what was typed waits in
-    // the input line, unsent (whatever the failed run says of its own keys).
-    let failed = |e: std::io::Error, keyed: bool| if keyed { Typed::Unsent } else { Typed::Failed(e.to_string()) };
-    // What the line holds may be the prompt Claude Code suggests after a turn, drawn faint (which a
-    // console's screen doesn't tell from text): a key typed replaces it whole. A draft gets the
-    // key where its cursor is, taken back with Backspace: nothing typed, as the draft says.
-    let mut skip = 0;
-    if let Some(held) = held {
-        let Some(first) = text.chars().next().map(String::from) else { return Typed::Draft };
-        match term.press_look(&[Key::Text(&first)], LINE_LOOK) {
-            Ok(rows) if shows(&rows, &first) && !used() => skip = 1,
-            Ok(rows) if shows(&rows, &first) => return Typed::Unsent,
-            Ok(_) => {
-                return match term.press_look(&[Key::Backspace], LINE_LOOK) {
-                    Ok(rows) if screen::shows(&rows, &held) => Typed::Draft,
-                    _ => Typed::Unsent,
-                };
-            }
-            Err(e) => return Typed::Failed(e.to_string()),
-        }
-    }
-    // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
-    // that Enter checked as the last one is (no dialog came up, the line shows what was typed,
-    // the PC wasn't used), and afterwards the line must still hold it: broken, not sent.
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len().saturating_sub(1);
-    let mut typed = String::new();
-    let mut shown = Vec::new();
-    for (n, line) in lines.iter().enumerate() {
-        if n > 0 {
-            match term.press_look(&[Key::Enter], LINE_LOOK) {
-                Ok(rows) if shows(&rows, &typed) => {}
-                // The line is empty again: that Enter sent what was typed before it as a prompt.
-                Ok(rows) if screen::dialog(&rows).is_none() && screen::input_line(&rows) == Line::Empty => {
-                    return Typed::Failed(
-                        crate::i18n::t(
-                            "Enter for a line break sent the text before it as a prompt, so the rest wasn't typed",
-                        )
-                        .to_string(),
-                    );
-                }
-                Ok(_) => return Typed::Unsent,
-                Err(e) => return failed(e, true),
-            }
-            typed.push('\n');
-        }
-        typed.push_str(line);
-        // The first line without what replaced a suggestion. The first run of keys is the
-        // first line's: any later one comes after keys went in.
-        let keys: String = line.chars().skip(if n == 0 { skip } else { 0 }).collect();
-        let keyed_before = n > 0 || skip > 0;
-        if n < last {
-            let keyed = format!("{keys}\\");
-            match term.press_look(&[Key::Text(&keyed)], LINE_LOOK) {
-                Ok(rows) if shows(&rows, &format!("{typed}\\")) && !used() => {}
-                Ok(_) => return Typed::Unsent,
-                Err(e) => return failed(e, keyed_before),
-            }
-        } else {
-            match term.press_look(&[Key::Text(&keys)], ENTER_AFTER) {
-                Ok(rows) => shown = rows,
-                Err(e) => return failed(e, keyed_before),
-            }
-        }
-    }
-    // Still no dialog: one that came up meanwhile would take Enter as its first option.
-    if !shows(&shown, text) || used() {
-        return Typed::Unsent;
-    }
-    // Sent, the line is empty again (or the session shows something else now). The text
-    // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
-    if let Err(e) = term.press(&[Key::Enter]) {
-        return failed(e, true);
-    }
-    std::thread::sleep(ENTER_AFTER);
-    // Another text there is no draft of the text's: a suggestion for the next prompt.
-    match screen_after(term) {
-        Ok(rows) if screen::shows(&rows, text) => Typed::Unsent,
-        Ok(_) => Typed::Sent,
-        Err(unread) => unread,
     }
 }
 
@@ -1075,273 +649,11 @@ pub fn stop_into(pid: u32, started: Option<u64>) -> Typed {
     }
 }
 
-/// A tmux pane in WSL that a session runs in: the distribution, the tmux server's socket and
-/// the pane's id (`%3`). It works whatever terminal shows tmux (VS Code's WSL window too), and
-/// while none does. Each look and each run of keys is one `wsl.exe` run of tmux there (about
-/// 150 ms); a text goes in an environment variable, never on the command line.
-pub struct Tmux {
-    distro: String,
-    socket: String,
-    pane: String,
-    /// When it stops: no run starts after it, and none goes on past it, so nothing is typed
-    /// after the phone was told it failed (the job's own end, see [`target_of`]).
-    until: Instant,
-    /// The SHA-256 (hex) of what the checks read of the pane when it was last read, until keys
-    /// went to it: keys go only while it still shows that (see [`TMUX_SCRIPT`]).
-    seen: std::sync::Mutex<Option<String>>,
-    /// How long its last read took: each run starts `wsl.exe` ([`Term::in_time`]).
-    cost: std::sync::Mutex<Option<Duration>>,
-}
-
-/// What a run of [`TMUX_SCRIPT`] is taken to take before one was timed.
-const TMUX_RUN: Duration = Duration::from_millis(300);
-
-/// Whether `runs` that take `cost` each, and `waits`, end within `left`, with a quarter to spare.
-fn fits(cost: Duration, runs: u32, waits: Duration, left: Duration) -> bool {
-    let need = cost.saturating_mul(runs).saturating_add(waits);
-    need.saturating_add(need / 4) <= left
-}
-
 /// Where a session's keys go: the console of a process on Windows (and that one's start
 /// time), or a tmux pane in WSL.
 pub enum Target {
     Console(u32, Option<u64>),
-    Tmux(Tmux),
-}
-
-/// The environment variable a text reaches tmux in.
-const TMUX_TEXT_VAR: &str = "TRAYWARD_TMUX_TEXT";
-
-/// Inside the distribution: with tmux server socket `$1`, in pane `$2`, presses the keys
-/// named after `$4` (`text`: the next part of the text of [`TMUX_TEXT_VAR`], which holds one
-/// part a line, literally; `semi`: a semicolon, as its key code; `enter`, `escape`, `up`,
-/// `down`, `left`, `right`, `bspace`; `gap`: a moment between a text's parts ([`PART_GAP`]), after which a pane that ends
-/// as a dialog does takes no more keys: it writes `dialog` and ends, 8; `pause`: the moment
-/// alone, between the parts of a text for a dialog's field), then, unless `$3` is `-`, waits `$3`
-/// seconds and writes the SHA-256 of what the checks read of the pane (`v`, below) on a line,
-/// and then what the pane shows. Before any key, the pane must be as its screen was read: not
-/// in a mode (copy mode, scrolled back, where keys are tmux's commands), its window's panes not
-/// synchronized (keys would go to all of them) and its input not off, else it writes `mode`
-/// and ends (8); and, unless `$4` is `-`, showing what it showed when it was read, as far as
-/// the checks read it, whose SHA-256 `$4` is (a dialog that came up since would take the keys),
-/// else it writes `moved` and ends (8).
-///
-/// What the checks read (`v`): every row with something on it, but those below the last rule
-/// (the input line's footer: a status line, hints, which change by themselves) only as one
-/// each, and whether one says a turn runs (Esc stops it); unless the last row ends a dialog,
-/// which is read whole.
-const TMUX_SCRIPT: &str = r#"s=$1; t=$2; w=$3; g=$4; shift 4
-r=$TRAYWARD_TMUX_TEXT
-n='
-'
-v() {
-  sed 's/[[:space:]]*$//' | grep -v '^$' | awk '
-    { row[NR] = $0 }
-    /^(╭|╰)?──────────(─)*(╮|╯)?$/ { last = NR }
-    END {
-      d = tolower(row[NR]) ~ /esc to cancel/
-      for (i = 1; i <= NR; i++)
-        if (d || i <= last) print row[i]
-        else if (tolower(row[i]) ~ /esc to interrupt/) print "x"
-        else print "-"
-    }' | sha256sum
-}
-if [ $# -gt 0 ]; then
-  m=$(tmux -S "$s" display-message -p -t "$t" '#{pane_in_mode}#{synchronize-panes}#{pane_input_off}') || exit 6
-  [ "$m" = 000 ] || { echo mode; exit 8; }
-  if [ "$g" != - ]; then
-    h=$(tmux -S "$s" capture-pane -p -t "$t" | v) || exit 6
-    [ "${h%% *}" = "$g" ] || { echo moved; exit 8; }
-  fi
-fi
-for k in "$@"; do
-  case $k in
-    text) p=${r%%"$n"*}; r=${r#*"$n"}; tmux -S "$s" send-keys -t "$t" -l -- "$p" || exit 6;;
-    gap) sleep 0.01
-      l=$(tmux -S "$s" capture-pane -p -t "$t" | grep -v '^[[:space:]]*$' | tail -n 1)
-      case $l in *[Ee]"sc to cancel"*) echo dialog; exit 8;; esac;;
-    pause) sleep 0.01;;
-    semi) tmux -S "$s" send-keys -t "$t" -H 3b || exit 6;;
-    enter) tmux -S "$s" send-keys -t "$t" Enter || exit 6;;
-    escape) tmux -S "$s" send-keys -t "$t" Escape || exit 6;;
-    up) tmux -S "$s" send-keys -t "$t" Up || exit 6;;
-    down) tmux -S "$s" send-keys -t "$t" Down || exit 6;;
-    left) tmux -S "$s" send-keys -t "$t" Left || exit 6;;
-    right) tmux -S "$s" send-keys -t "$t" Right || exit 6;;
-    bspace) tmux -S "$s" send-keys -t "$t" BSpace || exit 6;;
-    *) exit 7;;
-  esac
-done
-[ "$w" = "-" ] && exit 0
-sleep "$w"
-c=$(tmux -S "$s" capture-pane -p -t "$t") || exit 6
-h=$(printf '%s\n' "$c" | v)
-printf '%s\n%s\n' "${h%% *}" "$c""#;
-
-/// Inside the distribution: the terminals of the tmux clients that show pane `$2`'s session
-/// (tmux server socket `$1`), one a line.
-const CLIENTS_SCRIPT: &str = r#"tmux -S "$1" list-clients -t "$2" -F '#{client_tty}'"#;
-
-/// `keys` as one run of [`TMUX_SCRIPT`]: its words, and the text its `text` words type, one
-/// part a line. A text goes in parts of [`PART`] characters a moment apart, as on a console:
-/// at once, a long one looks like a paste to Claude Code, which shows it folded away. Semicolons
-/// at a part's end go as their key code: tmux takes an argument that ends in one as the end of
-/// its command (and `\;` as `;`).
-fn tmux_keys(keys: &[Key<'_>]) -> (Vec<&'static str>, String) {
-    let (mut words, mut text) = (Vec::new(), String::new());
-    for key in keys {
-        match key {
-            Key::Text(line) | Key::Field(line) => {
-                // Between a field's parts only a moment: a dialog shows, the one it's for.
-                let gap = if matches!(key, Key::Field(_)) { "pause" } else { "gap" };
-                let chars: Vec<char> = line.chars().collect();
-                for (n, part) in chars.chunks(PART).enumerate() {
-                    if n > 0 {
-                        words.push(gap);
-                    }
-                    let part: String = part.iter().collect();
-                    let body = part.trim_end_matches(';');
-                    if !body.is_empty() {
-                        words.push("text");
-                        text.push_str(body);
-                        text.push('\n');
-                    }
-                    words.extend(std::iter::repeat_n("semi", part.len() - body.len()));
-                }
-            }
-            Key::Enter => words.push("enter"),
-            Key::Escape => words.push("escape"),
-            Key::Up => words.push("up"),
-            Key::Down => words.push("down"),
-            Key::Left => words.push("left"),
-            Key::Right => words.push("right"),
-            Key::Backspace => words.push("bspace"),
-        }
-    }
-    (words, text)
-}
-
-/// Whether `said` names a tmux pane ([`TTY_SCRIPT`]'s `tmux <socket> <pane>`): the socket an
-/// absolute path of plain characters, the pane `%` and digits. They're passed to tmux as
-/// arguments, never into a script.
-fn tmux_target(said: &str) -> Option<(String, String)> {
-    let (socket, pane) = said.strip_prefix("tmux ")?.rsplit_once(' ')?;
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
-    let socket_ok = socket.starts_with('/') && !socket.contains("..") && socket.bytes().all(plain);
-    let pane_ok = pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    (socket_ok && pane_ok).then(|| (socket.to_string(), pane.to_string()))
-}
-
-impl Tmux {
-    fn new(distro: String, socket: String, pane: String, until: Instant) -> Self {
-        Tmux { distro, socket, pane, until, seen: std::sync::Mutex::new(None), cost: std::sync::Mutex::new(None) }
-    }
-
-    /// What the pane showed when it was last read (none: keys went since, or not read).
-    fn seen(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// One run of [`TMUX_SCRIPT`]: `words`, `text`, and then the pane's rows after `wait`
-    /// (none: not read). With `guard`, keys go only while the pane shows what it showed when
-    /// it was last read.
-    fn run(&self, words: &[&str], text: Option<&str>, wait: Option<Duration>, guard: bool) -> std::io::Result<String> {
-        let failed = |why: &str| std::io::Error::other(why.to_string());
-        let wsl = trayward_core::os::system_program("wsl.exe").ok_or_else(|| failed("wsl.exe"))?;
-        let reads = wait.is_some();
-        let wait = wait.map_or_else(|| "-".to_string(), |w| format!("{:.2}", w.as_secs_f64()));
-        let moved = || failed(crate::i18n::t("its tmux pane changed before the keys went, so none was pressed"));
-        // Guarded, but not read since keys went (or never): nothing to hold it to, so no keys.
-        let seen = if guard { self.seen().clone().ok_or_else(moved)? } else { "-".to_string() };
-        if !words.is_empty() {
-            *self.seen() = None;
-        }
-        let mut args =
-            vec!["-d", &self.distro, "-e", "sh", "-c", TMUX_SCRIPT, "sh", &self.socket, &self.pane, &wait, &seen];
-        args.extend_from_slice(words);
-        // The text into WSL by the environment (WSLENV), as it is: never on a command line.
-        let wslenv = match std::env::var("WSLENV") {
-            Ok(had) if !had.is_empty() => format!("{had}:{TMUX_TEXT_VAR}/u"),
-            _ => format!("{TMUX_TEXT_VAR}/u"),
-        };
-        let env: Vec<(&str, &str)> = text.map(|t| vec![(TMUX_TEXT_VAR, t), ("WSLENV", &wslenv)]).unwrap_or_default();
-        let time = left(self.until).ok_or_else(|| failed(crate::i18n::t("it took too long")))?;
-        let began = Instant::now();
-        let out = trayward_core::os::run_env(wsl.as_os_str(), &args, &env, time).map_err(|e| failed(&e))?;
-        // A read alone (no keys, no wait), timed: what a run takes.
-        if words.is_empty() && wait == "0.00" {
-            *self.cost.lock().unwrap_or_else(PoisonError::into_inner) = Some(began.elapsed());
-        }
-        if !out.success {
-            if out.stdout_text().trim() == "mode" {
-                return Err(failed(crate::i18n::t(
-                    "its tmux pane is scrolled back (copy mode) or synchronized with other panes",
-                )));
-            }
-            if out.stdout_text().trim() == "moved" {
-                return Err(moved());
-            }
-            if out.stdout_text().trim() == "dialog" {
-                return Err(failed(crate::i18n::t("a dialog came up while it typed")));
-            }
-            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(failed(if why.is_empty() { crate::i18n::t("tmux didn't take it") } else { &why }));
-        }
-        let said = out.stdout_text();
-        if !reads {
-            return Ok(said);
-        }
-        // Read: what the checks read of it, hashed, on a line of its own before the rows.
-        let (hash, rows) = said.split_once('\n').unwrap_or((said.as_str(), ""));
-        let hash = hash.trim();
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(failed(crate::i18n::t("tmux didn't take it")));
-        }
-        *self.seen() = Some(hash.to_string());
-        Ok(rows.to_string())
-    }
-
-    /// The run `keys` take, reading the pane after `wait` (none: not read): what it showed.
-    /// It goes only while the pane shows what it showed when it was read (Esc alone, which
-    /// stops a turn, goes anyway: the screen moves while one runs, and Esc picks nothing in a
-    /// dialog).
-    fn keys(&self, keys: &[Key<'_>], wait: Option<Duration>) -> std::io::Result<String> {
-        let (words, text) = tmux_keys(keys);
-        let guard = !matches!(keys, [Key::Escape]);
-        self.run(&words, Some(text.as_str()).filter(|t| !t.is_empty()), wait, guard)
-    }
-
-    /// The terminals of the tmux clients that show this pane's session.
-    fn clients(&self) -> Vec<String> {
-        let Some(wsl) = trayward_core::os::system_program("wsl.exe") else { return Vec::new() };
-        let args = ["-d", &self.distro, "-e", "sh", "-c", CLIENTS_SCRIPT, "sh", &self.socket, &self.pane];
-        let out = trayward_core::os::run(wsl.as_os_str(), &args, WSL_TIMEOUT).map(|o| o.stdout_text());
-        out.unwrap_or_default().lines().map(str::trim).filter(|t| linux_terminal(t)).map(str::to_string).collect()
-    }
-}
-
-/// Rows as tmux writes a pane: one a line, without the spaces at their ends.
-fn pane_rows(said: &str) -> Vec<String> {
-    said.lines().map(|l| l.trim_end().to_string()).collect()
-}
-
-impl Term for Tmux {
-    fn screen(&self) -> std::io::Result<Vec<String>> {
-        self.run(&[], None, Some(Duration::ZERO), false).map(|said| pane_rows(&said))
-    }
-
-    fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()> {
-        self.keys(keys, None).map(|_| ())
-    }
-
-    fn press_look(&self, keys: &[Key<'_>], wait: Duration) -> std::io::Result<Vec<String>> {
-        self.keys(keys, Some(wait)).map(|said| pane_rows(&said))
-    }
-
-    fn in_time(&self, runs: u32, waits: Duration) -> bool {
-        let cost = self.cost.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(TMUX_RUN);
-        fits(cost, runs, waits, self.until.saturating_duration_since(Instant::now()))
-    }
+    Tmux(Tmux<Wsl>),
 }
 
 /// Types `text` and Enter into `target`, if it may (see `type_checked`): what became of it.
@@ -1349,7 +661,7 @@ impl Term for Tmux {
 pub fn type_to(target: &Target, text: &str) -> Typed {
     match target {
         Target::Console(pid, started) => type_into(*pid, *started, text),
-        Target::Tmux(tmux) => type_checked(tmux, text, Some(AT_PC)),
+        Target::Tmux(tmux) => type_checked(tmux, text, Some(&WinPc)),
     }
 }
 
@@ -1366,7 +678,7 @@ pub fn look_at(target: &Target) -> Result<Dialog, Typed> {
 pub fn answer_to(target: &Target, answer: &Answer, here: bool) -> Typed {
     match target {
         Target::Console(pid, started) => answer_into(*pid, *started, answer, here),
-        Target::Tmux(tmux) => answer_checked(tmux, answer, (!here).then_some(AT_PC)),
+        Target::Tmux(tmux) => answer_checked(tmux, answer, (!here).then_some(&WinPc as &dyn Pc)),
     }
 }
 
@@ -1376,56 +688,6 @@ pub fn stop_at(target: &Target) -> Typed {
         Target::Console(pid, started) => stop_into(*pid, *started),
         Target::Tmux(tmux) => stop_checked(tmux),
     }
-}
-
-/// What keys were pressed for, so [`typed_why`] says what wasn't done in its words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Press {
-    /// A text typed and sent.
-    Text,
-    /// A dialog's option picked.
-    Answer,
-    /// A turn stopped (Esc).
-    Stop,
-}
-
-/// Why a text wasn't sent, a dialog not answered or a turn not stopped (`press`), for the
-/// user (none: it was).
-pub fn typed_why(press: Press, typed: &Typed) -> Option<String> {
-    let t = |text| Some(crate::i18n::t(text).to_string());
-    let text = press == Press::Text;
-    match typed {
-        Typed::Sent => None,
-        Typed::Gone => t("The terminal of this session is gone: the session has ended."),
-        Typed::InUse if text => t("The PC was in use a moment ago, so nothing was typed."),
-        Typed::InUse => t("The PC was in use a moment ago, so nothing was pressed."),
-        Typed::Draft if text => t("The session's input line holds a text already, so nothing was typed."),
-        Typed::Draft => t("The session's input line holds a text, so nothing was pressed."),
-        Typed::Unseen if text => t(
-            "Claude Code's input line wasn't showing in the session's terminal (a question or menu in its place?), so nothing was typed.",
-        ),
-        Typed::Unseen => t("The session's terminal couldn't be read, so nothing was pressed."),
-        Typed::Unsent => match press {
-            Press::Text => {
-                t("Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there.")
-            }
-            Press::Answer => t("The option's key was pressed, but the dialog is still there."),
-            Press::Stop => t("Esc was pressed, but the turn still runs."),
-        },
-        Typed::NoDialog => t("The session shows no dialog that can be answered from a phone."),
-        Typed::Changed => t("The session's dialog isn't the one the phone answered any more, so nothing was pressed."),
-        Typed::Idle => t("The session showed no turn running, so nothing was pressed."),
-        Typed::Busy => t("The session was working on a turn, so nothing was typed."),
-        Typed::Unreachable => t(
-            "Its terminal is in VS Code's WSL window, which Trayward can't type into or read. Started in tmux there, it can.",
-        ),
-        Typed::Failed(why) => Some(type_failed(why)),
-    }
-}
-
-/// Why the text couldn't be typed, for the user.
-fn type_failed(e: impl std::fmt::Display) -> String {
-    crate::i18n::f("Couldn't type into the terminal: {0}", &[&e.to_string()])
 }
 
 /// Why the terminal couldn't be looked at, for the user.
@@ -1869,44 +1131,6 @@ fn left(until: Instant) -> Option<Duration> {
 /// How long work that no phone waits for may take (the live view's answer, Go to session).
 pub const LOCAL_TIME: Duration = Duration::from_secs(30);
 
-/// Inside the distribution: whether process `$1` is still the one (its name `$3`, and its
-/// start time `$2` in clock ticks, if known); with `$4` (keys are to go to it), `behind`
-/// unless it's in front in its terminal (not stopped, its process group the terminal's
-/// foreground one: not suspended with Ctrl+Z, another program started there after it); then
-/// where its terminal is: `tmux <socket>
-/// <pane>` if it runs in a tmux pane (its `TMUX` and `TMUX_PANE`, and that pane's terminal is
-/// its own), else `vscode` if it runs under VS Code's server (a terminal of VS Code's WSL
-/// window, which is no console on Windows), else its terminal (the first of its standard
-/// files that is one). `gone` when it's not that process any more, or it has no terminal: a
-/// failure to run it (WSL busy, too slow) is no answer, and never taken for one.
-const TTY_SCRIPT: &str = r#"p=$1; s=$2; c=$3; k=$4
-[ "$(cat /proc/$p/comm 2>/dev/null)" = "$c" ] || { echo gone; exit 0; }
-t=$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)
-[ -z "$s" ] || [ "$t" = "$s" ] || { echo gone; exit 0; }
-if [ -n "$k" ]; then
-  set -- $(sed 's/.*) //' /proc/$p/stat)
-  case $1 in T|t) echo behind; exit 0;; esac
-  [ "$3" = "$6" ] || { echo behind; exit 0; }
-fi
-e=$(tr '\0' '\n' < /proc/$p/environ 2>/dev/null)
-m=$(printf '%s\n' "$e" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p' | head -n 1)
-n=$(printf '%s\n' "$e" | sed -n 's/^TMUX_PANE=//p' | head -n 1)
-if [ -n "$m" ] && [ -n "$n" ] && [ -S "$m" ]; then
-  y=$(tmux -S "$m" display-message -p -t "$n" '#{pane_tty}' 2>/dev/null)
-  for f in 0 1 2; do
-    [ -n "$y" ] && [ "$(readlink /proc/$p/fd/$f)" = "$y" ] && { echo "tmux $m $n"; exit 0; }
-  done
-fi
-q=$p
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-  q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2)
-  [ -n "$q" ] && [ "$q" -gt 1 ] || break
-  case "$(tr '\0' ' ' < /proc/$q/cmdline 2>/dev/null)" in *.vscode-server/*) echo vscode; exit 0;; esac
-done
-for f in 0 1 2; do
-  case "$(readlink /proc/$p/fd/$f)" in /dev/pts/*) readlink /proc/$p/fd/$f; exit 0;; esac
-done
-echo gone"#;
 /// Inside the distribution: terminal `$1`'s title to `$2` (OSC 0, which shows nothing), its
 /// title before kept on the terminal's stack of titles, where it has one (xterm's, VTE's; others
 /// ignore it).
@@ -2027,7 +1251,7 @@ fn target_for(place: &Place, until: Instant, keys: bool) -> Result<Target, Typed
     };
     let key = (distro.clone(), pid, started);
     match resolve(distro, pid, Some(started), "claude", keys, until)? {
-        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::new(distro.clone(), socket, pane, until))),
+        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::new(Wsl(distro.clone()), socket, pane, until))),
         Resolved::VsCode => {
             reach().insert(key, Reach { known: Some(false), again: None, nowhere: false });
             Err(Typed::Unreachable)
@@ -2087,21 +1311,10 @@ pub fn console_of(place: &Place) -> Result<(u32, Option<u64>), Typed> {
             let found = tmux
                 .clients()
                 .iter()
-                .find_map(|tty| console_for_tty(&tmux.distro, tty, &titles, &set_title, tmux.until).ok());
+                .find_map(|tty| console_for_tty(&tmux.shell().0, tty, &titles, &set_title, tmux.until()).ok());
             found.map(|(win, started)| (win, Some(started))).ok_or_else(not_found)
         }
     }
-}
-
-/// Where a terminal in WSL is ([`TTY_SCRIPT`]).
-#[derive(Debug, PartialEq, Eq)]
-enum Resolved {
-    /// A Linux terminal (`/dev/pts/N`), a console on Windows shows it, if any.
-    Tty(String),
-    /// A tmux pane: the server's socket, the pane's id.
-    Tmux(String, String),
-    /// A terminal of VS Code's WSL window.
-    VsCode,
 }
 
 /// Runs `script` in WSL distribution `distro` with `args`, to end by `until`: what it wrote.
@@ -2148,33 +1361,6 @@ fn resolve(
     resolved(&wsl_sh(distro, TTY_SCRIPT, &[&pid, &started, comm, keys], until)?)
 }
 
-/// Where [`TTY_SCRIPT`] said the terminal is.
-fn resolved(said: &str) -> Result<Resolved, Typed> {
-    let said = said.trim();
-    if said == "gone" {
-        return Err(Typed::Gone);
-    }
-    if said == "behind" {
-        return Err(Typed::Failed(
-            crate::i18n::t(
-                "Claude Code isn't the program in front in its terminal (suspended with Ctrl+Z, or another one runs there)",
-            )
-            .to_string(),
-        ));
-    }
-    if said == "vscode" {
-        return Ok(Resolved::VsCode);
-    }
-    if let Some((socket, pane)) = tmux_target(said) {
-        return Ok(Resolved::Tmux(socket, pane));
-    }
-    if linux_terminal(said) {
-        return Ok(Resolved::Tty(said.to_string()));
-    }
-    // Not an answer of the script's: found out again later.
-    Err(Typed::Failed(crate::i18n::t("its terminal on Windows wasn't found").to_string()))
-}
-
 /// Finds the console of the terminal process `pid` (named `comm`, started at `started`) runs
 /// in, in WSL distribution `distro` (in tmux: that of a client showing it). `titles` reads
 /// consoles' titles and `set_title` sets one's ([`titles`], [`set_title`]: through the helper).
@@ -2193,7 +1379,7 @@ fn find_wsl_console(
         Resolved::VsCode => Err(Typed::Unreachable),
         Resolved::Tty(tty) => console_for_tty(distro, &tty, titles, set_title, until),
         Resolved::Tmux(socket, pane) => {
-            let tmux = Tmux::new(distro.to_string(), socket, pane, until);
+            let tmux = Tmux::new(Wsl(distro.to_string()), socket, pane, until);
             let found =
                 tmux.clients().iter().find_map(|tty| console_for_tty(distro, tty, titles, set_title, until).ok());
             found.ok_or_else(not_found)
@@ -2260,7 +1446,7 @@ fn find_console(
     set_title: &dyn Fn(u32, &str),
     until: Instant,
 ) -> Result<(u32, u64), NoConsole> {
-    if !linux_terminal(tty) {
+    if !tmux::is_pty(tty) {
         return Err(NoConsole::Failed(Typed::Gone));
     }
     // The consoles it may be in: those of the programs WSL starts a terminal's shell through.
@@ -2319,12 +1505,6 @@ fn marked_console(
         }
         std::thread::sleep(MARK_GAP);
     }
-}
-
-/// Whether `tty` is a Linux pseudo terminal's path (`/dev/pts/<n>`): the one place the
-/// marker is written to.
-fn linux_terminal(tty: &str) -> bool {
-    tty.strip_prefix("/dev/pts/").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Whether a process named `exe` may hold a WSL terminal's console for distribution `distro`:
@@ -2689,367 +1869,6 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
     static NODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     use std::sync::atomic::Ordering::SeqCst;
 
-    /// Claude Code in a terminal, as the checks see it: its input line or a permission dialog,
-    /// a turn running or not, what each key does there; and what can go wrong meanwhile.
-    #[derive(Default)]
-    struct Claude {
-        /// What the input line holds.
-        line: String,
-        /// A turn runs: the footer says Esc stops it.
-        working: bool,
-        /// A permission dialog shows in the input line's place.
-        dialog: bool,
-        /// A question shows in the input line's place (instead of a permission).
-        question: Option<Question>,
-        /// The arrows move no cursor.
-        stuck_arrows: bool,
-        /// The prompt Claude Code suggests, shown in the line while it's empty: a key replaces it.
-        suggestion: Option<String>,
-        /// What it shows of the editor it's connected to, at the line's start (`[⧉ In a.md]`).
-        ide_note: Option<String>,
-        /// The keys pressed, as text: a text as typed, `⏎` for Enter, `⎋` for Esc.
-        pressed: Vec<String>,
-        /// What Enter sent.
-        sent: Vec<String>,
-        /// A dialog comes up after this many presses (a turn a notification started).
-        dialog_after: Option<usize>,
-        /// The line shows only the first character of what's typed (keys lost).
-        loses_keys: bool,
-        /// Enter goes elsewhere (a suggestion list): the line keeps its text.
-        eats_enter: bool,
-        /// The dialog stays whatever is pressed.
-        keeps_dialog: bool,
-        /// Esc doesn't stop the turn.
-        keeps_working: bool,
-        /// The screen can't be read.
-        broken: bool,
-        /// The screen can't be read once this many keys were pressed.
-        blind_after: Option<usize>,
-        /// What the keys would take is more than the time it has.
-        slow: bool,
-        /// Keys can't be pressed once this many were.
-        stuck_after: Option<usize>,
-        /// Enter after a backslash sends the line, the backslash too, as Enter does elsewhere.
-        breaks_send: bool,
-        /// What the keys were asked to fit in: runs, and waits.
-        asked: std::cell::Cell<Option<(u32, Duration)>>,
-    }
-
-    /// A question (AskUserQuestion) as Claude Code 2.1 shows it: its own options, then the
-    /// field to type into; one that ticks several ends with Submit.
-    #[derive(Clone, Debug, Default)]
-    struct Question {
-        options: Vec<&'static str>,
-        /// It ticks several: boxes, and Submit.
-        several: bool,
-        /// Which are ticked: its own options, then the field.
-        ticked: Vec<bool>,
-        /// What's typed into the field.
-        field: String,
-        /// The row the cursor is on: an option, the field, Submit.
-        cursor: usize,
-        /// One of several questions: how many (tabs, and Submit after them), and the one shown.
-        tabs: usize,
-        tab: usize,
-    }
-
-    impl Question {
-        fn new(options: &[&'static str], several: bool) -> Question {
-            Question {
-                options: options.to_vec(),
-                several,
-                ticked: vec![false; options.len() + 1],
-                ..Question::default()
-            }
-        }
-
-        /// The field's row (and, plus one, its number).
-        fn field_at(&self) -> usize {
-            self.options.len()
-        }
-
-        fn rows(&self) -> Vec<String> {
-            let mut rows = vec![" Ask · Pick".to_string(), String::new(), " Which?".into(), String::new()];
-            if self.tabs > 0 {
-                let names: Vec<String> = (1..=self.tabs).map(|n| format!("Q{n}")).collect();
-                rows[0] = format!("  Ask  {}   Submit", names.join("   "));
-                rows[2] = format!(" Which? ({})", names.get(self.tab).map_or("Submit", String::as_str));
-            }
-            let mark = |at: usize| if self.cursor == at { "❯" } else { " " };
-            let field = if self.field.is_empty() { "Type something else" } else { self.field.as_str() };
-            for (at, label) in self.options.iter().copied().chain([field]).enumerate() {
-                let tick = match (self.several, self.ticked.get(at)) {
-                    (false, _) => "",
-                    (true, Some(true)) => "[✔] ",
-                    (true, _) => "[ ] ",
-                };
-                rows.push(format!("  {} {}. {tick}{label}", mark(at), at + 1));
-            }
-            if self.several {
-                rows.push(format!("  {}    Submit", mark(self.field_at() + 1)));
-            }
-            rows.push(String::new());
-            rows.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
-            rows
-        }
-
-        /// What `key` does: the answer it gave, if it gave one.
-        fn press(&mut self, key: &Key<'_>, c: &Claude) -> Option<String> {
-            let field = self.field_at();
-            let last = field + usize::from(self.several);
-            match key {
-                Key::Left if !c.stuck_arrows => self.tab = self.tab.saturating_sub(1),
-                Key::Right if !c.stuck_arrows => self.tab = (self.tab + 1).min(self.tabs),
-                Key::Up if !c.stuck_arrows => self.cursor = self.cursor.saturating_sub(1),
-                Key::Down if !c.stuck_arrows => self.cursor = (self.cursor + 1).min(last),
-                Key::Text(t) | Key::Field(t) if self.cursor == field => {
-                    let typed: String = if c.loses_keys { t.chars().take(1).collect() } else { (*t).to_string() };
-                    self.field.push_str(&typed);
-                    if let Some(tick) = self.ticked.get_mut(field) {
-                        *tick = true;
-                    }
-                }
-                // On Submit a digit does nothing.
-                Key::Text(_) | Key::Field(_) if self.several && self.cursor == last => {}
-                Key::Text(t) | Key::Field(t) => {
-                    let n = t.parse::<usize>().ok().filter(|n| (1..=field + 1).contains(n))?;
-                    if self.several {
-                        if let Some(tick) = self.ticked.get_mut(n - 1) {
-                            *tick = !*tick;
-                        }
-                    } else if n - 1 == field {
-                        self.cursor = field;
-                    } else {
-                        return self.options.get(n - 1).map(|o| (*o).to_string());
-                    }
-                }
-                Key::Enter if self.several && self.cursor == field => self.cursor = last,
-                Key::Enter if self.several && self.cursor == last => {
-                    let mut all: Vec<&str> = self.options.clone();
-                    all.push(&self.field);
-                    let ticked = all.iter().zip(&self.ticked).filter(|(_, t)| **t).map(|(o, _)| *o);
-                    return Some(ticked.collect::<Vec<_>>().join(", "));
-                }
-                Key::Enter if !self.several && self.cursor == field => {
-                    return Some(self.field.clone()).filter(|f| !f.is_empty());
-                }
-                Key::Enter if !self.several => return self.options.get(self.cursor).map(|o| (*o).to_string()),
-                _ => {}
-            }
-            None
-        }
-    }
-
-    /// [`Claude`] as a [`Term`]: rows as Claude Code draws them, keys as it takes them.
-    struct Fake(std::cell::RefCell<Claude>);
-
-    impl Fake {
-        fn new(claude: Claude) -> Fake {
-            Fake(std::cell::RefCell::new(claude))
-        }
-
-        fn pressed(&self) -> Vec<String> {
-            self.0.borrow().pressed.clone()
-        }
-    }
-
-    impl Term for Fake {
-        fn screen(&self) -> std::io::Result<Vec<String>> {
-            let c = self.0.borrow();
-            if c.broken || c.blind_after.is_some_and(|n| c.pressed.len() >= n) {
-                return Err(std::io::Error::other("no screen"));
-            }
-            let rule = "─".repeat(60);
-            let mut rows = vec!["● Done.".to_string(), rule.clone()];
-            if let Some(question) = &c.question {
-                rows.extend(question.rows());
-                return Ok(rows);
-            }
-            if c.dialog {
-                for row in [
-                    " Bash command",
-                    " rm -f probe.txt",
-                    " Do you want to proceed?",
-                    " ❯ 1. Yes",
-                    "   2. Yes, and don't ask again for rm commands",
-                    "   3. No",
-                    " Esc to cancel · Tab to amend",
-                ] {
-                    rows.push(row.into());
-                }
-                return Ok(rows);
-            }
-            let shown = match &c.suggestion {
-                Some(suggestion) if c.line.is_empty() => suggestion.clone(),
-                _ => c.line.clone(),
-            };
-            let mut lines = shown.split('\n');
-            let note = c.ide_note.as_ref().map_or(String::new(), |n| format!("{n} "));
-            rows.push(format!("❯ {note}{}", lines.next().unwrap_or_default()));
-            rows.extend(lines.map(|l| format!("  {l}")));
-            rows.push(rule);
-            rows.push(if c.working { "  ⏸ manual mode on · esc to interrupt" } else { "  ? for shortcuts" }.into());
-            Ok(rows)
-        }
-
-        fn press(&self, keys: &[Key<'_>]) -> std::io::Result<()> {
-            let mut c = self.0.borrow_mut();
-            if c.stuck_after.is_some_and(|n| c.pressed.len() >= n) {
-                return Err(std::io::Error::other("no keys"));
-            }
-            for key in keys {
-                c.pressed.push(match key {
-                    Key::Text(t) | Key::Field(t) => (*t).to_string(),
-                    Key::Enter => "⏎".into(),
-                    Key::Escape => "⎋".into(),
-                    Key::Up => "↑".into(),
-                    Key::Down => "↓".into(),
-                    Key::Left => "←".into(),
-                    Key::Right => "→".into(),
-                    Key::Backspace => "⌫".into(),
-                });
-                if let Some(mut question) = c.question.take() {
-                    match question.press(key, &c) {
-                        Some(answer) if !c.keeps_dialog => c.sent.push(answer),
-                        _ => c.question = Some(question),
-                    }
-                    continue;
-                }
-                match key {
-                    Key::Text(t) if c.dialog => c.dialog = c.keeps_dialog || !t.chars().all(|d| d.is_ascii_digit()),
-                    Key::Escape if c.dialog => c.dialog = c.keeps_dialog,
-                    Key::Text(t) if c.loses_keys => c.line.extend(t.chars().take(1)),
-                    Key::Text(t) => c.line.push_str(t),
-                    // A backslash before Enter: a new line, as in Claude Code.
-                    Key::Enter if c.line.ends_with('\\') && !c.breaks_send => {
-                        c.line.pop();
-                        c.line.push('\n');
-                    }
-                    Key::Enter if !c.eats_enter => {
-                        let line = std::mem::take(&mut c.line);
-                        c.sent.push(line);
-                    }
-                    Key::Escape if !c.keeps_working => c.working = false,
-                    // A draft's cursor at its end.
-                    Key::Backspace => {
-                        c.line.pop();
-                    }
-                    Key::Field(_) | Key::Enter | Key::Escape | Key::Up | Key::Down | Key::Left | Key::Right => {}
-                }
-                if c.dialog_after == Some(c.pressed.len()) {
-                    c.dialog = true;
-                }
-            }
-            Ok(())
-        }
-
-        fn in_time(&self, runs: u32, waits: Duration) -> bool {
-            let c = self.0.borrow();
-            c.asked.set(Some((runs, waits)));
-            !c.slow
-        }
-    }
-
-    /// A text goes only if all of it can be typed in the time there is: else none of it.
-    #[test]
-    fn types_nothing_that_would_end_half_typed() {
-        let fake = Fake::new(Claude { slow: true, ..Claude::default() });
-        let typed = type_checked(&fake, "one\ntwo", None);
-        assert!(matches!(&typed, Typed::Failed(why) if why.contains("too long")), "{typed:?}");
-        assert!(fake.pressed().is_empty());
-        // Each line break: its line and Enter, looked at; the last line, Enter and a look.
-        let fake = Fake::new(Claude::default());
-        assert_eq!(type_checked(&fake, "one\ntwo\nthree", None), Typed::Sent);
-        assert_eq!(fake.0.borrow().asked.get(), Some((7, LINE_LOOK * 4 + ENTER_AFTER * 2)));
-    }
-
-    #[test]
-    fn types_only_into_an_empty_input_line() {
-        let fake = Fake::new(Claude::default());
-        assert_eq!(type_checked(&fake, "run the tests", None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["run the tests", "⏎"], "the text, then Enter on its own");
-        assert_eq!(fake.0.borrow().sent, ["run the tests"]);
-        // Several lines: each but the last ends in a backslash and Enter, as Claude Code takes
-        // a line break typed.
-        let fake = Fake::new(Claude::default());
-        assert_eq!(type_checked(&fake, "one\ntwo\nthree", None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["one\\", "⏎", "two\\", "⏎", "three", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["one\ntwo\nthree"]);
-        // Nothing pressed: a turn running, a dialog in its place, no screen (and why: not taken
-        // for something else in the line's place).
-        for (claude, typed) in [
-            (Claude { working: true, ..Claude::default() }, Typed::Busy),
-            (Claude { dialog: true, ..Claude::default() }, Typed::Unseen),
-            (Claude { broken: true, ..Claude::default() }, Typed::Failed("no screen".into())),
-        ] {
-            let fake = Fake::new(claude);
-            assert_eq!(type_checked(&fake, "hi", None), typed);
-            assert!(fake.pressed().is_empty(), "{typed:?}: {:?}", fake.pressed());
-        }
-    }
-
-    /// A line that holds something: the prompt Claude Code suggests after a turn (drawn faint,
-    /// which a console doesn't tell), which the first key replaces, or a draft, which gets it
-    /// back with Backspace, as it was; the note of the editor it's connected to is neither.
-    #[test]
-    fn types_over_a_suggestion_but_not_into_a_draft() {
-        let suggests = || Claude { suggestion: Some("give me another test question".into()), ..Claude::default() };
-        let fake = Fake::new(suggests());
-        assert_eq!(type_checked(&fake, "run the tests", None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["r", "un the tests", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["run the tests"]);
-        // A text of several lines, one of one character.
-        let fake = Fake::new(suggests());
-        assert_eq!(type_checked(&fake, "o\ntwo", None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["o", "\\", "⏎", "two", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["o\ntwo"]);
-        // A draft: the key taken back, the draft as it was, nothing sent.
-        let fake = Fake::new(Claude { line: "half a thought".into(), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "hi", None), Typed::Draft);
-        assert_eq!(fake.pressed(), ["h", "⌫"]);
-        assert_eq!(fake.0.borrow().line, "half a thought");
-        assert!(fake.0.borrow().sent.is_empty());
-        // The editor's note at the line's start: no draft, the text typed after it.
-        let fake = Fake::new(Claude { ide_note: Some("[⧉ In review.md]".into()), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "hi", None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["hi", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["hi"]);
-        // Not in its time: nothing, either way.
-        let fake = Fake::new(Claude { slow: true, ..suggests() });
-        assert!(matches!(type_checked(&fake, "hi", None), Typed::Failed(_)));
-        assert!(fake.pressed().is_empty());
-    }
-
-    /// Keys that fail after others went in: what was typed waits in the line, unsent; it isn't
-    /// told of as nothing pressed. Before any: why.
-    #[test]
-    fn keys_that_fail_after_a_text_leave_it_unsent() {
-        // The first line's run: nothing went in.
-        let fake = Fake::new(Claude { stuck_after: Some(0), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Failed("no keys".into()));
-        assert!(fake.pressed().is_empty());
-        // A line break's Enter, the next line, the last Enter.
-        for (after, text, pressed) in
-            [(1, "one\ntwo", &["one\\"][..]), (2, "one\ntwo", &["one\\", "⏎"][..]), (1, "hi", &["hi"][..])]
-        {
-            let fake = Fake::new(Claude { stuck_after: Some(after), ..Claude::default() });
-            assert_eq!(type_checked(&fake, text, None), Typed::Unsent, "{text:?} after {after}");
-            assert_eq!(fake.pressed(), pressed);
-            assert!(fake.0.borrow().sent.is_empty());
-        }
-    }
-
-    /// Enter for a line break that sends the line instead: said so, not taken for a text that
-    /// waits typed, and nothing more is typed.
-    #[test]
-    fn a_line_break_that_sends_is_told_of() {
-        let fake = Fake::new(Claude { breaks_send: true, ..Claude::default() });
-        let typed = type_checked(&fake, "one\ntwo", None);
-        assert!(matches!(&typed, Typed::Failed(why) if why.contains("as a prompt")), "{typed:?}");
-        assert_eq!(fake.pressed(), ["one\\", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["one\\"]);
-    }
-
     /// A console's helper types only what ends in its time, the longest text a phone sends too.
     #[test]
     fn types_into_a_console_only_what_fits_its_time() {
@@ -3057,12 +1876,12 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         let line = "x".repeat(TEXT_MAX / LINES_MAX - 1);
         let longest = vec![line; LINES_MAX].join("\n");
         assert!(longest.chars().count() <= TEXT_MAX);
-        let (runs, waits) = typing_cost(&longest);
+        let (runs, waits) = trayward_core::terminal::typing_cost(&longest);
         // Started a moment ago, it has all but that moment.
         assert!(console_fits(runs, waits, TYPE_TIMEOUT - Duration::from_millis(300)));
         assert!(!console_fits(runs, waits, TYPE_TIMEOUT / 2));
         assert!(!console_fits(u32::MAX, Duration::MAX, TYPE_TIMEOUT));
-        let (runs, waits) = typing_cost("hi");
+        let (runs, waits) = trayward_core::terminal::typing_cost("hi");
         assert!(console_fits(runs, waits, Duration::from_secs(2)));
         assert!(!console_fits(runs, waits, Duration::from_secs(1)));
     }
@@ -3082,250 +1901,6 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         // At the buffer's end, and its start.
         assert_eq!(scrolled_view((0, 29), 8995, 9000, |y| y == 9000), (8971, 9000));
         assert_eq!(scrolled_view((50, 79), 3, 9000, none), (0, 3));
-    }
-
-    #[test]
-    fn a_dialog_that_comes_up_while_typing_gets_no_enter() {
-        // After the text: Enter would pick the dialog's first option (Yes).
-        let fake = Fake::new(Claude { dialog_after: Some(1), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "hi", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["hi"]);
-        // After a line of several: no Enter for its line break either.
-        let fake = Fake::new(Claude { dialog_after: Some(1), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["one\\"]);
-        // After a line break's Enter: nothing more.
-        let fake = Fake::new(Claude { dialog_after: Some(2), ..Claude::default() });
-        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["one\\", "⏎"]);
-    }
-
-    #[test]
-    fn sends_only_what_the_line_shows_whole() {
-        // Keys lost on the way: the line isn't the text, so it isn't sent.
-        let fake = Fake::new(Claude { loses_keys: true, ..Claude::default() });
-        assert_eq!(type_checked(&fake, "hello", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["hello"]);
-        let fake = Fake::new(Claude { loses_keys: true, ..Claude::default() });
-        assert_eq!(type_checked(&fake, "one\ntwo", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["one\\"]);
-        // Enter went elsewhere: the text waits in the line, unsent.
-        let fake = Fake::new(Claude { eats_enter: true, ..Claude::default() });
-        assert_eq!(type_checked(&fake, "hello", None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["hello", "⏎"]);
-        assert!(fake.0.borrow().sent.is_empty());
-    }
-
-    #[test]
-    fn nothing_is_pressed_while_someone_uses_the_pc() {
-        // Nobody can have rested that long.
-        let fake = Fake::new(Claude { dialog: true, working: true, ..Claude::default() });
-        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None };
-        assert_eq!(answer_checked(&fake, &answer, Some(Duration::MAX)), Typed::InUse);
-        let fake = Fake::new(Claude::default());
-        assert_eq!(type_checked(&fake, "hi", Some(Duration::MAX)), Typed::InUse);
-        assert!(fake.pressed().is_empty());
-    }
-
-    /// The fake's dialog, read as the helper reads it.
-    fn shown() -> Dialog {
-        let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
-        dialog_of(&fake).unwrap().unwrap()
-    }
-
-    #[test]
-    fn answers_only_the_dialog_the_answer_is_for() {
-        let key = shown().key().unwrap();
-        let answer = |number: u32, label: &str, key: &str| Answer {
-            number,
-            label: label.into(),
-            key: key.into(),
-            text: None,
-            tab: None,
-        };
-        let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["3"], "the number alone");
-        // Nothing pressed: another dialog's answer, an option that lasts, a label that isn't the
-        // option's, an option there isn't.
-        for wrong in [
-            answer(3, "No", &"0".repeat(64)),
-            answer(2, "Yes, and don't ask again for rm commands", &key),
-            answer(3, "Yes", &key),
-            answer(9, "No", &key),
-        ] {
-            let fake = Fake::new(Claude { dialog: true, ..Claude::default() });
-            assert_eq!(answer_checked(&fake, &wrong, None), Typed::Changed, "{wrong:?}");
-            assert!(fake.pressed().is_empty());
-        }
-        // No dialog (any more), or no screen.
-        let fake = Fake::new(Claude::default());
-        assert_eq!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::NoDialog);
-        let fake = Fake::new(Claude { broken: true, ..Claude::default() });
-        assert!(matches!(answer_checked(&fake, &answer(3, "No", &key), None), Typed::Failed(_)));
-        assert!(fake.pressed().is_empty());
-        // The key pressed, but the dialog stays: not taken.
-        let fake = Fake::new(Claude { dialog: true, keeps_dialog: true, ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &answer(1, "Yes", &key), None), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["1"]);
-    }
-
-    /// An answer to option `number` of question `q` as the helper reads it (its label, the
-    /// dialog's key), with `text` for its field.
-    fn question_answer(q: &Question, number: u32, text: Option<&str>) -> Answer {
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        let d = dialog_of(&fake).unwrap().unwrap();
-        let label = d.options.iter().find(|c| c.number == number).map(|c| c.label.clone()).unwrap_or_default();
-        Answer { number, label, key: d.key().unwrap(), text: text.map(String::from), tab: None }
-    }
-
-    #[test]
-    fn answers_a_question_by_its_number_its_field_or_submit() {
-        // An option: the cursor to it, its number.
-        let q = Question::new(&["One", "Two"], false);
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &question_answer(&q, 2, None), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["↓", "2"]);
-        assert_eq!(fake.0.borrow().sent, ["Two"]);
-        // The field: ↓ to it, the text, Enter.
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &question_answer(&q, 3, Some("7 of my own")), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["↓", "↓", "7 of my own", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["7 of my own"]);
-        // Ticking several: a number ticks, the field too (its Enter goes on to Submit), and
-        // Submit sends them: each answer one step, the dialog read again in between.
-        let q = Question::new(&["Apple", "Pear"], true);
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &question_answer(&q, 1, None), None), Typed::Sent);
-        let ticked = fake.0.borrow().question.clone().unwrap();
-        assert_eq!(answer_checked(&fake, &question_answer(&ticked, 3, Some("Kiwi")), None), Typed::Sent);
-        let filled = fake.0.borrow().question.clone().unwrap();
-        assert_eq!(filled.cursor, 3, "on Submit");
-        // Ticked from Submit, where a digit does nothing: the cursor goes up to it first.
-        assert_eq!(answer_checked(&fake, &question_answer(&filled, 2, None), None), Typed::Sent);
-        let more = fake.0.borrow().question.clone().unwrap();
-        assert_eq!(answer_checked(&fake, &question_answer(&more, screen::SUBMIT, None), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["1", "↓", "↓", "Kiwi", "⏎", "↑", "↑", "2", "↓", "↓", "⏎"]);
-        assert_eq!(fake.0.borrow().sent, ["Apple, Pear, Kiwi"]);
-        // Submit from the first option: ↓ to it.
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &question_answer(&q, screen::SUBMIT, None), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["↓", "↓", "↓", "⏎"]);
-    }
-
-    /// Several questions at once: any tab gone to, back too: the cursor to the first option, ←
-    /// as many as there are tabs (they stop at the first), → to it.
-    #[test]
-    fn goes_to_any_tab_of_several_questions() {
-        let q = Question { tabs: 3, tab: 2, cursor: 2, ..Question::new(&["One", "Two"], false) };
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        let d = dialog_of(&fake).unwrap().unwrap();
-        let labels: Vec<(&str, bool)> = d.tabs.iter().map(|t| (t.label.as_str(), t.done)).collect();
-        assert_eq!(labels, [("Q1", false), ("Q2", false), ("Q3", false), ("Submit", false)]);
-        let to = |tab: u32, label: &str| Answer {
-            label: label.into(),
-            key: d.key().unwrap(),
-            tab: Some(tab),
-            ..Answer::default()
-        };
-        assert_eq!(answer_checked(&fake, &to(1, "Q2"), None), Typed::Sent);
-        assert_eq!(fake.pressed(), ["↑", "↑", "←", "←", "←", "←", "→"]);
-        assert_eq!(fake.0.borrow().question.as_ref().map(|q| q.tab), Some(1));
-        // Another tab's label, or another dialog's: nothing pressed.
-        let fake = Fake::new(Claude { question: Some(q.clone()), ..Claude::default() });
-        assert_eq!(answer_checked(&fake, &to(1, "Q3"), None), Typed::Changed);
-        assert_eq!(answer_checked(&fake, &to(9, "Q2"), None), Typed::Changed);
-        assert!(fake.pressed().is_empty());
-        // No tabs: no tab to go to.
-        let one = Question::new(&["One"], false);
-        let fake = Fake::new(Claude { question: Some(one), ..Claude::default() });
-        let key = dialog_of(&fake).unwrap().unwrap().key().unwrap();
-        assert_eq!(answer_checked(&fake, &Answer { key, ..to(0, "Q1") }, None), Typed::Changed);
-    }
-
-    /// A text goes into a question's field only as the checks allow, Enter only once it
-    /// shows there whole.
-    #[test]
-    fn types_into_a_questions_field_only_as_checked() {
-        let q = Question::new(&["One", "Two"], false);
-        let field = |claude: Claude, answer: &Answer| {
-            let fake = Fake::new(Claude { question: Some(q.clone()), ..claude });
-            let typed = answer_checked(&fake, answer, None);
-            let sent = fake.0.borrow().sent.clone();
-            (typed, fake.pressed(), sent)
-        };
-        let mine = question_answer(&q, 3, Some("mine"));
-        // A text for an option, none for the field: nothing pressed.
-        for wrong in [question_answer(&q, 1, Some("mine")), question_answer(&q, 3, None)] {
-            assert_eq!(field(Claude::default(), &wrong), (Typed::Changed, vec![], vec![]), "{wrong:?}");
-        }
-        // The cursor doesn't get there: no text.
-        let stuck = field(Claude { stuck_arrows: true, ..Claude::default() }, &mine);
-        assert_eq!(stuck, (Typed::Unsent, vec!["↓".into(), "↓".into()], vec![]));
-        // Keys lost: the field doesn't show the text whole, no Enter.
-        let lost = field(Claude { loses_keys: true, ..Claude::default() }, &mine);
-        assert_eq!(lost, (Typed::Unsent, vec!["↓".into(), "↓".into(), "mine".into()], vec![]));
-        // Enter not taken: the text waits there.
-        let kept = field(Claude { keeps_dialog: true, ..Claude::default() }, &mine);
-        assert_eq!(kept.0, Typed::Unsent);
-        assert_eq!(kept.1.last().map(String::as_str), Some("⏎"));
-        // Not in its time: nothing.
-        let (typed, pressed, _) = field(Claude { slow: true, ..Claude::default() }, &mine);
-        assert!(matches!(&typed, Typed::Failed(why) if why.contains("too long")), "{typed:?}");
-        assert!(pressed.is_empty());
-    }
-
-    #[test]
-    fn reads_a_dialog_as_the_helper_writes_it() {
-        let said = look_line(&Fake::new(Claude { dialog: true, ..Claude::default() }));
-        let json = said.strip_prefix("dialog ").unwrap();
-        assert_eq!(serde_json::from_str::<Dialog>(json).unwrap(), shown());
-        assert_eq!(look_line(&Fake::new(Claude::default())), "none");
-        assert!(look_line(&Fake::new(Claude { broken: true, ..Claude::default() })).starts_with("failed "));
-    }
-
-    #[test]
-    fn stops_only_a_running_turn() {
-        let fake = Fake::new(Claude { working: true, ..Claude::default() });
-        assert_eq!(stop_checked(&fake), Typed::Sent);
-        assert_eq!(fake.pressed(), ["⎋"], "Esc alone");
-        // Nothing pressed: no turn running, a draft Esc would act on, a dialog Esc would
-        // refuse, no screen.
-        for (claude, typed) in [
-            (Claude::default(), Typed::Idle),
-            (Claude { working: true, line: "half".into(), ..Claude::default() }, Typed::Draft),
-            (Claude { working: true, dialog: true, ..Claude::default() }, Typed::Idle),
-            (Claude { broken: true, ..Claude::default() }, Typed::Unseen),
-        ] {
-            let fake = Fake::new(claude);
-            assert_eq!(stop_checked(&fake), typed);
-            assert!(fake.pressed().is_empty(), "{typed:?}");
-        }
-        // Esc pressed, but the turn runs on.
-        let fake = Fake::new(Claude { working: true, keeps_working: true, ..Claude::default() });
-        assert_eq!(stop_checked(&fake), Typed::Unsent);
-        assert_eq!(fake.pressed(), ["⎋"]);
-    }
-
-    /// A screen that can't be read after the key says nothing about it: not taken for done.
-    #[test]
-    fn a_key_is_done_only_as_the_screen_shows_it() {
-        let unread = |typed: &Typed| matches!(typed, Typed::Failed(why) if why.contains("after the key"));
-        let fake = Fake::new(Claude { working: true, blind_after: Some(1), ..Claude::default() });
-        let stopped = stop_checked(&fake);
-        assert!(unread(&stopped), "{stopped:?}");
-        assert_eq!(fake.pressed(), ["⎋"]);
-        let key = shown().key().unwrap();
-        let fake = Fake::new(Claude { dialog: true, blind_after: Some(1), ..Claude::default() });
-        let answered =
-            answer_checked(&fake, &Answer { number: 3, label: "No".into(), key, text: None, tab: None }, None);
-        assert!(unread(&answered), "{answered:?}");
-        assert_eq!(fake.pressed(), ["3"]);
-        // Enter pressed, but whether it sent the text isn't known.
-        let fake = Fake::new(Claude { blind_after: Some(2), ..Claude::default() });
-        let typed = type_checked(&fake, "hi", None);
-        assert!(unread(&typed), "{typed:?}");
-        assert_eq!(fake.pressed(), ["hi", "⏎"]);
     }
 
     /// The helper's words for what became of a text, both ways.
@@ -3359,27 +1934,6 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         };
         assert_eq!(helper_said(&out(true)).map(|said| Typed::parse(&said)), Ok(Typed::Gone));
         assert!(matches!(helper_said(&out(false)), Err(Typed::Failed(why)) if why.contains("too long")));
-    }
-
-    /// An answer or a stop isn't told of as text typed.
-    #[test]
-    fn says_why_in_words_of_what_was_pressed() {
-        let why = |press, typed: Typed| typed_why(press, &typed).unwrap_or_default();
-        assert_eq!(
-            why(Press::Text, Typed::Unsent),
-            "Typed, but not sent: the input line didn't show it whole, or the PC was used. It waits there."
-        );
-        assert_eq!(why(Press::Answer, Typed::Unsent), "The option's key was pressed, but the dialog is still there.");
-        assert_eq!(why(Press::Stop, Typed::Unsent), "Esc was pressed, but the turn still runs.");
-        assert_eq!(why(Press::Stop, Typed::Draft), "The session's input line holds a text, so nothing was pressed.");
-        assert_eq!(why(Press::Stop, Typed::Unseen), "The session's terminal couldn't be read, so nothing was pressed.");
-        assert_eq!(why(Press::Answer, Typed::InUse), "The PC was in use a moment ago, so nothing was pressed.");
-        assert_eq!(why(Press::Text, Typed::InUse), "The PC was in use a moment ago, so nothing was typed.");
-        for press in [Press::Answer, Press::Stop] {
-            for typed in [Typed::InUse, Typed::Draft, Typed::Unseen, Typed::Unsent] {
-                assert!(!why(press, typed.clone()).contains("typed"), "{press:?} {typed:?}");
-            }
-        }
     }
 
     #[test]
@@ -3675,34 +2229,6 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         assert!(matches!(looked, Ok(Resolved::Tty(_))), "{looked:?}");
     }
 
-    /// Keys as a run of tmux: texts in parts, one a line, semicolons at a part's end as their
-    /// key code.
-    #[test]
-    fn presses_keys_in_tmux_runs() {
-        let words = |keys: &[Key<'_>]| tmux_keys(keys);
-        let run = |words: &[&'static str], text: &str| (words.to_vec(), text.to_string());
-        assert_eq!(words(&[Key::Text("hi")]), run(&["text"], "hi\n"));
-        assert_eq!(words(&[Key::Enter, Key::Escape]), run(&["enter", "escape"], ""));
-        assert_eq!(words(&[Key::Text("ls;;")]), run(&["text", "semi", "semi"], "ls\n"));
-        assert_eq!(words(&[Key::Text(";")]), run(&["semi"], ""));
-        assert_eq!(words(&[Key::Text("a\\;")]), run(&["text", "semi"], "a\\\n"));
-        assert_eq!(words(&[Key::Text("")]), run(&[], ""));
-        assert_eq!(words(&[Key::Text("a"), Key::Enter, Key::Text("b")]), run(&["text", "enter", "text"], "a\nb\n"));
-        // A long text in parts, a moment apart; a part that ends in a semicolon as any other text.
-        let long = "grüße 🎉 one two three four five six seven";
-        let parts = ["grüße 🎉 one two ", "three four five ", "six seven", ""].join("\n");
-        assert_eq!(words(&[Key::Text(long)]), run(&["text", "gap", "text", "gap", "text"], &parts));
-        // Into a dialog's field: only a moment between its parts, no look for a dialog.
-        assert_eq!(words(&[Key::Field(long)]), run(&["text", "pause", "text", "pause", "text"], &parts));
-        let arrows = [Key::Down, Key::Up, Key::Left, Key::Right, Key::Backspace];
-        assert_eq!(words(&arrows), run(&["down", "up", "left", "right", "bspace"], ""));
-        let semi = format!("{};b", "a".repeat(PART - 1));
-        assert_eq!(
-            words(&[Key::Text(&semi)]),
-            run(&["text", "semi", "gap", "text"], &format!("{}\nb\n", "a".repeat(PART - 1)))
-        );
-    }
-
     /// Only a socket path and a pane id of plain characters are taken.
     #[test]
     fn waits_no_longer_than_its_job() {
@@ -3773,180 +2299,6 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         assert!(all.contains_key(&("Ubuntu".to_string(), "/dev/pts/901".to_string())), "held, so kept");
     }
 
-    /// Typing in a tmux pane starts only if it can end in time: each run starts `wsl.exe`.
-    #[test]
-    fn types_into_tmux_only_what_fits_its_time() {
-        let ms = Duration::from_millis;
-        assert!(fits(ms(200), 3, ms(800), ms(2_000)));
-        assert!(!fits(ms(200), 3, ms(800), ms(1_500)), "a quarter to spare");
-        // Twenty lines at about 300 ms a run: more than a phone's text has.
-        assert!(!fits(ms(300), 41, LINE_LOOK * 38 + ENTER_AFTER * 2, TYPE_TIMEOUT));
-        assert!(!fits(Duration::MAX, u32::MAX, Duration::MAX, TYPE_TIMEOUT));
-        let tmux = Tmux::new("Ubuntu".into(), "/tmp/s".into(), "%1".into(), Instant::now() + ms(1_000));
-        assert!(!tmux.in_time(3, ms(800)), "untimed, a run is taken to take {TMUX_RUN:?}");
-        *tmux.cost.lock().unwrap() = Some(ms(10));
-        assert!(tmux.in_time(3, ms(700)));
-    }
-
-    #[test]
-    fn takes_only_a_plain_tmux_pane() {
-        let pane = |socket: &str, pane: &str| Some((socket.to_string(), pane.to_string()));
-        assert_eq!(tmux_target("tmux /tmp/tmux-1000/default %3"), pane("/tmp/tmux-1000/default", "%3"));
-        assert_eq!(tmux_target("tmux /tmp/tmux-1000/my_work.1 %12"), pane("/tmp/tmux-1000/my_work.1", "%12"));
-        for no in [
-            "tmux /tmp/tmux-1000/default 3",
-            "tmux /tmp/tmux-1000/default %",
-            "tmux /tmp/tmux-1000/default %3x",
-            "tmux tmp/default %3",
-            "tmux /tmp/../etc/default %3",
-            "tmux /tmp/a;b %3",
-            "tmux /tmp/a$(id) %3",
-            "tmux %3",
-            "/dev/pts/3",
-            "vscode",
-            "",
-        ] {
-            assert_eq!(tmux_target(no), None, "{no}");
-        }
-        assert_eq!(pane_rows("a  \r\nb\n"), ["a", "b"]);
-    }
-
-    /// Types into, reads, answers and stops a session in a real tmux pane in WSL: a Python
-    /// program draws Claude Code's input line (or a dialog, or a turn running) and logs what it
-    /// reads, raw. Text with quotes, a `$`, emoji and a semicolon at its end arrives as typed,
-    /// a line break as a backslash and Enter, Enter on its own. Needs a running Ubuntu with tmux
-    /// and Python; run by hand (`cargo test -p trayward tmux_pane -- --ignored`).
-    #[test]
-    #[ignore = "starts tmux in WSL; needs a running Ubuntu with tmux and Python"]
-    fn works_in_a_tmux_pane() {
-        let text = "it's \"$HOME\" 🎉 `x`; a long line goes in parts;\nand a second line;";
-        let (got, typed) = in_tmux("line", "", |t| type_checked(t, text, None));
-        assert_eq!(typed, Typed::Sent, "{got:?}");
-        assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
-        assert_eq!(got[..got.len() - 1].concat(), text.replace('\n', "\\\r"));
-        // In parts, as typed: not at once, as a paste.
-        assert!(got.iter().all(|read| read.chars().count() <= PART), "{got:?}");
-        // A draft: the first key, taken back with Backspace (DEL in a terminal).
-        let (got, typed) = in_tmux("line", "half a thought", |t| type_checked(t, "hi", None));
-        assert_eq!((typed, got.concat()), (Typed::Draft, "h\u{7f}".to_string()));
-        // A status line that changes by itself below the input line holds nothing up.
-        let (got, typed) = in_tmux("ticking", "", |t| type_checked(t, "one\ntwo", None));
-        assert_eq!(typed, Typed::Sent, "{got:?}");
-        assert_eq!(got.concat(), "one\\\rtwo\r");
-        // A dialog: read, and answered with its number alone.
-        let (got, shown) = in_tmux("dialog", "", dialog_of);
-        assert!(got.is_empty(), "reading presses nothing: {got:?}");
-        let shown = shown.unwrap().expect("a dialog");
-        let no = shown.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
-        let answer = Answer { number: no, label: "No".into(), key: shown.key().unwrap(), text: None, tab: None };
-        let (got, typed) = in_tmux("dialog", "", |t| answer_checked(t, &answer, None));
-        assert_eq!((typed, got), (Typed::Sent, vec![no.to_string()]));
-        // A turn running: Esc alone.
-        let (got, typed) = in_tmux("working", "", stop_checked);
-        assert_eq!((typed, got), (Typed::Sent, vec!["\u{1b}".to_string()]));
-        // Scrolled back (copy mode): the keys would be tmux's commands, so none is pressed.
-        let (got, typed) = in_tmux("line", "", |t| {
-            let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
-            let args = ["-d", "Ubuntu", "-e", "tmux", "-S", &t.socket, "copy-mode", "-t", &t.pane];
-            trayward_core::os::run(wsl.as_os_str(), &args, Duration::from_secs(20)).unwrap();
-            type_checked(t, "hi", None)
-        });
-        assert!(matches!(&typed, Typed::Failed(why) if why.contains("copy mode")), "{typed:?}");
-        assert_eq!(got, Vec::<String>::new());
-        // A turn running: no text, as a dialog it brings up would take the keys.
-        let (got, typed) = in_tmux("working", "", |t| type_checked(t, "hi", None));
-        assert_eq!((typed, got), (Typed::Busy, Vec::<String>::new()));
-        // The pane changed after it was read (here a key from elsewhere): no keys, none without
-        // a read either.
-        let (got, said) = in_tmux("line", "", |t| {
-            let unread = t.press(&[Key::Text("a")]).unwrap_err().to_string();
-            t.screen().unwrap();
-            let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
-            let args = ["-d", "Ubuntu", "-e", "tmux", "-S", &t.socket, "send-keys", "-t", &t.pane, "x"];
-            trayward_core::os::run(wsl.as_os_str(), &args, Duration::from_secs(20)).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            (unread, t.press(&[Key::Text("hi")]).unwrap_err().to_string())
-        });
-        assert!(said.0.contains("changed") && said.1.contains("changed"), "{said:?}");
-        assert_eq!(got, ["x"]);
-    }
-
-    /// Starts a Python program in a new tmux session in Ubuntu showing an input line holding
-    /// `draft` (`line`; `ticking`: with a status line that changes by itself), a permission
-    /// dialog (`dialog`) or a turn running (`working`), runs
-    /// `work` on its pane, and returns what the program read (one read a line) and what `work`
-    /// said.
-    fn in_tmux<R>(mode: &str, draft: &str, work: impl FnOnce(&Tmux) -> R) -> (Vec<String>, R) {
-        let wsl = trayward_core::os::system_program("wsl.exe").unwrap();
-        let sh = |script: &str, args: &[&str]| {
-            let mut all = vec!["-d", "Ubuntu", "-e", "sh", "-c", script, "sh"];
-            all.extend_from_slice(args);
-            trayward_core::os::run(wsl.as_os_str(), &all, Duration::from_secs(20)).unwrap().stdout_text()
-        };
-        let name = format!("trayward-test-{}-{}", std::process::id(), NODES.fetch_add(1, SeqCst));
-        let log = format!("/tmp/{name}.log");
-        let fake = r#"import json, os, select, sys, termios, tty
-log, mode, typed = sys.argv[1], sys.argv[2], sys.argv[3]
-rule = "─" * 60
-working = mode == "working"
-tick = 0
-def draw():
-    first, *more = typed.split("\n")
-    footer = "  ⏸ manual mode on · esc to interrupt" if working else "  ? for shortcuts"
-    if mode == "ticking":
-        footer += f"\r\n  🕒 {tick}"
-    rows = "".join(f"  {m}\r\n" for m in more)
-    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n❯ {first}\r\n{rows}{rule}\r\n{footer}")
-    sys.stdout.flush()
-if mode == "dialog":
-    sys.stdout.write(f"● Done.\r\n{rule}\r\n Bash command\r\n rm -f probe.txt\r\n Do you want to proceed?\r\n")
-    sys.stdout.write(" ❯ 1. Yes\r\n   2. Yes, and don't ask again for rm commands\r\n   3. No\r\n Esc to cancel · Tab to amend")
-    sys.stdout.flush()
-else:
-    draw()
-tty.setraw(0)
-open(log + ".ready", "w").close()
-while True:
-    # A status line that changes by itself, as a clock in it would.
-    if mode == "ticking" and not select.select([0], [], [], 0.05)[0]:
-        tick += 1
-        draw()
-        continue
-    data = os.read(0, 4096).decode("utf-8", "replace")
-    with open(log, "a") as f:
-        f.write(json.dumps(data) + "\n")
-    if mode == "dialog":
-        typed, mode = "", "line"
-        draw()
-        continue
-    for c in data:
-        if working and c == "\x1b":
-            working = False
-        elif c == "\x7f":
-            typed = typed[:-1]
-        elif c != "\r":
-            typed += c
-        elif typed.endswith("\\"):
-            typed = typed[:-1] + "\n"
-        else:
-            typed = ""
-    draw()
-"#;
-        let start = r#"n=$1; l=$2; shift 2
-tmux new-session -d -s "$n" -x 100 -y 30 python3 -c "$@" || exit 1
-i=0; while [ ! -e "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-sleep 0.2
-tmux display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
-        let said = sh(start, &[&name, &log, fake, &log, mode, draft]);
-        let (socket, pane) = said.trim().rsplit_once(' ').map(|(s, p)| (s.to_string(), p.to_string())).unwrap();
-        let tmux = Tmux::new("Ubuntu".into(), socket, pane, Instant::now() + Duration::from_secs(60));
-        let said = work(&tmux);
-        std::thread::sleep(Duration::from_millis(500));
-        let read = sh(r#"cat "$2"; tmux kill-session -t "$1"; rm -f "$2" "$2.ready""#, &[&name, &log]);
-        let got = read.lines().map(|l| serde_json::from_str::<String>(l).unwrap()).collect();
-        (got, said)
-    }
-
     /// The marker reaches a console a moment after it's written: looked for a while, the
     /// console that shows it, the first of several that share it.
     #[test]
@@ -3971,11 +2323,22 @@ tmux display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
         assert_eq!(marked_console(&[7], "Trayward 1a", &t, &none, Instant::now()), None);
     }
 
+    /// A text reaches a script in WSL through the environment as it is, and the arguments as
+    /// given. Needs a running Ubuntu.
+    #[test]
+    #[ignore = "runs a script in WSL; needs a running Ubuntu"]
+    fn wsl_takes_a_text_through_the_environment() {
+        let text = "it's \"$HOME\" 🎉 `x`; a;b";
+        let script = r#"printf '%s|%s' "$TRAYWARD_TMUX_TEXT" "$1""#;
+        let out = Wsl("Ubuntu".into()).run(script, &["arg one"], &[("TRAYWARD_TMUX_TEXT", text)], LOCAL_TIME).unwrap();
+        assert_eq!(out.stdout_text(), format!("{text}|arg one"));
+    }
+
     #[test]
     fn tells_a_linux_terminal_and_the_programs_wsl_runs_it_in() {
-        assert!(linux_terminal("/dev/pts/18"));
+        assert!(tmux::is_pty("/dev/pts/18"));
         for no in ["/dev/pts/", "/dev/pts/1a", "/dev/tty1", "/dev/pts/1/../x", "socket:[123]", ""] {
-            assert!(!linux_terminal(no), "{no}");
+            assert!(!tmux::is_pty(no), "{no}");
         }
         assert!(wsl_host("wsl.exe", "Ubuntu") && wsl_host("WSL.EXE", "Debian"));
         assert!(wsl_host("ubuntu2204.exe", "Ubuntu-22.04") && wsl_host("bash.exe", "Ubuntu"));

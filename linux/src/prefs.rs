@@ -22,6 +22,8 @@ pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
 pub const PUSH_SECRET: &str = "trayward:push";
 /// Where the MQTT broker's password is kept in the Secret Service.
 pub const MQTT_SECRET: &str = "trayward:mqtt";
+/// The PIN phones send text with, as the core keeps it (salted and hashed), in the Secret Service.
+pub const PIN_SECRET: &str = "trayward:web-pin";
 
 /// The language: the system's, or one of Trayward's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +85,11 @@ pub struct Prefs {
     pub web: bool,
     /// The port it listens on (1024 and up).
     pub web_port: u16,
+    /// Phones allowed to send may type into a session that runs in tmux (experimental, off; with a PIN
+    /// in the Secret Service, [`PIN_SECRET`]).
+    pub web_send: bool,
+    /// Those phones may answer a session's dialogs too (off; only while sending is on).
+    pub web_answer: bool,
     /// MQTT: limits and sessions to the user's broker (Home Assistant).
     pub mqtt: bool,
     /// The broker, as `mqtt[s]://[user@]host[:port]`: without its password, which is in the
@@ -114,6 +121,8 @@ impl Default for Prefs {
             copilot_limit: false,
             web: false,
             web_port: trayward_core::web::server::PORT,
+            web_send: false,
+            web_answer: false,
             mqtt: false,
             mqtt_broker: None,
             language: Language::System,
@@ -213,7 +222,7 @@ mod tests {
         assert!(!p.mqtt && p.mqtt_broker.is_none());
         // The other agents as on Windows: read when found, Copilot's limit only when asked for.
         assert!(p.codex && p.copilot && !p.copilot_limit);
-        assert!(!p.web && p.web_port == trayward_core::web::server::PORT);
+        assert!(!p.web && p.web_port == trayward_core::web::server::PORT && !p.web_send && !p.web_answer);
         assert_eq!(Prefs::from_json(br#"{"web_port": 80}"#).web_port, p.web_port);
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.

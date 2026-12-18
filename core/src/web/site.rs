@@ -58,14 +58,25 @@ pub const FILES: &[File] = &[
     },
 ];
 
-/// The page's texts in the app's language, by the key the page uses:
-/// `{"lang": "en", "text": {…}}`.
-pub fn texts() -> Value {
+/// What the page says of the terminals the app types into, in the app's words (translated
+/// already): they differ by system.
+pub struct Terminals {
+    /// Claude Code's input line wasn't seen in the session's terminal: nothing was typed.
+    pub unseen: &'static str,
+    /// Where sending and answering work, and where not.
+    pub not_here: &'static str,
+    /// The session's terminal is one the app can't reach.
+    pub unreachable: &'static str,
+}
+
+/// The page's texts in the app's language, by the key the page uses, with the app's words for
+/// its terminals: `{"lang": "en", "text": {…}}`.
+pub fn texts(terminals: &Terminals) -> Value {
     let lang = match crate::i18n::lang() {
         crate::i18n::Lang::De => "de",
         crate::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 127] = [
+    let pairs: [(&str, &str); 124] = [
         // The banner, the status.
         (
             "experimental",
@@ -204,12 +215,6 @@ pub fn texts() -> Value {
         ("send_sent", t("Sent: it shows here once the session takes it.")),
         ("send_in_use", t("Someone is using the PC: nothing was typed. Try again in a moment.")),
         ("send_draft", t("The session's input line on the PC holds text already: nothing was typed.")),
-        (
-            "send_unseen",
-            t(
-                "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
-            ),
-        ),
         ("send_unsent", t("Typed, but not sent: it waits in the input line on the PC.")),
         ("send_pin_again", t("The PIN again, please: it's asked every 10 minutes.")),
         ("send_pin_how", t("The PIN you set on the PC (Settings → Web companion) lets this phone send and answer.")),
@@ -219,12 +224,6 @@ pub fn texts() -> Value {
         ("send_busy", t("It's working: send when it's done.")),
         ("send_waits", t("It waits for you on the PC.")),
         ("send_elsewhere", t("This session doesn't run in a terminal on the PC.")),
-        (
-            "send_not_here",
-            t(
-                "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
-            ),
-        ),
         ("send_gone", t("The session has ended.")),
         ("send_soon", t("Wait {0}, then send again.")),
         ("send_empty", t("Nothing to send.")),
@@ -235,12 +234,6 @@ pub fn texts() -> Value {
         ),
         ("send_failed", t("Couldn't send: try again.")),
         ("stop_how", t("It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.")),
-        (
-            "send_unreachable",
-            t(
-                "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
-            ),
-        ),
         ("notify_allow", t("Allow notifications")),
         ("notify_needs_you", t("{0} needs you")),
         ("alerts_on", t("🔔 Alerts on")),
@@ -258,6 +251,11 @@ pub fn texts() -> Value {
         ("answer_permission", t("Permission: the session wants to do this")),
         ("answer_question", t("The session asks you (a question, not a permission)")),
     ];
-    let text: Map<String, Value> = pairs.iter().map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
+    let own = [
+        ("send_unseen", terminals.unseen),
+        ("send_not_here", terminals.not_here),
+        ("send_unreachable", terminals.unreachable),
+    ];
+    let text: Map<String, Value> = pairs.iter().chain(&own).map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     json!({ "lang": lang, "text": text })
 }
