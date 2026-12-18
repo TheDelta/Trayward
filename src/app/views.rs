@@ -481,28 +481,19 @@ impl App {
         let b = self.forge.sessions.get(folder)?;
         match &b.change {
             Some(c) => {
-                let state = match (c.state, c.checks) {
-                    (forge::State::Merged, _) => i18n::t("Merged"),
-                    (forge::State::Closed, _) => i18n::t("Closed"),
-                    (_, Some(k)) => flyout::checks_text(c.forge, k),
-                    (_, None) if c.draft => i18n::t("Draft"),
-                    (_, None) => i18n::t("open"),
-                };
+                let state = forge::state_text(c);
                 Some(flyout::ChangeLine {
                     // "!39 Fix the flaky login… · Pipeline failed": a short title, so the state still fits.
-                    text: match short_title(&c.title, PILL_TITLE).filter(|_| !same_topic(&c.title, session_title)) {
-                        Some(title) => i18n::f("{0} {1} · {2}", &[&c.reference(), &title, &state]),
-                        None => i18n::f("{0} · {1}", &[&c.reference(), &state]),
-                    },
+                    text: forge::branch_line(b, session_title)?,
                     url: Some(c.url.clone()),
                     checks: c.checks,
                     merged: c.state == forge::State::Merged,
-                    tip: flyout::ChangeTip::of(c, state),
+                    tip: flyout::ChangeTip::of(c, &state),
                 })
             }
             // No merge request: the branch's own pipeline (GitLab).
             None => b.checks.map(|k| flyout::ChangeLine {
-                text: i18n::f("{0} · {1}", &[&b.name, &flyout::checks_text(forge::Forge::GitLab, k)]),
+                text: forge::branch_line(b, session_title).unwrap_or_default(),
                 url: None,
                 checks: Some(k),
                 merged: false,
@@ -1091,35 +1082,6 @@ fn watch_label(w: &transcripts::Watcher) -> String {
     }
 }
 
-/// Whether one title already says the other (ignoring case, spaces and
-/// punctuation): then the pill doesn't repeat the session's title.
-fn same_topic(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let (a, b) = (norm(a), norm(b));
-    !a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a))
-}
-/// How many characters of a merge or pull request's title its pill shows.
-const PILL_TITLE: usize = 24;
-
-/// A title cut to about `max` characters, at a word if one ends late enough,
-/// with "…" when cut. None for an empty title.
-fn short_title(title: &str, max: usize) -> Option<String> {
-    let title = title.trim();
-    if title.is_empty() {
-        return None;
-    }
-    if title.chars().count() <= max {
-        return Some(title.to_string());
-    }
-    let cut: String = title.chars().take(max - 1).collect();
-    // Keep whole words when that loses little.
-    let cut = match cut.rsplit_once(' ') {
-        Some((words, _)) if words.chars().count() >= max * 2 / 3 => words,
-        _ => cut.as_str(),
-    };
-    Some(format!("{}…", cut.trim_end()))
-}
-
 /// A page of the statistics window to count, with what counting it needs.
 pub(super) struct StatsJob {
     key: stats_window::Page,
@@ -1239,27 +1201,5 @@ mod tests {
         list.sync(&[listed(false)], 3_000);
         let row = session_row(list.get("s1").unwrap(), 3_000);
         assert_eq!((row.watching, row.status), (None, Status::Idle));
-    }
-
-    #[test]
-    fn leaves_out_titles_the_row_already_says() {
-        assert!(same_topic("Fix the flaky login test", "Fix the flaky login test"));
-        assert!(same_topic("fix: flaky login", "Fix flaky login (CI)"));
-        assert!(!same_topic("Move CI to GitHub Actions", "Release notes for 2.4"));
-        assert!(!same_topic("", "anything"));
-    }
-
-    #[test]
-    fn shortens_titles_for_pills() {
-        assert_eq!(short_title("", 24), None);
-        assert_eq!(short_title("  Fix login  ", 24).as_deref(), Some("Fix login"));
-        assert_eq!(short_title("Fix the flaky login test", 24).as_deref(), Some("Fix the flaky login test"));
-        // Cut at a word when it ends late enough, else mid-word.
-        assert_eq!(short_title("Move CI to GitHub Actions and more", 24).as_deref(), Some("Move CI to GitHub…"));
-        // Cut words aren't words: the spell check skips these lines.
-        // cspell:disable-next-line
-        assert_eq!(short_title("Supercalifragilisticexpialidocious", 24).as_deref(), Some("Supercalifragilisticexp…"));
-        // cspell:disable-next-line
-        assert_eq!(short_title("Ünïcödé títlé wïth áccents everywhere", 12).as_deref(), Some("Ünïcödé tít…"));
     }
 }

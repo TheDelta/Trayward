@@ -44,8 +44,6 @@ const DEMO_BUS_NAME: &str = "io.github.thedelta.Trayward.Demo";
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
 /// The view is made again at least this often: its times (resets, "now") move on.
 const VIEW_EVERY: Duration = Duration::from_secs(1);
-/// How long `code` may take to hand a folder to the running VS Code.
-const CODE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Unix seconds now.
 fn now() -> i64 {
@@ -301,10 +299,22 @@ pub fn hooks_state(config_dir: &Path) -> tracking::State {
 }
 
 /// Opens a request's page in the browser (`xdg-open`): only an `https://` address, as on Windows.
-fn open_link(url: &str) {
-    let Some(opener) = os::find_program("xdg-open").filter(|_| url.starts_with("https://")) else { return };
-    let url = url.to_string();
-    std::thread::spawn(move || os::run(opener.as_os_str(), &[&url], CODE_TIMEOUT));
+pub fn open_link(url: &str) {
+    if let Some(opener) = os::find_program("xdg-open").filter(|_| url.starts_with("https://")) {
+        launch(&opener, &[url]);
+    }
+}
+
+/// Starts `program` with `args` on its own: not waited for (a thread reaps it when it ends), no
+/// output kept, and never stopped: `xdg-open` and `code` may run the browser or VS Code itself.
+fn launch(program: &Path, args: &[&str]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut child| std::thread::spawn(move || child.wait()));
 }
 
 /// A status line as the settings window takes it: its tone and its text, translated.
@@ -494,7 +504,7 @@ impl App {
                 status: s.status,
                 about: s.description().map(str::to_string),
                 can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
-                change: self.branch_line(&s.cwd),
+                change: self.branch_line(&s.cwd, &s.display_name()),
             })
             .collect();
         rows.extend(self.other_sessions().map(|(s, provider)| Row {
@@ -503,7 +513,7 @@ impl App {
             status: s.status,
             about: Some(s.title.clone()).filter(|t| !t.is_empty()),
             can_open: false,
-            change: self.branch_line(&s.cwd),
+            change: self.branch_line(&s.cwd, &s.title),
         }));
         let mine: Vec<view::Change> =
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
@@ -525,46 +535,32 @@ impl App {
         })
     }
 
-    /// What a session's branch has, for its line in the menu: its request and how its pipeline
-    /// stands (`!42 · Pipeline failed`), or the branch's pipeline alone.
-    fn branch_line(&self, folder: &str) -> Option<String> {
+    /// What a session's branch has, for its line in the menu (`title`: the session's own, which
+    /// the request's title doesn't repeat), as on Windows ([`forge::branch_line`]).
+    fn branch_line(&self, folder: &str, title: &str) -> Option<String> {
         if !self.prefs.forge {
             return None;
         }
-        let b = self.forges.last.sessions.get(folder)?;
-        let change = b.change.as_ref().filter(|c| c.state == forge::State::Open);
-        let (forge, checks) = match change {
-            Some(c) => (c.forge, c.checks),
-            None => (forge::Forge::GitLab, b.checks),
-        };
-        let checks = checks.map(|k| forge::checks_text(forge, k));
-        let parts: Vec<String> =
-            [change.map(forge::Change::reference), checks.map(str::to_string)].into_iter().flatten().collect();
-        (!parts.is_empty()).then(|| parts.join(" "))
+        forge::branch_line(self.forges.last.sessions.get(folder)?, title)
     }
 
-    /// GitLab's and GitHub's news: a notification for each pipeline of the user's that ended and
-    /// each request that was merged (a failed one first, with the sound of a session that needs
-    /// the user), unless switched off. Not right after the start.
-    fn on_forge(&mut self, next: forge::Snapshot, conn: &LocalConnection) {
+    /// GitLab's and GitHub's news, as on Windows: one notification, for the most urgent change (a
+    /// failed pipeline first, with the sound of a session that needs the user) and how many more
+    /// came, that opens the request when clicked; unless switched off, and not right after the
+    /// start.
+    fn on_forge(&mut self, next: forge::Snapshot) {
         let news = forge::news(&self.forges.last, &next);
         self.forges.last = next;
         if !self.prefs.forge || !self.prefs.forge_notify || self.started.elapsed() < refresh::STARTUP_QUIET {
             return;
         }
-        let Some(failed) = news.first().map(|(_, what)| *what == forge::News::Failed) else { return };
-        let mut sound = Some(self.sound(if failed { Kind::NeedsYou } else { Kind::Done }));
-        for (c, what) in news {
-            let state = match what {
-                forge::News::Passed => forge::checks_text(c.forge, forge::Checks::Passed),
-                forge::News::Failed => forge::checks_text(c.forge, forge::Checks::Failed),
-                forge::News::Canceled => forge::checks_text(c.forge, forge::Checks::Canceled),
-                forge::News::Merged => t("Merged"),
-            };
-            let headline = if c.title.is_empty() { c.reference() } else { format!("{} {}", c.reference(), c.title) };
-            let body = format!("{state} · {}", c.project);
-            self.notify(conn, &headline, &body, sound.take().unwrap_or(Sound::Silent));
+        let Some(news) = forge::Announcement::of(news) else { return };
+        if !self.prefs.notifications {
+            return;
         }
+        let sound = self.sound(if news.failed() { Kind::NeedsYou } else { Kind::Done });
+        let body = format!("{} · {}", news.label(), news.detail());
+        notify::show_link(news.headline(), body, sound, news.change.url.clone(), |url| open_link(&url));
     }
 
     /// How what the settings window shows stands (JSON, `App1.State`): the GPG key timer's
@@ -722,18 +718,8 @@ impl App {
     /// it to the front when it's open.
     fn open_window(&self, which: &str) {
         let Some(program) = self.windows.clone() else { return };
-        let mut args = vec![which.to_string()];
-        if demo::active() {
-            args.push("--demo".to_string());
-        }
-        // It runs on its own: not waited for, no output kept.
-        let _ = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|mut child| std::thread::spawn(move || child.wait()));
+        let demo = if demo::active() { Some("--demo") } else { None };
+        launch(&program, &[Some(which), demo].into_iter().flatten().collect::<Vec<_>>());
     }
 
     /// The settings window saved: its settings take effect, and what it switched (instant
@@ -814,8 +800,8 @@ impl App {
         if !Path::new(&folder).is_absolute() {
             return;
         }
-        // `code` hands the folder to the running VS Code and ends: on a thread, with a time limit.
-        std::thread::spawn(move || os::run(code.as_os_str(), &[&folder], CODE_TIMEOUT));
+        // `code` hands the folder to the running VS Code and ends, or starts VS Code.
+        launch(&code, &[&folder]);
         if self.saved.sessions.mark_seen(id, os::now_ms()) {
             self.save();
         }
@@ -874,7 +860,7 @@ impl App {
                 self.sending.through(&job, &typed);
                 self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
             }
-            Event::Forge(snap) => self.on_forge(*snap, conn),
+            Event::Forge(snap) => self.on_forge(*snap),
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
                 let error = status.err();

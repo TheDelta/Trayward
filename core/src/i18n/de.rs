@@ -292,4 +292,11 @@ pub const DE: Table = &[
     ("Checks passed", "Checks erfolgreich"),
     ("Checks failed", "Checks fehlgeschlagen"),
     ("Checks canceled", "Checks abgebrochen"),
+    ("{0} {1} · {2}", "{0} {1} · {2}"),
+    ("{0} · {1} more", "{0} · {1} weitere"),
+    ("Draft", "Entwurf"),
+    ("open", "offen"),
+    ("Merged", "Gemergt"),
+    ("Closed", "Geschlossen"),
+    ("{0} · {1}", "{0} · {1}"),
 ];

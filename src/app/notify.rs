@@ -7,7 +7,7 @@ use super::{
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt};
+use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, timefmt};
 use std::collections::HashMap;
 use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -554,35 +554,26 @@ impl App {
         if !self.prefs.forge_bubbles || self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let mut all = forge::news(&self.forge, next);
         // One bubble: the most urgent change (a failed pipeline first), and how many more came.
-        all.sort_by_key(|(c, what)| (*what != forge::News::Failed, c.url.clone()));
-        let more = all.len().saturating_sub(1);
-        let Some((c, what)) = all.into_iter().next() else { return };
-        let (label, tone) = match what {
-            forge::News::Passed => (flyout::checks_text(c.forge, forge::Checks::Passed), bubble::Tone::Success),
-            forge::News::Failed => (flyout::checks_text(c.forge, forge::Checks::Failed), bubble::Tone::Danger),
-            forge::News::Canceled => (flyout::checks_text(c.forge, forge::Checks::Canceled), bubble::Tone::Warn),
-            forge::News::Merged => (i18n::t("Merged"), bubble::Tone::Success),
+        let Some(news) = forge::Announcement::of(forge::news(&self.forge, next)) else { return };
+        let tone = match news.what {
+            forge::News::Passed | forge::News::Merged => bubble::Tone::Success,
+            forge::News::Failed => bubble::Tone::Danger,
+            forge::News::Canceled => bubble::Tone::Warn,
         };
-        // "!42 Checkout flow redesign"; the bubble shortens a long title.
-        let headline = if c.title.is_empty() { c.reference() } else { format!("{} {}", c.reference(), c.title) };
-        let failed = what == forge::News::Failed;
+        let failed = news.failed();
         self.play(if failed { sound::Kind::NeedsYou } else { sound::Kind::Done });
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(bubble::Model {
                 dark: self.dark,
                 // A click opens the request.
-                session_id: format!("url:{}", c.url),
+                session_id: format!("url:{}", news.change.url),
                 status: if failed { Status::NeedsInput } else { Status::Done },
                 urgent: failed,
-                headline,
-                // The project, without its group; and how many more changed.
-                detail: match (c.project.rsplit('/').next().unwrap_or_default(), more) {
-                    (project, 0) => project.to_string(),
-                    (project, n) => i18n::f("{0} · {1} more", &[&project, &n]),
-                },
-                badge: Some(bubble::Badge { forge: c.forge, tone, label: label.to_string() }),
+                // "!42 Checkout flow redesign"; the bubble shortens a long title.
+                headline: news.headline(),
+                detail: news.detail(),
+                badge: Some(bubble::Badge { forge: news.change.forge, tone, label: news.label() }),
             });
         }
     }
