@@ -90,6 +90,16 @@ fn path() -> Option<PathBuf> {
     }
 }
 
+/// The state as saved, for another program that only reads it (the Linux app's windows): what
+/// can be read of it, never set aside or written.
+pub fn read() -> Saved {
+    if crate::demo::active() {
+        return load();
+    }
+    let bytes = path().and_then(|path| std::fs::read(path).ok());
+    bytes.and_then(|b| parse(&b)).map(|(saved, _)| saved).unwrap_or_default()
+}
+
 pub fn load() -> Saved {
     if crate::demo::active() {
         // Made-up usage history; nothing of the real state.

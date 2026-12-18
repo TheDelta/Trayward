@@ -244,8 +244,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
                      whether a session's terminal is tmux (found out on the side)
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
-                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs;
-                     format.rs)
+                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs,
+                     a period, a project, a session, the weeks; live.rs, a session's live view; format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
