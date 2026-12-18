@@ -921,7 +921,7 @@ impl StatsWindow {
                 let now = self.model.as_ref().map_or(0, |m| m.now);
                 let limits = self.model.as_ref().filter(|_| self.page == Page::Weeks && self.order.weeks_by_reset);
                 match limits {
-                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order)),
+                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order, now)),
                     None => export(&self.page, &self.data, &self.search, &self.order, now),
                 }
                 .map(|(name, csv)| Command::Export { name, csv })
@@ -1258,8 +1258,10 @@ mod tests {
         assert!(used(true).windows(2).all(|p| p[0] >= p[1]));
         assert!(used(false).windows(2).all(|p| p[0] <= p[1]));
         // The CSV: a line per week, each with its seven days.
-        let (name, text) = limit_csv(&l, &order);
-        assert_eq!(name, "limit-weeks");
+        let (name, text) = limit_csv(&l, &order, 1_700_000_000);
+        // Named as the other lists' files are: once it was the bare `limit-weeks`, written over
+        // each time.
+        assert_eq!(name, "trayward-limit-weeks-202311142213.csv");
         assert_eq!(text.lines().count(), l.len() + 1);
         assert_eq!(text.lines().next().unwrap_or_default().split(',').count(), 4 + 7 * 3);
     }

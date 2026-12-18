@@ -664,4 +664,26 @@ mod tests {
         assert_eq!(day(0, 10.0, None).fill(), 0.0);
         assert_eq!(day(0, 10.0, None).middle(), 43_200);
     }
+    /// The orders' names are picked in a `match` inside `t(…)`, where the scan of the code doesn't
+    /// see them: each has its German.
+    #[test]
+    fn every_orders_name_has_its_german() {
+        fn names<O: Order>() -> Vec<&'static str> {
+            O::ORDERS.iter().map(|o| o.label()).collect()
+        }
+        i18n::set(Choice::English);
+        let mut all = names::<SessionSort>();
+        all.extend(names::<FileSort>());
+        all.extend(names::<ProjectSort>());
+        all.extend(names::<WeekSort>());
+        all.extend(names::<LimitSort>());
+        assert!(all.len() > 25, "{all:?}");
+        i18n::set(Choice::German);
+        let _ = i18n::take_untranslated();
+        for name in &all {
+            i18n::tr(name);
+        }
+        assert_eq!(i18n::take_untranslated(), Vec::<String>::new());
+        i18n::set(Choice::English);
+    }
 }

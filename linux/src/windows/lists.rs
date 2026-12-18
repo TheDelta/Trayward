@@ -7,7 +7,7 @@ use super::format::{count, duration};
 use crate::i18n::{f, t};
 use adw::prelude::*;
 use std::rc::Rc;
-use trayward_core::lists::{self, Order};
+use trayward_core::lists::Order;
 use trayward_core::os;
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use trayward_core::transcripts::tokens;
@@ -32,9 +32,50 @@ pub struct Export<T> {
 /// What a list page offers over its rows: a search field (`search`: whether a row matches what's
 /// typed), a choice of how they're sorted, and saving them as CSV.
 pub struct List<T, O> {
-    pub search: Option<fn(&T, &str) -> bool>,
-    pub sort: Option<Sort<T, O>>,
-    pub export: Option<Export<T>>,
+    search: Option<fn(&T, &str) -> bool>,
+    sort: Option<Sort<T, O>>,
+    export: Option<Export<T>>,
+}
+
+/// Hands what a list shows, in its order, to whatever fills the rows or writes the CSV with it.
+type Found<T> = Rc<dyn Fn(&mut dyn FnMut(&[&T]))>;
+
+/// The order of a list that has none to pick.
+#[derive(Clone, Copy, PartialEq)]
+pub enum NoOrder {}
+
+impl Order for NoOrder {
+    const ORDERS: &'static [NoOrder] = &[];
+    fn label(self) -> &'static str {
+        match self {}
+    }
+    fn most_first(self) -> bool {
+        match self {}
+    }
+}
+
+impl<T> List<T, NoOrder> {
+    /// A list as it comes, with nothing over it.
+    pub fn plain() -> List<T, NoOrder> {
+        List { search: None, sort: None, export: None }
+    }
+
+    /// A list with a search field: `matches` says whether a row matches what's typed.
+    pub fn searched(matches: fn(&T, &str) -> bool) -> List<T, NoOrder> {
+        List { search: Some(matches), ..List::plain() }
+    }
+
+    /// With a choice of how it's sorted: by `first` at the start, its rows sorted by `sort`.
+    pub fn sorted<O: Order>(self, first: O, sort: fn(&mut [&T], O, bool)) -> List<T, O> {
+        List { search: self.search, sort: Some(Sort { first, sort }), export: self.export }
+    }
+}
+
+impl<T, O> List<T, O> {
+    /// With a button that saves it as CSV, `kind` in the file's name.
+    pub fn saved(self, kind: &'static str, csv: fn(&[&T]) -> String) -> List<T, O> {
+        List { export: Some(Export { kind, csv }), ..self }
+    }
 }
 
 /// A list page of `items` that isn't sorted: a search field over the rows `row` makes of those
@@ -45,9 +86,7 @@ pub fn unsorted<T: 'static>(
     export: Option<Export<T>>,
     row: impl Fn(&T) -> adw::ActionRow + 'static,
 ) -> gtk::Widget {
-    // The order's type is any: there's none to pick.
-    let list: List<T, lists::FileSort> = List { search: Some(matches), sort: None, export };
-    page(items, list, row)
+    page(items, List { export, ..List::searched(matches) }, row)
 }
 
 /// A list page of `items`: the rows `row` makes of them, with what `list` offers over them.
@@ -83,34 +122,33 @@ pub fn page<T: 'static, O: Order>(
     // How it's sorted: by which order, the most first or not.
     let by = Rc::new(std::cell::Cell::new(sort.as_ref().map(|s| (s.first, s.first.most_first()))));
     let sorter = sort.as_ref().map(|s| s.sort);
-    let items = Rc::new(items);
-    // What the list shows, in its order: the rows that match the search, sorted.
-    let found: Rc<dyn Fn() -> Vec<usize>> = {
-        let (items, search, by) = (items.clone(), search.clone(), by.clone());
-        Rc::new(move || {
+    let all = items.len();
+    // Hands `then` what the list shows, in its order: the rows that match the search, sorted.
+    let with_found: Found<T> = {
+        let (search, by) = (search.clone(), by.clone());
+        Rc::new(move |then| {
             let query = search.text().trim().to_string();
             let mut found: Vec<&T> = items.iter().filter(|i| matches.is_none_or(|m| m(i, &query))).collect();
             if let (Some(sort), Some((order, desc))) = (sorter, by.get()) {
                 sort(&mut found, order, desc);
             }
-            // Back to their places in `items` (what's found borrows them), by where they are in it.
-            let (base, size) = (items.as_ptr().addr(), std::mem::size_of::<T>().max(1));
-            found.iter().map(|f| (std::ptr::from_ref::<T>(f).addr() - base) / size).collect()
+            then(&found);
         })
     };
     let fill: Rc<dyn Fn()> = {
-        let (rows, note, items, found) = (rows.clone(), note.clone(), items.clone(), found.clone());
+        let (rows, note, with_found) = (rows.clone(), note.clone(), with_found.clone());
         Rc::new(move || {
             while let Some(child) = rows.first_child() {
                 rows.remove(&child);
             }
-            let shown = found();
-            for item in shown.iter().take(SHOWN).filter_map(|i| items.get(*i)) {
-                rows.append(&row(item));
-            }
-            if !items.is_empty() {
-                note.set_text(&shown_note(shown.len(), items.len()));
-            }
+            with_found(&mut |found| {
+                for item in found.iter().take(SHOWN) {
+                    rows.append(&row(item));
+                }
+                if all > 0 {
+                    note.set_text(&shown_note(found.len(), all));
+                }
+            });
         })
     };
     if let Some(sort) = sort {
@@ -151,8 +189,9 @@ pub fn page<T: 'static, O: Order>(
     if let Some(export) = export {
         // The CSV has every row found, in the list's order, not only those shown.
         let save = super::export::button(export.kind.to_string(), move || {
-            let rows: Vec<&T> = found().iter().filter_map(|i| items.get(*i)).collect();
-            (export.csv)(&rows)
+            let mut csv = String::new();
+            with_found(&mut |found| csv = (export.csv)(found));
+            csv
         });
         tools.append(&save);
     }
