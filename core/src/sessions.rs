@@ -690,6 +690,23 @@ impl Status {
     }
 }
 
+/// How long before a waiting session's prompt cache runs out it's warned about (seconds).
+pub const CACHE_WARN_SECS: i64 = 10 * 60;
+
+/// The cache warning that's due at `now` (unix seconds): of `waiting` (the sessions that wait
+/// for the user, as each app shows them), the one whose prompt cache runs out first within
+/// [`CACHE_WARN_SECS`], with when; none for one already warned about for that time (`warned`).
+pub fn cache_due<'a>(
+    waiting: impl Iterator<Item = &'a Session>,
+    warned: &HashMap<String, i64>,
+    now: i64,
+) -> Option<(&'a Session, i64)> {
+    waiting
+        .filter_map(|s| s.stats.cache_expires_at.map(|e| (s, e)))
+        .filter(|(s, e)| *e > now && e - now <= CACHE_WARN_SECS && warned.get(&s.id) != Some(e))
+        .min_by_key(|(_, e)| *e)
+}
+
 /// A notification's headline for `s`, which just started to need the user or finished.
 pub fn headline(s: &Session, status: Status) -> String {
     let name = s.display_name();
@@ -719,6 +736,31 @@ pub fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warns_of_the_cache_that_runs_out_first_once() {
+        let now = 1_800_000_000;
+        let with = |id: &str, expires: Option<i64>| {
+            let mut s = Session::new(id, Status::NeedsInput, 0);
+            s.stats.cache_expires_at = expires;
+            s
+        };
+        let list = [
+            with("later", Some(now + 9 * 60)),
+            with("first", Some(now + 3 * 60)),
+            with("far", Some(now + 30 * 60)),
+            with("gone", Some(now - 1)),
+            with("none", None),
+        ];
+        let mut warned = HashMap::new();
+        let due = cache_due(list.iter(), &warned, now).map(|(s, e)| (s.id.clone(), e));
+        assert_eq!(due, Some(("first".to_string(), now + 3 * 60)));
+        // Warned about: the next one, and the first again only for a new expiry.
+        warned.insert("first".to_string(), now + 3 * 60);
+        assert_eq!(cache_due(list.iter(), &warned, now).map(|(s, _)| s.id.as_str()), Some("later"));
+        warned.insert("later".to_string(), now + 9 * 60);
+        assert!(cache_due(list.iter(), &warned, now).is_none());
+    }
 
     #[test]
     fn drops_sessions_whose_process_ended() {

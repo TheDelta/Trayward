@@ -69,6 +69,10 @@ pub struct Prefs {
     pub away_done: bool,
     /// A push carries the agent's last reply.
     pub away_reply: bool,
+    /// A waiting session's cache that runs out goes to the phone too.
+    pub away_cache: bool,
+    /// The push services' priority for each kind of push.
+    pub priorities: trayward_core::away::Priorities,
     /// Codex CLI's limits and sessions (from `~/.codex`).
     pub codex: bool,
     /// Copilot's agent's sessions (from `~/.copilot`).
@@ -103,6 +107,8 @@ impl Default for Prefs {
             away_minutes: 10,
             away_done: true,
             away_reply: false,
+            away_cache: false,
+            priorities: trayward_core::away::Priorities::default(),
             codex: true,
             copilot: true,
             copilot_limit: false,
@@ -162,9 +168,14 @@ impl Prefs {
         }
     }
 
-    /// Away mode's settings for the core's decisions (no cache warnings here yet).
+    /// Away mode's settings for the core's decisions.
     pub fn away(&self) -> trayward_core::away::Settings {
-        trayward_core::away::Settings { on: self.away, minutes: self.away_minutes, done: self.away_done, cache: false }
+        trayward_core::away::Settings {
+            on: self.away,
+            minutes: self.away_minutes,
+            done: self.away_done,
+            cache: self.away_cache,
+        }
     }
 
     /// The warnings' levels for the core's alerts.
@@ -198,7 +209,7 @@ mod tests {
         assert!(p.notifications && p.hide_archived && p.warn_pace && p.week_summary && p.sounds);
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
         // Away mode is off until switched on, and sends no replies.
-        assert!(!p.away && p.away_done && !p.away_reply && p.away_minutes == 10);
+        assert!(!p.away && p.away_done && !p.away_reply && !p.away_cache && p.away_minutes == 10);
         assert!(!p.mqtt && p.mqtt_broker.is_none());
         // The other agents as on Windows: read when found, Copilot's limit only when asked for.
         assert!(p.codex && p.copilot && !p.copilot_limit);
