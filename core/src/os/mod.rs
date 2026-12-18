@@ -121,9 +121,16 @@ fn config_home_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString
     xdg.or_else(|| Some(set("HOME")?.join(".config")))
 }
 
-/// The PC's name on the network, in lower case, if it has one.
+/// The PC's name on the network, in lower case, if it has one. On Linux the kernel's (a
+/// program started from the desktop rarely has `HOSTNAME` set).
 pub fn host_name() -> Option<String> {
-    let name = std::env::var(if cfg!(windows) { "COMPUTERNAME" } else { "HOSTNAME" }).ok()?;
+    let name = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()?
+    } else if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::env::var("HOSTNAME")).ok()?
+    } else {
+        std::env::var("HOSTNAME").ok()?
+    };
     let name = name.trim().to_ascii_lowercase();
     (!name.is_empty()).then_some(name)
 }
