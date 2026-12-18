@@ -103,11 +103,12 @@ jobs:
 
       # The Linux app talks to the session's D-Bus through the system's libdbus, and its windows
       # (trayward-gtk) use GTK 4 and libadwaita: their headers (OpenSSL's are on the runner already).
-      # Its tests start a bus of their own (dbus-daemon) with stand-ins for the desktop's services.
+      # Its tests start a bus of their own (dbus-daemon) with stand-ins for the desktop's services,
+      # and type into a stand-in for Claude Code in tmux (a server of their own; Python is there).
       - name: System libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev dbus-daemon
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev dbus-daemon tmux
 
       - name: Clippy
         run: cargo clippy -p trayward-core -p trayward-linux --features trayward-linux/gtk --all-targets --locked -- -D warnings

@@ -1262,11 +1262,15 @@ impl App {
     /// The weekly summary: from Monday 08:00 (local time), once per week, last week's numbers
     /// in a notification. They're counted on a thread of their own (the core's).
     fn summarize_week(&mut self) {
+        self.summarize_week_at(now());
+    }
+
+    /// [`App::summarize_week`] at `t` (unix seconds).
+    fn summarize_week_at(&mut self, t: i64) {
         let on = self.prefs.week_summary && self.prefs.notifications;
         if !on || self.week_pending.is_some() || self.started.elapsed() < refresh::STARTUP_QUIET {
             return;
         }
-        let t = now();
         let given = self.saved.summary_week;
         let Some(monday) = alerts::summary_due(t, &timefmt::offsets(), given, self.started.elapsed()) else {
             return;
@@ -1775,16 +1779,26 @@ mod tests {
     #[test]
     fn last_weeks_summary_is_counted_once_when_due() {
         let Some(mut t) = Test::new(Prefs::default()) else { return };
-        t.app.summarize_week();
-        // Due from Monday 08:00: on a Monday morning before then, nothing yet.
-        let Some(monday) = t.app.week_pending else { return };
-        t.app.summarize_week();
+        let offsets = timefmt::offsets();
+        let this_monday = alerts::week_of(now(), &offsets);
+        // Monday at 07:00: not yet; at 10:00, last week's summary is counted.
+        t.app.summarize_week_at(this_monday + 7 * 3600);
+        assert_eq!(t.app.week_pending, None, "due from 08:00");
+        t.app.summarize_week_at(this_monday + 10 * 3600);
+        assert_eq!(t.app.week_pending, Some(this_monday));
+        let monday = this_monday;
+        // Counted once: while it's counted, not again.
+        t.app.summarize_week_at(this_monday + 10 * 3600);
         let event = t.events.recv_timeout(Duration::from_secs(10)).unwrap();
         let Event::Week(of, week) = event else { panic!("not a week") };
         assert_eq!(of, monday);
         t.app.handle(Event::Week(of, week), &t.conn);
         assert_eq!(t.app.saved.summary_week, Some(monday));
-        t.app.summarize_week();
+        t.app.summarize_week_at(this_monday + 20 * 3600);
         assert_eq!(t.app.week_pending, None, "given once a week");
+        // Switched off: none.
+        t.app.prefs.week_summary = false;
+        t.app.summarize_week_at(this_monday + 7 * 86_400 + 10 * 3600);
+        assert_eq!(t.app.week_pending, None);
     }
 }

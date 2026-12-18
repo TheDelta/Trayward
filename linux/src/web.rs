@@ -64,8 +64,13 @@ impl Web {
     /// Starts the companion's thread with the `devices` paired before; its reports go to
     /// `post`.
     pub fn start(devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
+        Web::start_in(cert::STORE, devices, post)
+    }
+
+    /// [`Web::start`] with its certificates in `store` (a test's own).
+    fn start_in(store: &str, devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
         let page = Arc::new(Page::new(site::FILES));
-        let commands = companion::spawn(System::new(cert::STORE, page.clone()), devices, post);
+        let commands = companion::spawn(System::new(store, page.clone()), devices, post);
         Web {
             commands,
             page,
@@ -347,27 +352,45 @@ mod tests {
         assert!(!v.to_string().contains("secret-hash"));
     }
 
-    /// The companion as the tray runs it, switched off: it takes what the window asks, keeps what
-    /// the companion reports, and tells the page nothing while off. (Never switched on here: that
-    /// would make certificates in the user's data folder.)
+    /// The companion as the tray runs it, switched off, its certificates in a folder of the
+    /// test's own: it takes what the window asks, keeps what the companion reports, and tells the
+    /// page nothing while off.
     #[test]
     fn runs_the_companion_as_the_window_asks() {
-        let (reports, _) = std::sync::mpsc::channel();
+        let store = std::env::temp_dir().join(format!("trayward-web-store-{}", std::process::id()));
+        std::fs::create_dir_all(&store).unwrap();
+        let (reports, reported) = std::sync::mpsc::channel();
         let reports = Mutex::new(reports);
-        let mut web = Web::start(Vec::new(), move |r| {
+        let mut web = Web::start_in(&store.to_string_lossy(), Vec::new(), move |r| {
             let _ = reports.lock().unwrap().send(r);
         });
         web.configure(false, 47100, None, false);
-        // Not Pair, Renew or Forget: they'd make or delete the certificates in the user's folder.
         for ask in [
+            Ask::Pair,
             Ask::CancelPair,
             Ask::Answer(true),
             Ask::Revoke("d1".into()),
             Ask::RevokeAll,
             Ask::MaySend("d1".into(), true),
+            Ask::Renew,
         ] {
             web.ask(ask);
         }
+        // Pairing while off: no code, and why.
+        let code = (0..50).find_map(|_| match reported.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Report::Code(code)) => Some(code),
+            _ => None,
+        });
+        assert!(matches!(code, Some(Err(_))), "{code:?}");
+        // Forgetting removes the certificates and their folder.
+        web.ask(Ask::Forget);
+        web.stop();
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !store.exists()
+        });
+        assert!(gone, "Forget leaves no certificate behind");
+        assert!(reported.try_iter().count() > 0, "it reported how it stands");
         let asking =
             Asking { name: "iPhone".into(), from: "192.168.1.30".parse().unwrap(), expires: 9, check: "1".into() };
         assert_eq!(web.report(Report::Asking(Some(asking))), None);
@@ -399,6 +422,7 @@ mod tests {
         let pin = Pin::new("a long enough pin 4711").ok();
         web.configure(false, 47100, pin, true);
         assert!(!web.on);
+        let _ = std::fs::remove_dir_all(&store);
         assert!(terminals().not_here.contains("tmux"));
     }
 }
