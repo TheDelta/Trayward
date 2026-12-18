@@ -4,8 +4,10 @@
 //! devices kept in the state file. The settings window (`trayward-gtk`) shows how it stands and
 //! pairs phones through the tray's `Web1` interface on D-Bus (`tray.rs`), as JSON made here.
 //!
-//! Phones can only look here: typing into a session from a phone isn't on Linux yet.
+//! A phone allowed to send may type into a session that runs in tmux, answer its dialogs and stop its
+//! turn, once sending is switched on with a PIN: `send.rs` does it, as the core decides.
 
+use crate::i18n::t;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -16,6 +18,7 @@ use trayward_core::web::data::{self, FeedJson};
 use trayward_core::web::events::Topic;
 use trayward_core::web::page::{Page, Throttle, Watches};
 use trayward_core::web::pairing::{Asking, Device};
+use trayward_core::web::send::Pin;
 use trayward_core::web::{cert, site};
 
 /// Where a session's transcript is (looked up again as it's read: it can move).
@@ -33,6 +36,8 @@ pub enum Ask {
     /// Removes a paired device (by its id), or all of them.
     Revoke(String),
     RevokeAll,
+    /// Gives a device (by its id) the right to send text, or takes it back.
+    MaySend(String, bool),
     /// A new certificate authority: every phone installs the new one.
     Renew,
     /// Removes every device and the certificates, and switches off.
@@ -51,6 +56,8 @@ pub struct Web {
     /// A phone that sent the code and waits for the PC's user to allow it.
     asking: Option<Asking>,
     on: bool,
+    /// Sending is on, with a PIN.
+    pin: bool,
 }
 
 impl Web {
@@ -68,12 +75,18 @@ impl Web {
             code: None,
             asking: None,
             on: false,
+            pin: false,
         }
     }
 
-    /// On or off, and the port: it starts, stops or starts again as needed.
-    pub fn configure(&mut self, on: bool, port: u16) {
+    /// On or off, and the port: it starts, stops or starts again as needed. Sending is on with
+    /// `pin` (none: off), answering dialogs with it if `answering`: told first, so a server that
+    /// starts now has it.
+    pub fn configure(&mut self, on: bool, port: u16, pin: Option<Pin>, answering: bool) {
         self.on = on;
+        self.pin = pin.is_some();
+        self.page.set_answering(pin.is_some() && answering);
+        self.send(Command::Sending(pin));
         self.send(Command::Configure { on, port });
         if !on {
             self.code = None;
@@ -103,6 +116,7 @@ impl Web {
             }
             Ask::Revoke(id) => Command::Revoke(id),
             Ask::RevokeAll => Command::RevokeAll,
+            Ask::MaySend(id, allow) => Command::MaySend(id, allow),
             Ask::Renew => Command::Renew,
             Ask::Forget => Command::Forget,
         };
@@ -126,6 +140,11 @@ impl Web {
         None
     }
 
+    /// Where the jobs phones hand over go: to the tray, which waits for what became of them.
+    pub fn set_sender(&self, sender: trayward_core::web::page::Sender) {
+        self.page.set_sender(sender);
+    }
+
     /// Whether it listens (a phone can be paired).
     pub fn listening(&self) -> bool {
         matches!(self.state.phase, Phase::Listening(_))
@@ -143,7 +162,7 @@ impl Web {
             return;
         }
         let status = data::status_json(status);
-        let texts = site::texts();
+        let texts = site::texts(&terminals());
         if !self.throttle.due(&json!([status, texts]), now_ms) {
             return;
         }
@@ -203,7 +222,9 @@ impl Web {
     /// How it stands, for the settings window: its phase, the addresses, the certificates'
     /// fingerprints, the paired `devices`, the pairing code and a phone that asks.
     pub fn json(&self, devices: &[Device], now_ms: i64) -> String {
-        state_json(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms).to_string()
+        let mut v = state_json(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms);
+        v["pin"] = json!(self.pin);
+        v.to_string()
     }
 
     /// Stops the server (the app ends).
@@ -246,7 +267,15 @@ fn state_json(
     let asking = asking.map(|a| json!({ "name": a.name, "check": a.check, "from": a.from.to_string() }));
     let devices: Vec<Value> = devices
         .iter()
-        .map(|d| json!({ "id": d.id, "name": d.name, "paired_at": d.paired_at, "last_seen": d.last_seen }))
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "paired_at": d.paired_at,
+                "last_seen": d.last_seen,
+                "may_send": d.may_send,
+            })
+        })
         .collect();
     json!({
         "phase": phase,
@@ -258,6 +287,21 @@ fn state_json(
         "asking": asking,
         "devices": devices,
     })
+}
+
+/// What the page says of the terminals Trayward types into on Linux: tmux panes.
+pub fn terminals() -> site::Terminals {
+    site::Terminals {
+        unseen: t(
+            "Claude Code's input line isn't showing in the session's tmux pane (a question or menu in its place?): nothing was typed.",
+        ),
+        not_here: t(
+            "Sending and answering from here work only for Claude Code running in tmux on the PC. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.",
+        ),
+        unreachable: t(
+            "Its terminal can't be reached from here: Trayward types only into tmux. Started in tmux, it can.",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +343,7 @@ mod tests {
         assert_eq!(v["code"]["error"], "no server");
         assert_eq!(v["asking"]["check"], "482 913");
         assert_eq!(v["devices"][0]["name"], "Pixel");
+        assert_eq!(v["devices"][0]["may_send"], false);
         assert!(!v.to_string().contains("secret-hash"));
     }
 }

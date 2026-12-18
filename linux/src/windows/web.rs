@@ -1,18 +1,20 @@
 //! The settings window's web companion (experimental): on or off, its port, how it stands,
 //! pairing a phone (a window with the QR code to scan, and the question whether to allow the
-//! phone that sent it), and the paired devices. The tray runs the companion: what this shows
+//! phone that sent it), typing from phones (on, its PIN in the keyring, answering dialogs), and
+//! the paired devices, each with its right to type. The tray runs the companion: what this shows
 //! and does goes over the tray's `Web1` interface on D-Bus (`web.rs` in the tray), asked again
 //! once a second while the window is open.
 
 use super::settings::{changed, switch};
 use crate::i18n::{f, t};
-use crate::prefs::Prefs;
+use crate::prefs::{PIN_SECRET, Prefs};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
-use trayward_core::demo;
+use trayward_core::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
+use trayward_core::{demo, os};
 
 const PATH: &str = "/io/github/thedelta/Trayward";
 const WEB: &str = "io.github.thedelta.Trayward.Web1";
@@ -127,6 +129,8 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     pair_row.add_suffix(&pair);
     group.add(&pair_row);
 
+    let pin = sending(&group, &on, prefs, toasts);
+
     let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
     group.add(&devices);
     let shown_devices: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Null));
@@ -134,23 +138,32 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
 
     // How it stands, again once a second while the group is shown.
     let refresh = {
-        let (status, ca, pair_row, devices, shown, rows) = (
+        let (status, ca, pair_row, devices, shown, rows, pin) = (
             status.downgrade(),
             ca.downgrade(),
             pair_row.downgrade(),
             devices.downgrade(),
             shown_devices.clone(),
             device_rows.clone(),
+            pin.downgrade(),
         );
         move || {
-            let (status, ca, pair_row, devices, shown, rows) =
-                (status.clone(), ca.clone(), pair_row.clone(), devices.clone(), shown.clone(), rows.clone());
+            let (status, ca, pair_row, devices, shown, rows, pin) = (
+                status.clone(),
+                ca.clone(),
+                pair_row.clone(),
+                devices.clone(),
+                shown.clone(),
+                rows.clone(),
+                pin.clone(),
+            );
             state(move |s| {
-                let (Some(status), Some(ca), Some(pair_row), Some(devices)) =
-                    (status.upgrade(), ca.upgrade(), pair_row.upgrade(), devices.upgrade())
+                let (Some(status), Some(ca), Some(pair_row), Some(devices), Some(pin)) =
+                    (status.upgrade(), ca.upgrade(), pair_row.upgrade(), devices.upgrade(), pin.upgrade())
                 else {
                     return;
                 };
+                pin.set_title(if s["pin"] == true { t("PIN for typing: set") } else { t("PIN for typing: none yet") });
                 status.set_subtitle(&phase_text(&s));
                 let fingerprint = s["cert"]["ca"].as_str().unwrap_or_default().to_string();
                 ca.set_subtitle(&fingerprint);
@@ -182,6 +195,68 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     group
 }
 
+/// Typing from phones: on or off, the PIN they send (kept in the keyring, salted and hashed),
+/// answering dialogs; the PIN's row, whose title the state says.
+fn sending(
+    group: &adw::PreferencesGroup,
+    on: &adw::SwitchRow,
+    prefs: &Rc<RefCell<Prefs>>,
+    toasts: &adw::ToastOverlay,
+) -> adw::PasswordEntryRow {
+    let p = prefs.borrow().clone();
+    let send = switch(
+        t("Phones may type"),
+        t("Into a session that runs in tmux, after the PIN; each text shows here as a notification"),
+        p.web_send,
+    );
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    send.connect_active_notify(move |row| changed(&pr, &to, |p| p.web_send = row.is_active()));
+    on.bind_property("active", &send, "sensitive").sync_create().build();
+    group.add(&send);
+
+    let pin = adw::PasswordEntryRow::builder().title(t("PIN for typing")).show_apply_button(true).build();
+    pin.set_sensitive(!demo::active());
+    let to = toasts.clone();
+    pin.connect_apply(move |entry| {
+        let kept = match Pin::new(&entry.text()) {
+            Ok(pin) => pin.to_text(),
+            Err(BadPin::Failed) => {
+                to.add_toast(adw::Toast::new(t("No PIN could be made: the system gave no random numbers")));
+                return;
+            }
+            Err(_) => {
+                to.add_toast(adw::Toast::new(&f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX])));
+                return;
+            }
+        };
+        entry.set_text("");
+        let to = to.clone();
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || os::secret::write(PIN_SECRET, "", &kept)).await {
+                Ok(Ok(())) => {
+                    to.add_toast(adw::Toast::new(t("PIN saved: phones type with it from now on")));
+                    super::tell_tray();
+                }
+                Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
+                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+            }
+        });
+    });
+    send.bind_property("active", &pin, "visible").sync_create().build();
+    group.add(&pin);
+
+    let answer = switch(
+        t("Phones may answer dialogs"),
+        t("A permission or a question the session asks, with its one-time options only"),
+        p.web_answer,
+    );
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    answer.connect_active_notify(move |row| changed(&pr, &to, |p| p.web_answer = row.is_active()));
+    send.bind_property("active", &answer, "visible").sync_create().build();
+    group.add(&answer);
+    pin
+}
+
 /// The paired devices' rows: each with Remove, and Remove all. `rows`: those added before,
 /// taken out first.
 fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, devices: &Value) {
@@ -204,6 +279,15 @@ fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, dev
         remove.add_css_class("destructive-action");
         let id = d["id"].as_str().unwrap_or_default().to_string();
         let name = d["name"].as_str().unwrap_or("?").to_string();
+        // Its right to type, while typing from phones is on.
+        let may = gtk::Switch::builder()
+            .active(d["may_send"] == true)
+            .valign(gtk::Align::Center)
+            .tooltip_text(t("May type into sessions"))
+            .build();
+        let who = id.clone();
+        may.connect_active_notify(move |may| call("MaySend", Some(&(who.as_str(), may.is_active()).to_variant())));
+        row.add_suffix(&may);
         remove.connect_clicked(move |button| {
             let id = id.clone();
             super::confirm(

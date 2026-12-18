@@ -228,6 +228,10 @@ impl ItemState {
             "Answer" => Ask::Answer(msg.read1::<bool>().map_err(bad)?),
             "Revoke" => Ask::Revoke(msg.read1::<&str>().map_err(bad)?.to_string()),
             "RevokeAll" => Ask::RevokeAll,
+            "MaySend" => {
+                let (id, allow) = msg.read2::<&str, bool>().map_err(bad)?;
+                Ask::MaySend(id.to_string(), allow)
+            }
             "Renew" => Ask::Renew,
             "Forget" => Ask::Forget,
             _ => return Err(MethodErr::no_method(&member)),
@@ -488,6 +492,7 @@ fn introspect(path: &str) -> String {
 <method name="Answer"><arg type="b" name="allow" direction="in"/></method>
 <method name="Revoke"><arg type="s" name="id" direction="in"/></method>
 <method name="RevokeAll"/><method name="Renew"/><method name="Forget"/>
+<method name="MaySend"><arg type="s" name="id" direction="in"/><arg type="b" name="allow" direction="in"/></method>
 <signal name="Changed"/>
 </interface>"#
         }
