@@ -262,9 +262,13 @@ fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::
 /// Pushes session `id`'s page (titled `title`), counted on a thread.
 fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
     let id = id.to_string();
-    let work = move || stats::session(&roots(), &id);
-    push(nav, title, work, |d, _| match d {
-        Some(d) => session_page(d),
+    // Whether it runs now: only then does it have a live view.
+    let work = move || {
+        let running = trayward_core::registry::list(&roots()[0]).is_some_and(|l| l.iter().any(|l| l.id == id));
+        (stats::session(&roots(), &id), running)
+    };
+    push(nav, title, work, |(d, running), _| match d {
+        Some(d) => session_page(d, *running),
         None => adw::StatusPage::builder()
             .icon_name("dialog-question-symbolic")
             .title(t("This session's transcript is gone"))
@@ -279,8 +283,9 @@ fn when(unix: i64) -> String {
 }
 
 /// One session's page: its numbers, when it ran, its models and subagents, the space its files
-/// take, the command that resumes it, and its live view.
-fn session_page(d: &SessionData) -> gtk::Widget {
+/// take, the command that resumes it in its folder (not once its transcript is gone), and its
+/// live view while it runs (`running`; Copilot's have none).
+fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
     let content = content();
     let s = &d.summary;
     let about = group(t("This session"));
@@ -332,7 +337,33 @@ fn session_page(d: &SessionData) -> gtk::Widget {
     }
 
     let more = group(t("More"));
-    let resume = format!("claude --resume {}", d.id);
+    let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
+    let live = running && !d.kept && !d.id.starts_with(trayward_core::copilot::ID_PREFIX);
+    if let Some(cwd) = resume {
+        more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
+    }
+    if live {
+        let live = adw::ActionRow::builder()
+            .title(t("Live view"))
+            .subtitle(t("Its prompts, replies and tool calls as they come"))
+            .build();
+        let id = d.id.clone();
+        let live = opens(live, move || {
+            let app = gio::Application::default().and_downcast::<adw::Application>();
+            if let Some(app) = app {
+                super::show_live(&app, &id);
+            }
+        });
+        more.add(&live);
+    }
+    if resume.is_some() || live {
+        content.append(&more);
+    }
+    clamped(&content)
+}
+
+/// The command that resumes a session, to copy.
+fn resume_row(resume: String) -> adw::ActionRow {
     let command = adw::ActionRow::builder().title(t("Resume it")).subtitle(&resume).use_markup(false).build();
     command.set_subtitle_selectable(true);
     let copy = gtk::Button::builder()
@@ -347,21 +378,7 @@ fn session_page(d: &SessionData) -> gtk::Widget {
         button.set_icon_name("object-select-symbolic");
     });
     command.add_suffix(&copy);
-    more.add(&command);
-    let live = adw::ActionRow::builder()
-        .title(t("Live view"))
-        .subtitle(t("Its prompts, replies and tool calls as they come"))
-        .build();
-    let id = d.id.clone();
-    let live = opens(live, move || {
-        let app = gio::Application::default().and_downcast::<adw::Application>();
-        if let Some(app) = app {
-            super::live::window(&app, &id).present();
-        }
-    });
-    more.add(&live);
-    content.append(&more);
-    clamped(&content)
+    command
 }
 
 /// What a session's files are, in the app's language (a folder of its own by its name).

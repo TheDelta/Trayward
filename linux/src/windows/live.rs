@@ -74,24 +74,34 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
     let roots = [Source { distro: None, config_dir: usage::config_dir() }];
     let session = id.to_string();
     let find = move || stats::locate(&roots, &session).map(|(_, path)| path);
+    // The title's subtitle is found here too, off the window's thread: once it says something.
+    let (named, name) = (id.to_string(), RefCell::new(String::new()));
     let watch = live::watch(id.to_string(), find, move |snapshot| {
-        let _ = sent.send(snapshot);
+        let mut name = name.borrow_mut();
+        let found = name.is_empty().then(|| subtitle(&named)).filter(|n| !n.is_empty());
+        if let Some(found) = &found {
+            name.clone_from(found);
+        }
+        let _ = sent.send((snapshot, found));
     });
     let watch = RefCell::new(Some(watch));
     let (view_alive, scroll_alive, title_alive) = (view.downgrade(), scroll.downgrade(), title.downgrade());
-    let session = id.to_string();
     glib::timeout_add_local(SHOW_EVERY, move || {
         let (Some(view), Some(scroll)) = (view_alive.upgrade(), scroll_alive.upgrade()) else {
             // The window closed: the reading ends with its watch.
             watch.borrow_mut().take();
             return glib::ControlFlow::Break;
         };
-        let latest = std::iter::from_fn(|| received.try_recv().ok()).last();
+        let (mut latest, mut name) = (None, None);
+        for (snapshot, named) in std::iter::from_fn(|| received.try_recv().ok()) {
+            latest = Some(snapshot);
+            name = named.or(name);
+        }
         if let Some(snapshot) = latest {
             show(&view, &scroll, &snapshot);
-            if let Some(title) = title_alive.upgrade().filter(|t| t.subtitle().is_empty()) {
-                title.set_subtitle(&subtitle(&session));
-            }
+        }
+        if let (Some(name), Some(title)) = (name, title_alive.upgrade()) {
+            title.set_subtitle(&name);
         }
         glib::ControlFlow::Continue
     });

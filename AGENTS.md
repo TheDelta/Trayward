@@ -188,6 +188,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      reading a transcript goes on the next time
   sessions.rs        session states; how session lists and hook events change them
   registry.rs        Claude Code's session lists, on Windows and in WSL
+  resume.rs          the command that continues a session in its folder, quoted for its shell
   collector.rs       background reading: session lists, transcripts, window names, archived sessions, the
                      GPG key's cache; the app asks for a pass and gets a Snapshot
   vscode.rs, vscode_state.rs  VS Code windows (which one holds a session, its name), archived sessions

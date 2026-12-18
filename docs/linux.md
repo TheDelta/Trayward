@@ -204,9 +204,9 @@ totals (sessions, prompts, tokens written, what it would have cost at API prices
 worked, tool calls and errors), the projects, the models, the tools and commands used most, and
 the sessions that wrote the most. They're counted from Claude Code's transcripts on this PC, as on
 Windows. A project opens its own numbers for the period, a session its page (when it ran, its
-models and subagents, the space its files take, the command that resumes it), and the calendar
-button the weeks, Monday to Sunday. A session's page opens its **live view**: its prompts, replies
-and tool calls as they come, the replies' Markdown drawn (`trayward-gtk live <session id>` opens
+models and subagents, the space its files take, the command that resumes it in its folder), and
+the calendar button the weeks, Monday to Sunday. The page of a session that runs opens its **live
+view**: its prompts, replies and tool calls as they come, the replies' Markdown drawn (`trayward-gtk live <session id>` opens
 it too).
 
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
