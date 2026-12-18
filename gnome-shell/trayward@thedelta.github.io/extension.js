@@ -19,7 +19,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
-import { barWidths, levelClass, parseStatus, pickWindow, sameItems } from "./status.js";
+import { barWidths, levelClass, mayRaise, parseStatus, pickWindow, sameItems } from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
 /** The demo's (`trayward --demo`), which runs next to the real one. */
@@ -74,6 +74,15 @@ function processOf(name) {
       },
     );
   });
+}
+
+/** The program a process runs (its /proc/<pid>/exe), or null. */
+function programOf(pid) {
+  try {
+    return GLib.file_read_link(`/proc/${pid}/exe`);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -247,8 +256,8 @@ class Source {
 
 export default class TraywardExtension extends Extension {
   enable() {
-    // Only a running Trayward may ask: another program of the user's could otherwise bring any
-    // window to the front past Wayland's focus rules.
+    // Only a running Trayward may ask (status.js, mayRaise): another program of the user's could
+    // otherwise bring any window to the front past Wayland's focus rules.
     // (Trayward asks from a connection of its own, on a thread: the process counts, as the bus
     // says it, not the connection that holds Trayward's name.)
     const raiseFor = async (params, invocation, time) => {
@@ -256,7 +265,8 @@ export default class TraywardExtension extends Extension {
       let trayward = false;
       try {
         const asker = await processOf(invocation.get_sender());
-        for (const owner of owners) trayward ||= (await processOf(owner)) === asker;
+        const pids = await Promise.all(owners.map(processOf));
+        trayward = mayRaise(asker, pids, programOf(asker));
       } catch {
         trayward = false;
       }

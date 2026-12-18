@@ -26,7 +26,9 @@ On GNOME the numbers show next to the bars: `42% 60%`.
 
 It draws what the running Trayward shows (it reads nothing else, and shows nothing while
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
-Wayland lets no other program do that. It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
+Wayland lets no other program do that. It brings a window to the front only when the running
+Trayward asks (the process that holds Trayward's name on the bus, running a program named
+`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
 GNOME's extensions website, install it from the source:
 
 ```sh
