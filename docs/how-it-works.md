@@ -1742,6 +1742,7 @@ The core, in `core/src/`:
 | `web/`            | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                     |
 | `web/data.rs`     | The page's status and live views as JSON                                                                              |
 | `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed                                     |
+| `terminal/`       | Keys in a session's terminal: the checks before and after each key, tmux panes, whether a phone's job is done         |
 | `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                          |
 | `gpg.rs`          | The GPG signing key's cache                                                                                           |
 | `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                   |
@@ -1775,6 +1776,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows) |
 | `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                |
 | `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)   |
+| `send.rs`      | Typing from a phone into a session that runs in tmux, as the core decides and checks    |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in

@@ -155,8 +155,9 @@ src/                 the Windows app
                      its status made from the flyout's limits and rows
   pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
-                     helper process that attaches to its console; typing a phone's text into it; the
-                     Windows console of a WSL session's terminal (found by a title marker)
+                     helper process that attaches to its console to read it and press keys there (the core's
+                     checks, `trayward_core::terminal`); WSL as a shell for tmux; the Windows console of a WSL
+                     session's terminal (found by a title marker)
   logo.rs            the GitLab and GitHub logos as vector paths (a small SVG path reader)
   gfx.rs, theme.rs   Direct2D / DirectWrite drawing, light and dark colours
   frame.rs           what the drawn windows share: their scale, the dark title bar, round corners, where
@@ -220,6 +221,11 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      thread of its own, the paired devices the app keeps), data.rs (the status and
                      live views as JSON), page.rs (the page as served: a shared snapshot, publishing,
                      transcripts read only while a phone follows them)
+  terminal/          keys in a session's terminal for a phone or the live view, for both apps: mod.rs (the
+                     checks before and after each key, over any terminal, `Term`, and the PC's idle time, `Pc`),
+                     tmux.rs (a tmux pane: reading it, its keys, finding a process's pane; through a `Shell`:
+                     WSL from Windows, `sh` on Linux), jobs.rs (whether a phone's job is done, before any key,
+                     and what the phone and the PC hear)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   gpg.rs             the GPG signing key's cache
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
@@ -234,6 +240,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
   web.rs             the web companion as the tray runs it; its state for the settings window (`Web1`)
+  send.rs            typing from a phone into a session that runs in tmux: the core's decision and checks,
+                     whether a session's terminal is tmux (found out on the side)
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
                      its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs;
@@ -508,13 +516,15 @@ without Claude Code.
   `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).
-- **Keys in a terminal** (`terminal.rs`, what a phone and the live view press): the checks before
-  and after each key (an empty input line, no turn running, the dialog an answer is for, none come
-  up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
+- **Keys in a terminal** (the core's `terminal/`, what a phone and the live view press): the checks
+  before and after each key (an empty input line, no turn running, the dialog an answer is for, none
+  come up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
   (`Claude` in its tests); the same against a real console with a Node program in Claude Code's
-  place (`--ignored`, named `…a_console`: CI runs them apart, one at a time), and in WSL and tmux by
-  hand (`--ignored`, needs Ubuntu with tmux and Python). A new check gets a case in the fake. What
-  the app decides on a phone's job before any key (`app/web.rs`, `admit`) is a plain function with
+  place (`terminal.rs`, `--ignored`, named `…a_console`: CI runs them apart, one at a time), and in
+  a real tmux pane by hand (`works_in_a_tmux_pane`, `--ignored`: on Linux with tmux and Python, on
+  Windows in WSL's Ubuntu with them; the Linux tray's whole path, `types_into_a_session_in_tmux`,
+  needs a session bus with an idle time too). A new check gets a case in the fake. What an app
+  decides on a phone's job before any key (`terminal/jobs.rs`, `admit`) is a plain function with
   its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
   changelog generator, the release notes, the pull request title help.

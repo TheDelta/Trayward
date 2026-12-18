@@ -168,8 +168,16 @@ Turn on **Start at login** in its menu to keep it: that writes
   certificate authority Trayward makes and the phone installs, as on Windows. Its keys are kept in
   Trayward's data folder, readable only by you. Linux doesn't tell a home network from a café's:
   it listens on the PC's local addresses on Ethernet and Wi-Fi (not on containers' or VPNs'), so
-  switch it off on networks you don't trust. Typing into a session from the phone isn't on Linux
-  yet.
+  switch it off on networks you don't trust.
+- **Typing from your phone** (experimental, off until you switch it on, with a PIN, in the
+  settings): a phone you allow may send a text to a session, answer its dialog (a permission, a
+  question) and stop its turn, as on Windows, with the same checks before each key: nobody used
+  the PC for 10 seconds, the input line is empty, the dialog is the one the answer is for. Only a
+  session that runs in **tmux** can be typed into: Linux lets no program type into another
+  terminal's window, and tmux takes keys from outside (`tmux send-keys`). Start Claude Code inside
+  tmux (`tmux new -s work`, then `claude`). How long the PC has been idle comes from GNOME or the
+  screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
+  and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
 - **MQTT** (off until you switch it on, in the settings): the limits and sessions to your broker,
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's

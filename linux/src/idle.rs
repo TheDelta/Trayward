@@ -1,7 +1,8 @@
-//! How long nobody has used the PC (keyboard, mouse), for away mode: GNOME's own idle
-//! monitor (Mutter's), else the screensaver interface KDE Plasma and Xfce answer. When
-//! neither does, it isn't known, and away mode doesn't count the user as away. Asked on a
-//! thread of its own (the tray's loop never waits for the desktop): [`Watch`].
+//! How long nobody has used the PC (keyboard, mouse), for away mode and before keys go into a
+//! session for a phone: GNOME's own idle monitor (Mutter's), else the screensaver interface KDE
+//! Plasma and Xfce answer. When neither does, it isn't known: away mode doesn't count the user
+//! as away, and no keys go. Asked on a thread of its own (the tray's loop never waits for the
+//! desktop): [`Watch`]; for keys, on the job's thread, at each check ([`Pc`]).
 
 use dbus::blocking::Connection;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -32,7 +33,7 @@ impl Watch {
                     if conn.is_none() {
                         conn = Connection::new_session().ok();
                     }
-                    let read = conn.as_ref().and_then(secs).map(|s| (s, Instant::now()));
+                    let read = conn.as_ref().and_then(idle).map(|d| (d.as_secs(), Instant::now()));
                     store(&kept, read);
                 }
                 match switched.recv_timeout(EVERY) {
@@ -73,22 +74,42 @@ fn store(last: &Mutex<Option<(u64, Instant)>>, read: Option<(u64, Instant)>) {
     }
 }
 
-/// Seconds since the last input, if the desktop says.
-fn secs(conn: &Connection) -> Option<u64> {
+/// The PC as the desktop says, for the checks before each key (`trayward_core::terminal`): a
+/// connection of its own, on the job's thread.
+pub struct Pc(Option<Connection>);
+
+impl Default for Pc {
+    fn default() -> Pc {
+        Pc(Connection::new_session().ok())
+    }
+}
+
+impl trayward_core::terminal::Pc for Pc {
+    fn idle(&self) -> Option<Duration> {
+        self.0.as_ref().and_then(idle)
+    }
+}
+
+/// The time since the last input, if the desktop says.
+fn idle(conn: &Connection) -> Option<Duration> {
     let mutter = conn.with_proxy("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", CALL);
     let gnome: Result<(u64,), _> = mutter.method_call("org.gnome.Mutter.IdleMonitor", "GetIdletime", ());
     if let Ok((ms,)) = gnome {
-        return Some(ms / 1000);
+        return Some(Duration::from_millis(ms));
     }
     let saver = conn.with_proxy("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", CALL);
     let other: Result<(u32,), _> = saver.method_call("org.freedesktop.ScreenSaver", "GetSessionIdleTime", ());
-    other.ok().map(|(n,)| screensaver_secs(n, &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()))
+    other.ok().map(|(n,)| screensaver_idle(n, &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()))
 }
 
-/// The screensaver interface's idle time in seconds: KDE Plasma answers in milliseconds
-/// (KIdleTime's), the others in seconds as the interface was meant.
-fn screensaver_secs(n: u32, desktop: &str) -> u64 {
-    if desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) { u64::from(n) / 1000 } else { u64::from(n) }
+/// The screensaver interface's idle time: KDE Plasma answers in milliseconds (KIdleTime's), the
+/// others in seconds as the interface was meant.
+fn screensaver_idle(n: u32, desktop: &str) -> Duration {
+    if desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
+        Duration::from_millis(u64::from(n))
+    } else {
+        Duration::from_secs(u64::from(n))
+    }
 }
 
 #[cfg(test)]
@@ -97,8 +118,9 @@ mod tests {
 
     #[test]
     fn kde_answers_in_milliseconds() {
-        assert_eq!(screensaver_secs(90_000, "KDE"), 90);
-        assert_eq!(screensaver_secs(90, "XFCE"), 90);
-        assert_eq!(screensaver_secs(90, ""), 90);
+        let secs = Duration::from_secs;
+        assert_eq!(screensaver_idle(90_000, "KDE"), secs(90));
+        assert_eq!(screensaver_idle(90, "XFCE"), secs(90));
+        assert_eq!(screensaver_idle(90, ""), secs(90));
     }
 }

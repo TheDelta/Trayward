@@ -16,6 +16,21 @@ use crate::web::data::{LimitRow, Limits, Provider, Session};
 /// Claude Code's limits as the flyout shows them (`flyout::render`'s limits): the weekly
 /// one, Fable's under it with its share, and the 5-hour one (simulated, or left out on
 /// plans without one once the usage was read). `None` when Claude Code isn't used here.
+/// What the page says of the terminals Trayward types into on Windows.
+pub fn terminals() -> crate::web::site::Terminals {
+    crate::web::site::Terminals {
+        unseen: t(
+            "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+        ),
+        not_here: t(
+            "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
+        ),
+        unreachable: t(
+            "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
+        ),
+    }
+}
+
 pub fn claude_limits(
     u: &Usage,
     simulated: bool,
@@ -176,10 +191,10 @@ mod tests {
     #[test]
     fn texts_are_in_the_apps_language() {
         i18n::set(Choice::English);
-        let en = texts();
+        let en = texts(&terminals());
         assert_eq!((en["lang"].clone(), en["text"]["limits"].clone()), (json!("en"), json!("Limits")));
         i18n::set(Choice::German);
-        let de = texts();
+        let de = texts(&terminals());
         assert_eq!((de["lang"].clone(), de["text"]["back"].clone()), (json!("de"), json!("Zurück")));
         // Every text has its German (names stay as they are).
         let same: Vec<&String> = en["text"]
@@ -396,7 +411,7 @@ mod tests {
             found: Found::Read,
         };
         let page = Page::with_clock(&[], || NOW);
-        page.set_status(data::status_json(&status), texts());
+        page.set_status(data::status_json(&status), texts(&terminals()));
         page.set_feed("demo-1", Some(data::FeedJson::default().json(&feed)));
         let status: Value = serde_json::from_slice(&page.status()).unwrap();
         let live: Value = serde_json::from_slice(&page.live("demo-1").unwrap()).unwrap();

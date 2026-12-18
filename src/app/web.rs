@@ -33,198 +33,16 @@ use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
 use crate::{bubble, i18n};
 use crate::{settings_window, web_page, win};
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use trayward_core::terminal::jobs::{
+    Ask, SESSION_GAP_MS, Standing, admit, keys_until, lately, not_now, outcome, refusal, release,
+};
 use windows::Win32::Foundation::RECT;
 
 /// Where the UI thread says what became of a text a phone sent (the server's thread waits
 /// there).
 pub(super) type Reply = std::sync::mpsc::Sender<Result<Done, NotNow>>;
-
-/// What a phone hears when the helper couldn't do it ([`Typed::Sent`] isn't one).
-fn not_now(typed: &Typed) -> NotNow {
-    match typed {
-        Typed::Gone => NotNow::Gone,
-        Typed::InUse => NotNow::InUse,
-        Typed::Draft => NotNow::Draft,
-        Typed::Unseen => NotNow::Unseen,
-        Typed::Unsent => NotNow::Unsent,
-        Typed::NoDialog => NotNow::NoDialog,
-        Typed::Idle => NotNow::Idle,
-        Typed::Busy => NotNow::Busy,
-        Typed::Unreachable => NotNow::Unreachable,
-        Typed::Changed => NotNow::Changed,
-        Typed::Sent | Typed::Failed(_) => NotNow::Failed,
-    }
-}
-
-/// What a phone asks of a session's terminal, as far as deciding whether it's done goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    /// A text typed and sent.
-    Text,
-    /// Its dialog read.
-    Look,
-    /// Its dialog answered.
-    Answer,
-    /// Its turn stopped.
-    Stop,
-}
-
-impl Ask {
-    /// What `job` asks, and of which session.
-    fn of(job: &Job) -> (Ask, &str) {
-        match job {
-            Job::Send(sent) => (Ask::Text, &sent.id),
-            Job::Look(id) => (Ask::Look, id),
-            Job::Answer(id, ..) => (Ask::Answer, id),
-            Job::Stop(id, _) => (Ask::Stop, id),
-        }
-    }
-
-    /// Whether it presses keys: all but reading.
-    fn presses(self) -> bool {
-        self != Ask::Look
-    }
-
-    /// What the phone hears once its keys were taken.
-    fn done(self) -> Done {
-        match self {
-            Ask::Text => Done::Sent,
-            Ask::Stop => Done::Stopped,
-            Ask::Look | Ask::Answer => Done::Answered,
-        }
-    }
-
-    /// What its keys are for, for the words of what became of them (reading presses none: as
-    /// the answer it's for).
-    fn press(self) -> Press {
-        match self {
-            Ask::Text => Press::Text,
-            Ask::Look | Ask::Answer => Press::Answer,
-            Ask::Stop => Press::Stop,
-        }
-    }
-}
-
-/// How the app and a session stand when a phone's job for it comes: what [`admit`] decides on.
-#[derive(Clone, Copy, Debug, Default)]
-struct Standing {
-    /// The server stopped waiting for it ([`START_BY`] passed): the phone was told it failed.
-    late: bool,
-    /// The companion is on (never in the demo, which doesn't listen).
-    kept: bool,
-    /// Sending is on (the user may have just switched it off: the server hears so a moment
-    /// later).
-    sending: bool,
-    /// The session's state; none for a session not known (any more).
-    status: Option<Status>,
-    /// Sending is on, and the session runs in a terminal Trayward can type into.
-    terminal: bool,
-    /// Answering dialogs is on.
-    answering: bool,
-    /// Its process ended: the pid's start time isn't the session's (or isn't known).
-    gone: bool,
-    /// A text was typed into it a moment ago ([`SESSION_GAP_MS`]).
-    sent_lately: bool,
-    /// A job presses keys in it right now (another phone's, the live view's).
-    pressing: bool,
-}
-
-/// Why a job that isn't done wasn't, for the bubble on the PC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Why {
-    /// The server had stopped waiting.
-    Late,
-    /// The session doesn't take it (any more): not in a terminal here, not waiting for it.
-    NoLonger,
-    /// Its process ended.
-    Gone,
-    /// Another job presses keys in it right now, or a text went to it a moment ago.
-    Busy,
-}
-
-/// Whether a phone's job is done: `Ok`, or what the phone hears and why (none: no bubble,
-/// as when the companion is off). Checked in this order: what's checked first can't be
-/// passed by what comes after.
-fn admit(ask: Ask, s: &Standing) -> Result<(), (NotNow, Option<Why>)> {
-    // The phone was told it failed: done now, it might be done twice.
-    if s.late {
-        return Err((NotNow::Failed, Some(Why::Late)));
-    }
-    // Off, or switched off a moment ago (sending, or answering for a dialog): nothing to say,
-    // the user did it.
-    if !s.kept || !s.sending || (matches!(ask, Ask::Look | Ask::Answer) && !s.answering) {
-        return Err((NotNow::Elsewhere, None));
-    }
-    let Some(status) = s.status else { return Err((NotNow::Gone, Some(Why::NoLonger))) };
-    if !s.terminal {
-        return Err((NotNow::Elsewhere, Some(Why::NoLonger)));
-    }
-    if s.gone {
-        return Err((NotNow::Gone, Some(Why::Gone)));
-    }
-    let refused = match ask {
-        Ask::Text if !matches!(status, Status::Idle | Status::Done) => Some(NotNow::Busy),
-        Ask::Stop if status != Status::Working => Some(NotNow::Idle),
-        Ask::Look | Ask::Answer if status != Status::NeedsInput => Some(NotNow::NoDialog),
-        _ => None,
-    };
-    if let Some(not) = refused {
-        return Err((not, Some(Why::NoLonger)));
-    }
-    // A text sent it a moment ago: it's working on that, even if its hook hasn't said so. And
-    // one job that presses keys at a time per session (two phones, a phone and the live view):
-    // a second one's keys could land on what the first one's brought up.
-    if (ask == Ask::Text && s.sent_lately) || (ask.presses() && s.pressing) {
-        return Err((NotNow::Busy, Some(Why::Busy)));
-    }
-    Ok(())
-}
-
-/// What the bubble says for a job [`admit`] refused.
-fn refusal(ask: Ask, why: Why) -> String {
-    let text = ask == Ask::Text;
-    match why {
-        Why::Late if text => i18n::t("The phone stopped waiting for it, so nothing was typed.").to_string(),
-        Why::Late => i18n::t("The phone stopped waiting for it, so nothing was pressed.").to_string(),
-        Why::Gone => crate::terminal::typed_why(ask.press(), &Typed::Gone).unwrap_or_default(),
-        Why::Busy if text => {
-            i18n::t("The session's terminal is busy with another text, answer or stop, so nothing was typed.")
-                .to_string()
-        }
-        Why::Busy => {
-            i18n::t("The session's terminal is busy with another text, answer or stop, so nothing was pressed.")
-                .to_string()
-        }
-        Why::NoLonger => match ask {
-            Ask::Text => i18n::t("The session no longer waits for a prompt in a terminal here."),
-            Ask::Stop => i18n::t("The session no longer works on a turn in a terminal here."),
-            Ask::Look | Ask::Answer => i18n::t("The session no longer waits for you in a terminal here."),
-        }
-        .to_string(),
-    }
-}
-
-/// What the phone hears once the helper is through with a job that presses keys.
-fn outcome(ask: Ask, typed: &Typed) -> Result<Done, NotNow> {
-    if *typed == Typed::Sent { Ok(ask.done()) } else { Err(not_now(typed)) }
-}
-
-/// A job that pressed keys in a session is through (`typed`): the next one may (`pressing`),
-/// and a text that clearly wasn't sent doesn't hold the next text back (`sent_at`): the session
-/// isn't working on it. One that failed along the way ([`Typed::Failed`]: the helper took too
-/// long, say) may have gone in with its Enter: it holds the next one back as a sent one does.
-fn release(job: &Job, typed: &Typed, pressing: &mut HashSet<String>, sent_at: &mut HashMap<String, i64>) {
-    let (ask, id) = Ask::of(job);
-    if ask.presses() {
-        pressing.remove(id);
-    }
-    if ask == Ask::Text && !matches!(typed, Typed::Sent | Typed::Failed(_)) {
-        sent_at.remove(id);
-    }
-}
 
 /// Where a session's Claude Code runs (process `pid`, `started` then, in WSL's `distro` or on
 /// Windows) if it's one Trayward may type into: an interactive one (`entrypoint` `cli`) whose
@@ -264,31 +82,13 @@ fn job_bubble(
     failed: Option<String>,
     now: Option<Status>,
 ) -> Option<bubble::Model> {
-    let (id, device) = match job {
+    let id = match job {
         Job::Look(_) => return None,
-        Job::Send(sent) => (&sent.id, &sent.device),
-        Job::Answer(id, _, device) | Job::Stop(id, device) => (id, device),
-    };
-    let device = if device.name.is_empty() { i18n::t("A phone").to_string() } else { device.name.clone() };
-    let quote = match job {
-        // As the activity log shows it: line breaks as ⏎, cut at as many characters.
-        Job::Send(sent) => crate::web::activity::clean(&sent.text, crate::web::activity::QUOTE),
-        // A field's answer: its text, as a text sent.
-        Job::Answer(_, answer, _) => match &answer.text {
-            Some(text) => crate::web::activity::clean(text, crate::web::activity::QUOTE),
-            None => answer.label.clone(),
-        },
-        Job::Stop(..) | Job::Look(_) => String::new(),
+        Job::Send(sent) => &sent.id,
+        Job::Answer(id, ..) | Job::Stop(id, _) => id,
     };
     let done = failed.is_none();
-    let headline = match (job, done) {
-        (Job::Send(_), true) => i18n::f("{0} sent: {1}", &[&device, &quote]),
-        (Job::Send(_), false) => i18n::f("{0}'s text wasn't sent: {1}", &[&device, &quote]),
-        (Job::Answer(..), true) => i18n::f("{0} answered: {1}", &[&device, &quote]),
-        (Job::Answer(..), false) => i18n::f("{0}'s answer wasn't given: {1}", &[&device, &quote]),
-        (_, true) => i18n::f("{0} stopped the turn", &[&device]),
-        (_, false) => i18n::f("{0} couldn't stop the turn", &[&device]),
-    };
+    let headline = trayward_core::terminal::jobs::headline(job, done)?;
     // What the session does now: works on what it got (or, stopped, waits for you); or, not
     // done, as it is (its hook may not have said so yet: as a job for it came, then).
     let status = match (job, done) {
@@ -375,12 +175,6 @@ fn taken_entry(phone: Phone, at: i64) -> Entry {
 /// The dialog the live view read last: the session's id, the dialog (none found), when (ms).
 type LiveRead = (String, Option<Dialog>, i64);
 
-/// Whether `at` was less than `gap` before `now` (all ms). A time after `now` (the clock went
-/// back) isn't: it would hold things up until the clock caught up.
-fn lately(at: i64, now: i64, gap: i64) -> bool {
-    (0..gap).contains(&now.saturating_sub(at))
-}
-
 /// Whether the live view read session `id`'s dialog less than [`LIVE_LOOK_GAP_MS`] ago.
 fn read_lately(read: Option<&LiveRead>, id: &str, now: i64) -> bool {
     read.is_some_and(|(at, _, when)| at == id && lately(*when, now, LIVE_LOOK_GAP_MS))
@@ -449,30 +243,9 @@ fn live_pick(read: Option<&LiveRead>, id: &str, number: u32, reachable: bool, pr
     }
 }
 
-/// By when a job's keys must have gone, for a job the server hands over with `deadline` (it
-/// waits [`SEND_WAIT`] in all, `deadline` is [`START_BY`] after it handed it over): a second
-/// before the server gives up and tells the phone it failed.
-fn keys_until(deadline: Instant) -> Instant {
-    deadline + (SEND_WAIT - START_BY) - Duration::from_secs(1)
-}
-
-/// How long the server's thread waits for that: the typing's own limit, and a little.
-pub(super) const SEND_WAIT: Duration = Duration::from_secs(15);
-
-/// By when (after the server handed a text over) the job must start, so that it can end
-/// within [`SEND_WAIT`] (the typing's own limit is `terminal::TYPE_TIMEOUT`; a console's helper
-/// starts only in time, a tmux pane's runs end by then: `terminal::target_of`); later, the
-/// server has stopped waiting and told the phone it failed.
-pub(super) const START_BY: Duration = Duration::from_secs(4);
-const _: () = assert!(START_BY.as_secs() + crate::terminal::TYPE_TIMEOUT.as_secs() < SEND_WAIT.as_secs());
-
 /// While the live view's session waits for you and no dialog was found in its terminal, how
 /// long until it's read again (ms).
 const LIVE_LOOK_GAP_MS: i64 = 3_000;
-
-/// After a text was typed into a session, the next waits this long: the session works on
-/// it before its hook says so (ms).
-const SESSION_GAP_MS: i64 = 5_000;
 
 impl App {
     /// Tells the companion's thread whether sending is on (with its PIN), then whether it's
@@ -960,7 +733,7 @@ impl App {
             return;
         }
         let status = data::status_json(&self.web_status());
-        let texts = crate::web::site::texts();
+        let texts = crate::web::site::texts(&web_page::terminals());
         let both = serde_json::json!([status, texts]);
         if !self.web_throttle.due(&both, now_ms()) {
             return;
@@ -1016,106 +789,8 @@ mod tests {
     use crate::web::page::Sent;
     use crate::web::screen::{Choice, DialogKind};
 
-    /// A session that waits for a prompt in a terminal here, with sending and answering on:
-    /// one every job that fits its state is done in.
-    fn ready(status: Status) -> Standing {
-        Standing {
-            kept: true,
-            sending: true,
-            status: Some(status),
-            terminal: true,
-            answering: true,
-            ..Standing::default()
-        }
-    }
-
-    const ASKS: [Ask; 4] = [Ask::Text, Ask::Look, Ask::Answer, Ask::Stop];
-
-    /// The state each job needs: a text a prompt to wait for, a dialog the user's answer, a
-    /// stop a turn.
-    fn fits(ask: Ask) -> Status {
-        match ask {
-            Ask::Text => Status::Idle,
-            Ask::Look | Ask::Answer => Status::NeedsInput,
-            Ask::Stop => Status::Working,
-        }
-    }
-
-    #[test]
-    fn a_job_is_done_only_in_a_session_that_takes_it() {
-        for ask in ASKS {
-            assert_eq!(admit(ask, &ready(fits(ask))), Ok(()), "{ask:?}");
-        }
-        assert_eq!(admit(Ask::Text, &ready(Status::Done)), Ok(()), "a finished turn waits for a prompt too");
-        // Every state but the one it needs: refused, and why.
-        let all = [Status::Idle, Status::Done, Status::Working, Status::NeedsInput];
-        for (ask, not) in [
-            (Ask::Text, NotNow::Busy),
-            (Ask::Look, NotNow::NoDialog),
-            (Ask::Answer, NotNow::NoDialog),
-            (Ask::Stop, NotNow::Idle),
-        ] {
-            for status in all {
-                let fit = status == fits(ask) || (ask == Ask::Text && status == Status::Done);
-                let got = admit(ask, &ready(status));
-                assert_eq!(got.is_ok(), fit, "{ask:?} in {status:?}");
-                if !fit {
-                    assert_eq!(got, Err((not, Some(Why::NoLonger))), "{ask:?} in {status:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn nothing_is_done_once_the_phone_was_told_it_failed() {
-        for ask in ASKS {
-            let late = Standing { late: true, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &late), Err((NotNow::Failed, Some(Why::Late))));
-            // Whatever else: late comes first.
-            let off = Standing { late: true, ..Standing::default() };
-            assert_eq!(admit(ask, &off), Err((NotNow::Failed, Some(Why::Late))));
-        }
-        assert_eq!(refusal(Ask::Text, Why::Late), "The phone stopped waiting for it, so nothing was typed.");
-    }
-
-    #[test]
-    fn nothing_is_done_with_the_companion_or_sending_off() {
-        for ask in ASKS {
-            // Off: the phone hears it runs elsewhere, and no bubble.
-            let off = Standing { kept: false, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, None)));
-            // Sending switched off a moment ago (the server didn't hear yet): no bubble either.
-            let switched = Standing { sending: false, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &switched), Err((NotNow::Elsewhere, None)));
-            // Not in a terminal Trayward can type into.
-            let elsewhere = Standing { terminal: false, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &elsewhere), Err((NotNow::Elsewhere, Some(Why::NoLonger))));
-            // A session not known (any more).
-            let unknown = Standing { status: None, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &unknown), Err((NotNow::Gone, Some(Why::NoLonger))));
-        }
-    }
-
-    #[test]
-    fn dialogs_need_answering_on() {
-        for ask in ASKS {
-            let off = Standing { answering: false, ..ready(fits(ask)) };
-            let dialog = matches!(ask, Ask::Look | Ask::Answer);
-            assert_eq!(admit(ask, &off).is_ok(), !dialog, "{ask:?}");
-            // Switched off: as sending.
-            if dialog {
-                assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, None)));
-            }
-        }
-    }
-
     #[test]
     fn a_process_that_ended_gets_nothing() {
-        for ask in ASKS {
-            let gone = Standing { gone: true, ..ready(fits(ask)) };
-            assert_eq!(admit(ask, &gone), Err((NotNow::Gone, Some(Why::Gone))));
-        }
-        assert_eq!(refusal(Ask::Text, Why::Gone), crate::terminal::typed_why(Press::Text, &Typed::Gone).unwrap());
         // This test's own process, by its start time: still the same one.
         let me = std::process::id();
         let started = win::process_start_time(me);
@@ -1146,109 +821,6 @@ mod tests {
         // What it offers, a job isn't refused as gone for.
         let place = terminal_place(cli, Some(std::process::id()), win::process_start_time(std::process::id()), None);
         assert!(place.as_ref().is_some_and(|p| !ended(p)));
-    }
-
-    #[test]
-    fn one_job_presses_keys_in_a_session_at_a_time() {
-        for ask in ASKS {
-            let pressing = Standing { pressing: true, ..ready(fits(ask)) };
-            let got = admit(ask, &pressing);
-            // Reading presses nothing: it may run alongside.
-            if ask == Ask::Look {
-                assert_eq!(got, Ok(()));
-            } else {
-                assert_eq!(got, Err((NotNow::Busy, Some(Why::Busy))), "{ask:?}");
-            }
-        }
-        // A text a moment ago: the session works on it, whatever its hook says yet.
-        let sent = Standing { sent_lately: true, ..ready(Status::Idle) };
-        assert_eq!(admit(Ask::Text, &sent), Err((NotNow::Busy, Some(Why::Busy))));
-        assert_eq!(admit(Ask::Stop, &Standing { sent_lately: true, ..ready(Status::Working) }), Ok(()));
-        // A text a moment ago, but the session no longer waits for a prompt anyway: that's why.
-        let working = Standing { sent_lately: true, ..ready(Status::Working) };
-        assert_eq!(admit(Ask::Text, &working), Err((NotNow::Busy, Some(Why::NoLonger))));
-    }
-
-    #[test]
-    fn says_why_in_words_of_what_was_asked() {
-        assert_eq!(refusal(Ask::Text, Why::NoLonger), "The session no longer waits for a prompt in a terminal here.");
-        assert_eq!(refusal(Ask::Stop, Why::NoLonger), "The session no longer works on a turn in a terminal here.");
-        assert_eq!(refusal(Ask::Answer, Why::NoLonger), "The session no longer waits for you in a terminal here.");
-        // Busy with another job: it still waits there, so not "no longer".
-        assert_eq!(
-            refusal(Ask::Text, Why::Busy),
-            "The session's terminal is busy with another text, answer or stop, so nothing was typed."
-        );
-        assert_eq!(
-            refusal(Ask::Answer, Why::Busy),
-            "The session's terminal is busy with another text, answer or stop, so nothing was pressed."
-        );
-        // An answer or a stop isn't typed.
-        assert_eq!(refusal(Ask::Stop, Why::Late), "The phone stopped waiting for it, so nothing was pressed.");
-        assert_eq!(refusal(Ask::Answer, Why::Late), "The phone stopped waiting for it, so nothing was pressed.");
-        assert_eq!(Ask::Stop.press(), Press::Stop);
-        assert_eq!(Ask::Look.press(), Press::Answer);
-    }
-
-    #[test]
-    fn the_phone_hears_what_became_of_it() {
-        assert_eq!(outcome(Ask::Text, &Typed::Sent), Ok(Done::Sent));
-        assert_eq!(outcome(Ask::Answer, &Typed::Sent), Ok(Done::Answered));
-        assert_eq!(outcome(Ask::Stop, &Typed::Sent), Ok(Done::Stopped));
-        for (typed, not) in [
-            (Typed::Gone, NotNow::Gone),
-            (Typed::InUse, NotNow::InUse),
-            (Typed::Draft, NotNow::Draft),
-            (Typed::Unseen, NotNow::Unseen),
-            (Typed::Unsent, NotNow::Unsent),
-            (Typed::NoDialog, NotNow::NoDialog),
-            (Typed::Idle, NotNow::Idle),
-            (Typed::Busy, NotNow::Busy),
-            (Typed::Unreachable, NotNow::Unreachable),
-            (Typed::Changed, NotNow::Changed),
-            (Typed::Failed("no".into()), NotNow::Failed),
-        ] {
-            assert_eq!(outcome(Ask::Text, &typed), Err(not), "{typed:?}");
-        }
-        // Sent isn't a reason: as a refusal, it failed.
-        assert_eq!(not_now(&Typed::Sent), NotNow::Failed);
-    }
-
-    #[test]
-    fn a_text_not_sent_lets_the_next_one_through() {
-        let mut pressing = HashSet::from(["s1".to_string(), "s2".to_string()]);
-        let mut sent_at = HashMap::from([("s1".to_string(), 1_000)]);
-        // Sent: the session works on it, the next text waits. Failed along the way: it may
-        // have gone in (the helper timed out after Enter), so the same.
-        for typed in [Typed::Sent, Typed::Failed("it took too long".into())] {
-            sent_at.insert("s1".into(), 1_000);
-            pressing.insert("s1".into());
-            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
-            assert!(!pressing.contains("s1") && sent_at.contains_key("s1"), "{typed:?}");
-        }
-        // Clearly not sent (a draft there, the PC in use): the next may come at once.
-        for typed in [Typed::Draft, Typed::InUse, Typed::Unsent, Typed::Gone, Typed::Unseen, Typed::Busy, Typed::Idle] {
-            sent_at.insert("s1".into(), 1_000);
-            pressing.insert("s1".into());
-            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
-            assert!(!pressing.contains("s1") && !sent_at.contains_key("s1"), "{typed:?}");
-        }
-        // An answer or a stop leaves a text's gap as it is; reading presses nothing to release.
-        sent_at.insert("s1".into(), 1_000);
-        release(&Job::Stop("s1".into(), phone("P")), &Typed::Idle, &mut pressing, &mut sent_at);
-        assert!(sent_at.contains_key("s1"));
-        release(&Job::Look("s2".into()), &Typed::NoDialog, &mut pressing, &mut sent_at);
-        assert!(pressing.contains("s2"));
-    }
-
-    #[test]
-    fn keys_stop_before_the_server_gives_up() {
-        let handed = Instant::now();
-        let deadline = handed + START_BY;
-        // The server tells the phone it failed SEND_WAIT after it handed the job over.
-        assert_eq!(keys_until(deadline) + Duration::from_secs(1), handed + SEND_WAIT);
-        // A job that starts in time has the typing's whole limit.
-        assert!(keys_until(deadline) >= deadline + crate::terminal::TYPE_TIMEOUT);
     }
 
     fn sent(text: &str, device: &str) -> Job {

@@ -164,9 +164,11 @@ pub fn run() {
         let sent_ctl = SendHwnd::new(ctl);
         web_page.set_sender(Box::new(move |job| {
             let (reply, answer) = std::sync::mpsc::channel();
-            let deadline = std::time::Instant::now() + super::web::START_BY;
+            let deadline = std::time::Instant::now() + trayward_core::terminal::jobs::START_BY;
             post_boxed(sent_ctl, POSTED_WEB_SENT, (job, reply, deadline));
-            answer.recv_timeout(super::web::SEND_WAIT).unwrap_or(Err(crate::web::router::NotNow::Failed))
+            answer
+                .recv_timeout(trayward_core::terminal::jobs::SEND_WAIT)
+                .unwrap_or(Err(crate::web::router::NotNow::Failed))
         }));
         let web = (!crate::demo::active()).then(|| {
             let web_ctl = SendHwnd::new(ctl);
