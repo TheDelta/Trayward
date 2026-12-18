@@ -10,9 +10,14 @@ use super::pane::plain;
 /// The screen is read into a file of its own (`hardcopy` writes nowhere else) and removed. A
 /// text is written with its `\`, `^` and `$` escaped, which `stuff` would read as escapes,
 /// control keys and variables.
+/// `screen -X` returns once the server has the command, not once it ran it (tmux's commands
+/// wait): a query after each (`-Q`, which waits for its answer, and the server runs them in
+/// turn) makes it wait, so a copy is read only once written, and keys are in the window's input
+/// before the wait for what the session shows starts. Without it, on a busy PC, a read came
+/// back without what was there, or before the keys' echo.
 pub const PRELUDE: &str = r#"y=${t%#*}; x=${t##*#}
 [ "$s" = - ] || { SCREENDIR=$s; export SCREENDIR; }
-sc() { screen -S "$y" -p "$x" -X "$@"; }
+sc() { screen -S "$y" -p "$x" -X "$@" && screen -S "$y" -p "$x" -Q number >/dev/null; }
 cap() {
   f=$(mktemp) || return 1
   sc hardcopy "$f" && cat "$f"
