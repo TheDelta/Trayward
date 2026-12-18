@@ -86,27 +86,29 @@ pub struct Priorities {
 }
 
 impl Priorities {
-    /// What's kept for `service` (none for one that takes no priority), each kind's.
-    fn of(&mut self, service: crate::push::Service) -> Option<&mut [Option<u8>; 3]> {
+    /// Which of the two holds `service`'s priorities (ntfy's, then Gotify's): none for a service
+    /// that takes no priority. Reading and setting look it up this one way.
+    fn slot(service: crate::push::Service) -> Option<usize> {
         match service {
-            crate::push::Service::Ntfy => Some(&mut self.ntfy),
-            crate::push::Service::Gotify => Some(&mut self.gotify),
+            crate::push::Service::Ntfy => Some(0),
+            crate::push::Service::Gotify => Some(1),
             crate::push::Service::Discord | crate::push::Service::Slack | crate::push::Service::Webhook => None,
         }
     }
 
     /// The priority `kind` goes to `service` with: none for one it doesn't take.
     pub fn get(&self, service: crate::push::Service, kind: Kind) -> Option<u8> {
-        // A copy: what's kept is looked up the one way, for reading as for setting.
-        let mut kept = *self;
-        let p = kept.of(service)?.get(kind as usize).copied().flatten()?;
+        let kept = [&self.ntfy, &self.gotify];
+        let p = kept.get(Self::slot(service)?)?.get(kind as usize).copied().flatten()?;
         service.priorities().is_some_and(|r| r.contains(&p)).then_some(p)
     }
 
     /// Sets it; one the service doesn't take is its default.
     pub fn set(&mut self, service: crate::push::Service, kind: Kind, priority: Option<u8>) {
         let priority = priority.filter(|p| service.priorities().is_some_and(|r| r.contains(p)));
-        if let Some(p) = self.of(service).and_then(|kept| kept.get_mut(kind as usize)) {
+        let kept = [&mut self.ntfy, &mut self.gotify];
+        let of_service = Self::slot(service).and_then(|at| kept.into_iter().nth(at));
+        if let Some(p) = of_service.and_then(|kept| kept.get_mut(kind as usize)) {
             *p = priority;
         }
     }
@@ -211,6 +213,24 @@ mod tests {
         assert_eq!(Service::Ntfy.priority_title(), Some("ntfy priority"));
         assert_eq!(Service::Gotify.priority_title(), Some("Gotify priority"));
         assert_eq!(Service::Slack.priority_title(), None);
+    }
+
+    /// The names aren't `t("…")` literals (the apps translate them where they show them), so the
+    /// scan of the code doesn't see them: each has its German.
+    #[test]
+    fn every_kind_and_priority_has_its_german() {
+        use crate::push::Service;
+        let services = [Service::Ntfy, Service::Gotify, Service::Discord, Service::Slack, Service::Webhook];
+        let mut names: Vec<&str> = Kind::ALL.map(Kind::label).to_vec();
+        names.extend(services.iter().filter_map(|s| s.priority_title()));
+        names.extend(services.iter().flat_map(|s| (0..=10).filter_map(|n| s.priority_name(n))));
+        crate::i18n::set(crate::i18n::Choice::German);
+        let _ = crate::i18n::take_untranslated();
+        for name in &names {
+            crate::i18n::tr(name);
+        }
+        assert_eq!(crate::i18n::take_untranslated(), Vec::<String>::new());
+        assert_eq!(names.len(), 3 + 2 + 5);
     }
 
     #[test]
