@@ -3,8 +3,10 @@
 //! (and tell the desktop only that), and the tests can read it.
 
 use crate::i18n::{f, t};
+use crate::prefs::Monitor;
 use trayward_core::gpg::Countdown;
 use trayward_core::sessions::Status;
+use trayward_core::sysmon::{self, Sample};
 use trayward_core::timefmt;
 use trayward_core::usage::{Limit, Usage};
 
@@ -123,6 +125,8 @@ pub struct State<'a> {
     pub gpg: Option<Countdown>,
     /// The user's own open merge and pull requests in the sessions' projects, while shown.
     pub mine: &'a [Change],
+    /// The system monitor's last second, while it's on, and how it shows.
+    pub monitor: Option<(Monitor, Sample)>,
 }
 
 /// The view of `s`.
@@ -130,7 +134,13 @@ pub fn build(s: &State) -> View {
     let five = s.usage.and_then(|u| u.five_hour);
     let weekly = s.usage.and_then(|u| u.weekly);
     let bars = [five.map(|l| l.used_at(s.now)), weekly.map(|l| l.used_at(s.now))];
-    let label = bars.iter().flatten().map(|u| format!("{u:.0}%")).collect::<Vec<_>>().join(" ");
+    let mut label = bars.iter().flatten().map(|u| format!("{u:.0}%")).collect::<Vec<_>>().join(" ");
+    if let Some((m, sample)) = &s.monitor {
+        let load = monitor_label(m, sample);
+        if !load.is_empty() {
+            label = [label, load].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" │ ");
+        }
+    }
     let mut limits: Vec<String> = [(t("5-hour"), five), (t("Weekly"), weekly)]
         .into_iter()
         .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
@@ -190,6 +200,9 @@ pub fn build(s: &State) -> View {
         tooltip.push(f("Sessions working: {0}", &[&working]));
     }
     tooltip.extend(s.gpg.as_ref().filter(|k| k.unlocked).map(gpg_line));
+    if let Some((m, sample)) = &s.monitor {
+        tooltip.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
+    }
     View { bars, label, tooltip, attention: needs > 0, menu }
 }
 
@@ -200,6 +213,37 @@ fn limit_line(name: &str, l: Limit, now: i64) -> String {
         Some(r) => f("{0}: {1} % · resets {2}", &[&name, &used, &timefmt::local_time(r, r - now >= 86_400)]),
         None => f("{0}: {1} %", &[&name, &used]),
     }
+}
+
+/// The system monitor next to the limits, short: `CPU 24% RAM 58% ↑820 KB/s ↓1.2 MB/s`, each
+/// value as chosen (memory in GB, the GPU's video memory, the disks' rates); `–` for one that
+/// couldn't be read.
+fn monitor_label(m: &Monitor, s: &Sample) -> String {
+    let dash = || "–".to_string();
+    let pct = |v: Option<f32>| v.map_or_else(dash, |v| format!("{v:.0}%"));
+    let gb = |v: Option<f64>| v.map_or_else(dash, sysmon::gb);
+    let rate = |v: Option<f64>| v.map_or_else(dash, sysmon::rate);
+    let mut parts = Vec::new();
+    if m.cpu {
+        parts.push(format!("CPU {}", pct(s.cpu)));
+    }
+    if m.ram {
+        parts.push(format!("RAM {}", if m.ram_gb { gb(s.ram_bytes.map(|(used, _)| used)) } else { pct(s.ram) }));
+    }
+    if m.gpu {
+        parts.push(format!("GPU {}", if m.gpu_memory { gb(s.vram.map(|(used, _)| used)) } else { pct(s.gpu) }));
+    }
+    if m.net {
+        parts.push(format!("↑{} ↓{}", rate(s.up), rate(s.down)));
+    }
+    if m.disk {
+        parts.push(if m.disk_rates {
+            format!("R {} W {}", rate(s.disk_read), rate(s.disk_write))
+        } else {
+            format!("{} {}", t("Disk"), pct(s.disk))
+        });
+    }
+    parts.join("  ")
 }
 
 /// `GPG key unlocked · locks in about 23m`.
@@ -271,6 +315,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
@@ -308,6 +353,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
         assert_eq!(v.menu[3], Entry::Separator);
@@ -330,6 +376,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
@@ -348,6 +395,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
@@ -369,6 +417,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
@@ -390,6 +439,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
@@ -418,6 +468,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         };
         let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
         let without = build(&state(false));
@@ -444,6 +495,7 @@ mod tests {
             pairing: false,
             gpg,
             mine: &[],
+            monitor: None,
         };
         let line = |v: &View| {
             v.menu.iter().find_map(|e| matches!(e, Entry::Info(l) if l.starts_with("GPG")).then(|| e.clone()))
@@ -495,6 +547,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &mine,
+            monitor: None,
         });
         assert_eq!(v.menu[2], Entry::Info("shop · Working · !42 Pipeline failed · Fix the login".into()));
         let at = v.menu.iter().position(|e| *e == Entry::Info("Your merge and pull requests".into())).unwrap();
@@ -522,7 +575,36 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         }
+    }
+
+    #[test]
+    fn shows_the_pcs_load_next_to_the_limits() {
+        i18n::set(Choice::English);
+        let now = 1_794_398_400;
+        let u = usage(now);
+        let all = Monitor { on: true, cpu: true, ram: true, gpu: true, net: true, disk: true, ..Monitor::default() };
+        let sample = Sample {
+            cpu: Some(24.4),
+            ram: Some(58.0),
+            ram_bytes: Some((18.6 * sysmon::GIB, 32.0 * sysmon::GIB)),
+            up: Some(820_000.0),
+            down: Some(1_234_000.0),
+            disk_read: Some(2_000_000.0),
+            ..Sample::default()
+        };
+        let v = build(&State { usage: Some(&u), monitor: Some((all, sample)), ..empty() });
+        assert_eq!(v.label, "42% 60% │ CPU 24%  RAM 58%  GPU –  ↑820 KB/s ↓1.2 MB/s  Disk –");
+        assert!(v.tooltip.contains(&"CPU: 24 %".to_string()), "{:?}", v.tooltip);
+        assert!(v.tooltip.contains(&"RAM: 18.6 GB of 32.0 GB · 58 %".to_string()), "{:?}", v.tooltip);
+        // Shown the other ways: memory in GB, the disks' rates.
+        let other = Monitor { ram_gb: true, disk_rates: true, cpu: false, gpu: false, net: false, ..all };
+        let v = build(&State { monitor: Some((other, sample)), ..empty() });
+        assert_eq!(v.label, "RAM 18.6 GB  R 2.0 MB/s W –");
+        // Nothing chosen: the label is the limits'.
+        let none = Monitor { on: true, ..Monitor::default() };
+        assert_eq!(build(&State { usage: Some(&u), monitor: Some((none, sample)), ..empty() }).label, "42% 60%");
     }
 
     #[test]
@@ -549,6 +631,7 @@ mod tests {
             pairing: false,
             gpg: None,
             mine: &[],
+            monitor: None,
         });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));

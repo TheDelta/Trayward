@@ -134,7 +134,7 @@ src/                 the Windows app
     weeks.rs         the weeks, Monday to Sunday or from reset to reset
   live_window.rs     the live view (an extension): one session's prompts, replies, tool calls, what it waits for
   rich_view.rs       draws Markdown as the core reads it (rich.rs): styled text, lists, code, quotes, tables
-  sysmon.rs          the optional system monitor: CPU, memory, GPU, network, disk (off by default)
+  sysmon.rs          the optional system monitor's readings on Windows: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
   settings_window/   the settings window:
     mod.rs           the window, what it shows (Model) and what a click does (Action)
@@ -229,6 +229,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      and what the phone and the PC hear)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
+  sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
   demo.rs            demo mode: made-up sessions, transcripts, usage and history

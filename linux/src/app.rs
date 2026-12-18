@@ -84,6 +84,8 @@ enum Event {
     WebTyped(Box<(web::page::Job, trayward_core::terminal::Typed)>),
     /// What GitLab and GitHub say of the sessions' branches and the user's requests.
     Forge(Box<forge::Snapshot>),
+    /// The system monitor's second.
+    Monitor(Box<trayward_core::sysmon::Sample>),
 }
 
 /// The reader of merge and pull requests (the core's), and what it's told.
@@ -258,6 +260,9 @@ struct App {
     gpg_check: Option<gpg::Check>,
     /// Merge and pull requests: the reader and what it said.
     forges: Forges,
+    /// The values the system monitor samples (its bits), and its last second.
+    monitor_on: Arc<std::sync::atomic::AtomicU8>,
+    monitor: Option<trayward_core::sysmon::Sample>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -398,6 +403,11 @@ impl App {
         let saved = store::load();
         let gpg = gpg::Timer::new(saved.gpg_unlocked);
         let forges = Forges::spawn(prefs.forge, &events);
+        let to = events.clone();
+        let monitor_on = trayward_core::sysmon::spawn::<crate::sysmon::Sampler>(move |sample| {
+            let _ = to.send(Event::Monitor(Box::new(sample)));
+        });
+        monitor_on.store(prefs.monitor.bits(), Ordering::Relaxed);
         let web = (!demo::active()).then(|| {
             let to = events.clone();
             let web = crate::web::Web::start(saved.web_devices.clone(), move |report| {
@@ -456,6 +466,8 @@ impl App {
             gpg,
             gpg_check: None,
             forges,
+            monitor_on,
+            monitor: None,
             events,
             changed: true,
             view_at: now,
@@ -532,6 +544,7 @@ impl App {
             pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
             gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
             mine: &mine,
+            monitor: self.monitor.map(|s| (self.prefs.monitor, s)),
         })
     }
 
@@ -741,6 +754,10 @@ impl App {
         self.configure_mqtt();
         self.readers.set(&self.prefs);
         self.forges.on.store(self.prefs.forge, Ordering::Relaxed);
+        self.monitor_on.store(self.prefs.monitor.bits(), Ordering::Relaxed);
+        if self.prefs.monitor.bits() == 0 {
+            self.monitor = None;
+        }
         self.idle.set(self.prefs.away);
         self.configure_web();
         if self.tracking.is_some() {
@@ -861,6 +878,8 @@ impl App {
                 self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
             }
             Event::Forge(snap) => self.on_forge(*snap),
+            // A sample can still come after it was switched off.
+            Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
                 let error = status.err();

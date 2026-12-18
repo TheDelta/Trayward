@@ -1,5 +1,6 @@
 //! The settings window: the Linux app's settings (`prefs.rs`), Claude Code hooks (Trayward's
-//! hooks in Claude Code's settings), GitLab and GitHub (`forge.rs`), away mode (`away.rs`), MQTT
+//! hooks in Claude Code's settings), GitLab and GitHub (`forge.rs`), the system monitor
+//! (`monitor.rs`), away mode (`away.rs`), MQTT
 //! (`mqtt.rs`) and starting at login, in GNOME's
 //! preference rows. Each change is saved at once and the tray told; the demo changes nothing
 //! of the user's.
@@ -14,7 +15,7 @@ use std::rc::Rc;
 use trayward_core::{demo, tracking, usage};
 
 /// The settings' pages, by the name a window is opened on (`trayward-gtk web`).
-pub const PAGES: [&str; 5] = ["general", "forge", "away", "mqtt", "web"];
+pub const PAGES: [&str; 6] = ["general", "forge", "monitor", "away", "mqtt", "web"];
 
 /// The settings window's pages (its view stack), to show another.
 pub fn pages_of(window: &impl IsA<gtk::Widget>) -> Option<adw::ViewStack> {
@@ -50,6 +51,8 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     };
     let forge = super::forge::page(&prefs, &toasts);
     stack.add_titled_with_icon(&forge, Some("forge"), t("GitLab and GitHub"), "network-server-symbolic");
+    let monitor = one(super::monitor::group(&prefs, &toasts));
+    stack.add_titled_with_icon(&monitor, Some("monitor"), t("System monitor"), "utilities-system-monitor-symbolic");
     let away = one(super::away::group(&prefs, &toasts));
     stack.add_titled_with_icon(&away, Some("away"), t("Away mode"), "phone-symbolic");
     let mqtt = one(super::mqtt::group(&prefs, &toasts));
