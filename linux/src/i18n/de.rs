@@ -19,7 +19,7 @@ pub const DE: Table = &[
     ("Sessions working: {0}", "Arbeitende Sitzungen: {0}"),
     ("{0}: {1} % · resets {2}", "{0}: {1} % · Reset {2}"),
     ("{0}: {1} %", "{0}: {1} %"),
-    // From app.rs:
+    // From app/ (mod.rs, run.rs):
     ("Back to work, Claude is ready.", "Weiter geht's, Claude ist bereit."),
     ("No D-Bus session: {0}", "Keine D-Bus-Sitzung: {0}"),
     ("Trayward is running already.", "Trayward läuft schon."),

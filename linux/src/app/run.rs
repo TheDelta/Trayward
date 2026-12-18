@@ -130,7 +130,6 @@ impl App {
         let collector = collector::spawn(&config_dir, move |snap| {
             let _ = sent.send(Event::Snapshot(Box::new(snap)));
         });
-        let now = Instant::now();
         let to_loop = events.clone();
         let mqtt = mqtt::Publisher::new(mqtt::spawn(move |status| {
             let _ = to_loop.send(Event::Mqtt(status));
@@ -138,7 +137,6 @@ impl App {
         let prefs = Prefs::load();
         let readers = Readers::spawn(&prefs, &events);
         let saved = store::load();
-        let gpg = gpg::Timer::new(saved.gpg_unlocked);
         let forges = Forges::spawn(prefs.forge, &events);
         let to = events.clone();
         let monitor_on = trayward_core::sysmon::spawn::<crate::sysmon::Sampler>(move |sample| {
@@ -164,53 +162,24 @@ impl App {
             }));
             web
         });
-        App {
+        App::of(Parts {
             config_dir,
-            saved,
-            writer: store::Writer::spawn(),
-            prefs,
             autostart: !demo::active() && autostart::enabled(),
-            tracking: None,
-            problem: None,
-            refresh: Refresh::default(),
-            fetching: false,
-            next_fetch: now,
-            next_snapshot: now,
-            collector,
             code: os::find_program("code"),
             windows: windows_program(),
             // Not in the demo, whose sessions' processes are made up.
             switch: if demo::active() { None } else { switch::way() },
-            shell: false,
-            started: now,
-            week_pending: None,
-            sounds: chimes::Gate::default(),
-            push: None,
-            away: away::Waiting::default(),
-            read_at: None,
+            archived: vscode_state::archived_sessions,
+            saved,
+            prefs,
+            collector,
             mqtt,
-            mqtt_password: None,
-            mqtt_error: None,
-            codex: codex::Snapshot::default(),
-            copilot: Vec::new(),
-            copilot_quota: None,
             readers,
-            idle: idle::Watch::spawn(),
-            cache_warned: HashMap::new(),
             web,
-            web_pin: None,
-            sending: crate::send::Sending::default(),
-            gpg,
-            gpg_check: None,
             forges,
             monitor_on,
-            monitor: None,
-            live: crate::live::Live::default(),
             events,
-            changed: true,
-            view_at: now,
-            quit: false,
-        }
+        })
     }
 
     /// The loop: D-Bus calls, the menu's clicks, the readers' results, the timers.
