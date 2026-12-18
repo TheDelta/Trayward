@@ -1,9 +1,10 @@
 //! The statistics window: what Claude Code did in a period (today, the last 7 or 30 days, all
 //! time), from its transcripts as the core counts them (`trayward_core::stats::overview`):
-//! the totals, the projects, the models, the tools and commands, the sessions that wrote the
-//! most. A project or a session opens a page of its own, and so do the weeks; a session's page
-//! opens its live view (`live.rs`). Counting can take seconds: it runs on a thread, with a
-//! spinner meanwhile.
+//! the totals, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
+//! projects, the models, the tools and commands, the sessions that wrote the most, and the lists
+//! of tool calls, files, sessions and projects (`lists.rs`). A project or a session opens a page
+//! of its own, and so do the weeks; a session's page opens its live view (`live.rs`). Counting
+//! can take seconds: it runs on a thread, with a spinner meanwhile.
 
 use super::format::{count, duration};
 use crate::i18n::{f, t};
@@ -12,7 +13,7 @@ use gtk::{gdk, gio, glib};
 use std::collections::HashSet;
 use trayward_core::alerts::{self, Week};
 use trayward_core::registry::Source;
-use trayward_core::stats::{self, Overview, Period, SessionData};
+use trayward_core::stats::{self, Overview, Period, SessionData, SessionInfo};
 use trayward_core::transcripts::tokens;
 use trayward_core::{os, store, timefmt, usage, vscode_state};
 
@@ -151,9 +152,11 @@ fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::ActionRow {
     if let Some(s) = subtitle {
         row.set_subtitle(s);
     }
-    let label = gtk::Label::new(Some(value));
-    label.add_css_class("numeric");
-    row.add_suffix(&label);
+    if !value.is_empty() {
+        let label = gtk::Label::new(Some(value));
+        label.add_css_class("numeric");
+        row.add_suffix(&label);
+    }
     row
 }
 
@@ -210,6 +213,14 @@ fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::
     totals.add(&row(t("Tool calls"), None, &count(u64::from(s.tool_calls))));
     totals.add(&row(t("Errors"), None, &count(u64::from(s.errors))));
     content.append(&totals);
+    content.append(&activity(o));
+    if o.heat.iter().flatten().any(|n| *n > 0) {
+        let busy = group(t("Busiest hours"));
+        busy.set_description(Some(t("Prompts and replies by weekday and hour")));
+        busy.add(&card(&super::charts::heat(&o.heat)));
+        content.append(&busy);
+    }
+    content.append(&lists(o, project, nav));
 
     if project.is_none() && !o.projects.is_empty() {
         let projects = group(t("Projects"));
@@ -217,15 +228,7 @@ fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::
             let sessions =
                 if p.sessions == 1 { f("{0} session", &[&p.sessions]) } else { f("{0} sessions", &[&p.sessions]) };
             let (name, from, to, nav) = (p.name.clone(), o.from, o.to, nav.clone());
-            let open = move || {
-                let project = name.clone();
-                let work = move || {
-                    let offset = timefmt::offsets();
-                    stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
-                };
-                let name = name.clone();
-                push(&nav, &name.clone(), work, move |o, nav| page(o, Some(&name), nav));
-            };
+            let open = move || open_project(&nav, &name, from, to);
             projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
         }
         content.append(&projects);
@@ -257,6 +260,107 @@ fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::
         content.append(&top);
     }
     clamped(&content)
+}
+
+/// A chart in a group's frame.
+fn card(chart: &gtk::Widget) -> gtk::Widget {
+    let frame = gtk::Frame::builder().child(chart).build();
+    frame.add_css_class("view");
+    frame.upcast()
+}
+
+/// What a chart's bucket starting at `at` is called: its time within a day, else its day.
+fn bucket_name(at: i64, bucket: i64) -> String {
+    if bucket < 86_400 { os::local_time(at, false) } else { os::local_date(at) }
+}
+
+/// The period's chart: what Claude wrote per hour, day or week.
+fn activity(o: &Overview) -> gtk::Widget {
+    let chart = group(t("When Claude wrote"));
+    let values = o.buckets.iter().map(|(_, a)| (a.output + a.agent_output) as f64).collect();
+    let tips = o
+        .buckets
+        .iter()
+        .map(|(at, a)| {
+            let prompts = if a.prompts == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&a.prompts]) };
+            format!("{} · {} · {prompts}", bucket_name(*at, o.bucket), tokens(a.output + a.agent_output))
+        })
+        .collect();
+    let name = |b: Option<&(i64, stats::Activity)>| b.map(|(at, _)| bucket_name(*at, o.bucket)).unwrap_or_default();
+    let bars = super::charts::bars(values, tips, &name(o.buckets.first()), &name(o.buckets.last()));
+    chart.add(&card(&bars));
+    chart.upcast()
+}
+
+/// The lists: the period's tool calls and files, and every session and project (all of them
+/// only on the overview of all projects).
+fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::Widget {
+    use super::lists;
+    let all = group(t("Lists"));
+    let (from, to) = (o.from, o.to);
+    let calls = opens(row(t("Tool calls"), Some(t("Each call, the newest first")), ""), {
+        let nav = nav.clone();
+        move || {
+            let work = move || stats::calls(&roots(), from, to);
+            push(&nav, t("Tool calls"), work, |c: &Vec<stats::CallRow>, _| {
+                lists::page(c.clone(), lists::call_matches, lists::call_row)
+            });
+        }
+    });
+    all.add(&calls);
+    let files = opens(row(t("Files"), Some(t("Read or changed, the most changed first")), ""), {
+        let nav = nav.clone();
+        move || {
+            let work = move || stats::files(&roots(), from, to);
+            push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
+                lists::page(f.clone(), lists::file_matches, lists::file_row)
+            });
+        }
+    });
+    all.add(&files);
+    if project.is_some() {
+        return all.upcast();
+    }
+    let sessions = opens(row(t("All sessions"), Some(t("The latest first")), ""), {
+        let nav = nav.clone();
+        move || {
+            let work = || stats::sessions(&roots(), &archived());
+            push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
+                let nav = nav.clone();
+                lists::page(list.clone(), lists::session_matches, move |s| {
+                    let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
+                    opens(lists::session_row(s), move || open_session(&nav, &id, &title))
+                })
+            });
+        }
+    });
+    all.add(&sessions);
+    let projects = opens(row(t("All projects"), Some(t("The latest worked in first")), ""), {
+        let nav = nav.clone();
+        move || {
+            let work = || stats::projects(&stats::sessions(&roots(), &archived()));
+            push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
+                let nav = nav.clone();
+                lists::page(list.clone(), lists::project_matches, move |p| {
+                    let (name, nav) = (p.name.clone(), nav.clone());
+                    opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
+                })
+            });
+        }
+    });
+    all.add(&projects);
+    all.upcast()
+}
+
+/// Pushes project `name`'s page for `from..to`, counted on a thread.
+fn open_project(nav: &adw::NavigationView, name: &str, from: i64, to: i64) {
+    let project = name.to_string();
+    let work = move || {
+        let offset = timefmt::offsets();
+        stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
+    };
+    let name = name.to_string();
+    push(nav, &name.clone(), work, move |o, nav| page(o, Some(&name), nav));
 }
 
 /// Pushes session `id`'s page (titled `title`), counted on a thread.
@@ -309,6 +413,16 @@ fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
         about.set_description(Some(t("Its transcript is gone: these are the numbers Trayward kept.")));
     }
     content.append(&about);
+    if d.context.len() >= 2 {
+        let context = group(t("Context"));
+        context.set_description(Some(t("How much Claude read with each reply, as the session went on")));
+        let points = d.context.iter().map(|(at, n)| (*at as f64, *n as f64)).collect();
+        let name =
+            |p: Option<&(i64, u64)>| p.map(|(at, n)| format!("{} · {}", when(*at), tokens(*n))).unwrap_or_default();
+        let line = super::charts::line(points, &name(d.context.first()), &name(d.context.last()));
+        context.add(&card(&line));
+        content.append(&context);
+    }
 
     if !d.models.is_empty() {
         let models = group(t("Models"));

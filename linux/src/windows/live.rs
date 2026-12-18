@@ -2,7 +2,9 @@
 //! transcript on a thread only while the window is open (`trayward_core::live`), the replies
 //! drawn from their Markdown (`trayward_core::rich`): styled text, headings, lists, code,
 //! quotes and tables, a link's address shown after it and never opened. All of it goes into
-//! the text view as text with tags, never as markup.
+//! the text view as text with tags, never as markup. While the session waits for you in tmux,
+//! the dialog it shows comes under it, with the options that can be picked here (the tray reads
+//! and answers it: `live.rs` in the tray).
 
 use crate::i18n::t;
 use adw::prelude::*;
@@ -61,8 +63,11 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
         .build();
     let buffer = view.buffer();
     add_tags(&buffer);
-    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&view).build();
-    let (window, _toasts) = super::frame(app, t("Live view"), (760, 820), &header, &scroll);
+    let scroll =
+        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&view).build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&scroll);
+    let (window, _toasts) = super::frame(app, t("Live view"), (760, 820), &header, &content);
     window.set_widget_name(&format!("live:{id}"));
     if !trayward_core::hook::valid_session_id(id) {
         buffer.set_text(t("That isn't a session's id."));
@@ -85,6 +90,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
         let _ = sent.send((snapshot, found));
     });
     let watch = RefCell::new(Some(watch));
+    content.append(&dialog_bar(id, &scroll));
     let (view_alive, scroll_alive, title_alive) = (view.downgrade(), scroll.downgrade(), title.downgrade());
     glib::timeout_add_local(SHOW_EVERY, move || {
         let (Some(view), Some(scroll)) = (view_alive.upgrade(), scroll_alive.upgrade()) else {
@@ -106,6 +112,66 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
         glib::ControlFlow::Continue
     });
     window
+}
+
+/// The bar under the feed with the dialog session `id` shows while it waits for you, and the
+/// options that can be picked here; hidden while there's none. It asks the tray once a second
+/// while `alive` is shown.
+fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let bar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(10)
+        .margin_bottom(12)
+        .margin_start(16)
+        .margin_end(16)
+        .visible(false)
+        .build();
+    let asks = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    bar.append(&asks);
+    bar.append(&buttons);
+    let shown = RefCell::new(serde_json::Value::Null);
+    let (session, shown_bar) = (id.to_string(), bar.clone());
+    super::follow_state(alive, move |state| {
+        super::tray_call(super::TRAY_APP, "Look", Some(&(session.as_str(),).to_variant()));
+        let dialog = of_session(&state["live"], &session);
+        if *shown.borrow() == dialog {
+            return;
+        }
+        shown.replace(dialog.clone());
+        while let Some(child) = buttons.first_child() {
+            buttons.remove(&child);
+        }
+        let options = dialog["options"].as_array().cloned().unwrap_or_default();
+        shown_bar.set_visible(!options.is_empty());
+        let text: Vec<&str> = dialog["text"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+        asks.set_text(&text.join("\n"));
+        for option in options {
+            let (Some(number), Some(label)) =
+                (option[0].as_u64().and_then(|n| u32::try_from(n).ok()), option[1].as_str())
+            else {
+                continue;
+            };
+            let button = gtk::Button::with_label(label);
+            let session = session.clone();
+            let all = buttons.clone();
+            button.connect_clicked(move |_| {
+                // Once: the tray reads the dialog again after its key went.
+                all.set_sensitive(false);
+                super::tray_call(super::TRAY_APP, "Answer", Some(&(session.as_str(), number).to_variant()));
+            });
+            buttons.append(&button);
+        }
+        buttons.set_sensitive(true);
+    });
+    bar
+}
+
+/// The live view's dialog the tray sent, if it's session `id`'s.
+fn of_session(dialog: &serde_json::Value, id: &str) -> serde_json::Value {
+    if dialog["id"].as_str() == Some(id) { dialog.clone() } else { serde_json::Value::Null }
 }
 
 /// What the window's title says under "Live view": the session's project and title.

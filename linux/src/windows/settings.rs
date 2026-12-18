@@ -52,7 +52,7 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let forge = super::forge::page(&prefs, &toasts);
     stack.add_titled_with_icon(&forge, Some("forge"), t("GitLab and GitHub"), "network-server-symbolic");
     let monitor = one(super::monitor::group(&prefs, &toasts));
-    stack.add_titled_with_icon(&monitor, Some("monitor"), t("System monitor"), "utilities-system-monitor-symbolic");
+    stack.add_titled_with_icon(&monitor, Some("monitor"), t("System monitor"), "computer-symbolic");
     let away = one(super::away::group(&prefs, &toasts));
     stack.add_titled_with_icon(&away, Some("away"), t("Away mode"), "phone-symbolic");
     let mqtt = one(super::mqtt::group(&prefs, &toasts));

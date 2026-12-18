@@ -224,13 +224,19 @@ the web companion. A change applies at once.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
-worked, tool calls and errors), the projects, the models, the tools and commands used most, and
-the sessions that wrote the most. They're counted from Claude Code's transcripts on this PC, as on
-Windows. A project opens its own numbers for the period, a session its page (when it ran, its
-models and subagents, the space its files take, the command that resumes it in its folder), and
-the calendar button the weeks, Monday to Sunday. The page of a session that runs opens its **live
-view**: its prompts, replies and tool calls as they come, the replies' Markdown drawn (`trayward-gtk live <session id>` opens
-it too).
+worked, tool calls and errors), a chart of when Claude wrote and the week's busiest hours, the
+projects, the models, the tools and commands used most, and the sessions that wrote the most.
+They're counted from Claude Code's transcripts on this PC, as on Windows. The lists of the
+period's tool calls and files, and of every session and project, are searched as you type. A
+project opens its own numbers for the period, a session its page (when it ran, its context as it
+grew, its models and subagents, the space its files take, the command that resumes it in its
+folder), and the calendar button the weeks, Monday to Sunday.
+
+A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
+Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session that runs, or
+with `trayward-gtk live <session id>`. While the session waits for you in tmux, the dialog it shows
+comes under it with the options you can pick there (one-time Yes and No, a question's own), as on
+Windows: the key is pressed only if the dialog is still the one read.
 
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
@@ -242,8 +248,8 @@ distribution's packages update it.
 
 ## What's not there yet
 
-- **More of the Windows app's windows**: the statistics' lists of tool calls, files and
-  sessions, its charts; answering a dialog from the live view.
+- **More of the Windows app's windows**: the statistics' longest turns, failures and storage
+  pages, and sorting the lists.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

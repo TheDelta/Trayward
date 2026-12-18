@@ -35,6 +35,8 @@ pub enum Entry {
     Action(String, Action),
     /// A setting that is on or off.
     Toggle(String, Action, bool),
+    /// A submenu, with its entries.
+    Submenu(String, Vec<Entry>),
 }
 
 /// What a click in the menu does.
@@ -53,6 +55,12 @@ pub enum Action {
     Statistics,
     /// Opens the window that pairs a phone with the web companion.
     Pair,
+    /// Opens a Claude Code session's live view.
+    Live(String),
+    /// Not a click: the live view of a session is open and asks about its dialog.
+    LiveLook(String),
+    /// Not a click: an option of a session's dialog, picked in its live view.
+    LiveAnswer(String, u32),
     Quit,
     /// Not a click: the settings window saved, its settings are read again.
     Reload,
@@ -78,6 +86,8 @@ pub struct Row {
     pub can_open: bool,
     /// What its branch has on GitLab or GitHub: `!42 Pipeline failed`.
     pub change: Option<String>,
+    /// It has a live view (Claude Code's sessions).
+    pub live: bool,
 }
 
 /// One of the user's own merge or pull requests, as the menu lists it.
@@ -172,6 +182,19 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Separator);
         menu.push(Entry::Info(gpg_line(key)));
     }
+    // A session's live view, from a submenu: a click on the session itself switches to it.
+    let live: Vec<Entry> = s
+        .rows
+        .iter()
+        .filter(|r| r.live && s.windows)
+        .map(|r| {
+            let line = [Some(r.name.clone()), r.about.as_deref().map(|a| short(a, 40))].into_iter().flatten();
+            Entry::Action(line.collect::<Vec<_>>().join(" · "), Action::Live(r.id.clone()))
+        })
+        .collect();
+    if !live.is_empty() {
+        menu.push(Entry::Submenu(t("Live view").to_string(), live));
+    }
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
     menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
@@ -217,12 +240,13 @@ fn limit_line(name: &str, l: Limit, now: i64) -> String {
 
 /// The system monitor next to the limits, short: `CPU 24% RAM 58% ↑820 KB/s ↓1.2 MB/s`, each
 /// value as chosen (memory in GB, the GPU's video memory, the disks' rates); `–` for one that
-/// couldn't be read.
+/// couldn't be read. Each value keeps its width as it changes ([`pad`]), so the top bar doesn't
+/// shift every second.
 fn monitor_label(m: &Monitor, s: &Sample) -> String {
     let dash = || "–".to_string();
-    let pct = |v: Option<f32>| v.map_or_else(dash, |v| format!("{v:.0}%"));
-    let gb = |v: Option<f64>| v.map_or_else(dash, sysmon::gb);
-    let rate = |v: Option<f64>| v.map_or_else(dash, sysmon::rate);
+    let pct = |v: Option<f32>| pad(&v.map_or_else(dash, |v| format!("{v:.0}%")), 4);
+    let gb = |v: Option<f64>| pad(&v.map_or_else(dash, sysmon::gb), 7);
+    let rate = |v: Option<f64>| pad(&v.map_or_else(dash, sysmon::rate), 8);
     let mut parts = Vec::new();
     if m.cpu {
         parts.push(format!("CPU {}", pct(s.cpu)));
@@ -244,6 +268,13 @@ fn monitor_label(m: &Monitor, s: &Sample) -> String {
         });
     }
     parts.join("  ")
+}
+
+/// `text` widened to `width` characters with figure spaces before it (as wide as a digit where
+/// digits are all as wide, as in the top bar).
+fn pad(text: &str, width: usize) -> String {
+    let short = width.saturating_sub(text.chars().count());
+    format!("{}{text}", "\u{2007}".repeat(short))
 }
 
 /// `GPG key unlocked · locks in about 23m`.
@@ -294,6 +325,7 @@ mod tests {
             about: Some("Fix the login".into()),
             can_open,
             change: None,
+            live: true,
         }
     }
 
@@ -595,16 +627,38 @@ mod tests {
             ..Sample::default()
         };
         let v = build(&State { usage: Some(&u), monitor: Some((all, sample)), ..empty() });
-        assert_eq!(v.label, "42% 60% │ CPU 24%  RAM 58%  GPU –  ↑820 KB/s ↓1.2 MB/s  Disk –");
+        let f = '\u{2007}';
+        assert_eq!(
+            v.label,
+            format!("42% 60% │ CPU {f}24%  RAM {f}58%  GPU {f}{f}{f}–  ↑820 KB/s ↓1.2 MB/s  Disk {f}{f}{f}–")
+        );
         assert!(v.tooltip.contains(&"CPU: 24 %".to_string()), "{:?}", v.tooltip);
         assert!(v.tooltip.contains(&"RAM: 18.6 GB of 32.0 GB · 58 %".to_string()), "{:?}", v.tooltip);
         // Shown the other ways: memory in GB, the disks' rates.
         let other = Monitor { ram_gb: true, disk_rates: true, cpu: false, gpu: false, net: false, ..all };
         let v = build(&State { monitor: Some((other, sample)), ..empty() });
-        assert_eq!(v.label, "RAM 18.6 GB  R 2.0 MB/s W –");
+        assert_eq!(v.label, format!("RAM 18.6 GB  R 2.0 MB/s W {f}{f}{f}{f}{f}{f}{f}–"));
         // Nothing chosen: the label is the limits'.
         let none = Monitor { on: true, ..Monitor::default() };
         assert_eq!(build(&State { usage: Some(&u), monitor: Some((none, sample)), ..empty() }).label, "42% 60%");
+    }
+
+    #[test]
+    fn opens_a_sessions_live_view_from_a_submenu() {
+        i18n::set(Choice::English);
+        let mut codex = row("api", Status::Working, false);
+        codex.live = false;
+        let rows = [row("shop", Status::NeedsInput, true), codex];
+        let with = build(&State { rows: &rows, windows: true, ..empty() });
+        let live = with.menu.iter().find_map(|e| match e {
+            Entry::Submenu(label, entries) if label == "Live view" => Some(entries.clone()),
+            _ => None,
+        });
+        // Claude Code's sessions only: the others have no live view.
+        assert_eq!(live, Some(vec![Entry::Action("shop · Fix the login".into(), Action::Live("id-shop".into()))]));
+        // Without the windows' program there's no live view to open.
+        let without = build(&State { rows: &rows, windows: false, ..empty() });
+        assert!(!without.menu.iter().any(|e| matches!(e, Entry::Submenu(..))));
     }
 
     #[test]

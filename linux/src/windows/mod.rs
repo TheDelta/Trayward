@@ -9,8 +9,10 @@
 //! (`App1.Reload` over D-Bus).
 
 mod away;
+mod charts;
 mod forge;
 mod format;
+mod lists;
 mod live;
 mod monitor;
 mod mqtt;
@@ -183,21 +185,19 @@ fn tell_tray() {
     }
 }
 
-/// Shows a status line the tray sent (`{"tone", "text"}`) as `row`'s subtitle, with an icon in
-/// its tone's colour at its end (`icon`), hidden for a plain one. The line can hold paths, host
-/// names and errors: never read as markup.
+/// Shows a status line the tray sent (`{"tone", "text"}`) as `row`'s subtitle, with an icon at
+/// its end (`icon`) for one that needs a look or failed (one that works starts with ✓). The line
+/// can hold paths, host names and errors: never read as markup.
 fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &serde_json::Value) {
     let Some(text) = line["text"].as_str() else { return };
     row.upcast_ref::<adw::ActionRow>().set_use_markup(false);
     row.set_subtitle(text);
-    for class in ["success", "warning", "error", "accent"] {
+    for class in ["warning", "error"] {
         icon.remove_css_class(class);
     }
     let (name, class) = match line["tone"].as_str() {
-        Some("good") => ("emblem-ok-symbolic", "success"),
         Some("warn") => ("dialog-warning-symbolic", "warning"),
         Some("bad") => ("dialog-error-symbolic", "error"),
-        Some("info") => ("content-loading-symbolic", "accent"),
         _ => ("", ""),
     };
     icon.set_icon_name(Some(name));
