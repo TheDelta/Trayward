@@ -157,9 +157,16 @@ const Indicator = GObject.registerClass(
 
     _fillMenu(items) {
       this.menu.removeAll();
+      this._addItems(this.menu, items);
+    }
+
+    _addItems(menu, items) {
       for (const item of items) {
         let entry;
-        if (item.type === "separator") {
+        if (item.type === "submenu") {
+          entry = new PopupMenu.PopupSubMenuMenuItem(item.label);
+          this._addItems(entry.menu, item.items);
+        } else if (item.type === "separator") {
           entry = new PopupMenu.PopupSeparatorMenuItem();
         } else if (item.type === "toggle") {
           entry = new PopupMenu.PopupSwitchMenuItem(item.label, item.on);
@@ -179,7 +186,7 @@ const Indicator = GObject.registerClass(
             can_focus: false,
           });
         }
-        this.menu.addMenuItem(entry);
+        menu.addMenuItem(entry);
       }
     }
 
