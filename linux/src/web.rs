@@ -346,4 +346,59 @@ mod tests {
         assert_eq!(v["devices"][0]["may_send"], false);
         assert!(!v.to_string().contains("secret-hash"));
     }
+
+    /// The companion as the tray runs it, switched off: it takes what the window asks, keeps what
+    /// the companion reports, and tells the page nothing while off. (Never switched on here: that
+    /// would make certificates in the user's data folder.)
+    #[test]
+    fn runs_the_companion_as_the_window_asks() {
+        let (reports, _) = std::sync::mpsc::channel();
+        let reports = Mutex::new(reports);
+        let mut web = Web::start(Vec::new(), move |r| {
+            let _ = reports.lock().unwrap().send(r);
+        });
+        web.configure(false, 47100, None, false);
+        // Not Pair, Renew or Forget: they'd make or delete the certificates in the user's folder.
+        for ask in [
+            Ask::CancelPair,
+            Ask::Answer(true),
+            Ask::Revoke("d1".into()),
+            Ask::RevokeAll,
+            Ask::MaySend("d1".into(), true),
+        ] {
+            web.ask(ask);
+        }
+        let asking =
+            Asking { name: "iPhone".into(), from: "192.168.1.30".parse().unwrap(), expires: 9, check: "1".into() };
+        assert_eq!(web.report(Report::Asking(Some(asking))), None);
+        assert_eq!(web.asking().map(|a| a.name.as_str()), Some("iPhone"));
+        let listening =
+            State { phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]), ..State::default() };
+        web.report(Report::State(listening));
+        assert!(web.listening() && web.asking().is_some());
+        // It stopped listening: nobody can be asking.
+        web.report(Report::State(State::default()));
+        assert!(!web.listening() && web.asking().is_none());
+        web.report(Report::Code(Err("no network".into())));
+        let devices = vec![Device { id: "d1".into(), ..Device::default() }];
+        assert_eq!(web.report(Report::Devices(devices.clone())), Some(devices.clone()));
+        let v: Value = serde_json::from_str(&web.json(&devices, 0)).unwrap();
+        assert_eq!((v["phase"].as_str(), v["pin"].as_bool()), (Some("off"), Some(false)));
+        assert_eq!(v["code"]["error"], "no network");
+        // Off: the page gets nothing, no live view is read.
+        let status = data::Status::default();
+        web.publish(&status, 0);
+        assert!(web.live_ids().is_empty());
+        web.follow(std::collections::HashMap::new(), &|_: String, _: u64, _: Value| {});
+        web.feed("s1", 1, Value::Null);
+        // Its status for the page, as on: sent once, then again only when it changed.
+        web.on = true;
+        web.publish(&status, 1_000);
+        web.publish(&status, 1_500);
+        assert!(web.live_ids().is_empty(), "no session shows");
+        let pin = Pin::new("a long enough pin 4711").ok();
+        web.configure(false, 47100, pin, true);
+        assert!(!web.on);
+        assert!(terminals().not_here.contains("tmux"));
+    }
 }

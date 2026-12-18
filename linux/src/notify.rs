@@ -86,33 +86,39 @@ pub fn show_link(
     open: impl FnOnce(String) + Send + 'static,
 ) {
     std::thread::spawn(move || {
-        let Ok(conn) = Connection::new_session() else { return };
-        let clean = crate::tray::clean;
-        let actions = vec!["default".to_string(), crate::i18n::t("Open").to_string()];
-        let proxy = conn.with_proxy(NOTIFICATIONS, NOTIFICATIONS_PATH, Duration::from_secs(5));
-        let args = ("Trayward", 0u32, "", clean(&summary), clean(&body), actions, hints(sound), -1i32);
-        let Ok((id,)): Result<(u32,), _> = proxy.method_call(NOTIFICATIONS, "Notify", args) else { return };
-        for member in ["ActionInvoked", "NotificationClosed"] {
-            let mut rule = MatchRule::new_signal(NOTIFICATIONS, member);
-            rule.path = Some(NOTIFICATIONS_PATH.into());
-            if conn.add_match_no_cb(&rule.match_str()).is_err() {
-                return;
-            }
-        }
-        let until = Instant::now() + CLICK_WAIT;
-        while Instant::now() < until {
-            if conn.channel().read_write(Some(Duration::from_secs(5))).is_err() {
-                return;
-            }
-            while let Some(msg) = conn.channel().pop_message() {
-                match clicked(&msg, id) {
-                    Some(true) => return open(link),
-                    Some(false) => return,
-                    None => {}
-                }
-            }
+        if let Ok(conn) = Connection::new_session() {
+            show_link_on(&conn, &summary, &body, sound, link, open);
         }
     });
+}
+
+/// [`show_link`] on `conn`: shows it and waits for its click or its end (an hour at most).
+fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link: String, open: impl FnOnce(String)) {
+    let clean = crate::tray::clean;
+    let actions = vec!["default".to_string(), crate::i18n::t("Open").to_string()];
+    let proxy = conn.with_proxy(NOTIFICATIONS, NOTIFICATIONS_PATH, Duration::from_secs(5));
+    let args = ("Trayward", 0u32, "", clean(summary), clean(body), actions, hints(sound), -1i32);
+    let Ok((id,)): Result<(u32,), _> = proxy.method_call(NOTIFICATIONS, "Notify", args) else { return };
+    for member in ["ActionInvoked", "NotificationClosed"] {
+        let mut rule = MatchRule::new_signal(NOTIFICATIONS, member);
+        rule.path = Some(NOTIFICATIONS_PATH.into());
+        if conn.add_match_no_cb(&rule.match_str()).is_err() {
+            return;
+        }
+    }
+    let until = Instant::now() + CLICK_WAIT;
+    while Instant::now() < until {
+        if conn.channel().read_write(Some(Duration::from_secs(5))).is_err() {
+            return;
+        }
+        while let Some(msg) = conn.channel().pop_message() {
+            match clicked(&msg, id) {
+                Some(true) => return open(link),
+                Some(false) => return,
+                None => {}
+            }
+        }
+    }
 }
 
 /// What `msg` says of notification `id`: clicked (its default action), closed, or nothing.
@@ -147,6 +153,7 @@ mod tests {
         assert!(!silent.contains_key("sound-name"));
         assert_eq!(hints(Sound::Desktop).len(), 1);
     }
+
     #[test]
     fn a_click_is_its_default_action_on_it() {
         let signal = |member: &str| Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member).unwrap();
@@ -157,5 +164,48 @@ mod tests {
         assert_eq!(clicked(&signal("NotificationClosed").append2(8u32, 2u32), 7), None);
         assert_eq!(clicked(&signal("ActivationToken").append2(7u32, "x"), 7), None);
         assert_eq!(clicked(&signal("ActionInvoked"), 7), None);
+    }
+
+    #[test]
+    fn asks_the_desktop_to_show_it() {
+        use crate::test_bus::{Bus, notifications, wait};
+        let Some(bus) = Bus::start() else { return };
+        let (_desktop, calls) = notifications(&bus);
+        let conn = bus.local();
+        show(&conn, "a\0b", "body", Sound::Play(Kind::NeedsYou));
+        conn.channel().flush();
+        assert!(wait(|| !calls.lock().unwrap().is_empty()));
+        let (member, args) = calls.lock().unwrap()[0].clone();
+        assert_eq!(member, "Notify");
+        assert!(args.contains("\"ab\"") && args.contains("\"body\"") && args.contains("message-new-instant"), "{args}");
+    }
+
+    #[test]
+    fn a_clicked_notification_opens_its_link_and_a_closed_one_nothing() {
+        use crate::test_bus::{Bus, notifications, wait};
+        let Some(bus) = Bus::start() else { return };
+        let (_desktop, calls) = notifications(&bus);
+        for (signal, opens) in [("ActionInvoked", true), ("NotificationClosed", false)] {
+            let opened = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let kept = opened.clone();
+            let conn = bus.connection();
+            let shown = std::thread::spawn(move || {
+                let open = move |url| *kept.lock().unwrap() = Some(url);
+                show_link_on(&conn, "!42 merged", "shop", Sound::Silent, "https://example.org/42".into(), open);
+            });
+            let asked = calls.lock().unwrap().len();
+            assert!(wait(|| calls.lock().unwrap().len() > asked));
+            assert!(calls.lock().unwrap()[asked].1.contains("default"), "it has a default action");
+            // Its matches are set right after the answer.
+            std::thread::sleep(Duration::from_millis(100));
+            let desktop = bus.connection();
+            let m = Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, signal).unwrap();
+            let m = if opens { m.append2(7u32, "default") } else { m.append2(7u32, 2u32) };
+            desktop.channel().send(m).unwrap();
+            desktop.channel().flush();
+            assert!(wait(|| shown.is_finished()), "{signal} ends the wait");
+            let want = opens.then(|| "https://example.org/42".to_string());
+            assert_eq!(*opened.lock().unwrap(), want);
+        }
     }
 }

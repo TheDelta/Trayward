@@ -239,8 +239,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   timefmt.rs         time formats
 linux/src/           the Linux app (a preview: docs/linux.md), a library and two programs, empty on other systems:
   lib.rs             what the two share
-  main.rs, app.rs    `trayward-linux` (installed as `trayward`), the tray: its state and loop (refreshing,
-                     sessions, notifications, the menu's clicks, away mode, MQTT, the other agents)
+  main.rs, app/      `trayward-linux` (installed as `trayward`), the tray: its state and what each event does
+                     (app/mod.rs: refreshing, sessions, notifications, the menu's clicks, away mode, MQTT,
+                     the other agents; tested), its wiring (app/run.rs: the bus, the readers, the loop)
   prefs.rs           its settings (~/.config/trayward/settings.json), read and written by both programs
   program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
@@ -260,6 +261,7 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
   notify.rs, autostart.rs  notifications (org.freedesktop.Notifications); "Start at login" (XDG autostart)
+  test_bus.rs        the tests' own D-Bus (a private dbus-daemon) with stand-ins for the desktop's services
   hooks.rs           Claude Code hooks (instant feedback): the hook mode's message over a Unix socket in $XDG_RUNTIME_DIR
   switch.rs, x11.rs  switching to a session's window: a KWin script on KDE, EWMH on X11 (libX11 loaded at run time),
                      the GNOME Shell extension on GNOME

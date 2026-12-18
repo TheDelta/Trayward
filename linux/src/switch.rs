@@ -88,7 +88,11 @@ fn kwin_script(pids: &[u32]) -> String {
 
 /// Asks Trayward's GNOME Shell extension to bring the window to the front.
 fn shell(pids: &[u32]) -> bool {
-    let Ok(conn) = Connection::new_session() else { return false };
+    Connection::new_session().is_ok_and(|conn| shell_on(&conn, pids))
+}
+
+/// [`shell`] on `conn`.
+fn shell_on(conn: &Connection, pids: &[u32]) -> bool {
     let shell = conn.with_proxy(SHELL, "/io/github/thedelta/Trayward/Shell", Duration::from_secs(2));
     shell.method_call::<(bool,), _, _, _>(SHELL, "Raise", (pids.to_vec(),)).is_ok_and(|(raised,)| raised)
 }
@@ -101,10 +105,15 @@ static KWIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Loads the script into KWin, runs it and unloads it; whether KWin took it.
 fn kwin(pids: &[u32]) -> bool {
-    let _one = KWIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (Ok(conn), Some(dir)) = (Connection::new_session(), std::env::var_os("XDG_RUNTIME_DIR")) else { return false };
-    let file = Path::new(&dir).join("trayward").join("switch.js");
-    if std::fs::create_dir_all(file.parent().unwrap_or(Path::new(&dir))).is_err()
+    kwin_on(&conn, Path::new(&dir), pids)
+}
+
+/// [`kwin`] on `conn`, the script written in the runtime folder `dir`.
+fn kwin_on(conn: &Connection, dir: &Path, pids: &[u32]) -> bool {
+    let _one = KWIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = dir.join("trayward").join("switch.js");
+    if std::fs::create_dir_all(file.parent().unwrap_or(dir)).is_err()
         || std::fs::write(&file, kwin_script(pids)).is_err()
     {
         return false;
@@ -169,5 +178,51 @@ mod tests {
         assert!(script.contains("workspace.activeWindow = found"));
         assert!(script.contains("workspace.activeClient = found"));
         assert!(script.contains("    found = windows.find("), "{script}");
+    }
+
+    #[test]
+    fn asks_the_extension_to_raise_the_window() {
+        use crate::test_bus::Bus;
+        let Some(bus) = Bus::start() else { return };
+        assert!(!shell_on(&bus.connection(), &[5, 1]), "no extension: nothing raised");
+        let _shell = bus.serve(crate::tray::SHELL, |msg, _| {
+            let pids: Vec<u32> = msg.read1().unwrap();
+            Some(msg.method_return().append1(pids == [5, 1]))
+        });
+        assert!(shell_on(&bus.connection(), &[5, 1]));
+        assert!(!shell_on(&bus.connection(), &[9]));
+    }
+
+    #[test]
+    fn runs_its_script_in_kwin_and_takes_it_out_again() {
+        use crate::test_bus::{Bus, Dir};
+        use std::sync::{Arc, Mutex};
+        let Some(bus) = Bus::start() else { return };
+        let dir = Dir::new("kwin");
+        assert!(!kwin_on(&bus.connection(), dir.path(), &[5]), "no KWin: not switched");
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = calls.clone();
+        let _kwin = bus.serve("org.kde.KWin", move |msg, _| {
+            let member = msg.member().unwrap().to_string();
+            let path = msg.path().unwrap().to_string();
+            if member == "loadScript" {
+                let (file, _): (String, String) = msg.read2().unwrap();
+                assert!(std::fs::read_to_string(file).unwrap().contains("const pids = [5];"));
+            }
+            kept.lock().unwrap().push(format!("{path} {member}"));
+            Some(match member.as_str() {
+                "loadScript" => msg.method_return().append1(3i32),
+                "unloadScript" => msg.method_return().append1(true),
+                // KWin 6's place for the script.
+                "run" if path == "/Scripting/Script3" => msg.method_return(),
+                _ => msg.error(&"org.freedesktop.DBus.Error.UnknownObject".into(), c"no such object"),
+            })
+        });
+        assert!(kwin_on(&bus.connection(), dir.path(), &[5]));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["/Scripting unloadScript", "/Scripting loadScript", "/Scripting/Script3 run", "/Scripting unloadScript"]
+        );
+        assert!(!dir.path().join("trayward").join("switch.js").exists(), "the script's file is gone");
     }
 }

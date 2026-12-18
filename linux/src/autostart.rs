@@ -16,18 +16,23 @@ pub fn enabled() -> bool {
 /// Starts Trayward at login from now on (`on`), or no longer.
 pub fn set(on: bool) -> Result<(), String> {
     let path = path().ok_or_else(|| crate::i18n::t("There's no folder for settings (HOME isn't set)").to_string())?;
+    // The tray's program, also when the settings window asks.
+    set_at(&path, on, || crate::program::tray().map(PathBuf::from))
+}
+
+/// [`set`] with the entry at `path`, starting the program `exe` says.
+fn set_at(path: &Path, on: bool, exe: impl FnOnce() -> Result<PathBuf, String>) -> Result<(), String> {
     if !on {
-        return match std::fs::remove_file(&path) {
+        return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         };
     }
-    // The tray's program, also when the settings window asks.
-    let exe = PathBuf::from(crate::program::tray()?);
+    let exe = exe()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, entry(&exe)).map_err(|e| e.to_string())
+    std::fs::write(path, entry(&exe)).map_err(|e| e.to_string())
 }
 
 /// The autostart entry that starts `exe`.
@@ -75,5 +80,26 @@ mod tests {
         assert_eq!(quoted("/opt/my apps/trayward"), "\"/opt/my apps/trayward\"");
         assert_eq!(quoted("/a$b/50%"), "\"/a\\\\$b/50%%\"");
         assert_eq!(quoted("/x\"y"), "\"/x\\\\\"y\"");
+    }
+
+    #[test]
+    fn switched_on_and_off_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("trayward-autostart-{}", std::process::id()));
+        let path = dir.join("autostart").join("trayward.desktop");
+        let exe = || Ok(PathBuf::from("/usr/bin/trayward"));
+        set_at(&path, true, exe).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Exec=\"/usr/bin/trayward\""));
+        set_at(&path, false, exe).unwrap();
+        assert!(!path.exists());
+        // Off twice is still off; no program found: nothing written, and why.
+        set_at(&path, false, exe).unwrap();
+        assert_eq!(set_at(&path, true, || Err("gone".into())), Err("gone".into()));
+        assert!(!path.exists());
+        // A folder where the file should be: it says why.
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(set_at(&path, false, exe).is_err());
+        assert!(set_at(&path, true, exe).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = enabled();
     }
 }

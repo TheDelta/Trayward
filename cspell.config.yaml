@@ -62,6 +62,7 @@ words:
   - bufs
   - bugtracker
   - buildroot
+  - busconfig
   - cairo
   - Cascadia
   - charliermarsh
@@ -232,9 +233,11 @@ words:
   - noarch
   - nocapture
   - nodelay
+  - nofork
   - nologo
   - nonblocking
   - nonoverlapping
+  - nopidfile
   - nordlynx
   - nosniff
   - npkgrel
@@ -360,6 +363,7 @@ words:
   - Thursday
   - thursday
   - timefmt
+  - tmpdir
   - tojson
   - toks
   - tolower
