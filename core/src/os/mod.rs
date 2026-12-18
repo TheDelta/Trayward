@@ -32,6 +32,8 @@ mod platform;
 mod paths;
 pub mod proc_stat;
 pub mod sqlite;
+#[cfg(any(windows, target_os = "linux"))]
+mod tls_server;
 
 pub use paths::PathRules;
 pub use platform::crypto::{random, sha256};

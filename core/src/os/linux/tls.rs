@@ -7,44 +7,23 @@
 //! - As a server, for the web companion: TLS 1.3 only, with the certificate and key
 //!   Trayward made (`cert.rs`).
 
+use crate::os::tls_server::{Polled, Session};
 use openssl::ssl::{HandshakeError, SslAcceptor, SslConnector, SslMethod, SslStream, SslVersion};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// The server's side of a TLS connection. Its reads wait at most the socket's read time
-/// limit, then say `WouldBlock` (what was read so far is kept): the caller looks at the
-/// time and whether to stop, and reads on. Past its deadline ([`ServerStream::set_deadline`])
-/// a read says `WouldBlock` at once, also in the middle of a TLS record.
-pub struct ServerStream(SslStream<Polled>);
+/// The server's side of a TLS connection (the same on every system: `os::tls_server`).
+pub type ServerStream = crate::os::tls_server::ServerStream<SslStream<Polled>>;
 
-/// A TCP stream whose reads that run out of time say `WouldBlock`, and from its deadline
-/// on read nothing more.
-struct Polled {
-    tcp: TcpStream,
-    until: Option<Instant>,
-}
-
-impl Read for Polled {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        self.tcp.read(out).map_err(|e| match e.kind() {
-            io::ErrorKind::TimedOut => io::ErrorKind::WouldBlock.into(),
-            _ => e,
-        })
-    }
-}
-
-impl Write for Polled {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.tcp.write(data)
+impl Session for SslStream<Polled> {
+    fn polled(&mut self) -> &mut Polled {
+        self.get_mut()
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.tcp.flush()
+    fn close(&mut self) {
+        let _ = self.shutdown();
     }
 }
 
@@ -60,7 +39,7 @@ impl ServerStream {
         let mut made = cred.0.accept(Polled { tcp, until: Some(until) });
         loop {
             match made {
-                Ok(stream) => return Ok(ServerStream(stream)),
+                Ok(stream) => return Ok(crate::os::tls_server::ServerStream(stream)),
                 Err(HandshakeError::SetupFailure(e)) => return Err(io::Error::other(e)),
                 Err(HandshakeError::Failure(m)) => return Err(io::Error::other(m.into_error())),
                 Err(HandshakeError::WouldBlock(_)) if Instant::now() >= until || !go_on() => {
@@ -70,35 +49,9 @@ impl ServerStream {
             }
         }
     }
-
-    /// From `until` on, reads get nothing more: they say `WouldBlock` at once.
-    pub fn set_deadline(&mut self, until: Instant) {
-        self.0.get_mut().until = Some(until);
-    }
-
-    /// Ends the connection the TLS way (a close notification), before it closes.
-    pub fn close(&mut self) {
-        let _ = self.0.shutdown();
-    }
 }
 
-impl Read for ServerStream {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.0.read(out)
-    }
-}
-
-impl Write for ServerStream {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-/// A server's credentials: its certificate and key, for [`ServerStream::accept`].
+/// A server's credentials: its certificate and key, for `ServerStream::accept`.
 #[derive(Clone)]
 pub struct ServerCred(Arc<SslAcceptor>);
 
