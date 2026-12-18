@@ -230,7 +230,10 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      when it's read again, what a pick presses)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
-  lists.rs           how the statistics' lists are searched and sorted, and what Claude Code's folders are for
+  lists.rs           how the statistics' lists are searched and sorted (the weeks too), what Claude Code's folders
+                     are for, what a limit's week says of itself and its days
+  export.rs          the statistics' lists as CSV, the same in both apps: the file's name, text kept from
+                     running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
@@ -256,7 +259,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
                      its pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs, their pages and the pairing
                      window; statistics.rs, a period, a project, a session, the weeks; lists.rs, its lists;
-                     charts.rs, its charts; live.rs, a session's live view and its dialog; format.rs)
+                     charts.rs, its charts; export.rs, saving a list as CSV; live.rs, a session's live view and its
+                     dialog; format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars

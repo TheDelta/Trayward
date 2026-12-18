@@ -203,6 +203,16 @@ pub const DE: Table = &[
     ("Alike errors grouped", "Ähnliche Fehler zusammengefasst"),
     ("The space Claude Code's own folders take", "Der Platz, den die Ordner von Claude Code belegen"),
     ("Largest first", "Die größten zuerst"),
+    // From windows/statistics.rs and export.rs (weeks by reset, CSV):
+    ("Monday to Sunday; a week's numbers are saved once it's over", "Montag bis Sonntag; die Zahlen einer Woche werden gespeichert, sobald sie vorbei ist"),
+    ("Monday to Sunday", "Montag bis Sonntag"),
+    ("Reset periods", "Reset-Zeiträume"),
+    ("used", "verbraucht"),
+    ("No weekly limit data yet.", "Noch keine Daten zum Wochenlimit."),
+    ("Save as CSV", "Als CSV speichern"),
+    ("From reset to reset: the weekly limit's use, day by day", "Von Reset zu Reset: der Verbrauch des Wochenlimits, Tag für Tag"),
+    ("busiest day {0} · days over {1}", "stärkster Tag {0} · Tage drüber {1}"),
+    ("They show once Trayward has read the weekly limit.", "Sie erscheinen, sobald Trayward das Wochenlimit gelesen hat."),
     // From windows/mqtt.rs:
     ("Limits and sessions to your broker, for Home Assistant: it finds the entities by itself. Only names and states go out, no prompts.", "Limits und Sitzungen an deinen Broker, für Home Assistant: Es findet die Entitäten von selbst. Es gehen nur Namen und Zustände raus, keine Prompts."),
     ("Publish to the broker below", "An den Broker unten senden"),

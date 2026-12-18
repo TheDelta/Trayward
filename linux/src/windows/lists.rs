@@ -22,25 +22,41 @@ pub struct Sort<T, O> {
     pub sort: fn(&mut [&T], O, bool),
 }
 
+/// Saving a list as CSV: the kind in the file's name (`trayward-files-….csv`), and the core's CSV
+/// of the rows found, in the list's order (`trayward_core::export`).
+pub struct Export<T> {
+    pub kind: &'static str,
+    pub csv: fn(&[&T]) -> String,
+}
+
+/// What a list page offers over its rows: a search field (`search`: whether a row matches what's
+/// typed), a choice of how they're sorted, and saving them as CSV.
+pub struct List<T, O> {
+    pub search: Option<fn(&T, &str) -> bool>,
+    pub sort: Option<Sort<T, O>>,
+    pub export: Option<Export<T>>,
+}
+
 /// A list page of `items` that isn't sorted: a search field over the rows `row` makes of those
-/// `matches` takes.
+/// `matches` takes, and with `export`, saving them as CSV.
 pub fn unsorted<T: 'static>(
     items: Vec<T>,
     matches: fn(&T, &str) -> bool,
+    export: Option<Export<T>>,
     row: impl Fn(&T) -> adw::ActionRow + 'static,
 ) -> gtk::Widget {
     // The order's type is any: there's none to pick.
-    page::<T, lists::FileSort>(items, matches, None, row)
+    let list: List<T, lists::FileSort> = List { search: Some(matches), sort: None, export };
+    page(items, list, row)
 }
 
-/// A list page of `items`: a search field over the rows `row` makes of those `matches` takes, and
-/// with `sort`, a choice of how they're sorted and which way.
+/// A list page of `items`: the rows `row` makes of them, with what `list` offers over them.
 pub fn page<T: 'static, O: Order>(
     items: Vec<T>,
-    matches: fn(&T, &str) -> bool,
-    sort: Option<Sort<T, O>>,
+    list: List<T, O>,
     row: impl Fn(&T) -> adw::ActionRow + 'static,
 ) -> gtk::Widget {
+    let List { search: matches, sort, export } = list;
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_top(18);
     content.set_margin_bottom(24);
@@ -48,38 +64,52 @@ pub fn page<T: 'static, O: Order>(
     content.set_margin_end(12);
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let search = gtk::SearchEntry::builder().placeholder_text(t("Search")).hexpand(true).build();
+    search.set_visible(matches.is_some());
     tools.append(&search);
+    // Without a search field, what's left sits at the right.
+    let gap = gtk::Box::builder().hexpand(true).visible(matches.is_none()).build();
+    tools.append(&gap);
     content.append(&tools);
-    let note = gtk::Label::builder().xalign(0.0).wrap(true).build();
+    let note = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
     note.add_css_class("dim-label");
     content.append(&note);
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-    list.add_css_class("boxed-list");
-    content.append(&list);
+    let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    rows.add_css_class("boxed-list");
+    content.append(&rows);
     if items.is_empty() {
         note.set_text(t("Nothing in this period"));
-        list.set_visible(false);
+        rows.set_visible(false);
     }
     // How it's sorted: by which order, the most first or not.
     let by = Rc::new(std::cell::Cell::new(sort.as_ref().map(|s| (s.first, s.first.most_first()))));
     let sorter = sort.as_ref().map(|s| s.sort);
-    let (items, row) = (Rc::new(items), Rc::new(row));
-    let fill: Rc<dyn Fn()> = {
-        let (list, note, search, by) = (list.clone(), note.clone(), search.clone(), by.clone());
+    let items = Rc::new(items);
+    // What the list shows, in its order: the rows that match the search, sorted.
+    let found: Rc<dyn Fn() -> Vec<usize>> = {
+        let (items, search, by) = (items.clone(), search.clone(), by.clone());
         Rc::new(move || {
-            while let Some(child) = list.first_child() {
-                list.remove(&child);
-            }
             let query = search.text().trim().to_string();
-            let mut found: Vec<&T> = items.iter().filter(|i| matches(i, &query)).collect();
+            let mut found: Vec<&T> = items.iter().filter(|i| matches.is_none_or(|m| m(i, &query))).collect();
             if let (Some(sort), Some((order, desc))) = (sorter, by.get()) {
                 sort(&mut found, order, desc);
             }
-            for item in found.iter().take(SHOWN) {
-                list.append(&row(item));
+            // Back to their places in `items` (what's found borrows them), by where they are in it.
+            let (base, size) = (items.as_ptr().addr(), std::mem::size_of::<T>().max(1));
+            found.iter().map(|f| (std::ptr::from_ref::<T>(f).addr() - base) / size).collect()
+        })
+    };
+    let fill: Rc<dyn Fn()> = {
+        let (rows, note, items, found) = (rows.clone(), note.clone(), items.clone(), found.clone());
+        Rc::new(move || {
+            while let Some(child) = rows.first_child() {
+                rows.remove(&child);
+            }
+            let shown = found();
+            for item in shown.iter().take(SHOWN).filter_map(|i| items.get(*i)) {
+                rows.append(&row(item));
             }
             if !items.is_empty() {
-                note.set_text(&shown_note(found.len(), items.len()));
+                note.set_text(&shown_note(shown.len(), items.len()));
             }
         })
     };
@@ -117,6 +147,14 @@ pub fn page<T: 'static, O: Order>(
         });
         tools.append(&choice);
         tools.append(&way);
+    }
+    if let Some(export) = export {
+        // The CSV has every row found, in the list's order, not only those shown.
+        let save = super::export::button(export.kind.to_string(), move || {
+            let rows: Vec<&T> = found().iter().filter_map(|i| items.get(*i)).collect();
+            (export.csv)(&rows)
+        });
+        tools.append(&save);
     }
     fill();
     search.connect_search_changed(move |_| fill());

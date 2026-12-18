@@ -206,6 +206,22 @@ impl Day {
         self.used.filter(|_| self.budget > 0.0).map(|u| u / self.budget * 100.0)
     }
 
+    /// What it used of its budget as a bar's fill: 1 is the whole budget, more when it went over;
+    /// a day without a budget that used some is full.
+    pub fn fill(&self) -> f64 {
+        match (self.used, self.budget > 0.0) {
+            (Some(u), true) => u / self.budget,
+            (Some(u), false) if u > 0.0 => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Its middle (what its weekday and date are named by: a window's first and last day can be
+    /// cut short).
+    pub fn middle(&self) -> i64 {
+        self.begin + (self.end - self.begin) / 2
+    }
+
     /// It used more than its budget.
     pub fn over(&self) -> bool {
         self.used.is_some_and(|u| u > self.budget + 0.05)
@@ -397,6 +413,20 @@ pub fn all_limit_weeks(
         all.insert(0, c);
     }
     all
+}
+
+/// The current window, as far as it is: the weekly limit's latest reading (`weekly`: percent used,
+/// when it resets) split into its days; none without one, or when it has reset.
+pub fn current_limit_week(
+    history: &[Sample],
+    weekly: Option<crate::usage::Limit>,
+    now: i64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> Option<LimitWeek> {
+    let w = weekly?;
+    let reset = w.resets_at.filter(|r| *r > now)?;
+    Some(LimitWeek::of(&plan_with(history, w.used_at(now), reset, now, split, offset)))
 }
 
 /// Average percent per day over the history: the rise within each window,
@@ -616,6 +646,23 @@ mod tests {
 
     fn on(plan: &str, at: i64, used: f64) -> Sample {
         Sample { plan: Some(plan.into()), ..s(at, used) }
+    }
+
+    #[test]
+    fn splits_the_current_window_into_its_days() {
+        let start = RESET - WEEK;
+        let now = start + 3 * DAY;
+        let h = [s(start, 0.0), s(now, 30.0)];
+        let split = (Budget::Adaptive, None);
+        let weekly = crate::usage::Limit { used: 30.0, resets_at: Some(RESET) };
+        let w = current_limit_week(&h, Some(weekly), now, split, &|_| 0).unwrap();
+        assert_eq!((w.resets_at, w.used), (RESET, 30.0));
+        assert_eq!(w.days[0].begin, start);
+        // No reading, no reset time, or one that has passed: none.
+        assert_eq!(current_limit_week(&h, None, now, split, &|_| 0), None);
+        let unknown = crate::usage::Limit { resets_at: None, ..weekly };
+        assert_eq!(current_limit_week(&h, Some(unknown), now, split, &|_| 0), None);
+        assert_eq!(current_limit_week(&h, Some(weekly), RESET + 1, split, &|_| 0), None);
     }
 
     #[test]

@@ -230,10 +230,13 @@ They're counted from Claude Code's transcripts on this PC, as on Windows. The li
 period's tool calls and files, its longest turns and common failures (each opens the calls that
 failed alike), and of every session and project, are searched as you type; files, sessions and
 projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
-own folders take, and each project's transcripts. A
+own folders take, and each project's transcripts. Each list and overview saves as CSV (the save
+button, as on Windows: what the list shows, in its order, all of it). A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
 grew, its models and subagents, the space its files take, the command that resumes it in its
-folder), and the calendar button the weeks, Monday to Sunday.
+folder), and the calendar button the weeks: Monday to Sunday, or from one reset of the weekly limit
+to the next, each with what it used day by day against the day's budget, as on Windows (the tray
+keeps each week of the limit once it's over).
 
 A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
 Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session that runs, or
@@ -255,8 +258,6 @@ distribution's packages update it.
   system's, and packages for ARM.
 - **The session mailbox** and **your own extensions** (Windows' Extensions page).
 - **The web companion's activity log**: what phones did and tried, in the settings.
-- In the statistics, **the weeks from one limit reset to the next** (Monday to Sunday only) and
-  **exporting a list as CSV**.
 - **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
   from outside.
 
