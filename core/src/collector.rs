@@ -46,19 +46,8 @@ pub struct Snapshot {
     pub gpg_check: Option<crate::gpg::Check>,
 }
 
-/// What the collector saw of the GPG signing key.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GpgReading {
-    pub cached: bool,
-    /// The agent's process id, while one runs.
-    pub agent: Option<u32>,
-    /// When the agent started (unix seconds): the key can't have been unlocked before.
-    pub agent_started: Option<i64>,
-    pub default_ttl: u64,
-    pub max_ttl: u64,
-    /// Latest signed commit in the repositories of the known sessions (unix seconds).
-    pub last_commit: Option<i64>,
-}
+/// What the collector saw of the GPG signing key (the GPG timer reads it).
+pub use crate::gpg::Reading as GpgReading;
 
 /// How often the GPG agent is asked (it starts a small program).
 const GPG_EVERY: Duration = Duration::from_secs(30);

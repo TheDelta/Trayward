@@ -182,6 +182,12 @@ Turn on **Start at login** in its menu to keep it: that writes
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
   password is kept in your desktop's keyring.
+- **The GPG key timer** (off until you switch it on, in the settings): when git signs your commits
+  with GnuPG (`commit.gpgsign`), how long the key stays unlocked, in the menu: `GPG key unlocked ·
+locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent doesn't say how
+  long is left, so it's worked out from when the key was unlocked and your last signed commit in
+  the sessions' repositories, as on Windows; Trayward only asks the agent, never unlocks or signs.
+  The setting's line says what's missing when there's nothing to watch.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -195,7 +201,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
 on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
-Claude Code hooks, hiding the sessions archived in VS Code, Codex and Copilot, how often the usage
+Claude Code hooks, hiding the sessions archived in VS Code, the GPG key timer, Codex and Copilot, how often the usage
 is asked for, starting at login and the language; on pages of their own away mode and its push
 service, MQTT and the web companion. A change applies at once.
 
@@ -221,7 +227,7 @@ distribution's packages update it.
 
 - **More of the Windows app's windows**: the statistics' lists of tool calls, files and
   sessions, its charts; answering a dialog from the live view.
-- Merge requests, the GPG timer, the system monitor.
+- Merge requests, the system monitor.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

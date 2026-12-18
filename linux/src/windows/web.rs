@@ -16,49 +16,16 @@ use std::rc::Rc;
 use trayward_core::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
 use trayward_core::{demo, os};
 
-const PATH: &str = "/io/github/thedelta/Trayward";
 const WEB: &str = "io.github.thedelta.Trayward.Web1";
-
-/// The tray's name on the bus (the demo's runs under its own).
-fn tray() -> &'static str {
-    if demo::active() { "io.github.thedelta.Trayward.Demo" } else { "io.github.thedelta.Trayward" }
-}
 
 /// Asks the tray's web companion to do `method` (with `args`), without waiting.
 fn call(method: &str, args: Option<&glib::Variant>) {
-    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
-    conn.call(
-        Some(tray()),
-        PATH,
-        WEB,
-        method,
-        args,
-        None,
-        gio::DBusCallFlags::NO_AUTO_START,
-        2000,
-        gio::Cancellable::NONE,
-        |_| {},
-    );
+    super::tray_call(WEB, method, args);
 }
 
 /// How the companion stands (`{}` when the tray doesn't run or has none), to `then`.
 fn state(then: impl FnOnce(Value) + 'static) {
-    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
-    conn.call(
-        Some(tray()),
-        PATH,
-        WEB,
-        "State",
-        None,
-        Some(glib::VariantTy::new("(s)").unwrap_or(glib::VariantTy::STRING)),
-        gio::DBusCallFlags::NO_AUTO_START,
-        2000,
-        gio::Cancellable::NONE,
-        move |answer| {
-            let text = answer.ok().and_then(|v| v.child_value(0).get::<String>()).unwrap_or_default();
-            then(serde_json::from_str(&text).unwrap_or(Value::Null));
-        },
-    );
+    super::tray_state(WEB, then);
 }
 
 /// What the status row says of `s`.

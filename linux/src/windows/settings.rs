@@ -183,6 +183,10 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     sessions.add(&hide);
     page.add(&sessions);
 
+    let git = adw::PreferencesGroup::builder().title("Git").build();
+    git.add(&gpg_timer(prefs, toasts, &p));
+    page.add(&git);
+
     let agents = adw::PreferencesGroup::builder()
         .title(t("Other agents"))
         .description(t("Read from their own files, without signing in. Codex's limits are as of its last use."))
@@ -226,6 +230,19 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
         },
     ));
     page.add(&general);
+}
+
+/// The GPG key timer: in the menu, how long the key that signs commits stays unlocked; how its
+/// setup stands as the tray last looked.
+fn gpg_timer(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, p: &Prefs) -> adw::SwitchRow {
+    let row = switch(t("GPG key timer"), t("How long your key stays unlocked"), p.gpg_timer);
+    let icon = gtk::Image::new();
+    row.add_suffix(&icon);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    row.connect_active_notify(move |row| changed(&pr, &to, |p| p.gpg_timer = row.is_active()));
+    let shown = row.clone();
+    super::follow_state(&row, move |state| super::show_status(&shown, &icon, &state["gpg"]));
+    row
 }
 
 /// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
