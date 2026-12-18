@@ -34,6 +34,21 @@ key() {
 ready() { echo ok; }
 "#;
 
+/// What says which screen it is (`Screen version 5.0.3 (build on …)`).
+pub const VERSION_SCRIPT: &str = "screen -v";
+
+/// The first version screen writes its windows whole in: screen 4's `hardcopy` writes each
+/// character's lowest byte alone (`❯` as `o`, `─` as a zero byte), whatever the locale, so no
+/// check could read Claude Code's screen there.
+pub const READS_SINCE: u32 = 5;
+
+/// The major version in what [`VERSION_SCRIPT`] wrote (`Screen version 4.09.01 (GNU) …`).
+pub fn major(said: &str) -> Option<u32> {
+    let (_, rest) = said.split_once("Screen version ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 /// The screen window an environment names: its folder of sockets (`-`: screen's own) and
 /// `<sty>#<window>`, each plain, as they go to `screen` as arguments.
 pub fn named(var: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
@@ -89,6 +104,16 @@ mod tests {
         ] {
             assert_eq!(named(env(&no)), None, "{no:?}");
         }
+    }
+
+    #[test]
+    fn reads_which_screen_it_is() {
+        assert_eq!(major("Screen version 4.09.01 (GNU) 20-Aug-23\n"), Some(4));
+        assert_eq!(major("Screen version 5.0.3 (build on 2026-11-27 00:00:00) \n"), Some(5));
+        assert_eq!(major("Screen version 10.1"), Some(10));
+        assert_eq!(major(""), None);
+        assert_eq!(major("screen: command not found"), None);
+        assert_eq!(major("Screen version x.1"), None);
     }
 
     #[test]

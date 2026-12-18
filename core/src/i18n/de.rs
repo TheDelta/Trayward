@@ -235,6 +235,10 @@ pub const DE: Table = &[
     ("its terminal takes no keys right now", "sein Terminal nimmt gerade keine Tasten an"),
     ("its terminal didn't take it", "sein Terminal hat es nicht angenommen"),
     ("GNU screen can't type emoji and other characters like them", "GNU screen kann keine Emoji und ähnliche Zeichen tippen"),
+    (
+        "typing into GNU screen needs version 5 or newer: version 4 can't show its window's text",
+        "Tippen in GNU screen braucht Version 5 oder neuer: Version 4 kann den Text seines Fensters nicht zeigen",
+    ),
     ("Claude Code isn't the program in front in its terminal (suspended with Ctrl+Z, or another one runs there)", "Claude Code ist in seinem Terminal nicht das Programm im Vordergrund (mit Strg+Z angehalten, oder dort läuft ein anderes)"),
     ("The phone stopped waiting for it, so nothing was typed.", "Das Handy hat nicht mehr darauf gewartet, deshalb wurde nichts getippt."),
     ("The phone stopped waiting for it, so nothing was pressed.", "Das Handy hat nicht mehr darauf gewartet, deshalb wurde nichts gedrückt."),
