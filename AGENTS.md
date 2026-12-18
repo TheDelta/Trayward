@@ -542,11 +542,13 @@ without Claude Code.
   come up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
   (`Claude` in its tests); the same against a real console with a Node program in Claude Code's
   place (`terminal.rs`, `--ignored`, named `…a_console`: CI runs them apart, one at a time), and in
-  a real tmux pane by hand (`works_in_a_tmux_pane`, `--ignored`: on Linux with tmux and Python, on
-  Windows in WSL's Ubuntu with them; the Linux tray's whole path, `types_into_a_session_in_tmux`,
-  needs a session bus with an idle time too). GNU screen, kitty and WezTerm the same, for real
-  (`terminal/reach.rs`, `real`): each runs where its program is installed (kitty with Xvfb) and
-  skips elsewhere; CI has tmux and screen. A new check gets a case in the fake. What an app
+  a real tmux pane on a tmux server of its own (`works_in_a_tmux_pane`: on Linux where tmux and
+  Python are installed, else it skips; on Windows by hand, `--ignored`, in WSL's Ubuntu with them;
+  the Linux tray's whole path, `types_into_a_session_in_tmux`, on a session bus the tests start).
+  GNU screen, kitty and WezTerm the same, for real (`terminal/reach_real.rs`, a file of its own,
+  out of the coverage: CI has only some of them): each runs where its program is installed (kitty
+  with Xvfb) and skips elsewhere; CI has tmux and screen. How a pane is found and confirmed is
+  tested with a fake shell that answers as each terminal does (`terminal/reach.rs`). A new check gets a case in the fake. What an app
   decides on a phone's job before any key (`terminal/jobs.rs`, `admit`, kept by `Jobs` in both
   apps) is a plain function with its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the

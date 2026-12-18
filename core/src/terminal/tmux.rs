@@ -248,16 +248,20 @@ mod tests {
     /// How many tmux sessions the tests started, for each a name of its own.
     static PANES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    /// Types into, reads, answers and stops a session in a real tmux pane (on Windows, in WSL's
-    /// Ubuntu): a Python
-    /// program draws Claude Code's input line (or a dialog, or a turn running) and logs what it
+    /// Types into, reads, answers and stops a session in a real tmux pane, on a tmux server of its
+    /// own (on Windows, in WSL's Ubuntu): a Python program draws Claude Code's input line (or a dialog, or a turn running) and logs what it
     /// reads, raw. Text with quotes, a `$`, emoji and a semicolon at its end arrives as typed,
     /// a line break as a backslash and Enter, Enter on its own. Needs tmux and Python (on
-    /// Windows, a running Ubuntu with them); run by hand (`cargo test -p trayward-core tmux_pane --
-    /// --ignored`).
+    /// Windows, a running Ubuntu with them, so run there by hand: `cargo test -p trayward-core
+    /// tmux_pane -- --ignored`); elsewhere it checks nothing where they aren't installed.
     #[test]
-    #[ignore = "starts tmux; needs tmux and Python (on Windows, in a running Ubuntu in WSL)"]
+    #[cfg_attr(windows, ignore = "starts tmux in a running Ubuntu in WSL; needs tmux and Python there")]
     fn works_in_a_tmux_pane() {
+        #[cfg(not(windows))]
+        if crate::os::find_program("tmux").is_none() || crate::os::find_program("python3").is_none() {
+            eprintln!("no tmux or python3: this test checks nothing here");
+            return;
+        }
         let text = "it's \"$HOME\" 🎉 `x`; a long line goes in parts;\nand a second line;";
         let (got, typed) = in_tmux("line", "", |t| type_checked(t, text, None));
         assert_eq!(typed, Typed::Sent, "{got:?}");
@@ -368,16 +372,16 @@ while True:
     draw()
 "#;
         let start = r#"n=$1; l=$2; shift 2
-tmux new-session -d -s "$n" -x 100 -y 30 python3 -c "$@" || exit 1
+tmux -L "$n" -f /dev/null new-session -d -s "$n" -x 100 -y 30 python3 -c "$@" || exit 1
 i=0; while [ ! -e "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 sleep 0.2
-tmux display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
+tmux -L "$n" display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
         let said = sh(start, &[&name, &log, fake, &log, mode, draft]);
         let (socket, pane) = said.trim().rsplit_once(' ').map(|(s, p)| (s.to_string(), p.to_string())).unwrap();
         let tmux = Tmux::new(TestShell, socket, pane, Instant::now() + Duration::from_secs(60));
         let said = work(&tmux);
         std::thread::sleep(Duration::from_millis(500));
-        let read = sh(r#"cat "$2"; tmux kill-session -t "$1"; rm -f "$2" "$2.ready""#, &[&name, &log]);
+        let read = sh(r#"cat "$2"; tmux -L "$1" kill-server; rm -f "$2" "$2.ready""#, &[&name, &log]);
         let got = read.lines().map(|l| serde_json::from_str::<String>(l).unwrap()).collect();
         (got, said)
     }
