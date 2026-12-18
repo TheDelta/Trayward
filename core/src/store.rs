@@ -315,21 +315,23 @@ mod tests {
     /// Another program reads what it can of the file, and never sets it aside.
     #[test]
     fn reading_only_takes_what_it_can_and_moves_nothing() {
+        // The test's own folder, where `path` points in tests: never this PC's state.
         let dir = test_dir("read-only");
-        let path = dir.join("state.json");
-        std::fs::write(&path, r#"{"plan": "max", "fetched_at": "not a number"}"#).unwrap();
-        let saved = read_from(Some(&path));
+        let path = super::path().unwrap();
+        assert!(path.starts_with(&dir));
+        // Nothing there yet: the defaults.
+        assert_eq!(read().plan, None);
+        let damaged = r#"{"plan": "max", "fetched_at": "not a number"}"#;
+        std::fs::write(&path, damaged).unwrap();
+        let saved = read();
         assert_eq!(saved.plan.as_deref(), Some("max"));
         assert_eq!(saved.fetched_at, None);
-        assert!(path.exists() && !path.with_extension("bad.json").exists(), "left where it is");
+        // Only read: not set aside, not rewritten.
+        assert!(!path.with_extension("bad.json").exists(), "left where it is");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
         assert_eq!(read_from(Some(&dir.join("missing.json"))).plan, None);
         assert_eq!(read_from(None).plan, None);
         let _ = std::fs::remove_dir_all(&dir);
-        // This PC's own file, as the windows read it: whatever is there (if anything), it's only read.
-        let state = super::path();
-        let before = state.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
-        let _ = read();
-        assert_eq!(state.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()), before);
     }
 
     fn test_dir(name: &str) -> PathBuf {

@@ -28,7 +28,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// those in the sessions' projects are kept.
 const MINE: usize = 50;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Forge {
     GitLab,
     GitHub,

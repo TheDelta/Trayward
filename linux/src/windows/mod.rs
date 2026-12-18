@@ -21,9 +21,11 @@ mod statistics;
 mod web;
 
 use crate::prefs::Prefs;
+use crate::state::State;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use trayward_core::demo;
+use trayward_core::status::{Status, Tone};
 
 const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
 /// The demo's, so it runs next to the real one.
@@ -156,9 +158,9 @@ fn tray_call(interface: &str, method: &str, args: Option<&glib::Variant>) {
     );
 }
 
-/// How `interface` of the tray stands (its `State`, JSON; null when the tray doesn't run), to
-/// `then`.
-fn tray_state(interface: &str, then: impl FnOnce(serde_json::Value) + 'static) {
+/// How `interface` of the tray stands (its `State`, JSON; the default when the tray doesn't run
+/// or sent something else), to `then`.
+fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: impl FnOnce(T) + 'static) {
     let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
     conn.call(
         Some(tray()),
@@ -172,7 +174,7 @@ fn tray_state(interface: &str, then: impl FnOnce(serde_json::Value) + 'static) {
         gio::Cancellable::NONE,
         move |answer| {
             let text = answer.ok().and_then(|v| v.child_value(0).get::<String>()).unwrap_or_default();
-            then(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
+            then(serde_json::from_str(&text).unwrap_or_default());
         },
     );
 }
@@ -185,20 +187,19 @@ fn tell_tray() {
     }
 }
 
-/// Shows a status line the tray sent (`{"tone", "text"}`) as `row`'s subtitle, with an icon at
-/// its end (`icon`) for one that needs a look or failed (one that works starts with ✓). The line
-/// can hold paths, host names and errors: never read as markup.
-fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &serde_json::Value) {
-    let Some(text) = line["text"].as_str() else { return };
+/// Shows a status line the tray sent as `row`'s subtitle, with an icon at its end (`icon`) for
+/// one that needs a look or failed (one that works starts with ✓). The line can hold paths, host
+/// names and errors: never read as markup.
+fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &Status) {
     row.upcast_ref::<adw::ActionRow>().set_use_markup(false);
-    row.set_subtitle(text);
+    row.set_subtitle(&line.text);
     for class in ["warning", "error"] {
         icon.remove_css_class(class);
     }
-    let (name, class) = match line["tone"].as_str() {
-        Some("warn") => ("dialog-warning-symbolic", "warning"),
-        Some("bad") => ("dialog-error-symbolic", "error"),
-        _ => ("", ""),
+    let (name, class) = match line.tone {
+        Tone::Warn => ("dialog-warning-symbolic", "warning"),
+        Tone::Bad => ("dialog-error-symbolic", "error"),
+        Tone::Plain | Tone::Busy | Tone::Info | Tone::Good => ("", ""),
     };
     icon.set_icon_name(Some(name));
     icon.set_visible(!name.is_empty());
@@ -209,12 +210,12 @@ fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &serde_j
 
 /// Asks the tray once a second, while `widget` is shown, how what the settings show stands
 /// (`App1.State`), and hands it to `then`.
-fn follow_state(widget: &impl IsA<gtk::Widget>, then: impl Fn(&serde_json::Value) + 'static) {
+fn follow_state(widget: &impl IsA<gtk::Widget>, then: impl Fn(&State) + 'static) {
     let alive = widget.upcast_ref::<gtk::Widget>().downgrade();
     let then = std::rc::Rc::new(then);
     let ask = move || {
         let then = then.clone();
-        tray_state(TRAY_APP, move |state| then(&state));
+        tray_state(TRAY_APP, move |state: State| then(&state));
     };
     ask();
     glib::timeout_add_seconds_local(1, move || {

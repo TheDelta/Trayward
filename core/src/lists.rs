@@ -3,7 +3,7 @@
 //! that doesn't change from one sort to the next.
 
 use crate::i18n::t;
-use crate::stats::{FileRow, ProjectInfo, SessionInfo};
+use crate::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use std::cmp::Ordering;
 
 /// Whether `search` (empty: everything) is in one of `fields`, ignoring case.
@@ -12,6 +12,37 @@ pub fn matches(search: &str, fields: &[&str]) -> bool {
         let s = search.to_lowercase();
         fields.iter().any(|f| f.to_lowercase().contains(&s))
     }
+}
+
+/// Whether a tool call has `search` in its tool, what it did, its error or its session's title.
+pub fn call_matches(r: &CallRow, search: &str) -> bool {
+    let session = r.session.as_ref().map_or("", |(_, title)| title.as_str());
+    matches(search, &[&r.call.tool, &r.call.detail, r.call.error.as_deref().unwrap_or(""), session])
+}
+
+/// Whether a file's path has `search`.
+pub fn file_matches(f: &FileRow, search: &str) -> bool {
+    matches(search, &[&f.path])
+}
+
+/// Whether a session has `search` in its title, project, id or WSL distribution.
+pub fn session_matches(s: &SessionInfo, search: &str) -> bool {
+    matches(search, &[&s.title, &s.project, &s.id, s.distro.as_deref().unwrap_or("")])
+}
+
+/// Whether a project's name has `search`.
+pub fn project_matches(p: &ProjectInfo, search: &str) -> bool {
+    matches(search, &[&p.name])
+}
+
+/// Whether a turn has `search` in its prompt or its session's title.
+pub fn turn_matches(r: &TurnRow, search: &str) -> bool {
+    matches(search, &[&r.turn.prompt, &r.title])
+}
+
+/// Whether failures alike have `search` in what they share or the latest one's error.
+pub fn failure_matches(f: &Failure, search: &str) -> bool {
+    matches(search, &[&f.signature, f.example.error.as_deref().unwrap_or("")])
 }
 
 /// A path's last part: a file's name (a Windows or a Linux path).
@@ -40,6 +71,20 @@ pub fn storage_label(name: &str) -> Option<&'static str> {
         "settings.json" => "Settings",
         _ => return None,
     }))
+}
+
+/// What a session's own files are (`stats::SessionData::storage`), in the app's language; a
+/// folder of its own that isn't known by its name.
+pub fn session_file_label(label: &str) -> String {
+    match label {
+        "Transcript" => t("Transcript"),
+        "Subagent transcripts" => t("Subagent transcripts"),
+        "Saved tool output" => t("Saved tool output"),
+        "File history" => t("File history"),
+        "Session environment" => t("Session environment"),
+        other => return other.to_string(),
+    }
+    .to_string()
 }
 
 /// A list's orders: all of them, each one's name, and whether it starts with the most first
@@ -335,5 +380,55 @@ mod tests {
         assert_eq!(SessionSort::Cost.label(), "API value");
         assert_eq!(FileSort::ALL.len(), 5);
         assert_eq!(ProjectSort::Name.label(), "Name");
+    }
+
+    #[test]
+    fn each_list_is_searched_by_what_it_shows() {
+        use crate::stats::{Call, Turn};
+        let call = CallRow {
+            call: Call {
+                tool: "Bash".into(),
+                detail: "cargo test".into(),
+                error: Some("exit 101".into()),
+                ..Call::default()
+            },
+            session: Some(("s1".into(), "Fix the login".into())),
+        };
+        assert!(["cargo", "BASH", "login", "101", ""].iter().all(|q| call_matches(&call, q)));
+        assert!(!call_matches(&call, "npm"));
+        let file = FileRow { path: "/home/me/shop/src/Login.rs".into(), ..FileRow::default() };
+        assert!(file_matches(&file, "login.rs") && file_matches(&file, "shop") && !file_matches(&file, "cart"));
+        let mut s = session("Fix the login", 100, 1, 0);
+        s.distro = Some("Ubuntu".into());
+        assert!(["login", "shop", "ubuntu", "fix the login"].iter().all(|q| session_matches(&s, q)));
+        assert!(!session_matches(&s, "api"));
+        let project = ProjectInfo { name: "shop".into(), ..ProjectInfo::default() };
+        assert!(project_matches(&project, "SHO") && !project_matches(&project, "api"));
+        let turn = TurnRow {
+            id: "s1".into(),
+            title: "Fix the login".into(),
+            turn: Turn { at: 0, secs: 90, prompt: "Run the tests".into() },
+        };
+        assert!(turn_matches(&turn, "tests") && turn_matches(&turn, "login") && !turn_matches(&turn, "cart"));
+        let failure = Failure {
+            signature: "Bash: cargo test".into(),
+            count: 3,
+            example: Call { error: Some("exit code 101".into()), ..Call::default() },
+        };
+        assert!(failure_matches(&failure, "cargo") && failure_matches(&failure, "101"));
+        assert!(!failure_matches(&failure, "npm"));
+    }
+
+    #[test]
+    fn names_a_sessions_files_in_the_apps_language() {
+        i18n::set(Choice::German);
+        assert_eq!(session_file_label("Transcript"), "Transkript");
+        assert_eq!(session_file_label("Subagent transcripts"), "Transkripte der Subagenten");
+        assert_eq!(session_file_label("Session environment"), "Sitzungsumgebung");
+        // A folder it doesn't know: by its own name.
+        assert_eq!(session_file_label("memory"), "memory");
+        i18n::set(Choice::English);
+        assert_eq!(session_file_label("File history"), "File history");
+        assert_eq!(session_file_label("Saved tool output"), "Saved tool output");
     }
 }

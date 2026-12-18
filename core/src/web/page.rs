@@ -76,6 +76,16 @@ pub enum Job {
     Stop(String, Phone),
 }
 
+impl Job {
+    /// The session it's for.
+    pub fn session(&self) -> &str {
+        match self {
+            Job::Send(sent) => &sent.id,
+            Job::Look(id) | Job::Answer(id, ..) | Job::Stop(id, _) => id,
+        }
+    }
+}
+
 /// What the app did: the text sent, the dialog read, the answer given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Done {

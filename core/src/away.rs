@@ -20,6 +20,15 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::NeedsYou, Kind::Done, Kind::Cache];
 
+    /// Its name in the settings, in English (the app translates it).
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::NeedsYou => "Needs you",
+            Kind::Done => "Done",
+            Kind::Cache => "Cache runs out",
+        }
+    }
+
     /// A session's new state: it needs the user, or it's done.
     pub fn of(status: Status) -> Kind {
         if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done }
@@ -77,29 +86,27 @@ pub struct Priorities {
 }
 
 impl Priorities {
-    fn of(&self, service: crate::push::Service) -> Option<&[Option<u8>; 3]> {
+    /// What's kept for `service` (none for one that takes no priority), each kind's.
+    fn of(&mut self, service: crate::push::Service) -> Option<&mut [Option<u8>; 3]> {
         match service {
-            crate::push::Service::Ntfy => Some(&self.ntfy),
-            crate::push::Service::Gotify => Some(&self.gotify),
-            _ => None,
+            crate::push::Service::Ntfy => Some(&mut self.ntfy),
+            crate::push::Service::Gotify => Some(&mut self.gotify),
+            crate::push::Service::Discord | crate::push::Service::Slack | crate::push::Service::Webhook => None,
         }
     }
 
     /// The priority `kind` goes to `service` with: none for one it doesn't take.
     pub fn get(&self, service: crate::push::Service, kind: Kind) -> Option<u8> {
-        let p = self.of(service)?.get(kind as usize).copied().flatten()?;
+        // A copy: what's kept is looked up the one way, for reading as for setting.
+        let mut kept = *self;
+        let p = kept.of(service)?.get(kind as usize).copied().flatten()?;
         service.priorities().is_some_and(|r| r.contains(&p)).then_some(p)
     }
 
     /// Sets it; one the service doesn't take is its default.
     pub fn set(&mut self, service: crate::push::Service, kind: Kind, priority: Option<u8>) {
         let priority = priority.filter(|p| service.priorities().is_some_and(|r| r.contains(p)));
-        let kept = match service {
-            crate::push::Service::Ntfy => &mut self.ntfy,
-            crate::push::Service::Gotify => &mut self.gotify,
-            _ => return,
-        };
-        if let Some(p) = kept.get_mut(kind as usize) {
+        if let Some(p) = self.of(service).and_then(|kept| kept.get_mut(kind as usize)) {
             *p = priority;
         }
     }
@@ -191,6 +198,19 @@ mod tests {
         // Saved as JSON, and read back with what's missing as its default.
         let back: Priorities = serde_json::from_str(r#"{"ntfy":[5,null,null]}"#).unwrap();
         assert_eq!(back.get(Service::Ntfy, Kind::NeedsYou), Some(5));
+    }
+
+    #[test]
+    fn names_each_kind_and_priority() {
+        use crate::push::Service;
+        assert_eq!(Kind::ALL.map(Kind::label), ["Needs you", "Done", "Cache runs out"]);
+        let ntfy: Vec<_> = (1..=5).map(|n| Service::Ntfy.priority_name(n)).collect();
+        assert_eq!(ntfy, [Some("Min"), Some("Low"), Some("Normal"), Some("High"), Some("Urgent")]);
+        // Gotify's are numbers.
+        assert_eq!(Service::Gotify.priority_name(8), None);
+        assert_eq!(Service::Ntfy.priority_title(), Some("ntfy priority"));
+        assert_eq!(Service::Gotify.priority_title(), Some("Gotify priority"));
+        assert_eq!(Service::Slack.priority_title(), None);
     }
 
     #[test]

@@ -42,13 +42,13 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// What `job` asks, and of which session.
-    pub fn of(job: &Job) -> (Ask, &str) {
+    /// What `job` asks (of its session, [`Job::session`]).
+    pub fn of(job: &Job) -> Ask {
         match job {
-            Job::Send(sent) => (Ask::Text, &sent.id),
-            Job::Look(id) => (Ask::Look, id),
-            Job::Answer(id, ..) => (Ask::Answer, id),
-            Job::Stop(id, _) => (Ask::Stop, id),
+            Job::Send(_) => Ask::Text,
+            Job::Look(_) => Ask::Look,
+            Job::Answer(..) => Ask::Answer,
+            Job::Stop(..) => Ask::Stop,
         }
     }
 
@@ -213,7 +213,7 @@ pub fn outcome(ask: Ask, typed: &Typed) -> Result<Done, NotNow> {
 /// isn't working on it. One that failed along the way ([`Typed::Failed`]: the helper took too
 /// long, say) may have gone in with its Enter: it holds the next one back as a sent one does.
 pub fn release(job: &Job, typed: &Typed, pressing: &mut HashSet<String>, sent_at: &mut HashMap<String, i64>) {
-    let (ask, id) = Ask::of(job);
+    let (ask, id) = (Ask::of(job), job.session());
     if ask.presses() {
         pressing.remove(id);
     }
@@ -255,7 +255,7 @@ impl Jobs {
     /// [`Jobs::release`]) and what it asks comes back; else what the phone hears and what the PC
     /// says (none: nothing to say, sending is off).
     pub fn admit(&mut self, job: &Job, s: Situation, now: i64) -> Result<Ask, (NotNow, Option<String>)> {
-        let (ask, id) = Ask::of(job);
+        let (ask, id) = (Ask::of(job), job.session());
         self.sent_at.retain(|_, at| lately(*at, now, SESSION_GAP_MS));
         let standing = Standing {
             late: s.late,
@@ -582,6 +582,21 @@ mod tests {
         assert_eq!(keys_until(deadline) + Duration::from_secs(1), handed + SEND_WAIT);
         // A job that starts in time has the typing's whole limit.
         assert!(keys_until(deadline) >= deadline + super::super::TYPE_TIMEOUT);
+    }
+
+    #[test]
+    fn a_job_says_what_it_asks_of_which_session() {
+        use crate::web::router::Answer;
+        let answer = Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None };
+        let jobs = [
+            (sent("hi", "pixel"), Ask::Text),
+            (Job::Look("s2".into()), Ask::Look),
+            (Job::Answer("s3".into(), answer, phone("pixel")), Ask::Answer),
+            (Job::Stop("s4".into(), phone("pixel")), Ask::Stop),
+        ];
+        let got: Vec<(Ask, &str)> = jobs.iter().map(|(job, _)| (Ask::of(job), job.session())).collect();
+        assert_eq!(got, [(Ask::Text, "s1"), (Ask::Look, "s2"), (Ask::Answer, "s3"), (Ask::Stop, "s4")]);
+        assert!(jobs.iter().all(|(job, ask)| Ask::of(job) == *ask));
     }
 
     fn sent(text: &str, device: &str) -> Job {

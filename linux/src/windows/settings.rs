@@ -247,7 +247,7 @@ fn gpg_timer(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, p: &Prefs) 
     let (pr, to) = (prefs.clone(), toasts.clone());
     row.connect_active_notify(move |row| changed(&pr, &to, |p| p.gpg_timer = row.is_active()));
     let shown = row.clone();
-    super::follow_state(&row, move |state| super::show_status(&shown, &icon, &state["gpg"]));
+    super::follow_state(&row, move |state| super::show_status(&shown, &icon, &state.gpg));
     row
 }
 
@@ -255,7 +255,7 @@ fn gpg_timer(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, p: &Prefs) 
 fn hooks(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
     let dir = usage::config_dir();
     // The demo reads nothing of the user's: it starts off.
-    let on = !demo::active() && crate::app::hooks_state(&dir) == tracking::State::On;
+    let on = !demo::active() && crate::hooks::state(&dir) == tracking::State::On;
     let row = switch(
         t("Claude Code hooks"),
         t("Sessions show as working, needing you or done the moment they are, through hooks in Claude Code's settings"),

@@ -11,7 +11,7 @@ use crate::prefs::Prefs;
 use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
-use crate::{autostart, hooks, idle, signals};
+use crate::{autostart, hooks, idle, signals, state};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
@@ -304,11 +304,6 @@ fn send_push(config: push::Config, line: String, reply: Option<String>, priority
     });
 }
 
-/// How Claude Code's hooks stand for this app's tray program.
-pub fn hooks_state(config_dir: &Path) -> tracking::State {
-    crate::program::tray().map_or(tracking::State::Off, |tray| tracking::current_for(config_dir, &tray))
-}
-
 /// Opens a request's page in the browser (`xdg-open`): only an `https://` address, as on Windows.
 pub fn open_link(url: &str) {
     if let Some(opener) = os::find_program("xdg-open").filter(|_| url.starts_with("https://")) {
@@ -328,20 +323,10 @@ fn launch(program: &Path, args: &[&str]) {
         .map(|mut child| std::thread::spawn(move || child.wait()));
 }
 
-/// A status line as the settings window takes it: its tone and its text, translated.
-fn line(s: status::Status) -> serde_json::Value {
-    serde_json::json!({ "tone": tone_name(s.tone), "text": trayward_core::i18n::tr(&s.text) })
-}
-
-/// A status line's tone as the settings window names it.
-fn tone_name(tone: status::Tone) -> &'static str {
-    match tone {
-        status::Tone::Plain => "plain",
-        status::Tone::Busy | status::Tone::Info => "info",
-        status::Tone::Good => "good",
-        status::Tone::Warn => "warn",
-        status::Tone::Bad => "bad",
-    }
+/// A status line as the settings window shows it: its text translated (whole ones come in
+/// English, `status`).
+fn line(s: status::Status) -> status::Status {
+    status::Status { text: trayward_core::i18n::tr(&s.text), ..s }
 }
 
 /// A line for whoever started it from a terminal (at login, nobody reads it).
@@ -503,7 +488,7 @@ impl App {
                 item.show(conn, self.view());
                 self.publish_mqtt();
                 self.publish_web(item, conn);
-                item.set_state(conn, self.state_json().to_string());
+                item.set_state(conn, serde_json::to_string(&self.window_state()).unwrap_or_default());
                 self.changed = false;
                 self.view_at = Instant::now();
             }
@@ -585,28 +570,31 @@ impl App {
         notify::show_link(news.headline(), body, sound, news.change.url.clone(), |url| open_link(&url));
     }
 
-    /// How what the settings window shows stands (JSON, `App1.State`): the GPG key timer's
-    /// setup, and how `glab` and `gh` stand with their hosts, as status lines.
-    fn state_json(&self) -> serde_json::Value {
+    /// How what the settings window and the live view show stands (`App1.State`): the GPG key
+    /// timer's setup, how `glab` and `gh` stand with their hosts, as status lines, and the live
+    /// view's dialog.
+    fn window_state(&self) -> state::State {
         let tools = &self.forges.last.tools;
-        let forge_name = |f: forge::Forge| if f == forge::Forge::GitLab { "gitlab" } else { "github" };
-        let programs: Vec<serde_json::Value> = [(forge::Forge::GitLab, &tools.glab), (forge::Forge::GitHub, &tools.gh)]
+        let programs = [(forge::Forge::GitLab, &tools.glab), (forge::Forge::GitHub, &tools.gh)]
             .into_iter()
-            .map(|(f, tool)| serde_json::json!({ "name": forge::program(f), "line": line(status::tool_status(f, tool)) }))
+            .map(|(f, tool)| state::Tool {
+                name: forge::program(f).to_string(),
+                line: line(status::tool_status(f, tool)),
+            })
             .collect();
-        let hosts: Vec<serde_json::Value> = status::host_rows(tools)
+        let hosts = status::host_rows(tools)
             .into_iter()
             .map(|(f, host)| {
                 let line = line(status::host_status(f, &host, tools, now()));
-                serde_json::json!({ "forge": forge_name(f), "name": host.name, "token": host.token, "line": line })
+                state::Host { forge: f, name: host.name, token: host.token, line }
             })
             .collect();
         let waits = |id: &str| self.saved.sessions.get(id).is_some_and(|s| s.status == Status::NeedsInput);
-        serde_json::json!({
-            "live": self.live.json(self.live.following().is_some_and(waits)),
-            "gpg": line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
-            "forge": { "line": line(status::forge_status(self.prefs.forge, tools)), "tools": programs, "hosts": hosts },
-        })
+        state::State {
+            live: self.live.dialog(self.live.following().is_some_and(waits)),
+            gpg: line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
+            forge: state::Forges { line: line(status::forge_status(self.prefs.forge, tools)), tools: programs, hosts },
+        }
     }
 
     /// The folders the sessions shown are in, for the reader of merge and pull requests.
@@ -790,7 +778,7 @@ impl App {
         self.idle.set(self.prefs.away);
         self.configure_web();
         if self.tracking.is_some() {
-            self.tracking = Some(hooks_state(&self.config_dir));
+            self.tracking = Some(hooks::state(&self.config_dir));
         }
         // A shorter interval: the next refresh comes sooner.
         let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
@@ -904,8 +892,8 @@ impl App {
             Event::WebTyped(done) => {
                 let (job, typed) = *done;
                 self.sending.through(&job, &typed);
-                self.live.pressed(jobs::Ask::of(&job).1);
-                self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
+                self.live.pressed(job.session());
+                self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).press(), &typed), conn);
             }
             Event::Forge(snap) => self.on_forge(*snap),
             Event::LiveDialog(id, dialog, started) => {
@@ -941,10 +929,10 @@ impl App {
         });
         match listener {
             Ok(l) => {
-                if hooks_state(&self.config_dir) == tracking::State::Outdated {
+                if hooks::state(&self.config_dir) == tracking::State::Outdated {
                     let _ = crate::program::tray().and_then(|tray| tracking::set_for(&self.config_dir, true, &tray));
                 }
-                self.tracking = Some(hooks_state(&self.config_dir));
+                self.tracking = Some(hooks::state(&self.config_dir));
                 Some(l)
             }
             Err(e) => {
@@ -962,7 +950,7 @@ impl App {
             // Said even with notifications off: it was asked for just now.
             notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
         }
-        self.tracking = Some(hooks_state(&self.config_dir));
+        self.tracking = Some(hooks::state(&self.config_dir));
     }
 
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
@@ -1214,7 +1202,7 @@ impl App {
             sending: self.web_sending(),
             answering: self.prefs.web_answer,
         };
-        let id = jobs::Ask::of(&job).1.to_string();
+        let id = job.session().to_string();
         let to = self.events.clone();
         let through = move |job, typed| {
             let _ = to.send(Event::WebTyped(Box::new((job, typed))));
@@ -1229,7 +1217,7 @@ impl App {
     /// notification settings: nothing is typed unseen.
     fn job_ended(&self, job: &web::page::Job, failed: Option<String>, conn: &LocalConnection) {
         let Some(headline) = jobs::headline(job, failed.is_none()) else { return };
-        let id = jobs::Ask::of(job).1;
+        let id = job.session();
         let session = self.saved.sessions.get(id).map(|s| match s.description() {
             Some(about) => format!("{} · {about}", s.display_name()),
             None => s.display_name(),

@@ -210,7 +210,7 @@ impl App {
     /// the answer (`deadline`). What came of it goes to `reply` and, but for reading, shows in
     /// a bubble.
     pub(super) fn on_web_job(&mut self, job: Job, reply: Reply, deadline: Instant) {
-        let id = Ask::of(&job).1.to_string();
+        let id = job.session().to_string();
         let place = self.web_terminal(&id);
         let situation = Situation {
             // This thread was busy until the server gave up.
@@ -270,14 +270,14 @@ impl App {
     /// What became of a text, an answer or a stop.
     pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
         self.jobs.release(job, typed);
-        self.pressed(Ask::of(job).1);
-        self.job_ended(job, crate::terminal::typed_why(Ask::of(job).0.press(), typed));
+        self.pressed(job.session());
+        self.job_ended(job, crate::terminal::typed_why(Ask::of(job).press(), typed));
     }
 
     /// A phone's job ended: done, or not and why (`failed`). A bubble says so, and the
     /// activity log keeps it; reading a dialog, which changes nothing, gets neither.
     fn job_ended(&mut self, job: &Job, failed: Option<String>) {
-        let (_, id) = Ask::of(job);
+        let id = job.session();
         let (name, about) =
             self.sessions.get(id).map_or_else(Default::default, |s| (s.display_name(), s.description()));
         let session = match about {
