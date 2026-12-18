@@ -139,6 +139,25 @@ pub struct Levels {
     pub pace: bool,
 }
 
+impl Default for Levels {
+    /// What the apps start with: the weekly limit at 80 % (and 95 %), the 5-hour limit at
+    /// 90 %, and the pace.
+    fn default() -> Self {
+        Levels { weekly: 80, five_hour: 90, pace: true }
+    }
+}
+
+/// Forgets the warnings (and "free again") of windows that reset over an hour before `t`:
+/// what's kept stays small, and a new window warns again.
+pub fn forget_reset(warned: &mut Vec<(String, i64)>, t: i64) {
+    warned.retain(|(_, reset)| *reset > t - 3600);
+}
+
+/// Notes the limits in `free` as announced free again.
+pub fn mark_freed(warned: &mut Vec<(String, i64)>, free: &[Freed]) {
+    warned.extend(free.iter().map(|f| (f.key.to_string(), f.reset)));
+}
+
 /// The warnings due at `t`, the most urgent first.
 pub fn warnings(u: &Usage, levels: Levels, history: &[Sample], t: i64) -> Vec<Warning> {
     let mut due = Vec::new();
@@ -259,6 +278,17 @@ pub fn countdowns(limits: [Option<Limit>; 2], at: u8, t: i64) -> [Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgets_old_windows_and_notes_what_was_free_again() {
+        let mut warned = vec![("weekly80".to_string(), 1000), ("5h90".to_string(), 10_000)];
+        forget_reset(&mut warned, 1000 + 3600);
+        assert_eq!(warned, [("5h90".to_string(), 10_000)]);
+        mark_freed(&mut warned, &[Freed { key: "free-5h", weekly: false, reset: 20_000 }]);
+        assert_eq!(warned.last(), Some(&("free-5h".to_string(), 20_000)));
+        let d = Levels::default();
+        assert_eq!((d.weekly, d.five_hour, d.pace), (80, 90, true));
+    }
 
     const T: i64 = 1_794_490_000;
     const HOUR: i64 = 3600;

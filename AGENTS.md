@@ -21,7 +21,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
-  system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`). A new
+  system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
+  Linux app (`linux/`, one program too) adds `dbus` (the system's libdbus) for its tray icon,
+  its menu and notifications. A new
   crate needs a good reason and an MIT or Apache-2.0 license.
 - **Read-only towards the agents.** Their files and logins (such as Claude Code's
   `~/.claude/.credentials.json`) are read, never written, logged or shown. The only write to Claude Code's files is
@@ -76,7 +78,8 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   (on by default when the agent is found on the PC), its rows in the flyout and the
   tooltip, and MQTT keys that start with its name. Its parsing follows the rules for
   Claude Code's files below: defensive, with a sample line in a test.
-- **A platform** (an operating system): Windows is the one today. The logic lives in
+- **A platform** (an operating system): Windows is the one today; Linux has a preview, a tray
+  icon (`linux/`, docs/linux.md). The logic lives in
   the core crate (`core/`): providers, parsing, sessions, forecasts, alerts,
   statistics, MQTT, push, the update check. It calls no system API itself: what it
   needs from the system (processes, running programs, local time, the display
@@ -88,7 +91,8 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app/procs.rs`), the taskbar
   (`taskbars.rs`, `uia.rs`, `widget.rs`'s placing), settings in the registry
   (`settings.rs`), DPAPI, switching to VS Code and terminals. New logic goes into the core; another
-  system gets its own `os/` module and its own app. Wording in the docs and the UI
+  system gets its own `os/` module and its own app (Linux's: `linux/`, which only shows what the
+  core works out). Wording in the docs and the UI
   says "the taskbar", "your PC", not "Windows" where it isn't Windows-specific.
 
 ## Layout
@@ -182,6 +186,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
+  refresh.rs         when to ask for the usage (back-off, Retry-After, the plan's checks, the rest after
+                     a refresh by hand), for both apps
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
@@ -209,6 +215,14 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
+linux/src/           the Linux app (a preview: docs/linux.md), built as `trayward-linux`, empty on other systems:
+  main.rs, app.rs    its entry; its state and loop (refreshing, sessions, notifications, the menu's clicks)
+  view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
+  tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
+  icon.rs            the icon's pixels: the two limits as bars
+  notify.rs, autostart.rs  notifications (org.freedesktop.Notifications); "Start at login" (XDG autostart)
+  signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
+  i18n.rs, i18n/de.rs  its German, on top of the core's
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
                      page.js (everything else, testable in Node), icon.svg; installable as an app:
@@ -237,7 +251,15 @@ npm run demo -- --welcome               # the demo, opening on the Welcome page 
 ```
 
 In WSL (the repository on a Windows drive) `scripts/run.mjs` does the same with Windows' cargo and
-PowerShell; elsewhere it says that Trayward runs on Windows only.
+PowerShell; elsewhere it says the Windows app runs on Windows only, and how to build the Linux app.
+
+On Linux (the preview, docs/linux.md; OpenSSL's and D-Bus's headers to build):
+
+```sh
+cargo build --release -p trayward-linux
+./target/release/trayward-linux          # one per login (its D-Bus name); installed as `trayward`
+./target/release/trayward-linux --demo   # made-up data, a name of its own, saves nothing
+```
 
 Exit the running Trayward (right-click → Exit, or `npm run stop`) before replacing its exe.
 Posting `WM_CLOSE` to its hidden control window (class `Trayward.Control`; what `npm run stop`
@@ -482,7 +504,8 @@ without Claude Code.
 
 ## Known limitations
 
-- Windows 11 only, for now. There's no supported API for taskbar widgets: the widget is a
+- Windows 11, and Linux as a preview: a tray icon with a menu (docs/linux.md says what's not
+  there yet). There's no supported API for taskbar widgets: the widget is a
   child window of Explorer's taskbar. The taskbar can be at any edge (Windows 11 has
   allowed top, left and right since its 2026 updates); on the left or right the widget
   sits above the tray, two lines high on a wide taskbar when it fits, else stacked

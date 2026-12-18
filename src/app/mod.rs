@@ -27,7 +27,7 @@ use crate::tip;
 use crate::usage::{self, FetchError, Usage};
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{forecast, settings, sound, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
+use crate::{forecast, refresh, settings, sound, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -114,7 +114,7 @@ const T_HOUSEKEEPING: usize = 3;
 const T_ANIMATION: usize = 4;
 const ANIMATION_MS: u32 = 33;
 /// After a manual refresh the button rests this long (the usage API rate-limits).
-const REFRESH_REST: Duration = Duration::from_secs(15);
+const REFRESH_REST: Duration = refresh::REST;
 /// The refresh spinner turns at least this long, so a fast refresh is still visible.
 const MIN_SPIN: Duration = Duration::from_millis(700);
 /// A session that has needed the user this long turns the dot red.
@@ -138,16 +138,13 @@ const BUBBLE_MS: u32 = 6_000;
 /// Right after start-up, sessions settle from the saved state: no sounds or bubbles yet.
 /// How long statistics stay cached after their window is closed.
 const STATS_KEEP_MS: i64 = 10 * 60 * 1000;
-const STARTUP_QUIET: Duration = Duration::from_secs(10);
+const STARTUP_QUIET: Duration = refresh::STARTUP_QUIET;
 /// How long a VS Code window must be in front to count as looking at a finished session.
 const FOCUS_SEEN: Duration = Duration::from_secs(2);
 /// The same sound plays at most this often.
 const SOUND_GAP: Duration = Duration::from_secs(2);
-/// How often the subscription plan is re-read.
-const PLAN_EVERY_SECS: i64 = 6 * 3600;
 /// Numbers older than this, with failing refreshes, are shown dimmed.
 const STALE_AFTER_SECS: i64 = 15 * 60;
-const MAX_BACKOFF_SECS: u32 = 15 * 60;
 
 #[derive(Debug)]
 pub enum Event {
@@ -340,14 +337,13 @@ struct App {
     fetched_at: Option<i64>,
     error: Option<FetchError>,
     fetching: bool,
-    rate_limited: u32,
+    /// When to ask for the usage next: the back-off, Retry-After, the plan's checks.
+    refresh: refresh::Refresh,
     interval: u32,
     /// Subscription plan, e.g. "Ultra".
     plan: Option<String>,
     /// Readings of the weekly limit.
     history: Vec<forecast::Sample>,
-    /// When the plan was last read (unix seconds).
-    plan_checked: Option<i64>,
     sessions: Sessions,
     tracking: tracking::State,
     config_dir: PathBuf,
@@ -466,8 +462,6 @@ struct App {
     autostart: bool,
     /// Writes the state file.
     writer: store::Writer,
-    /// The usage endpoint asked to wait until then (Retry-After).
-    fetch_not_before: Option<Instant>,
     /// Merge and pull requests, while switched on.
     forge: forge::Snapshot,
     forge_on: Arc<AtomicBool>,
@@ -609,21 +603,6 @@ pub struct Fetched {
     /// The plan was asked for.
     plan_tried: bool,
 }
-
-/// After a failed plan check, the next one comes this much later (not with
-/// every refresh, and not only after the usual 6 hours).
-const PLAN_RETRY_SECS: i64 = 15 * 60;
-
-/// How long to wait before asking for the usage again: the interval, doubled
-/// for each rate limit in a row (within bounds), and at least as long as the
-/// server asked for.
-fn fetch_wait(interval: u32, rate_limited: u32, retry_after: Option<u32>) -> u32 {
-    let doubled = interval.saturating_mul(1 << rate_limited.min(4)).clamp(interval, MAX_BACKOFF_SECS.max(interval));
-    doubled.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECS))
-}
-
-/// A server's `Retry-After` counts up to this.
-const MAX_RETRY_AFTER_SECS: u32 = 3600;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1339,8 +1318,8 @@ impl App {
             return;
         }
         // The server asked to wait (Retry-After): not before then, whoever asks.
-        if let Some(wait) = self.fetch_not_before.and_then(|t| t.checked_duration_since(Instant::now())) {
-            self.schedule_fetch(wait.as_secs().max(1) as u32);
+        if let Some(wait) = self.refresh.held_for(now()) {
+            self.schedule_fetch(wait.max(1));
             return;
         }
         self.fetching = true;
@@ -1357,7 +1336,7 @@ impl App {
             return;
         }
         let dir = self.config_dir.clone();
-        let plan_due = timefmt::due(self.plan_checked, PLAN_EVERY_SECS, now());
+        let plan_due = self.refresh.plan_due(now());
         std::thread::spawn(move || {
             let usage = usage::fetch(&dir);
             let plan_tried = plan_due && usage.is_ok();
@@ -1373,38 +1352,20 @@ impl App {
 
     fn on_fetched(&mut self, r: Fetched) {
         self.fetching = false;
-        if r.plan.is_some() {
-            self.plan = r.plan;
-            self.plan_checked = Some(now());
-        } else if r.plan_tried {
-            // Failed: the plan stays as it was, and the next try waits a while.
-            self.plan_checked = Some(now() - PLAN_EVERY_SECS + PLAN_RETRY_SECS);
-        }
-        let mut retry_after = None;
+        let asked = if r.plan_tried { refresh::Plan::Asked(r.plan) } else { refresh::Plan::NotAsked };
+        let wait = self.refresh.fetched(&r.usage, asked, &mut self.plan, &mut self.history, self.interval, now());
         match r.usage {
             Ok(u) => {
-                if let Some(w) = u.weekly {
-                    // The percentage fell, or jumped, within its window: likely the
-                    // plan changed (a bigger limit, or a smaller one). Its name is
-                    // asked for only every few hours: now, with the next refresh.
-                    if forecast::plan_may_have_changed(self.history.last(), w.used, w.resets_at) {
-                        self.plan_checked = None;
-                    }
-                    forecast::record(
-                        &mut self.history,
-                        forecast::Sample { at: now(), used: w.used, resets_at: w.resets_at, plan: self.plan.clone() },
-                    );
-                    // A window that just ended: saved with its days, as they were split.
+                // A window that just ended: saved with its days, as they were split.
+                if u.weekly.is_some() && !crate::demo::active() {
                     let split = (self.prefs.daily_budget, self.prefs.day_budgets);
-                    if !crate::demo::active() {
-                        forecast::save_limit_weeks(
-                            &mut self.limit_weeks,
-                            &self.history,
-                            now(),
-                            split,
-                            &timefmt::utc_offset,
-                        );
-                    }
+                    forecast::save_limit_weeks(
+                        &mut self.limit_weeks,
+                        &self.history,
+                        now(),
+                        split,
+                        &timefmt::utc_offset,
+                    );
                 }
                 // A window that reset since the last tick: said now, while the old
                 // numbers still show it was nearly used up (the new ones are at 0).
@@ -1413,7 +1374,6 @@ impl App {
                 self.fetched_at = Some(now());
                 self.error = None;
                 self.claude_absent = false;
-                self.rate_limited = 0;
                 self.warn_limits();
                 self.save();
             }
@@ -1422,23 +1382,13 @@ impl App {
                 self.claude_absent = true;
                 self.usage = None;
                 self.error = None;
-                self.rate_limited = 0;
             }
             Err(e) => {
                 self.claude_absent = false;
-                self.rate_limited = match e {
-                    FetchError::RateLimited(after) => {
-                        retry_after = after;
-                        self.rate_limited + 1
-                    }
-                    _ => 0,
-                };
                 self.error = Some(e);
             }
         }
-        self.fetch_not_before =
-            retry_after.map(|s| Instant::now() + Duration::from_secs(u64::from(s.min(MAX_RETRY_AFTER_SECS))));
-        self.schedule_fetch(fetch_wait(self.interval, self.rate_limited, retry_after));
+        self.schedule_fetch(wait);
         self.refresh_views();
     }
 
@@ -1456,13 +1406,7 @@ impl App {
             std::thread::spawn(crate::stats::forget);
             self.stats_closed_at = None;
         }
-        let changed = self.sessions.retain_alive(|s| match (&s.distro, s.claude_pid) {
-            // WSL sessions are checked by the collector, inside the distribution.
-            (Some(_), _) => true,
-            (None, Some(pid)) => win::process_alive(pid, s.claude_started),
-            // Without a pid we can't tell; drop it after a day without events.
-            (None, None) => at - s.updated_ms < 24 * 3600 * 1000,
-        });
+        let changed = self.sessions.drop_ended(at);
         // The activity log's old entries go also while no phone does anything (on start too).
         let pruned = self.web_activity.prune(at);
         if changed || pruned {
@@ -1894,20 +1838,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn waits_longer_after_rate_limits() {
-        assert_eq!(fetch_wait(120, 0, None), 120);
-        // Doubled for each one in a row, up to the longest wait.
-        assert_eq!(fetch_wait(120, 1, None), 240);
-        assert_eq!(fetch_wait(120, 9, None), MAX_BACKOFF_SECS);
-        // At least what the server asked for, within reason.
-        assert_eq!(fetch_wait(120, 1, Some(600)), 600);
-        assert_eq!(fetch_wait(120, 1, Some(30)), 240);
-        assert_eq!(fetch_wait(120, 1, Some(999_999)), MAX_RETRY_AFTER_SECS);
-        // An interval above the longest back-off stays.
-        assert_eq!(fetch_wait(1800, 3, None), 1800);
-    }
 
     fn reading(cached: bool, agent: Option<u32>) -> collector::GpgReading {
         collector::GpgReading { cached, agent, agent_started: None, default_ttl: 600, max_ttl: 7200, last_commit: None }

@@ -190,7 +190,7 @@ pub fn run() {
             fetched_at: saved.fetched_at,
             error: None,
             fetching: false,
-            rate_limited: 0,
+            refresh: Default::default(),
             interval: settings::interval(),
             plan: saved.plan,
             history: saved.history,
@@ -251,12 +251,10 @@ pub fn run() {
                 STATE_WRITER.with(|s| *s.borrow_mut() = Some(w.clone()));
                 w
             },
-            fetch_not_before: None,
             forge: forge::Snapshot::default(),
             forge_on: forge_on.clone(),
             forge_poke: forge_poke.clone(),
             forge_folders: forge_folders.clone(),
-            plan_checked: None,
             sessions: saved.sessions,
             tracking: tracking::current(&config_dir),
             collector: collector::spawn(&config_dir, win::poster(SendHwnd::new(ctl), POSTED_SNAPSHOT)),

@@ -4,7 +4,7 @@ use super::{
     App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, SOUND_GAP, STARTUP_QUIET, T_BUBBLE, UPDATE_EVERY_SECS,
     VERSION, now, stats_roots,
 };
-use crate::sessions::{Session, Status};
+use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt, usage};
@@ -16,7 +16,7 @@ impl App {
     // ---------- announcements ----------
 
     pub(super) fn statuses(&self) -> HashMap<String, Status> {
-        self.sessions.iter().map(|s| (s.id.clone(), s.status)).collect()
+        self.sessions.states()
     }
 
     /// Plays a sound and shows a bubble for sessions that just started to
@@ -26,19 +26,11 @@ impl App {
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let changed = news(self.sessions.iter().filter(|s| self.listed(s)).filter_map(|s| {
-            // Given back after a tool event of parallel work: announced already.
-            let restored = s.restored && s.status == Status::NeedsInput;
-            before.get(&s.id).filter(|_| !restored).map(|prev| (s, *prev, s.status))
-        }));
+        let changed = self.sessions.announced(before, self.prefs.hide_archived);
         let models: Vec<bubble::Model> = changed
             .into_iter()
             .map(|(s, status)| {
-                let name = s.display_name();
-                let headline = match status {
-                    Status::NeedsInput => i18n::f("{0} needs you", &[&name]),
-                    _ => i18n::f("{0} is done", &[&name]),
-                };
+                let headline = crate::sessions::headline(s, status);
                 bubble::Model {
                     dark: self.dark,
                     session_id: s.id.clone(),
@@ -294,7 +286,7 @@ impl App {
         let Some(u) = self.usage else { return };
         let t = now();
         // Windows that have reset are forgotten.
-        self.warned.retain(|(_, reset)| *reset > t - 3600);
+        crate::alerts::forget_reset(&mut self.warned, t);
         let levels = crate::alerts::Levels {
             weekly: self.prefs.warn_weekly,
             five_hour: self.prefs.warn_five_hour,
@@ -381,9 +373,7 @@ impl App {
         if free.is_empty() || self.quiet() {
             return false;
         }
-        for f in &free {
-            self.warned.push((f.key.to_string(), f.reset));
-        }
+        crate::alerts::mark_freed(&mut self.warned, &free);
         self.mqtt_event("free_again", None, crate::alerts::freed_headline(&free));
         self.play(sound::Kind::Done);
         if self.prefs.bubbles {
@@ -689,23 +679,6 @@ impl App {
     }
 }
 
-/// The sessions that just started to need the user or just finished, from each one's
-/// state before and now (sessions seen for the first time aren't in it): every one of
-/// them, those that need the user first, each in the order given.
-fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(T, Status)> {
-    let (mut needs, mut done) = (Vec::new(), Vec::new());
-    for (s, prev, status) in sessions {
-        match (prev, status) {
-            (Status::NeedsInput, Status::NeedsInput) => {}
-            (_, Status::NeedsInput) => needs.push((s, status)),
-            (Status::Working | Status::NeedsInput, Status::Done) => done.push((s, status)),
-            _ => {}
-        }
-    }
-    needs.extend(done);
-    needs
-}
-
 /// How long a push with a reply waits for its transcript to be read, at most (ms).
 const AWAY_WAIT_MS: i64 = 10_000;
 
@@ -758,23 +731,5 @@ mod tests {
         assert_eq!(Away::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
         // Only a session that needs you or is done sends its last reply along.
         assert!(Away::NeedsYou.with_reply() && Away::Done.with_reply() && !Away::Cache.with_reply());
-    }
-
-    /// Every session that changed in one pass is announced (pushed, published), the ones
-    /// that need the user first; not only the last one seen.
-    #[test]
-    fn announces_every_change_of_a_pass() {
-        use Status::{Done, Idle, NeedsInput, Working};
-        let changed = news([
-            ("a", Working, Done),
-            ("b", Working, NeedsInput),
-            ("c", NeedsInput, Done),
-            ("d", Done, NeedsInput),
-            ("e", NeedsInput, NeedsInput),
-            ("f", Idle, Done),
-            ("g", Done, Working),
-        ]);
-        assert_eq!(changed, [("b", NeedsInput), ("d", NeedsInput), ("a", Done), ("c", Done)]);
-        assert!(news(Vec::<(&str, Status, Status)>::new()).is_empty());
     }
 }
