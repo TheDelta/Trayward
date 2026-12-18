@@ -962,4 +962,154 @@ mod tests {
         assert_eq!(clean("x\0"), "x");
         assert_eq!(keys(&[Entry::Separator, Entry::Separator]), ["separator", "separator #2"]);
     }
+
+    #[test]
+    fn takes_the_windows_calls_as_clicks() {
+        use crate::web::Ask;
+        let mut state = ItemState::new(view());
+        state.web = "{\"on\":true}\0".into();
+        state.state = "{\"gpg\":1}".into();
+        let web = |member: &str| call(PANEL_PATH, WEB, member);
+        let state_of = |state: &mut ItemState, m: Message| state.answer(&m).unwrap().read1::<String>().unwrap();
+        assert_eq!(state_of(&mut state, web("State")), "{\"on\":true}");
+        assert_eq!(state_of(&mut state, call(PANEL_PATH, APP, "State")), "{\"gpg\":1}");
+        for m in [
+            web("Pair"),
+            web("CancelPair"),
+            web("Answer").append1(true),
+            web("Revoke").append1("d1"),
+            web("RevokeAll"),
+            web("MaySend").append2("d1", false),
+            web("Renew"),
+            web("Forget"),
+            call(PANEL_PATH, APP, "Look").append1("s1"),
+            call(PANEL_PATH, APP, "Answer").append2("s1", 2u32),
+            call(PANEL_PATH, APP, "Recheck"),
+        ] {
+            assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::MethodReturn);
+        }
+        let asks = [
+            Ask::Pair,
+            Ask::CancelPair,
+            Ask::Answer(true),
+            Ask::Revoke("d1".into()),
+            Ask::RevokeAll,
+            Ask::MaySend("d1".into(), false),
+            Ask::Renew,
+            Ask::Forget,
+        ];
+        let mut want: Vec<Action> = asks.into_iter().map(Action::Web).collect();
+        want.extend([Action::LiveLook("s1".into()), Action::LiveAnswer("s1".into(), 2), Action::Recheck]);
+        assert_eq!(state.clicks, want);
+        // What isn't one of them, or has the wrong arguments: an error, no click.
+        for m in [web("Explode"), web("Answer").append1("yes"), call(PANEL_PATH, PANEL, "Explode")] {
+            assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::Error);
+        }
+        assert_eq!(state.clicks.len(), want.len());
+    }
+
+    #[test]
+    fn each_object_says_what_it_offers() {
+        for (path, has) in
+            [(ITEM_PATH, ITEM), (MENU_PATH, MENU), (PANEL_PATH, WEB), ("/", "MenuBar"), ("/nothing", "<node>")]
+        {
+            assert!(introspect(path).contains(has), "{path}");
+        }
+        let state = ItemState::new(view());
+        let tooltip = state.tooltip();
+        assert_eq!((tooltip.2.as_str(), tooltip.3.as_str()), ("Trayward", "5-hour: 40 %\nWeekly: 90 %"));
+    }
+
+    /// The tray's item on a bus of the test's own: it registers with the tray, answers calls, keeps
+    /// the windows' calls for Trayward's own window, and says what changed.
+    #[test]
+    fn lives_on_the_bus() {
+        use crate::test_bus::{Bus, until};
+        use std::sync::{Arc, Mutex};
+        let Some(bus) = Bus::start() else { return };
+        let conn = bus.local();
+        // No tray yet: it says so, and registers once one comes.
+        let (item, registered) = Item::start(&conn, view()).unwrap();
+        assert!(!registered);
+        assert!(!item.shell());
+        let names: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = names.clone();
+        let _tray = bus.serve(WATCHER, move |msg, _| {
+            kept.lock().unwrap().push(msg.read1::<&str>().unwrap_or_default().to_string());
+            Some(msg.method_return())
+        });
+        assert!(until(&conn, || *item.watcher_came.borrow()), "the tray's coming is heard");
+        item.keep_registered(&conn);
+        assert!(until(&conn, || !names.lock().unwrap().is_empty()));
+        assert_eq!(names.lock().unwrap()[0], item.name);
+        // Registered at once where a tray runs.
+        let (second, registered) = Item::start(&bus.local(), view()).unwrap();
+        assert!(registered);
+        drop(second);
+
+        // Another program on the bus: it gets the properties, but not the windows' state.
+        let client = bus.connection();
+        let name = item.name.clone();
+        let asks = std::thread::spawn(move || {
+            let item = client.with_proxy(name.as_str(), ITEM_PATH, Duration::from_secs(2));
+            let title: Result<(Variant<String>,), _> = item.method_call(PROPERTIES, "Get", (ITEM, "Title"));
+            let panel = client.with_proxy(name.as_str(), PANEL_PATH, Duration::from_secs(2));
+            let state: Result<(String,), _> = panel.method_call(APP, "State", ());
+            let web: Result<(String,), _> = panel.method_call(WEB, "Pair", ());
+            let status: Result<(String,), _> = panel.method_call(PANEL, "GetStatus", ());
+            (title.map(|t| t.0.0), state.map_err(|e| e.name().map(str::to_string)), web.is_err(), status.is_ok())
+        });
+        assert!(until(&conn, || asks.is_finished()));
+        let (title, state, web, status) = asks.join().unwrap();
+        assert_eq!(title.unwrap(), "Trayward");
+        assert_eq!(state.unwrap_err().as_deref(), Some("org.freedesktop.DBus.Error.AccessDenied"));
+        assert!(web && status);
+        assert!(item.clicks().is_empty(), "refused calls click nothing");
+
+        // What changed is said by signals; the same view or state again says nothing.
+        let listener = bus.connection();
+        listener.add_match_no_cb("type='signal'").unwrap();
+        let mut changed = view();
+        changed.bars = [Some(10.0), None];
+        changed.tooltip = vec!["new".into()];
+        changed.attention = false;
+        changed.label = "10%".into();
+        changed.menu.pop();
+        item.show(&conn, changed.clone());
+        item.show(&conn, changed);
+        item.set_state(&conn, "{\"gpg\":1}".into());
+        item.set_state(&conn, "{\"gpg\":1}".into());
+        item.set_web(&conn, "{\"on\":true}".into());
+        item.set_web(&conn, "{\"on\":true}".into());
+        conn.channel().flush();
+        let mut members = Vec::new();
+        for _ in 0..100 {
+            let _ = listener.channel().read_write(Some(Duration::from_millis(10)));
+            while let Some(m) = listener.channel().pop_message() {
+                if m.sender().is_some_and(|s| *s != *BUS) {
+                    members.push(m.member().unwrap().to_string());
+                }
+            }
+            if members.len() >= 9 {
+                break;
+            }
+        }
+        assert_eq!(
+            members,
+            [
+                "NewIcon",
+                "NewAttentionIcon",
+                "NewToolTip",
+                "NewStatus",
+                "XAyatanaNewLabel",
+                "LayoutUpdated",
+                "Changed",
+                "Changed",
+                "Changed"
+            ]
+        );
+        // Trayward's extension came: the item steps back.
+        let _shell = bus.serve(SHELL, |_, _| None);
+        assert!(until(&conn, || item.shell()));
+    }
 }

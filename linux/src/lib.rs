@@ -40,6 +40,9 @@ pub mod state;
 pub mod switch;
 #[cfg(target_os = "linux")]
 pub mod sysmon;
+/// A D-Bus of the tests' own, with stand-ins for the desktop's services.
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
 #[cfg(target_os = "linux")]
 pub mod tray;
 #[cfg(target_os = "linux")]

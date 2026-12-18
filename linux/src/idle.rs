@@ -134,4 +134,20 @@ mod tests {
         assert_eq!(screensaver_idle(90, "XFCE"), secs(90));
         assert_eq!(screensaver_idle(90, ""), secs(90));
     }
+
+    #[test]
+    fn asks_gnome_else_the_screensaver_else_nobody() {
+        use crate::test_bus::Bus;
+        let Some(bus) = Bus::start() else { return };
+        assert_eq!(idle(&bus.connection()), None, "nobody answers: not known");
+        let saver = bus.serve("org.freedesktop.ScreenSaver", |msg, _| Some(msg.method_return().append1(4u32)));
+        let said = idle(&bus.connection()).unwrap();
+        assert!(said == Duration::from_secs(4) || said == Duration::from_millis(4), "{said:?}");
+        drop(saver);
+        let _mutter = bus.serve("org.gnome.Mutter.IdleMonitor", |msg, _| Some(msg.method_return().append1(1500u64)));
+        assert_eq!(idle(&bus.connection()), Some(Duration::from_millis(1500)));
+        let pc = Pc(Some(bus.connection()));
+        assert_eq!(trayward_core::terminal::Pc::idle(&pc), Some(Duration::from_millis(1500)));
+        assert_eq!(trayward_core::terminal::Pc::idle(&Pc(None)), None);
+    }
 }
