@@ -690,7 +690,6 @@ impl Status {
     }
 }
 
-/// A notification's headline for `s`, which just started to need the user or finished.
 /// How long before a waiting session's prompt cache runs out it's warned about (seconds).
 pub const CACHE_WARN_SECS: i64 = 10 * 60;
 
@@ -708,6 +707,7 @@ pub fn cache_due<'a>(
         .min_by_key(|(_, e)| *e)
 }
 
+/// A notification's headline for `s`, which just started to need the user or finished.
 pub fn headline(s: &Session, status: Status) -> String {
     let name = s.display_name();
     match status {
