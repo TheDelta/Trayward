@@ -221,6 +221,13 @@ pub struct State {
     pub cert: Option<CertInfo>,
 }
 
+impl State {
+    /// It listens, with a certificate: a phone can pair now.
+    pub fn listening(&self) -> bool {
+        matches!(self.phase, Phase::Listening(_)) && self.cert.is_some()
+    }
+}
+
 /// A pairing code, ready for the QR code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code {

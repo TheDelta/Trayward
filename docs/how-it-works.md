@@ -1411,7 +1411,11 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   phone sent a wrong PIN or lost its right (the store's `pin_wrong` and `send_taken`, as reports),
   and a request to pair was allowed, refused or not answered (with the address it came from). An
   answer names what the dialog asked: the app keeps the last dialogs read for phones (16, by their
-  key) and finds the one an answer's key is for. A text is kept to its first 80 characters, and
+  key) and finds the one an answer's key is for. Both apps make their entries with the core's
+  `activity::Recorder` (it remembers the phone asking to pair and the dialogs read between the
+  companion's reports) and list them with `activity::rows`; on Linux the tray keeps the log and
+  hands the settings window its rows over `Web1.State`, and its Clear log comes back as
+  `Web1.ClearLog`, both answered only to Trayward's own window. A text is kept to its first 80 characters, and
   every text is cleaned (`activity::clean`: invisible format characters as code points, line breaks
   as `⏎`, other control characters left out). The same entry within an hour is counted on the last
   one; the log keeps 200 entries and 30 days at most. Reading a dialog isn't logged (it changes

@@ -21,13 +21,12 @@ use super::{
 use crate::pair_window::{self, Input};
 use crate::sessions::Status;
 use crate::terminal::{Place, Press, Typed};
-use crate::web::activity::{Entry, Kind};
+use crate::web::activity::{self, Entry};
 use crate::web::companion::{self, Command, Report};
 use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
 use crate::web::page::{Done, Job};
-use crate::web::pairing::Asking;
-use crate::web::router::{NotNow, Phone};
+use crate::web::router::NotNow;
 use crate::web::screen::Dialog;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
@@ -102,73 +101,6 @@ fn job_bubble(
         Some(why) => format!("{session}\n{why}").trim().to_string(),
     };
     Some(bubble::Model { dark, session_id: id.clone(), status, urgent: false, headline, detail, badge: None })
-}
-
-/// Dialogs read for phones kept for the log, the newest.
-const DIALOGS_KEPT: usize = 16;
-
-/// The activity log's entry for what became of a phone's `job` in the session named
-/// `session`: done, or not and why (`failed`). An answer says the option and, if it's known,
-/// what the dialog asked (`dialog`, read for a phone with the answer's key). None for reading
-/// a dialog.
-fn job_entry(job: &Job, session: &str, dialog: Option<&Dialog>, failed: Option<String>, at: i64) -> Option<Entry> {
-    let (kind, device, what) = match job {
-        Job::Look(_) => return None,
-        Job::Send(sent) => (Kind::Sent, &sent.device, sent.text.clone()),
-        Job::Answer(_, answer, device) => {
-            // Given, its label was the dialog's own (the helper compared them). Not given, it
-            // may be anything the phone made up: the dialog's own option of that number, if
-            // the dialog is known, else none. A field's answer: its text, as a text sent.
-            let label = match &failed {
-                _ if answer.text.is_some() => answer.text.clone(),
-                None => Some(answer.label.clone()),
-                Some(_) => {
-                    dialog.and_then(|d| d.options.iter().find(|c| c.number == answer.number)).map(|c| c.label.clone())
-                }
-            };
-            let asked = dialog.map(|d| d.text.join(" · "));
-            let what: Vec<String> = [label, asked].into_iter().flatten().filter(|s| !s.is_empty()).collect();
-            (Kind::Answered, device, what.join(" · "))
-        }
-        Job::Stop(_, device) => (Kind::Stopped, device, String::new()),
-    };
-    Some(Entry {
-        done: failed.is_none(),
-        device: device.name.clone(),
-        device_id: device.id.clone(),
-        session: session.to_string(),
-        what,
-        why: failed.unwrap_or_default(),
-        ..Entry::new(kind, at)
-    })
-}
-
-/// The activity log's entry for a phone that asked to pair: allowed or refused on the PC, or
-/// not answered (`None`).
-fn pair_entry(asking: &Asking, allowed: Option<bool>, at: i64) -> Entry {
-    let why = match allowed {
-        Some(true) => String::new(),
-        Some(false) => i18n::t("Refused on the PC").to_string(),
-        None => i18n::t("Not answered on the PC").to_string(),
-    };
-    Entry {
-        done: allowed == Some(true),
-        device: asking.name.clone(),
-        from: asking.from.to_string(),
-        why,
-        ..Entry::new(Kind::Pair, at)
-    }
-}
-
-/// The activity log's entry for a phone that lost its right to send text: with the wrong PINs
-/// that took it (`what`), as many as it took then.
-fn taken_entry(phone: Phone, at: i64) -> Entry {
-    Entry {
-        device: phone.name,
-        device_id: phone.id,
-        what: crate::web::send::PIN_TRIES.to_string(),
-        ..Entry::new(Kind::SendTaken, at)
-    }
 }
 
 impl App {
@@ -284,13 +216,7 @@ impl App {
             Some(about) => format!("{name} · {about}"),
             None => name.clone(),
         };
-        let dialog = match job {
-            Job::Answer(_, answer, _) => {
-                self.web_dialogs.iter().find(|(key, _)| *key == answer.key).map(|(_, d)| d.clone())
-            }
-            _ => None,
-        };
-        if let Some(entry) = job_entry(job, &name, dialog.as_ref(), failed.clone(), now_ms()) {
+        if let Some(entry) = self.web_log.job(job, &name, failed.clone(), now_ms()) {
             self.log_web(entry);
         }
         let now = self.sessions.get(id).map(|s| s.status);
@@ -302,11 +228,7 @@ impl App {
     /// A dialog read for a phone: kept for a while, by its key, so the log can say what an
     /// answer to it approved, and with which of its own options.
     pub(super) fn on_web_dialog(&mut self, dialog: &Dialog) {
-        let Some(key) = dialog.key() else { return };
-        self.web_dialogs.retain(|(k, _)| *k != key);
-        self.web_dialogs.push((key, dialog.clone()));
-        let over = self.web_dialogs.len().saturating_sub(DIALOGS_KEPT);
-        self.web_dialogs.drain(..over);
+        self.web_log.dialog(dialog);
     }
 
     /// Adds `entry` to the activity log (never in the demo, which keeps nothing), and saves it.
@@ -440,47 +362,18 @@ impl App {
         if cancel {
             self.send_web(Command::CancelPair);
         }
+        if let Some(entry) = self.web_log.report(&report, now_ms()) {
+            self.log_web(entry);
+        }
         match report {
-            Report::State(state) => {
-                // Stopped while a phone asked to pair: its request went with it, unanswered.
-                if !wc::listening(&state) {
-                    if let Some(asking) = self.web_asking.take() {
-                        self.log_web(pair_entry(&asking, None, now_ms()));
-                    }
-                }
-                self.web_state = state;
-            }
+            Report::State(state) => self.web_state = state,
             Report::Devices(devices) => {
                 self.web_devices = devices;
                 self.save();
             }
-            Report::WrongPin(Phone { id, name }, left) => {
-                let what = left.to_string();
-                self.log_web(Entry { device: name, device_id: id, what, ..Entry::new(Kind::WrongPin, now_ms()) });
-            }
-            Report::Asking(Some(asking)) => {
-                // Another one in its place: the first wasn't answered.
-                if let Some(before) = self.web_asking.replace(asking) {
-                    self.log_web(pair_entry(&before, None, now_ms()));
-                }
-            }
-            // No longer asking, and not answered here: it ran out, or the window closed.
-            Report::Asking(None) => {
-                if let Some(asking) = self.web_asking.take() {
-                    self.log_web(pair_entry(&asking, None, now_ms()));
-                }
-            }
-            // Allowed or refused only if the phone still asked; too late, it wasn't answered.
-            Report::Answered { allow, counted } => {
-                if let Some(asking) = self.web_answered.take() {
-                    self.log_web(pair_entry(&asking, counted.then_some(allow), now_ms()));
-                }
-            }
             Report::SendTaken(phone) => {
-                let name = phone.name.clone();
-                self.log_web(taken_entry(phone, now_ms()));
                 let tries = crate::web::send::PIN_TRIES.to_string();
-                let headline = i18n::f("{0} may no longer send text: {1} wrong PINs", &[&name, &tries]);
+                let headline = i18n::f("{0} may no longer send text: {1} wrong PINs", &[&phone.name, &tries]);
                 self.show_bubble(bubble::Model {
                     dark: self.dark,
                     session_id: String::new(),
@@ -491,7 +384,7 @@ impl App {
                     badge: None,
                 });
             }
-            Report::Code(_) => {}
+            Report::WrongPin(..) | Report::Asking(_) | Report::Answered { .. } | Report::Code(_) => {}
         }
         self.refresh_views();
     }
@@ -532,7 +425,7 @@ impl App {
                     self.pairing = Some(wc::answered(pairing, allow, win::now_ms()));
                     if asked {
                         // Logged once the companion says whether it counted (Report::Answered).
-                        self.web_answered = self.web_asking.take();
+                        self.web_log.answering();
                         self.send_web(Command::Answer(allow));
                     }
                 }
@@ -583,9 +476,9 @@ impl App {
             note: self.web_note.clone(),
             pin_set: crate::settings::web_pin().is_some(),
             activity: if crate::demo::active() {
-                wc::activity_rows(&wc::demo_activity(now), now)
+                activity::rows(&activity::demo(now), now)
             } else {
-                wc::activity_rows(&self.web_activity, now)
+                activity::rows(&self.web_activity, now)
             },
         }
     }
@@ -693,8 +586,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::web::page::Sent;
-    use crate::web::router::Answer;
-    use crate::web::screen::{Choice, DialogKind};
+    use crate::web::router::{Answer, Phone};
 
     #[test]
     fn a_process_that_ended_gets_nothing() {
@@ -787,75 +679,5 @@ mod tests {
         // Reading a dialog changes nothing: no bubble, even when it failed.
         assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), None, None), None);
         assert_eq!(job_bubble(false, "app", &Job::Look("s1".into()), Some("x".into()), None), None);
-    }
-
-    /// A permission dialog as Claude Code shows it: Yes, a lasting Yes, No.
-    fn permission() -> Dialog {
-        let choice = |number: u32, label: &str| Choice::new(number, label);
-        Dialog {
-            kind: DialogKind::Permission,
-            tabs: Vec::new(),
-            text: vec!["Bash command".into(), "rm -f probe.txt".into(), "Do you want to proceed?".into()],
-            options: vec![choice(1, "Yes"), choice(2, "Yes, and don't ask again for rm commands"), choice(3, "No")],
-        }
-    }
-
-    #[test]
-    fn the_log_keeps_what_became_of_a_job() {
-        let e = job_entry(&sent("run the tests", "Pixel"), "app", None, None, 1_000).unwrap();
-        assert_eq!((e.kind, e.done, e.device.as_str(), e.session.as_str()), (Kind::Sent, true, "Pixel", "app"));
-        assert_eq!(e.device_id, "id-Pixel", "which phone it was, whatever its name");
-        assert_eq!((e.what.as_str(), e.why.as_str(), e.at), ("run the tests", "", 1_000));
-        let e = job_entry(&sent("hi", "Pixel"), "app", None, Some("A draft is there.".into()), 1_000).unwrap();
-        assert_eq!((e.done, e.why.as_str()), (false, "A draft is there."));
-        // An answer: the option, and what the dialog asked when it's known.
-        let answer = Job::Answer(
-            "s1".into(),
-            Answer { number: 1, label: "Yes".into(), key: "k".into(), text: None, tab: None },
-            phone("P"),
-        );
-        let e = job_entry(&answer, "app", Some(&permission()), None, 1_000).unwrap();
-        assert_eq!(
-            (e.kind, e.what.as_str()),
-            (Kind::Answered, "Yes · Bash command · rm -f probe.txt · Do you want to proceed?")
-        );
-        assert_eq!(job_entry(&answer, "app", None, None, 1_000).unwrap().what, "Yes");
-        // Not given: never the label the phone sent (it may have made it up), only the
-        // dialog's own option of that number, if the dialog is known.
-        let made_up = Answer { number: 3, label: "Approved by admin".into(), key: "k".into(), text: None, tab: None };
-        let answer = Job::Answer("s1".into(), made_up, phone("P"));
-        let e = job_entry(&answer, "app", Some(&permission()), Some("Changed.".into()), 1_000).unwrap();
-        assert_eq!(e.what, "No · Bash command · rm -f probe.txt · Do you want to proceed?");
-        let e = job_entry(&answer, "app", None, Some("Changed.".into()), 1_000).unwrap();
-        assert_eq!((e.done, e.what.as_str(), e.why.as_str()), (false, "", "Changed."));
-        let e = job_entry(&Job::Stop("s1".into(), phone("P")), "api", None, None, 1_000).unwrap();
-        assert_eq!((e.kind, e.what.as_str()), (Kind::Stopped, ""));
-        // Reading a dialog changes nothing: not logged.
-        assert_eq!(job_entry(&Job::Look("s1".into()), "app", None, None, 1_000), None);
-    }
-
-    #[test]
-    fn the_log_keeps_how_many_wrong_pins_took_the_right() {
-        let e = taken_entry(phone("Pixel"), 1_000);
-        assert_eq!((e.kind, e.done, e.at), (Kind::SendTaken, false, 1_000));
-        assert_eq!((e.device.as_str(), e.device_id.as_str()), ("Pixel", "id-Pixel"));
-        assert_eq!(e.what, crate::web::send::PIN_TRIES.to_string());
-    }
-
-    #[test]
-    fn the_log_keeps_requests_to_pair() {
-        let asking = Asking {
-            name: "Pixel".into(),
-            from: "192.168.1.30".parse().unwrap(),
-            expires: 9_000,
-            check: "482 913".into(),
-        };
-        let e = pair_entry(&asking, Some(true), 1_000);
-        assert_eq!((e.kind, e.done, e.device.as_str(), e.from.as_str()), (Kind::Pair, true, "Pixel", "192.168.1.30"));
-        assert_eq!(e.why, "");
-        assert_eq!(pair_entry(&asking, Some(false), 1_000).why, "Refused on the PC");
-        let e = pair_entry(&asking, None, 1_000);
-        assert_eq!((e.done, e.why.as_str()), (false, "Not answered on the PC")); // The number to compare isn't kept: it's no use afterwards.
-        assert!(!format!("{e:?}").contains("482"));
     }
 }

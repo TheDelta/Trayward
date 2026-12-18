@@ -300,4 +300,6 @@ pub const DE: Table = &[
     ("Programs of your own show what they do in the menu and the tooltip: each writes a JSON file into this folder. Trayward only reads it; nothing in it is run, opened or sent anywhere. docs/extensions.md has the format, and an example.", "Eigene Programme zeigen im Menü und im Tooltip, was sie tun: Jedes schreibt eine JSON-Datei in diesen Ordner. Trayward liest sie nur; nichts darin wird ausgeführt, geöffnet oder irgendwohin gesendet. docs/extensions.md hat das Format und ein Beispiel."),
     ("No extension files found yet", "Noch keine Erweiterungsdateien gefunden"),
     ("Couldn't open it: {0}", "Konnte nicht geöffnet werden: {0}"),
+    ("Clear the activity log?", "Das Aktivitätsprotokoll leeren?"),
+    ("What phones sent, answered and tried so far is forgotten; it can't be brought back.", "Was Handys bisher gesendet, beantwortet und versucht haben, wird vergessen; es lässt sich nicht zurückholen."),
 ];
