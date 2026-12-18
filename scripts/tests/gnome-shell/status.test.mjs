@@ -85,6 +85,34 @@ test("what isn't as expected is left out, never shown as something else", () => 
   assert.deepEqual(barWidths([0, 100], 2), [0, 2 * BAR_WIDTH]);
 });
 
+test("a submenu comes with its items, one level deep", () => {
+  const s = parseStatus(
+    JSON.stringify({
+      items: [
+        {
+          id: 9,
+          type: "submenu",
+          label: "Live view",
+          items: [
+            { id: 10, type: "action", label: "shop · Fix the login" },
+            { id: 11, type: "button", label: "unknown type" },
+            { id: 12, type: "submenu", label: "too deep", items: [] },
+          ],
+        },
+        { id: 13, type: "submenu", label: "no items" },
+      ],
+    }),
+  );
+  assert.deepEqual(s.items, [
+    {
+      id: 9,
+      type: "submenu",
+      label: "Live view",
+      items: [{ id: 10, type: "action", label: "shop · Fix the login" }],
+    },
+  ]);
+});
+
 test("the menu is made again only when its items changed", () => {
   const items = parseStatus(JSON.stringify(sent)).items;
   assert.ok(sameItems(items, structuredClone(items)));

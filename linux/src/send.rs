@@ -18,7 +18,8 @@ use trayward_core::terminal::jobs::{self, Jobs, Situation};
 use trayward_core::terminal::tmux::{self, Resolved, Sh, Tmux};
 use trayward_core::terminal::{self as keys, Typed};
 use trayward_core::web::page::{Done, Job};
-use trayward_core::web::router::NotNow;
+use trayward_core::web::router::{Answer, NotNow};
+use trayward_core::web::screen::Dialog;
 
 /// Where the tray says what became of a job (the server's thread waits there).
 pub type Reply = Sender<Result<Done, NotNow>>;
@@ -190,6 +191,37 @@ impl Sending {
     /// A job's keys are through: the next one may go in its session.
     pub fn through(&mut self, job: &Job, typed: &Typed) {
         self.jobs.release(job, typed);
+    }
+
+    /// Whether keys go into session `id` right now.
+    pub fn pressing(&self, id: &str) -> bool {
+        self.jobs.pressing(id)
+    }
+
+    /// The live view's answer goes into session `id`: no other keys meanwhile.
+    pub fn press(&mut self, id: &str) {
+        self.jobs.press(id);
+    }
+
+    /// The live view's answer is through.
+    pub fn release(&mut self, id: &str) {
+        self.jobs.pressed(id);
+    }
+}
+
+/// The dialog `place`'s session shows in its tmux pane, for the live view (none found, or out
+/// of reach).
+pub fn look(place: Place) -> Option<Dialog> {
+    let pane = target(place, Instant::now() + LOOK_TIME, false).ok()?;
+    keys::dialog_of(&pane).ok().flatten()
+}
+
+/// Answers the dialog in `place`'s pane with `answer`, picked in the live view: the core's
+/// checks, without waiting for the keyboard to rest (the user is at the PC).
+pub fn answer(place: Place, answer: &Answer) -> Typed {
+    match target(place, Instant::now() + LOOK_TIME, true) {
+        Ok(pane) => keys::answer_checked(&pane, answer, None),
+        Err(typed) => typed,
     }
 }
 

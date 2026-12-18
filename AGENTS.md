@@ -226,7 +226,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      checks before and after each key, over any terminal, `Term`, and the PC's idle time, `Pc`),
                      tmux.rs (a tmux pane: reading it, its keys, finding a process's pane; through a `Shell`:
                      WSL from Windows, `sh` on Linux), jobs.rs (whether a phone's job is done, before any key,
-                     and what the phone and the PC hear)
+                     and what the phone and the PC hear), live.rs (the live view's dialog: what it offers,
+                     when it's read again, what a pick presses)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
@@ -244,11 +245,14 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
   web.rs             the web companion as the tray runs it; its state for the settings window (`Web1`)
   send.rs            typing from a phone into a session that runs in tmux: the core's decision and checks,
-                     whether a session's terminal is tmux (found out on the side)
+                     whether a session's terminal is tmux (found out on the side); a dialog read or answered
+  live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
+  sysmon.rs          the system monitor's readings: /proc, the network adapters, the disks, AMD's and NVIDIA's GPUs
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
-                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs,
-                     a period, a project, a session, the weeks; live.rs, a session's live view; format.rs)
+                     its pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs, their pages and the pairing
+                     window; statistics.rs, a period, a project, a session, the weeks; lists.rs, its lists;
+                     charts.rs, its charts; live.rs, a session's live view and its dialog; format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
