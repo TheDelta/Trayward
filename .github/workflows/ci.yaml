@@ -64,11 +64,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # The web companion's page's tests again, with an lcov report for SonarQube Cloud
+      # The web companion's page's tests and the GNOME Shell extension's again, with an lcov report
+      # for SonarQube Cloud
       - name: Page's coverage (JavaScript)
         run: |
           mkdir -p coverage/js
-          node --test --experimental-test-coverage --test-coverage-include='assets/web/*.js'             --test-reporter=lcov --test-reporter-destination=coverage/js/lcov.info 'scripts/tests/web/*.test.mjs'
+          node --test --experimental-test-coverage --test-coverage-include='assets/web/*.js'             --test-coverage-include='gnome-shell/**/status.js'             --test-reporter=lcov --test-reporter-destination=coverage/js/lcov.info             'scripts/tests/web/*.test.mjs' 'scripts/tests/gnome-shell/*.test.mjs'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -33,18 +33,12 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each parse it, and
     they differ on a process that ended but wasn't waited for (a zombie); and the rules for paths
     (case, separators) in one `os` helper, which `vscode.rs` now branches on in four places.
-  - switching to a session: by its window where the desktop lets a program bring one to the
-    front (X11: Mint, Xfce; KDE's KWin over D-Bus; GNOME through the extension below), else its
-    VS Code window (`code <folder>`, as today).
-  - a GNOME Shell extension for GNOME without the AppIndicator extension (Fedora, Debian, Arch):
-    the bars in the top bar and the menu, from the same status; it can also find and raise a
-    session's window. It is JavaScript, an exception to "one native exe" that has to be written
-    down; it lists the Shell versions it runs on.
+  - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
+    tried on the Shell versions it lists besides 51.
   - the windows a menu can't hold (settings, statistics, the live view, pairing a phone) are a GTK4
     app in Rust with libadwaita, GNOME's own look, which the menu opens: it shares the core, runs on
     any desktop, and doesn't depend on the Shell's JavaScript, which changes with every GNOME
-    release. The crates (gtk4, libadwaita) are MIT; the exception is written down with the
-    extension's.
+    release. The crates (gtk4, libadwaita) are MIT.
   - certificates, secrets (the Secret Service: GNOME Keyring, KWallet, KeePassXC) and the PC's
     addresses, for the web companion and the tokens for `glab` and `gh`; a phone typing into and
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
