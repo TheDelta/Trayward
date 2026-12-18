@@ -100,28 +100,25 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
 
     let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
     group.add(&devices);
-    let shown_devices: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Null));
-    let device_rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
+    let device_rows: Rc<super::Rows<Value, adw::ActionRow>> = Rc::default();
 
     // How it stands, again once a second while the group is shown.
     let refresh = {
-        let (status, ca, pair_row, devices, shown, rows, pin, send) = (
+        let (status, ca, pair_row, devices, rows, pin, send) = (
             status.downgrade(),
             ca.downgrade(),
             pair_row.downgrade(),
             devices.downgrade(),
-            shown_devices.clone(),
             device_rows.clone(),
             pin.downgrade(),
             send.downgrade(),
         );
         move || {
-            let (status, ca, pair_row, devices, shown, rows, pin, send) = (
+            let (status, ca, pair_row, devices, rows, pin, send) = (
                 status.clone(),
                 ca.clone(),
                 pair_row.clone(),
                 devices.clone(),
-                shown.clone(),
                 rows.clone(),
                 pin.clone(),
                 send.clone(),
@@ -143,10 +140,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
                 ca.set_subtitle(&fingerprint);
                 ca.set_visible(!fingerprint.is_empty());
                 pair_row.set_sensitive(s["phase"] == "listening");
-                if *shown.borrow() != s["devices"] {
-                    fill_devices(&devices, &mut rows.borrow_mut(), &s["devices"], &send);
-                    *shown.borrow_mut() = s["devices"].clone();
-                }
+                rows.renew(&s["devices"], |old| devices.remove(old), || device_rows_of(&devices, &s["devices"], &send));
             });
         }
     };
@@ -233,10 +227,8 @@ fn sending(
 
 /// The paired devices' rows: each with Remove, and its right to type while typing from phones
 /// is on (`send`). `rows`: those added before, taken out first.
-fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, devices: &Value, send: &adw::SwitchRow) {
-    for row in rows.drain(..) {
-        expander.remove(&row);
-    }
+fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::SwitchRow) -> Vec<adw::ActionRow> {
+    let mut rows = Vec::new();
     let list = devices.as_array().cloned().unwrap_or_default();
     expander.set_subtitle(&match list.len() {
         0 => t("None yet").to_string(),
@@ -292,6 +284,7 @@ fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, dev
         expander.add_row(&all);
         rows.push(all);
     }
+    rows
 }
 
 /// The pairing window: a code from the tray as a QR code, the address, the certificate to

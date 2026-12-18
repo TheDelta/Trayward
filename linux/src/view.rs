@@ -310,35 +310,20 @@ fn pad(text: &str, width: usize) -> String {
     format!("{}{text}", "\u{2007}".repeat(short))
 }
 
-/// Most inboxes with unread messages the menu lists, as the flyout does.
-const MAIL_ROWS: usize = 6;
-
-/// The session mailbox in the menu, as in the flyout: a heading with what's unread, a line per
-/// inbox with unread messages (how many, how long the oldest has waited, the newest's sender and
-/// topic), or one line for all once everything was handled. A click opens the inbox's folder.
+/// The session mailbox in the menu, as in the flyout (the core's words): a heading with what's
+/// unread, a line per inbox with unread messages (how many, how long the oldest has waited, the
+/// newest's sender and topic), or one line for all once everything was handled. A click opens
+/// the inbox's folder.
 fn mailbox_entries(mail: &mailbox::Snapshot, now: i64) -> Vec<Entry> {
-    let unread = mail.unread();
-    let summary = match unread {
-        0 => t("All handled").to_string(),
-        1 => t("1 unread").to_string(),
-        n => f("{0} unread", &[&n]),
-    };
-    let mut entries = vec![Entry::Info(format!("{} · {summary}", t("Mailbox")))];
-    for inbox in mail.inboxes.iter().filter(|b| b.unread_count > 0).take(MAIL_ROWS) {
-        let waited = inbox.waiting_since().map(|at| timefmt::ago(now - at)).unwrap_or_default();
-        let mut line = format!("{} · {}", inbox.name, f("{0} unread · {1}", &[&inbox.unread_count, &waited]));
-        if let Some(m) = inbox.unread.last() {
-            let newest = match &m.from {
-                Some(from) => f("{0}: {1}", &[from, &m.topic]),
-                None => m.topic.clone(),
-            };
+    let mut entries = vec![Entry::Info(format!("{} · {}", t("Mailbox"), mail.heading()))];
+    for inbox in mail.listed() {
+        let mut line = format!("{} · {}", inbox.name, inbox.unread_line(now));
+        if let Some(newest) = inbox.newest() {
             line = format!("{line} · {}", short(&newest, 48));
         }
         entries.push(Entry::Action(line, Action::Folder(inbox.path.clone())));
     }
-    if let (0, false, Some(root)) = (unread, mail.inboxes.is_empty(), &mail.root) {
-        let done: usize = mail.inboxes.iter().map(|b| b.done).sum();
-        let line = f("{0} inboxes · {1} done", &[&mail.inboxes.len(), &done]);
+    if let (Some(line), Some(root)) = (mail.all_handled(), &mail.root) {
         entries.push(Entry::Action(line, Action::Folder(root.clone())));
     }
     entries
@@ -347,8 +332,8 @@ fn mailbox_entries(mail: &mailbox::Snapshot, now: i64) -> Vec<Entry> {
 /// An extension's label, with how long its file hasn't changed when that's longer than it said
 /// is fine: `Backup · Not updated for 2h`.
 fn extension_heading(e: &Extension, now: i64) -> String {
-    match e.stale(now) {
-        Some(age) => format!("{} · {}", e.label, f("Not updated for {0}", &[&timefmt::ago(age)])),
+    match e.stale_note(now) {
+        Some(note) => format!("{} · {note}", e.label),
         None => e.label.clone(),
     }
 }

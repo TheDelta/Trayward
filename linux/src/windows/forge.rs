@@ -57,7 +57,7 @@ pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pref
         ))
         .build();
     page.add(&hosts);
-    let shown: Rc<RefCell<Vec<HostRow>>> = Rc::default();
+    let shown = HostRows::default();
 
     let toasts = toasts.clone();
     super::follow_state(&page, move |state| {
@@ -66,30 +66,31 @@ pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pref
         for ((row, icon), tool) in tool_rows.iter().zip(&forge.tools) {
             super::show_status(row, icon, &tool.line);
         }
-        let keys: Vec<_> = forge.hosts.iter().map(Host::key).collect();
         // The rows change only when the hosts or their tokens do: their lines every time.
-        if shown.borrow().iter().map(|r| r.key.clone()).collect::<Vec<_>>() != keys {
-            for old in shown.borrow_mut().drain(..) {
-                hosts.remove(&old.row);
-            }
-            for host in &forge.hosts {
-                let row = host_row(host, &toasts);
-                hosts.add(&row.row);
+        let keys: Vec<_> = forge.hosts.iter().map(Host::key).collect();
+        shown.renew(
+            &keys,
+            |old| hosts.remove(&old.row),
+            || {
+                let rows: Vec<HostRow> = forge.hosts.iter().map(|host| host_row(host, &toasts)).collect();
+                rows.iter().for_each(|row| hosts.add(&row.row));
+                rows
+            },
+        );
+        shown.each(|at, row| {
+            if let Some(host) = forge.hosts.get(at) {
                 super::show_status(&row.row, &row.icon, &host.line);
-                shown.borrow_mut().push(row);
             }
-        } else {
-            for (row, host) in shown.borrow().iter().zip(&forge.hosts) {
-                super::show_status(&row.row, &row.icon, &host.line);
-            }
-        }
+        });
     });
     page
 }
 
-/// A host's row: what it's made of ([`Host::key`]), how its login stands, and its buttons.
+/// The hosts' rows, and what they're made of (each host's [`Host::key`]).
+type HostRows = super::Rows<Vec<(forge::Forge, String, bool)>, HostRow>;
+
+/// A host's row: how its login stands, and its buttons.
 struct HostRow {
-    key: (forge::Forge, String, bool),
     row: adw::ActionRow,
     icon: gtk::Image,
 }
@@ -117,7 +118,7 @@ fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
         remove.connect_clicked(move |button| remove_token(button, forge, &named, &to));
         row.add_suffix(&remove);
     }
-    HostRow { key: host.key(), row, icon }
+    HostRow { row, icon }
 }
 
 /// Takes the token from the clipboard, keeps it in the keyring and empties the clipboard; the

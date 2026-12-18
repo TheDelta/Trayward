@@ -88,14 +88,59 @@ pub struct Snapshot {
     pub inboxes: Vec<Inbox>,
 }
 
+impl Inbox {
+    /// `2 unread · 14h`: how many messages wait, and how long the oldest has.
+    pub fn unread_line(&self, now: i64) -> String {
+        let waited = self.waiting_since().map(|at| crate::timefmt::ago(now - at)).unwrap_or_default();
+        f("{0} unread · {1}", &[&self.unread_count, &waited])
+    }
+
+    /// The newest unread message: `ops: dns change`, or its topic alone when it names no sender.
+    pub fn newest(&self) -> Option<String> {
+        self.unread.last().map(|m| match &m.from {
+            Some(from) => f("{0}: {1}", &[from, &m.topic]),
+            None => m.topic.clone(),
+        })
+    }
+}
+
+/// Most inboxes with unread messages the flyout and the menu list.
+pub const LISTED: usize = 6;
+
+/// Whether two folder names are the same project's: upper and lower case don't tell them apart.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 impl Snapshot {
+    /// What stands next to the mailbox's heading: `All handled`, `1 unread`, `3 unread`.
+    pub fn heading(&self) -> String {
+        match self.unread() {
+            0 => t("All handled").to_string(),
+            1 => t("1 unread").to_string(),
+            n => f("{0} unread", &[&n]),
+        }
+    }
+
+    /// The inboxes the flyout and the menu list: those with unread messages, the first [`LISTED`].
+    pub fn listed(&self) -> impl Iterator<Item = &Inbox> {
+        self.inboxes.iter().filter(|b| b.unread_count > 0).take(LISTED)
+    }
+
+    /// Once everything was handled, the one line for all inboxes: `4 inboxes · 31 done`.
+    pub fn all_handled(&self) -> Option<String> {
+        let done: usize = self.inboxes.iter().map(|b| b.done).sum();
+        (self.unread() == 0 && !self.inboxes.is_empty())
+            .then(|| f("{0} inboxes · {1} done", &[&self.inboxes.len(), &done]))
+    }
+
     pub fn unread(&self) -> usize {
         self.inboxes.iter().map(|i| i.unread_count).sum()
     }
 
     /// The inbox of the project folder `name`.
     pub fn inbox(&self, name: &str) -> Option<&Inbox> {
-        self.inboxes.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+        self.inboxes.iter().find(|i| same_name(&i.name, name))
     }
 
     /// How many messages wait for the session working in `cwd`: in the inbox of its folder's name.
@@ -127,10 +172,33 @@ fn project(cwd: &str) -> Option<String> {
 /// The folder in pasted text, as a path: Explorer's "Copy as path" puts quotes around it, a Linux
 /// file manager copies a `file://` address. Empty when there's none.
 pub fn pasted(text: &str) -> String {
+    pasted_on(text, cfg!(windows))
+}
+
+/// [`pasted`], on Windows or not: a `file://` address names this PC's folder (no host, or
+/// `localhost`), or another PC's share, which only Windows has a path for.
+fn pasted_on(text: &str, windows: bool) -> String {
     let text = text.trim().trim_matches('"').trim();
     let Some(address) = text.strip_prefix("file://") else { return text.to_string() };
-    // `file:///home/me/my%20box`: the path after the host (none, or this PC's), its escapes undone.
-    let path = address.find('/').and_then(|at| address.get(at..)).unwrap_or_default();
+    let (host, path) = address.split_at(address.find('/').unwrap_or(address.len()));
+    let path = unescaped(path);
+    match (host.is_empty() || host.eq_ignore_ascii_case("localhost"), windows) {
+        // `file:///C:/work/box`: the drive's path, without the slash in front of it.
+        (true, true) => match path.strip_prefix('/') {
+            Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.to_string(),
+            _ => path,
+        },
+        (true, false) => path,
+        // `file://nas/share/box`: the share, as Windows names it.
+        (false, true) => format!(r"\\{host}{}", path.replace('/', r"\")),
+        // Elsewhere another PC's folder has no path: as pasted, which is no folder (never the
+        // folder of that name on this PC).
+        (false, false) => text.to_string(),
+    }
+}
+
+/// `path` with its `%20` escapes undone; nothing when what comes out isn't text.
+fn unescaped(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -177,7 +245,7 @@ pub struct InboxRow {
 /// The inboxes of `snap` for the settings at `now`: what's unread and handled, and whether one of
 /// the sessions' folders (`running`) has the inbox's name.
 pub fn inbox_rows<'a>(snap: &Snapshot, running: impl IntoIterator<Item = &'a str>, now: i64) -> Vec<InboxRow> {
-    let running: Vec<String> = running.into_iter().filter_map(project).map(|p| p.to_lowercase()).collect();
+    let running: Vec<String> = running.into_iter().filter_map(project).collect();
     snap.inboxes
         .iter()
         .map(|b| InboxRow {
@@ -186,7 +254,7 @@ pub fn inbox_rows<'a>(snap: &Snapshot, running: impl IntoIterator<Item = &'a str
             waiting: b.waiting_since().map(|at| crate::timefmt::ago(now - at)),
             done: b.done,
             last_done: b.last_done.map(|at| crate::timefmt::ago(now - at)),
-            session: running.contains(&b.name.to_lowercase()),
+            session: running.iter().any(|p| same_name(p, &b.name)),
         })
         .collect()
 }
@@ -556,11 +624,34 @@ mod tests {
         assert_eq!(mark("Fix it", 0), "Fix it");
         // A folder pasted: as Explorer copies it, or a file manager's address.
         assert_eq!(pasted(" \"C:\\work\\.claude-mailbox\" \n"), r"C:\work\.claude-mailbox");
-        assert_eq!(pasted("file:///home/me/my%20box/%C3%A4"), "/home/me/my box/ä");
-        assert_eq!(pasted("file://pc/home/me/x%2"), "/home/me/x%2");
-        assert_eq!(pasted("file://%FF"), "");
-        assert_eq!(pasted("file:///x/%FF"), "");
         assert_eq!(pasted("  "), "");
+        for windows in [false, true] {
+            assert_eq!(pasted_on(r"C:\work\box", windows), r"C:\work\box");
+            assert_eq!(pasted_on("/home/me/box", windows), "/home/me/box");
+            assert_eq!(pasted_on("file:///x/%FF", windows), "", "escapes that make no text");
+        }
+        // This PC's folder: no host, or localhost.
+        assert_eq!(pasted_on("file:///home/me/my%20box/%C3%A4", false), "/home/me/my box/ä");
+        assert_eq!(pasted_on("file://localhost/home/me/x%2", false), "/home/me/x%2");
+        assert_eq!(pasted_on("file:///C:/work/my%20box", true), "C:/work/my box");
+        assert_eq!(pasted_on("file:///home", true), "/home");
+        // Another PC's share: Windows' path for it; elsewhere no folder, and never this PC's
+        // folder of that name.
+        assert_eq!(pasted_on("file://nas/share/my%20box", true), r"\\nas\share\my box");
+        assert_eq!(pasted_on("file://nas/share/box", false), "file://nas/share/box");
+        assert_eq!(pasted_on("file://%FF", false), "file://%FF");
+        // The lists' texts, shared by the flyout and the menu.
+        assert_eq!(snap.heading(), "2 unread");
+        let shop = snap.listed().next().unwrap();
+        assert_eq!((shop.unread_line(now).as_str(), shop.newest().as_deref()), ("2 unread · 1h", Some("api: dns")));
+        assert_eq!(snap.listed().count(), 1);
+        assert_eq!(snap.all_handled(), None);
+        let handled = Snapshot { inboxes: vec![snap.inboxes[1].clone()], ..snap.clone() };
+        assert_eq!(handled.all_handled().as_deref(), Some("1 inboxes · 3 done"));
+        // A folder's name in another case, in any script, is the same project's.
+        assert!(same_name("Äpp", "äpp") && !same_name("app", "api"));
+        assert_eq!(Snapshot::default().heading(), "All handled");
+        assert_eq!(Snapshot::default().all_handled(), None);
         let rows = inbox_rows(&snap, ["/home/me/api", ""], now);
         assert_eq!(
             rows[0],

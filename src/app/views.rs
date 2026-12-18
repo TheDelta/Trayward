@@ -255,9 +255,9 @@ impl App {
         for e in self.extensions_shown().filter(|e| !e.tooltip.is_empty()) {
             rows.push(tip::DIVIDER);
             headings.push(rows.len());
-            if let Some(age) = e.stale(t) {
+            if let Some(note) = e.stale_note(t) {
                 warnings.push(rows.len());
-                rows.push((e.label.clone(), i18n::f("Not updated for {0}", &[&timefmt::ago(age)])));
+                rows.push((e.label.clone(), note));
                 continue;
             }
             rows.push((e.label.clone(), String::new()));
@@ -668,20 +668,14 @@ impl App {
         self.prefs.mailbox && self.mailbox_search.is_some_and(|(at, answered)| !answered || at.elapsed() < MIN_SPIN)
     }
 
-    /// How the mailbox's folder stands, for the settings.
-    fn mailbox_folder(&self) -> settings_window::MailboxFolder {
-        use settings_window::MailboxFolder;
-        if self.mailbox_searching() {
-            let elapsed = self.mailbox_search.map_or(Duration::ZERO, |(at, _)| at.elapsed());
-            let angle = if self.prefs.animations { ((elapsed.as_millis() * 360 / 1000) % 360) as u16 } else { 0 };
-            return MailboxFolder::Searching(angle);
-        }
-        use trayward_core::mailbox::Folder;
-        match Folder::of(&self.mailbox, self.prefs.mailbox_dir.as_deref(), false) {
-            Folder::Found { path, set } => MailboxFolder::Found { path, set },
-            Folder::Missing(dir) => MailboxFolder::Missing(dir),
-            Folder::Searching => MailboxFolder::Searching(0),
-        }
+    /// How the mailbox's folder stands, for the settings, and the angle of its turning arrow
+    /// while it's looked for.
+    fn mailbox_folder(&self) -> (trayward_core::mailbox::Folder, u16) {
+        let searching = self.mailbox_searching();
+        let elapsed = self.mailbox_search.map_or(Duration::ZERO, |(at, _)| at.elapsed());
+        let turning = searching && self.prefs.animations;
+        let angle = if turning { ((elapsed.as_millis() * 360 / 1000) % 360) as u16 } else { 0 };
+        (trayward_core::mailbox::Folder::of(&self.mailbox, self.prefs.mailbox_dir.as_deref(), searching), angle)
     }
 
     /// The mailbox's inboxes for the settings: what's unread and handled, and
@@ -805,6 +799,7 @@ impl App {
     }
 
     pub(super) fn settings_model(&self) -> settings_window::Model {
+        let (mailbox_folder, mailbox_spin) = self.mailbox_folder();
         settings_window::Model {
             dark: self.apps_dark,
             prefs: self.prefs.clone(),
@@ -844,7 +839,8 @@ impl App {
             update: self.shown_update().cloned(),
             update_new: self.new_update().is_some(),
             update_status: self.update_status(),
-            mailbox_folder: self.mailbox_folder(),
+            mailbox_folder,
+            mailbox_spin,
             mailbox_note: self.mailbox_note.clone(),
             forge_note: self.forge_note.as_ref().map(|(host, status, ..)| (host.clone(), status.clone())),
             mailbox_inboxes: self.inbox_rows(),

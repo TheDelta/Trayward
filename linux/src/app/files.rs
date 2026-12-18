@@ -76,10 +76,15 @@ impl Own {
 /// Opens a folder of the mailbox in the file manager (`xdg-open`): only a whole path to a folder
 /// that's there (an inbox the reader found), never anything a file says.
 pub(super) fn open_folder(path: &Path) {
-    let Some(text) = path.to_str().filter(|_| path.is_absolute() && path.is_dir()) else { return };
-    if let Some(opener) = os::find_program("xdg-open") {
-        launch(&opener, &[text]);
-    }
+    // On a thread: the mailbox can be on a network drive that takes long to answer (or doesn't),
+    // and the tray's loop waits for no folder.
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let Some(text) = path.to_str().filter(|_| path.is_absolute() && path.is_dir()) else { return };
+        if let Some(opener) = os::find_program("xdg-open") {
+            launch(&opener, &[text]);
+        }
+    });
 }
 
 impl App {

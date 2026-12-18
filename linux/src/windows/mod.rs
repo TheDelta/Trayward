@@ -229,6 +229,43 @@ fn follow_state(widget: &impl IsA<gtk::Widget>, then: impl Fn(&State) + 'static)
     });
 }
 
+/// Rows made of what the tray says once a second: made anew only when that changed (a row made
+/// again every second would lose the focus and what's open on it).
+pub(crate) struct Rows<K, W> {
+    made_of: std::cell::RefCell<Option<K>>,
+    rows: std::cell::RefCell<Vec<W>>,
+}
+
+impl<K, W> Default for Rows<K, W> {
+    fn default() -> Rows<K, W> {
+        Rows { made_of: std::cell::RefCell::new(None), rows: std::cell::RefCell::default() }
+    }
+}
+
+impl<K: PartialEq + Clone, W> Rows<K, W> {
+    /// Makes the rows anew unless they're made of `key` already: the old ones are handed to
+    /// `remove`, `make` gives the new ones. Whether it did.
+    pub(crate) fn renew(&self, key: &K, remove: impl Fn(&W), make: impl FnOnce() -> Vec<W>) -> bool {
+        if self.made_of.borrow().as_ref() == Some(key) {
+            return false;
+        }
+        for row in self.rows.take() {
+            remove(&row);
+        }
+        let made = make();
+        self.rows.replace(made);
+        self.made_of.replace(Some(key.clone()));
+        true
+    }
+
+    /// Each row as last made, with its place.
+    pub(crate) fn each(&self, mut then: impl FnMut(usize, &W)) {
+        for (at, row) in self.rows.borrow().iter().enumerate() {
+            then(at, row);
+        }
+    }
+}
+
 /// Asks before something saved is forgotten, as Remove does everywhere: `heading`, what it
 /// means (`body`), and the red button's `action`; `then` runs only when that's chosen.
 fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str, then: impl Fn() + 'static) {

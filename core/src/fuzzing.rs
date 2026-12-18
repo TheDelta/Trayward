@@ -122,10 +122,12 @@ pub fn state(data: &[u8]) {
     let _ = crate::store::parse(data);
 }
 
-/// What the user types or pastes: broker and push addresses; and versions and times
-/// read from GitHub and the agents' files.
+/// What the user types or pastes: broker and push addresses, the mailbox's folder (a path or a
+/// file manager's `file://` address); and versions and times read from GitHub and the agents'
+/// files.
 pub fn addresses(data: &[u8]) {
     let text = text(data);
+    let _ = crate::mailbox::pasted(&text);
     let _ = crate::mqtt::parse(&text);
     let _ = crate::push::Config::from_address(&text);
     let _ = crate::push::Config::load(&text);
