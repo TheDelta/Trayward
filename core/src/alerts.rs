@@ -132,7 +132,7 @@ pub struct Warning {
 }
 
 /// The warning levels (Settings → Limits); 0 is off.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Levels {
     pub weekly: u8,
     pub five_hour: u8,

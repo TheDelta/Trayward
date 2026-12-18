@@ -43,22 +43,28 @@ gnome-extensions enable trayward@thedelta.github.io
 ## Build and run
 
 There are no packages yet: build it from source. You need Rust 1.85 or newer
-([rustup](https://rustup.rs/)) and the headers of OpenSSL and D-Bus:
+([rustup](https://rustup.rs/)) and the headers of OpenSSL, D-Bus, GTK 4 and libadwaita (1.4 or
+newer: Ubuntu 24.04, Debian 13, Fedora 40 and later):
 
 ```sh
 # Fedora
-sudo dnf install gcc pkgconf-pkg-config openssl-devel dbus-devel
+sudo dnf install gcc pkgconf-pkg-config openssl-devel dbus-devel gtk4-devel libadwaita-devel
 # Debian, Ubuntu, Mint
-sudo apt install build-essential pkg-config libssl-dev libdbus-1-dev
+sudo apt install build-essential pkg-config libssl-dev libdbus-1-dev libgtk-4-dev libadwaita-1-dev
 # Arch
-sudo pacman -S base-devel openssl dbus
+sudo pacman -S base-devel openssl dbus gtk4 libadwaita
 
 git clone https://github.com/TheDelta/Trayward.git
 cd Trayward
-cargo build --release -p trayward-linux
+cargo build --release -p trayward-linux --features gtk
 install -Dm755 target/release/trayward-linux ~/.local/bin/trayward
+install -Dm755 target/release/trayward-gtk ~/.local/bin/trayward-gtk
 trayward
 ```
+
+`trayward-gtk` is the settings and statistics windows (GTK 4 and libadwaita); the tray runs
+without it, and then its menu has no Settings or Statistics. Without the GTK headers, leave out
+`--features gtk` and the second `install`.
 
 Run it from a terminal the first time: if no tray is there yet, it says so (and shows the
 icon as soon as one comes). `trayward --demo` shows made-up data and reads nothing of yours.
@@ -70,8 +76,8 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## What it shows
 
 - **The limits**: how much of the 5-hour and the weekly limit is used, and when each resets
-  (Fable's too, on plans that have it). The usage is asked for every two minutes, as on
-  Windows, and less often while the server says it's busy.
+  (Fable's too, on plans that have it). The usage is asked for every two minutes (a
+  setting), as on Windows, and less often while the server says it's busy.
 - **Your sessions**: Claude Code's sessions running on this PC, with their state (working,
   needs you, done, idle) and what they're about. Those that need you come first (KDE also
   shows the icon while one does, when it's hidden). Opening the menu counts as having seen
@@ -96,15 +102,28 @@ Turn on **Start at login** in its menu to keep it: that writes
   them. It needs the login's runtime folder (`$XDG_RUNTIME_DIR`), which every desktop session has;
   without it the switch isn't in the menu.
 
-The menu's settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
+## Settings and statistics
+
+**Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace), Claude Code hooks, hiding
+the sessions archived in VS Code, how often the usage is asked for, starting at login and the
+language. A change applies at once.
+
+**Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
+totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
+worked, tool calls and errors), the projects, the models, the tools and commands used most, and
+the sessions that wrote the most. They're counted from Claude Code's transcripts on this PC, as on
+Windows.
+
+The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
 `~/.local/share/trayward/state.json`. Nothing goes anywhere but to Anthropic's usage API, as on
 Windows.
 
 ## What's not there yet
 
-- **The windows of the Windows app**: settings, statistics, the live view, the web companion's
-  pairing (a GTK4 app is planned).
+- **More of the Windows app's windows**: the statistics' pages of a session, a project and the
+  weeks, the live view, the web companion's pairing.
 - **Codex and Copilot**, MQTT, away mode, merge requests, the GPG timer, the system monitor.
 - **Packages** (`.deb`, `.rpm`, the AUR) and builds for ARM.
 

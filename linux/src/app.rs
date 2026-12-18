@@ -6,13 +6,13 @@
 //! waiting for answers, so nothing in it waits long.
 
 use crate::i18n::{f, t};
+use crate::prefs::Prefs;
 use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
 use crate::{autostart, hooks, notify, signals};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -27,14 +27,10 @@ use trayward_core::{alerts, collector, demo, os, store, tracking, vscode};
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
 /// The demo's, so it runs next to the real one.
 const DEMO_BUS_NAME: &str = "io.github.thedelta.Trayward.Demo";
-/// How often the usage is asked for: the Windows app's default (two minutes).
-const INTERVAL_SECS: u32 = 120;
 /// How often the session lists are read.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
 /// The view is made again at least this often: its times (resets, "now") move on.
 const VIEW_EVERY: Duration = Duration::from_secs(1);
-/// Archived VS Code sessions are left out of the menu, as the Windows app does by default.
-const HIDE_ARCHIVED: bool = true;
 /// How long `code` may take to hand a folder to the running VS Code.
 const CODE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -50,42 +46,6 @@ enum Event {
     Snapshot(Box<collector::Snapshot>),
     /// A hook's event: a session's state as it changes (`hooks.rs`).
     Hook(Box<HookMessage>),
-}
-
-/// The app's own settings, in `~/.config/trayward/settings.json`.
-#[derive(Serialize, Deserialize)]
-#[serde(default)]
-struct Prefs {
-    notifications: bool,
-}
-
-impl Default for Prefs {
-    fn default() -> Self {
-        Prefs { notifications: true }
-    }
-}
-
-impl Prefs {
-    fn path() -> Option<PathBuf> {
-        Some(os::config_home()?.join("trayward").join("settings.json"))
-    }
-
-    /// The saved settings; the defaults for what isn't there or can't be read.
-    fn load() -> Prefs {
-        let text = Self::path().and_then(|p| std::fs::read(p).ok());
-        text.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
-    }
-
-    /// Best effort: a setting that wasn't saved only comes back as it was. Written beside
-    /// and moved over it, so an interrupted write leaves the old file whole.
-    fn save(&self) {
-        let Some(path) = Self::path() else { return };
-        let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec_pretty(self)) else { return };
-        let new = path.with_extension("json.new");
-        let _ = std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, &path));
-    }
 }
 
 struct App {
@@ -108,6 +68,8 @@ struct App {
     collector: Sender<collector::Request>,
     /// VS Code's command, to open a session's folder there.
     code: Option<PathBuf>,
+    /// The settings and statistics windows' program, where it's installed.
+    windows: Option<PathBuf>,
     /// How a session's window is brought to the front here, if the desktop lets a program.
     switch: Option<Way>,
     /// Trayward's GNOME Shell extension runs: it can bring windows to the front too.
@@ -132,6 +94,12 @@ pub fn main() -> i32 {
     }
 }
 
+/// `trayward-gtk`: next to this program (as installed, or built), else on PATH.
+fn windows_program() -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok()?.with_file_name("trayward-gtk");
+    if beside.is_file() { Some(beside) } else { os::find_program("trayward-gtk") }
+}
+
 /// A line for whoever started it from a terminal (at login, nobody reads it).
 #[allow(clippy::print_stderr, reason = "the one way to say why it can't run, when started from a terminal")]
 fn say(text: &str) {
@@ -152,6 +120,7 @@ fn run(demo: bool) -> Result<(), String> {
     signals::watch();
     let (events, received) = channel();
     let mut app = App::new(events.clone());
+    trayward_core::i18n::set(app.prefs.language.choice());
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
     let (item, registered) = Item::start(&conn, app.view())?;
@@ -177,7 +146,7 @@ impl App {
             config_dir,
             saved: store::load(),
             writer: store::Writer::spawn(),
-            prefs: if demo::active() { Prefs::default() } else { Prefs::load() },
+            prefs: Prefs::load(),
             autostart: !demo::active() && autostart::enabled(),
             tracking: None,
             problem: None,
@@ -187,6 +156,7 @@ impl App {
             next_snapshot: now,
             collector,
             code: os::find_program("code"),
+            windows: windows_program(),
             // Not in the demo, whose sessions' processes are made up.
             switch: if demo::active() { None } else { switch::way() },
             shell: false,
@@ -229,7 +199,7 @@ impl App {
         let sessions = &self.saved.sessions;
         let mut rows: Vec<Row> = sessions
             .iter()
-            .filter(|s| sessions.shows(s, HIDE_ARCHIVED))
+            .filter(|s| sessions.shows(s, self.prefs.hide_archived))
             .map(|s| Row {
                 id: s.id.clone(),
                 name: s.display_name(),
@@ -247,6 +217,7 @@ impl App {
             notifications: self.prefs.notifications,
             autostart: self.autostart,
             instant: self.tracking.map(|s| s == tracking::State::On),
+            windows: self.windows.is_some(),
         })
     }
 
@@ -263,10 +234,14 @@ impl App {
             Action::Open(id) => self.open(&id),
             Action::Notifications => {
                 self.prefs.notifications = !self.prefs.notifications;
+                // The demo changes nothing of the user's.
                 if !demo::active() {
-                    self.prefs.save();
+                    let _ = self.prefs.save();
                 }
             }
+            Action::Settings => self.open_window("settings"),
+            Action::Statistics => self.open_window("statistics"),
+            Action::Reload => self.reload(),
             Action::Autostart => {
                 // The demo changes nothing of the user's.
                 let changed = if demo::active() { Ok(()) } else { autostart::set(!self.autostart) };
@@ -280,6 +255,42 @@ impl App {
             Action::Opened => self.seen(),
             Action::Quit => self.quit = true,
         }
+    }
+
+    /// Opens one of the windows (`settings`, `statistics`): `trayward-gtk` shows it, or brings
+    /// it to the front when it's open.
+    fn open_window(&self, which: &str) {
+        let Some(program) = self.windows.clone() else { return };
+        let mut args = vec![which.to_string()];
+        if demo::active() {
+            args.push("--demo".to_string());
+        }
+        // It runs on its own: not waited for, no output kept.
+        let _ = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|mut child| std::thread::spawn(move || child.wait()));
+    }
+
+    /// The settings window saved: its settings take effect, and what it switched (instant
+    /// updates, start at login) is read again.
+    fn reload(&mut self) {
+        // The demo's settings window changes nothing: there's nothing to read.
+        if demo::active() {
+            return;
+        }
+        self.prefs = Prefs::load();
+        trayward_core::i18n::set(self.prefs.language.choice());
+        self.autostart = autostart::enabled();
+        if self.tracking.is_some() {
+            self.tracking = Some(tracking::current(&self.config_dir));
+        }
+        // A shorter interval: the next refresh comes sooner.
+        let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
+        self.next_fetch = self.next_fetch.min(soonest);
     }
 
     /// The menu was opened: the sessions that are done count as seen.
@@ -429,7 +440,8 @@ impl App {
         self.fetching = false;
         let asked = if asked { refresh::Plan::Asked(plan) } else { refresh::Plan::NotAsked };
         let saved = &mut self.saved;
-        let wait = self.refresh.fetched(&result, asked, &mut saved.plan, &mut saved.history, INTERVAL_SECS, now());
+        let interval = self.prefs.interval_secs;
+        let wait = self.refresh.fetched(&result, asked, &mut saved.plan, &mut saved.history, interval, now());
         self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
         match result {
             Ok(u) => {
@@ -492,7 +504,7 @@ impl App {
         }
         let sessions = &self.saved.sessions;
         let lines: Vec<(String, String)> = sessions
-            .announced(before, HIDE_ARCHIVED)
+            .announced(before, self.prefs.hide_archived)
             .into_iter()
             .map(|(s, status)| (sessions::headline(s, status), s.description().unwrap_or_default().to_string()))
             .collect();
@@ -510,7 +522,7 @@ impl App {
         }
         let t = now();
         alerts::forget_reset(&mut self.saved.warned, t);
-        let due = alerts::warnings(&u, alerts::Levels::default(), &self.saved.history, t);
+        let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.notify(conn, &w.headline, &w.detail);
         }

@@ -35,10 +35,9 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     (case, separators) in one `os` helper, which `vscode.rs` now branches on in four places.
   - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
     tried on the Shell versions it lists besides 51.
-  - the windows a menu can't hold (settings, statistics, the live view, pairing a phone) are a GTK4
-    app in Rust with libadwaita, GNOME's own look, which the menu opens: it shares the core, runs on
-    any desktop, and doesn't depend on the Shell's JavaScript, which changes with every GNOME
-    release. The crates (gtk4, libadwaita) are MIT.
+  - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' pages of a session,
+    a project and the weeks, the lists of tool calls and files, the live view, pairing a phone,
+    and the Windows app's other settings as the Linux app gets them.
   - certificates, secrets (the Secret Service: GNOME Keyring, KWallet, KeePassXC) and the PC's
     addresses, for the web companion and the tokens for `glab` and `gh`; a phone typing into and
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off

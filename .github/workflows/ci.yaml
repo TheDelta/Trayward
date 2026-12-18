@@ -101,19 +101,19 @@ jobs:
           rustup default stable
           rustc --version
 
-      # The Linux app talks to the session's D-Bus through the system's libdbus: its headers
-      # (OpenSSL's are on the runner already)
+      # The Linux app talks to the session's D-Bus through the system's libdbus, and its windows
+      # (trayward-gtk) use GTK 4 and libadwaita: their headers (OpenSSL's are on the runner already)
       - name: System libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev
 
       - name: Clippy
-        run: cargo clippy -p trayward-core -p trayward-linux --all-targets --locked -- -D warnings
+        run: cargo clippy -p trayward-core -p trayward-linux --features trayward-linux/gtk --all-targets --locked -- -D warnings
 
       # The core's Linux module (os/linux/), its paths and the Linux app are only tested here
       - name: Tests
-        run: cargo test -p trayward-core -p trayward-linux --locked
+        run: cargo test -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked
 
       # The fallbacks (os/other.rs) as a whole platform, on a system that is neither
       # Windows nor Linux: Linux takes only a few of them

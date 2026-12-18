@@ -35,6 +35,8 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// The view as JSON, for Trayward's GNOME Shell extension.
 const PANEL_PATH: &str = "/io/github/thedelta/Trayward";
 const PANEL: &str = "io.github.thedelta.Trayward.Panel1";
+/// What the settings window asks of the app.
+const APP: &str = "io.github.thedelta.Trayward.App1";
 /// The name Trayward's GNOME Shell extension takes on the bus while it runs.
 pub const SHELL: &str = "io.github.thedelta.Trayward.Shell";
 /// How wide the label can get, so the panel doesn't move as its numbers change.
@@ -133,6 +135,11 @@ impl ItemState {
             }
             (MENU, _) if path == MENU_PATH => self.menu_call(msg, member),
             (PANEL, _) if path == PANEL_PATH => self.panel_call(msg, member),
+            // The settings window saved them: read them again.
+            (APP, "Reload") if path == PANEL_PATH => {
+                self.clicks.push(Action::Reload);
+                Ok(msg.method_return())
+            }
             // Ping and the like, as the library answers them; everything else is unknown.
             _ => return dbus::channel::default_reply(msg),
         };
@@ -447,7 +454,8 @@ fn introspect(path: &str) -> String {
 <method name="Activate"><arg type="i" name="id" direction="in"/></method>
 <method name="Opened"/>
 <signal name="Changed"/>
-</interface>"#
+</interface>
+<interface name="io.github.thedelta.Trayward.App1"><method name="Reload"/></interface>"#
         }
         "/" => r#"<node name="StatusNotifierItem"/><node name="MenuBar"/>"#,
         _ => "",
@@ -731,6 +739,9 @@ mod tests {
         assert_eq!(state.answer(&activate).unwrap().msg_type(), MessageType::MethodReturn);
         assert_eq!(state.answer(&call(PANEL_PATH, PANEL, "Opened")).unwrap().msg_type(), MessageType::MethodReturn);
         assert_eq!(state.clicks, [Action::Quit, Action::Opened]);
+        let reload = call(PANEL_PATH, APP, "Reload");
+        assert_eq!(state.answer(&reload).unwrap().msg_type(), MessageType::MethodReturn);
+        assert_eq!(state.clicks.pop(), Some(Action::Reload));
         // Nothing for an id that isn't there, an error for what isn't an id.
         state.answer(&call(PANEL_PATH, PANEL, "Activate").append1(9999));
         assert_eq!(state.clicks.len(), 2);
