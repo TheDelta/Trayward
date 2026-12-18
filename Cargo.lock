@@ -864,6 +864,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "libc",
+ "qrcodegen",
  "serde",
  "serde_json",
  "trayward-core",

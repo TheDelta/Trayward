@@ -12,6 +12,7 @@ mod format;
 mod mqtt;
 mod settings;
 mod statistics;
+mod web;
 
 use crate::prefs::Prefs;
 use adw::prelude::*;
@@ -25,6 +26,8 @@ const DEMO_APP_ID: &str = "io.github.thedelta.Trayward.Windows.Demo";
 /// The windows, by the name the tray starts the program with.
 const SETTINGS: &str = "settings";
 const STATISTICS: &str = "statistics";
+/// Pairing a phone with the web companion.
+const PAIR: &str = "pair";
 
 /// Runs the windows' program; the exit code.
 pub fn main() -> i32 {
@@ -49,9 +52,17 @@ pub fn main() -> i32 {
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
 }
 
-/// Which window the arguments ask for: the settings unless it's the statistics.
+/// Which window the arguments ask for: the settings unless it's the statistics or pairing; a
+/// page of the settings by its name (`web`) opens them on it.
 fn which(args: &[String]) -> &'static str {
-    if args.iter().skip(1).any(|a| a == STATISTICS) { STATISTICS } else { SETTINGS }
+    let asks = |name: &str| args.iter().skip(1).any(|a| a == name);
+    if asks(STATISTICS) {
+        STATISTICS
+    } else if asks(PAIR) {
+        PAIR
+    } else {
+        settings::PAGES.iter().find(|p| asks(p)).copied().unwrap_or(SETTINGS)
+    }
 }
 
 /// Shows the window `name`: the one that's open, or a new one.
@@ -60,11 +71,25 @@ fn show(app: &adw::Application, name: &str) {
         open.present();
         return;
     }
-    let window = match name {
-        STATISTICS => statistics::window(app),
-        _ => settings::window(app),
-    };
-    window.set_widget_name(name);
+    if name == PAIR {
+        let window = web::pairing_window(app, None);
+        window.set_widget_name(name);
+        window.present();
+        return;
+    }
+    if name == STATISTICS {
+        let window = statistics::window(app);
+        window.set_widget_name(name);
+        window.present();
+        return;
+    }
+    // The settings, on the page asked for (one window for all its pages).
+    if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == SETTINGS) {
+        open.present();
+        return;
+    }
+    let window = settings::window(app, name);
+    window.set_widget_name(SETTINGS);
     window.present();
 }
 
@@ -122,6 +147,8 @@ mod tests {
         assert_eq!(which(&args(&["trayward-gtk", "statistics"])), STATISTICS);
         assert_eq!(which(&args(&["trayward-gtk", "--demo", "statistics"])), STATISTICS);
         assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
+        assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
+        assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
         assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
         // The program's own name is no request.
         assert_eq!(which(&args(&["statistics"])), SETTINGS);

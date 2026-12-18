@@ -1,0 +1,368 @@
+//! The settings window's web companion (experimental): on or off, its port, how it stands,
+//! pairing a phone (a window with the QR code to scan, and the question whether to allow the
+//! phone that sent it), and the paired devices. The tray runs the companion: what this shows
+//! and does goes over the tray's `Web1` interface on D-Bus (`web.rs` in the tray), asked again
+//! once a second while the window is open.
+
+use super::settings::{changed, switch};
+use crate::i18n::{f, t};
+use crate::prefs::Prefs;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::rc::Rc;
+use trayward_core::demo;
+
+const PATH: &str = "/io/github/thedelta/Trayward";
+const WEB: &str = "io.github.thedelta.Trayward.Web1";
+
+/// The tray's name on the bus (the demo's runs under its own).
+fn tray() -> &'static str {
+    if demo::active() { "io.github.thedelta.Trayward.Demo" } else { "io.github.thedelta.Trayward" }
+}
+
+/// Asks the tray's web companion to do `method` (with `args`), without waiting.
+fn call(method: &str, args: Option<&glib::Variant>) {
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    conn.call(
+        Some(tray()),
+        PATH,
+        WEB,
+        method,
+        args,
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        2000,
+        gio::Cancellable::NONE,
+        |_| {},
+    );
+}
+
+/// How the companion stands (`{}` when the tray doesn't run or has none), to `then`.
+fn state(then: impl FnOnce(Value) + 'static) {
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    conn.call(
+        Some(tray()),
+        PATH,
+        WEB,
+        "State",
+        None,
+        Some(glib::VariantTy::new("(s)").unwrap_or(glib::VariantTy::STRING)),
+        gio::DBusCallFlags::NO_AUTO_START,
+        2000,
+        gio::Cancellable::NONE,
+        move |answer| {
+            let text = answer.ok().and_then(|v| v.child_value(0).get::<String>()).unwrap_or_default();
+            then(serde_json::from_str(&text).unwrap_or(Value::Null));
+        },
+    );
+}
+
+/// What the status row says of `s`.
+fn phase_text(s: &Value) -> String {
+    let first = s["listening"].as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string);
+    match s["phase"].as_str() {
+        Some("listening") => match first {
+            Some(at) => f("Listening on https://{0}", &[&at]),
+            None => t("Listening").to_string(),
+        },
+        Some("starting") => t("Starting…").to_string(),
+        Some("no-network") => t("No private network: it listens once there is one").to_string(),
+        Some("failed") => f("Didn't start: {0}", &[&s["failure"].as_str().unwrap_or("?")]),
+        Some(_) => t("Off").to_string(),
+        None if demo::active() => t("Not in the demo: it doesn't listen").to_string(),
+        None => t("Trayward isn't running").to_string(),
+    }
+}
+
+/// The web companion group.
+pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
+    let p = prefs.borrow().clone();
+    let group = adw::PreferencesGroup::builder()
+        .title(t("Web companion (experimental)"))
+        .description(t(
+            "Limits, sessions and live views on your phone, over your local network, from phones you pair. On Linux it listens on the PC's local addresses on Ethernet and Wi-Fi: switch it off on networks you don't trust.",
+        ))
+        .build();
+    let on = switch(t("Web companion"), t("A page for your phone, over HTTPS with Trayward's own certificate"), p.web);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    on.connect_active_notify(move |row| changed(&pr, &to, |p| p.web = row.is_active()));
+    group.add(&on);
+
+    let port = adw::SpinRow::with_range(1024.0, 65535.0, 1.0);
+    port.set_title(t("Port"));
+    port.set_subtitle(t("No other program may use it"));
+    port.set_value(f64::from(p.web_port));
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    port.connect_value_notify(move |row| {
+        if let Ok(v) = format!("{:.0}", row.value()).parse::<u16>() {
+            changed(&pr, &to, |p| p.web_port = v);
+        }
+    });
+    on.bind_property("active", &port, "sensitive").sync_create().build();
+    group.add(&port);
+
+    let status = adw::ActionRow::builder().title(t("Status")).use_markup(false).build();
+    group.add(&status);
+    let ca = adw::ActionRow::builder().title(t("Certificate (compare it on the phone)")).use_markup(false).build();
+    ca.set_subtitle_selectable(true);
+    ca.set_visible(false);
+    group.add(&ca);
+
+    let pair_row = adw::ActionRow::builder()
+        .title(t("Pair a phone"))
+        .subtitle(t("Shows a QR code to scan with the phone's camera"))
+        .build();
+    let pair = gtk::Button::builder().label(t("Pair…")).valign(gtk::Align::Center).build();
+    pair.add_css_class("suggested-action");
+    pair_row.add_suffix(&pair);
+    group.add(&pair_row);
+
+    let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
+    group.add(&devices);
+    let shown_devices: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Null));
+    let device_rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
+
+    // How it stands, again once a second while the group is shown.
+    let refresh = {
+        let (status, ca, pair_row, devices, shown, rows) = (
+            status.downgrade(),
+            ca.downgrade(),
+            pair_row.downgrade(),
+            devices.downgrade(),
+            shown_devices.clone(),
+            device_rows.clone(),
+        );
+        move || {
+            let (status, ca, pair_row, devices, shown, rows) =
+                (status.clone(), ca.clone(), pair_row.clone(), devices.clone(), shown.clone(), rows.clone());
+            state(move |s| {
+                let (Some(status), Some(ca), Some(pair_row), Some(devices)) =
+                    (status.upgrade(), ca.upgrade(), pair_row.upgrade(), devices.upgrade())
+                else {
+                    return;
+                };
+                status.set_subtitle(&phase_text(&s));
+                let fingerprint = s["cert"]["ca"].as_str().unwrap_or_default().to_string();
+                ca.set_subtitle(&fingerprint);
+                ca.set_visible(!fingerprint.is_empty());
+                pair_row.set_sensitive(s["phase"] == "listening");
+                if *shown.borrow() != s["devices"] {
+                    fill_devices(&devices, &mut rows.borrow_mut(), &s["devices"]);
+                    *shown.borrow_mut() = s["devices"].clone();
+                }
+            });
+        }
+    };
+    refresh();
+    let alive = status.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        if alive.upgrade().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        refresh();
+        glib::ControlFlow::Continue
+    });
+    pair.connect_clicked(|button| {
+        let parent = button.root().and_downcast::<gtk::Window>();
+        let app = parent.as_ref().and_then(GtkWindowExt::application);
+        if let Some(app) = app.and_downcast::<adw::Application>() {
+            pairing_window(&app, parent.as_ref()).present();
+        }
+    });
+    group
+}
+
+/// The paired devices' rows: each with Remove, and Remove all. `rows`: those added before,
+/// taken out first.
+fn fill_devices(expander: &adw::ExpanderRow, rows: &mut Vec<adw::ActionRow>, devices: &Value) {
+    for row in rows.drain(..) {
+        expander.remove(&row);
+    }
+    let list = devices.as_array().cloned().unwrap_or_default();
+    expander.set_subtitle(&match list.len() {
+        0 => t("None yet").to_string(),
+        1 => t("1 phone").to_string(),
+        n => f("{0} phones", &[&n]),
+    });
+    for d in &list {
+        let row = adw::ActionRow::builder().title(d["name"].as_str().unwrap_or("?")).use_markup(false).build();
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text(t("Remove"))
+            .valign(gtk::Align::Center)
+            .build();
+        remove.add_css_class("flat");
+        let id = d["id"].as_str().unwrap_or_default().to_string();
+        remove.connect_clicked(move |_| call("Revoke", Some(&(id.as_str(),).to_variant())));
+        row.add_suffix(&remove);
+        expander.add_row(&row);
+        rows.push(row);
+    }
+    if list.len() > 1 {
+        let all = adw::ActionRow::builder().title(t("Remove all")).activatable(true).build();
+        all.add_css_class("error");
+        all.connect_activated(|_| call("RevokeAll", None));
+        expander.add_row(&all);
+        rows.push(all);
+    }
+}
+
+/// The pairing window: a code from the tray as a QR code, the address, the certificate to
+/// compare, how long the code lasts, and the question when a phone that sent it asks.
+pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> adw::Window {
+    let window = adw::Window::builder()
+        .application(app)
+        .title(t("Pair a phone"))
+        .default_width(420)
+        .modal(parent.is_some())
+        .build();
+    if let Some(p) = parent {
+        window.set_transient_for(Some(p));
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    for margin in [12, 24] {
+        content.set_margin_top(margin);
+        content.set_margin_bottom(margin);
+    }
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    let header = adw::HeaderBar::new();
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&content));
+    window.set_content(Some(&view));
+
+    let help = gtk::Label::builder()
+        .label(t("Scan it with the phone's camera. Then compare the number both show, and allow the phone here."))
+        .wrap(true)
+        .build();
+    content.append(&help);
+    let url: Rc<RefCell<String>> = Rc::default();
+    let qr = gtk::DrawingArea::builder().content_width(240).content_height(240).halign(gtk::Align::Center).build();
+    {
+        let url = url.clone();
+        qr.set_draw_func(move |_, cr, w, h| draw_qr(cr, w, h, &url.borrow()));
+    }
+    content.append(&qr);
+    let address = gtk::Label::builder().selectable(true).wrap(true).build();
+    content.append(&address);
+    let fingerprint = gtk::Label::builder().selectable(true).wrap(true).build();
+    fingerprint.add_css_class("dim-label");
+    content.append(&fingerprint);
+    let left = gtk::Label::new(None);
+    left.add_css_class("dim-label");
+    content.append(&left);
+
+    let asking = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let question = gtk::Label::builder().wrap(true).build();
+    question.add_css_class("title-4");
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    buttons.set_halign(gtk::Align::Center);
+    let allow = gtk::Button::with_label(t("Allow"));
+    allow.add_css_class("suggested-action");
+    let deny = gtk::Button::with_label(t("Don't allow"));
+    buttons.append(&deny);
+    buttons.append(&allow);
+    asking.append(&question);
+    asking.append(&buttons);
+    asking.set_visible(false);
+    content.append(&asking);
+    allow.connect_clicked(|_| call("Answer", Some(&(true,).to_variant())));
+    deny.connect_clicked(|_| call("Answer", Some(&(false,).to_variant())));
+    let again = gtk::Button::with_label(t("New code"));
+    again.set_halign(gtk::Align::Center);
+    again.connect_clicked(|_| call("Pair", None));
+    content.append(&again);
+
+    call("Pair", None);
+    let devices_before: Rc<RefCell<Option<usize>>> = Rc::default();
+    let weak = window.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        let Some(window) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let (qr, url, address, fingerprint, left, asking, question, before) = (
+            qr.clone(),
+            url.clone(),
+            address.clone(),
+            fingerprint.clone(),
+            left.clone(),
+            asking.clone(),
+            question.clone(),
+            devices_before.clone(),
+        );
+        state(move |s| {
+            let count = s["devices"].as_array().map_or(0, Vec::len);
+            let first = *before.borrow();
+            if first.is_none() {
+                *before.borrow_mut() = Some(count);
+            } else if first.is_some_and(|n| count > n) {
+                // A phone paired: done.
+                window.close();
+                return;
+            }
+            let code = &s["code"];
+            let now = code["url"].as_str().unwrap_or_default().to_string();
+            if *url.borrow() != now {
+                *url.borrow_mut() = now;
+                qr.queue_draw();
+            }
+            address.set_label(code["address"].as_str().unwrap_or_else(|| code["error"].as_str().unwrap_or("…")));
+            let ca = s["cert"]["ca"].as_str().unwrap_or_default();
+            fingerprint.set_label(&f("Certificate: {0}", &[&ca]));
+            let secs = code["seconds_left"].as_i64().unwrap_or(0);
+            left.set_label(&if secs > 0 { f("The code runs out in {0} s", &[&secs]) } else { String::new() });
+            let ask = &s["asking"];
+            asking.set_visible(ask.is_object());
+            if ask.is_object() {
+                let (name, check) = (ask["name"].as_str().unwrap_or("?"), ask["check"].as_str().unwrap_or("?"));
+                question.set_label(&f("{0} asks to pair. Does it show {1}?", &[&name, &check]));
+            }
+        });
+        glib::ControlFlow::Continue
+    });
+    window.connect_close_request(|_| {
+        call("CancelPair", None);
+        glib::Propagation::Proceed
+    });
+    window
+}
+
+/// `text` as a QR code, black on white with its quiet zone, as large as fits.
+fn draw_qr(cr: &gtk::cairo::Context, width: i32, height: i32, text: &str) {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    let _ = cr.paint();
+    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Medium) else { return };
+    if text.is_empty() {
+        return;
+    }
+    let modules = code.size() + 8;
+    let cell = f64::from(width.min(height)) / f64::from(modules);
+    let offset = |n: i32| f64::from(n + 4) * cell;
+    cr.set_source_rgb(0.0, 0.0, 0.0);
+    for y in 0..code.size() {
+        for x in 0..code.size() {
+            if code.get_module(x, y) {
+                cr.rectangle(offset(x), offset(y), cell, cell);
+            }
+        }
+    }
+    let _ = cr.fill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn says_how_the_companion_stands() {
+        assert_eq!(
+            phase_text(&json!({"phase": "listening", "listening": ["192.168.1.20:47832"]})),
+            "Listening on https://192.168.1.20:47832"
+        );
+        assert_eq!(phase_text(&json!({"phase": "off"})), "Off");
+        assert!(phase_text(&json!({"phase": "failed", "failure": "Port"})).ends_with("Port"));
+    }
+}

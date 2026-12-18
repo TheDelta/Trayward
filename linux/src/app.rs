@@ -29,7 +29,7 @@ use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, codex, collector, copilot, demo, os, store, timefmt, tracking, vscode, vscode_state};
+use trayward_core::{alerts, codex, collector, copilot, demo, os, store, timefmt, tracking, vscode, vscode_state, web};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -68,6 +68,10 @@ enum Event {
     Copilot(Vec<codex::Session>),
     /// Copilot's monthly limit, as `gh` answered.
     CopilotQuota(copilot::QuotaResult),
+    /// What the web companion reports.
+    Web(Box<web::companion::Report>),
+    /// A live view's feed for the page: the session, the watch's number, the feed.
+    WebFeed(String, u64, serde_json::Value),
 }
 
 /// Whether the other agents' readers look (the settings), shared with their threads.
@@ -179,6 +183,8 @@ struct App {
     copilot: Vec<codex::Session>,
     copilot_quota: Option<copilot::Quota>,
     readers: Readers,
+    /// The web companion, while the app runs (never in the demo, which listens nowhere).
+    web: Option<crate::web::Web>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -238,6 +244,7 @@ fn run(demo: bool) -> Result<(), String> {
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
     app.read_secrets();
+    app.configure_web();
     let (item, registered) = Item::start(&conn, app.view())?;
     // Trayward's GNOME Shell extension shows it without a tray.
     if !registered && !item.shell() {
@@ -249,6 +256,9 @@ fn run(demo: bool) -> Result<(), String> {
     // However it ended (Quit, a signal, the session's bus gone at logout): saved now.
     app.save();
     app.writer.flush();
+    if let Some(web) = &app.web {
+        web.stop();
+    }
     // Say offline and disconnect (the broker's last will covers it otherwise).
     if app.mqtt.broker().is_some() {
         app.mqtt.send(mqtt::Command::Stop);
@@ -271,9 +281,16 @@ impl App {
         }));
         let prefs = Prefs::load();
         let readers = Readers::spawn(&prefs, &events);
+        let saved = store::load();
+        let web = (!demo::active()).then(|| {
+            let to = events.clone();
+            crate::web::Web::start(saved.web_devices.clone(), move |report| {
+                let _ = to.send(Event::Web(Box::new(report)));
+            })
+        });
         App {
             config_dir,
-            saved: store::load(),
+            saved,
             writer: store::Writer::spawn(),
             prefs,
             autostart: !demo::active() && autostart::enabled(),
@@ -302,6 +319,7 @@ impl App {
             copilot: Vec::new(),
             copilot_quota: None,
             readers,
+            web,
             events,
             changed: true,
             view_at: now,
@@ -329,6 +347,7 @@ impl App {
             if self.changed || self.view_at.elapsed() >= VIEW_EVERY {
                 item.show(conn, self.view());
                 self.publish_mqtt();
+                self.publish_web(item, conn);
                 self.changed = false;
                 self.view_at = Instant::now();
             }
@@ -369,6 +388,7 @@ impl App {
             instant: self.tracking.map(|s| s == tracking::State::On),
             windows: self.windows.is_some(),
             others: &others,
+            pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
         })
     }
 
@@ -470,7 +490,13 @@ impl App {
             }
             Action::Settings => self.open_window("settings"),
             Action::Statistics => self.open_window("statistics"),
+            Action::Pair => self.open_window("pair"),
             Action::Reload => self.reload(),
+            Action::Web(ask) => {
+                if let Some(web) = &mut self.web {
+                    web.ask(ask);
+                }
+            }
             Action::Autostart => {
                 // The demo changes nothing of the user's.
                 let changed = if demo::active() { Ok(()) } else { autostart::set(!self.autostart) };
@@ -517,6 +543,7 @@ impl App {
         self.read_secrets();
         self.configure_mqtt();
         self.readers.set(&self.prefs);
+        self.configure_web();
         if self.tracking.is_some() {
             self.tracking = Some(tracking::current(&self.config_dir));
         }
@@ -616,6 +643,12 @@ impl App {
                     Err(e) => say(&f("Copilot's limit: {0}", &[&e])),
                 }
                 self.warn_copilot(conn);
+            }
+            Event::Web(report) => self.on_web(*report, conn),
+            Event::WebFeed(id, number, feed) => {
+                if let Some(web) = &mut self.web {
+                    web.feed(&id, number, feed);
+                }
             }
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
@@ -810,6 +843,136 @@ impl App {
             let password = os::secret::read(crate::prefs::MQTT_SECRET);
             let _ = events.send(Event::MqttPassword(password));
         });
+    }
+
+    /// Tells the web companion whether it's on, and its port.
+    fn configure_web(&mut self) {
+        let (on, port) = (self.prefs.web, self.prefs.web_port);
+        if let Some(web) = &mut self.web {
+            web.configure(on, port);
+        }
+    }
+
+    /// What the web companion reports: devices to save, a phone that asks to pair (said in a
+    /// notification: the settings window answers it).
+    fn on_web(&mut self, report: web::companion::Report, conn: &LocalConnection) {
+        let Some(web) = &mut self.web else { return };
+        let asked = web.asking().is_some();
+        if let Some(devices) = web.report(report) {
+            self.saved.web_devices = devices;
+            self.save();
+        }
+        let asking = self.web.as_ref().and_then(|w| w.asking()).map(|a| (a.name.clone(), a.check.clone()));
+        if let (Some((name, check)), false) = (asking, asked) {
+            let headline = f("{0} asks to pair", &[&name]);
+            let body = f("Allow it in Trayward's settings if your phone shows {0} too.", &[&check]);
+            let sound = self.sound(Kind::NeedsYou);
+            self.notify(conn, &headline, &body, sound);
+        }
+    }
+
+    /// The page's status (what the menu shows: the limits and the sessions) and the live views
+    /// phones follow; how the companion stands for the settings window.
+    fn publish_web(&mut self, item: &Item, conn: &LocalConnection) {
+        if self.web.is_none() {
+            return;
+        }
+        let status = self.web_status();
+        let at = os::now_ms();
+        let to = self.events.clone();
+        let post = move |id: String, number: u64, feed: serde_json::Value| {
+            let _ = to.send(Event::WebFeed(id, number, feed));
+        };
+        let ids = self.web.as_ref().map(crate::web::Web::live_ids).unwrap_or_default();
+        let finders = ids.into_iter().filter_map(|id| Some((id.clone(), self.transcript_finder(&id)?))).collect();
+        let json = {
+            let Some(web) = &mut self.web else { return };
+            web.publish(&status, at);
+            web.follow(finders, &post);
+            web.json(&self.saved.web_devices, at)
+        };
+        item.set_web(conn, json);
+    }
+
+    /// Where a Claude Code session's transcript is, for its live view.
+    fn transcript_finder(&self, id: &str) -> Option<crate::web::Finder> {
+        let s = self.saved.sessions.get(id)?;
+        let (config_dir, session, cwd) = (self.config_dir.clone(), id.to_string(), s.cwd.clone());
+        Some(Box::new(move || trayward_core::transcripts::find(&config_dir, &session, &cwd)))
+    }
+
+    /// What the page shows: the menu's limits and sessions.
+    fn web_status(&self) -> web::data::Status {
+        use web::data::{LimitRow, Limits, Provider, Session};
+        let at = now();
+        let row = |label: &str, l: Option<usage::Limit>| LimitRow {
+            label: label.to_string(),
+            used: l.map(|l| l.used_at(at)),
+            resets_at: l.and_then(|l| l.resets_at),
+            note: None,
+            simulated: false,
+        };
+        let mut limits = Vec::new();
+        if !matches!(self.problem, Some(FetchError::NotUsed)) {
+            let u = self.saved.usage.unwrap_or_default();
+            let mut rows = vec![row(t("Weekly"), u.weekly)];
+            rows.extend(u.fable.map(|f| row("Fable", Some(f.limit))));
+            if u.five_hour.is_some() || self.saved.usage.is_none() {
+                rows.push(row(t("5-hour"), u.five_hour));
+            }
+            limits.push(Limits { provider: Provider::Claude, plan: self.saved.plan.clone(), at: None, rows });
+        }
+        if let Some(c) = self.codex_limits() {
+            let rows = vec![row(t("Weekly"), c.weekly), row(t("5-hour"), c.five_hour)];
+            limits.push(Limits { provider: Provider::Codex, plan: self.codex.plan.clone(), at: Some(c.at), rows });
+        }
+        if let Some(q) = self.copilot_shown() {
+            let rows = vec![row(t("Copilot monthly"), Some(q.limit))];
+            limits.push(Limits { provider: Provider::Copilot, plan: q.plan.clone(), at: Some(q.at), rows });
+        }
+        let sessions_list = &self.saved.sessions;
+        let mut sessions: Vec<Session> = sessions_list
+            .iter()
+            .filter(|s| sessions_list.shows(s, self.prefs.hide_archived))
+            .map(|s| Session {
+                id: s.id.clone(),
+                provider: Provider::Claude,
+                title: s.description().unwrap_or_default().to_string(),
+                project: s.display_name(),
+                state: s.status,
+                since: s.since_ms / 1000,
+                waiting: s.waiting_for().filter(|_| s.status == Status::NeedsInput).map(str::to_string),
+                details: s.stats.model.clone().unwrap_or_default(),
+                urgent: false,
+                agents: s.agents.len(),
+                watching: None,
+                live: true,
+                terminal: false,
+            })
+            .collect();
+        sessions.extend(self.other_sessions().map(|(s, provider)| Session {
+            id: s.id.clone(),
+            provider: if provider == "Codex" { Provider::Codex } else { Provider::Copilot },
+            title: s.title.clone(),
+            project: s.project().to_string(),
+            state: s.status,
+            since: s.since,
+            waiting: None,
+            details: s.model.clone().unwrap_or_default(),
+            urgent: false,
+            agents: 0,
+            watching: None,
+            live: false,
+            terminal: false,
+        }));
+        sessions.sort_by_key(|s| s.state.rank());
+        web::data::Status {
+            updated_at: self.saved.fetched_at,
+            error: self.problem.as_ref().map(ToString::to_string),
+            limits,
+            sessions,
+            hidden: 0,
+        }
     }
 
     /// Hands the MQTT thread the broker to use: the one in the settings while MQTT is on
