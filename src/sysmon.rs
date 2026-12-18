@@ -17,46 +17,11 @@
 //! Nothing is sampled while every value is off. The demo shows made-up values.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicU8;
+use std::time::Instant;
 
-/// The values, as bits of the switch shared with the sampler.
-pub const CPU: u8 = 1;
-pub const RAM: u8 = 2;
-pub const GPU: u8 = 4;
-pub const NET: u8 = 8;
-pub const DISK: u8 = 16;
-
-/// One second's numbers; `None` where a value is off or couldn't be read.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sample {
-    /// Percent, 0 to 100.
-    pub cpu: Option<f32>,
-    pub ram: Option<f32>,
-    pub gpu: Option<f32>,
-    pub disk: Option<f32>,
-    /// Physical memory in use and in all, in bytes.
-    pub ram_bytes: Option<(f64, f64)>,
-    /// Video memory in use and, when known, the card's size, in bytes.
-    pub vram: Option<Amount>,
-    /// Bytes per second.
-    pub up: Option<f64>,
-    pub down: Option<f64>,
-    pub disk_read: Option<f64>,
-    pub disk_write: Option<f64>,
-}
-
-/// Memory in use and, when known, in all, in bytes.
-pub type Amount = (f64, Option<f64>);
-
-const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-
-/// An amount of memory, in GB as Task Manager counts them (1024³ bytes):
-/// `7.8 GB`, `21.4 GB`, `128 GB`.
-pub fn gb(bytes: f64) -> String {
-    let g = bytes.max(0.0) / GIB;
-    if g >= 99.95 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
-}
+use trayward_core::sysmon::busy_percent;
+pub use trayward_core::sysmon::{Amount, CPU, DISK, GPU, NET, RAM, Sample, gb, rate};
 
 /// The LUID in a GPU counter's instance name (`luid_0x00000000_0x0000D2E1_…`),
 /// as (high, low).
@@ -86,20 +51,6 @@ pub fn main_vram(items: &[(String, f64)], cards: &[((u32, u32), u64)]) -> Option
         .map(|v| (v, None))
 }
 
-/// A rate in a short form: `0 KB/s`, `820 KB/s`, `1.2 MB/s`, `18 MB/s`, `1.1 GB/s`.
-pub fn rate(bytes_per_sec: f64) -> String {
-    let b = bytes_per_sec.max(0.0);
-    if b >= 1e9 {
-        format!("{:.1} GB/s", b / 1e9)
-    } else if b >= 10e6 {
-        format!("{:.0} MB/s", b / 1e6)
-    } else if b >= 1e6 {
-        format!("{:.1} MB/s", b / 1e6)
-    } else {
-        format!("{:.0} KB/s", b / 1e3)
-    }
-}
-
 /// The busiest GPU engine, from per-process engine counters named like
 /// `pid_1234_luid_0x0_0x1_phys_0_eng_3_engtype_3D`: summed per engine (the
 /// name without its process), then the largest, at most 100.
@@ -115,36 +66,10 @@ pub fn busiest_engine<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> f64 {
     per_engine.iter().map(|(_, v)| *v).fold(0.0, f64::max).min(100.0)
 }
 
-/// Busy share from two readings of (idle, total) time counters, in percent.
-pub fn busy_percent(before: (u64, u64), after: (u64, u64)) -> Option<f32> {
-    let total = after.1.checked_sub(before.1).filter(|t| *t > 0)?;
-    let idle = after.0.saturating_sub(before.0).min(total);
-    Some(((total - idle) as f64 / total as f64 * 100.0) as f32)
-}
-
-/// Starts the sampler. Values switched on in the returned bits are sampled
-/// once a second and handed to `report`.
+/// Starts the sampler (the core's loop, with Windows' counters). Values switched on in the
+/// returned bits are sampled once a second and handed to `report`.
 pub fn spawn(report: impl Fn(Sample) + Send + 'static) -> Arc<AtomicU8> {
-    let on = Arc::new(AtomicU8::new(0));
-    let shared = on.clone();
-    std::thread::spawn(move || {
-        crate::win::background_thread();
-        let mut s = Sampler::default();
-        loop {
-            let bits = shared.load(Ordering::Relaxed);
-            if bits == 0 {
-                // Release what the counters hold; start afresh when switched on again.
-                s = Sampler::default();
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            let started = Instant::now();
-            let sample = if crate::demo::active() { s.made_up(bits) } else { s.sample(bits) };
-            report(sample);
-            std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
-        }
-    });
-    on
+    trayward_core::sysmon::spawn::<Sampler>(report)
 }
 
 #[derive(Default)]
@@ -156,11 +81,9 @@ struct Sampler {
     pdh: Option<((bool, bool), pdh::Query)>,
     /// The graphics cards (LUID, dedicated memory), read once.
     cards: Option<Vec<((u32, u32), u64)>>,
-    /// Seconds sampled, for the demo's made-up curves.
-    tick: u32,
 }
 
-impl Sampler {
+impl trayward_core::sysmon::Sampler for Sampler {
     fn sample(&mut self, bits: u8) -> Sample {
         let mut out = Sample::default();
         if bits & CPU != 0 {
@@ -212,27 +135,6 @@ impl Sampler {
             self.pdh = None;
         }
         out
-    }
-
-    /// Smooth made-up values for the demo.
-    fn made_up(&mut self, bits: u8) -> Sample {
-        self.tick += 1;
-        let t = self.tick as f32;
-        let wave = |base: f32, amp: f32, speed: f32| (base + amp * (t * speed).sin()).clamp(0.0, 100.0);
-        let on = |bit: u8| bits & bit != 0;
-        let ram = on(RAM).then(|| wave(58.0, 2.0, 0.1));
-        Sample {
-            cpu: on(CPU).then(|| wave(24.0, 14.0, 0.7)),
-            ram,
-            ram_bytes: ram.map(|r| (f64::from(r) / 100.0 * 32.0 * GIB, 32.0 * GIB)),
-            gpu: on(GPU).then(|| wave(31.0, 22.0, 0.4)),
-            vram: on(GPU).then(|| (f64::from(wave(30.0, 6.0, 0.2)) / 100.0 * 16.0 * GIB, Some(16.0 * GIB))),
-            disk: on(DISK).then(|| wave(6.0, 5.0, 1.3)),
-            disk_read: on(DISK).then(|| f64::from(wave(30.0, 28.0, 0.8)) * 60_000.0),
-            disk_write: on(DISK).then(|| f64::from(wave(20.0, 18.0, 1.1)) * 25_000.0),
-            up: on(NET).then(|| f64::from(wave(40.0, 35.0, 0.9)) * 30_000.0),
-            down: on(NET).then(|| f64::from(wave(50.0, 45.0, 0.5)) * 400_000.0),
-        }
     }
 }
 
@@ -459,6 +361,9 @@ mod pdh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use trayward_core::sysmon::{GIB, Sampler as _};
 
     /// Windows' table of network adapters reads, on any PC (CI's runner too).
     #[test]
@@ -497,14 +402,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_memory() {
-        assert_eq!(gb(7.8 * GIB), "7.8 GB");
-        assert_eq!(gb(21.44 * GIB), "21.4 GB");
-        assert_eq!(gb(128.0 * GIB), "128 GB");
-        assert_eq!(gb(-1.0), "0.0 GB");
-    }
-
-    #[test]
     fn finds_the_main_cards_video_memory() {
         assert_eq!(luid_of("luid_0x00000000_0x0000D2E1_phys_0"), Some((0, 0xD2E1)));
         assert_eq!(luid_of("pid_10_luid_0x00000001_0x0000AB_phys_0_eng_3"), Some((1, 0xAB)));
@@ -519,16 +416,6 @@ mod tests {
         // Size unknown: the adapter using the most.
         assert_eq!(main_vram(&items, &[]), Some((2.0 * GIB, None)));
         assert_eq!(main_vram(&[], &cards), None);
-    }
-
-    #[test]
-    fn formats_rates() {
-        assert_eq!(rate(0.0), "0 KB/s");
-        assert_eq!(rate(820_400.0), "820 KB/s");
-        assert_eq!(rate(1_234_000.0), "1.2 MB/s");
-        assert_eq!(rate(18_400_000.0), "18 MB/s");
-        assert_eq!(rate(1_100_000_000.0), "1.1 GB/s");
-        assert_eq!(rate(-5.0), "0 KB/s");
     }
 
     #[test]
@@ -600,24 +487,6 @@ mod tests {
         assert_eq!(q.vram(), None);
     }
 
-    /// The demo's values: smooth, in range, only for what's on.
-    #[test]
-    fn makes_up_values_for_the_demo() {
-        let mut s = Sampler::default();
-        for _ in 0..50 {
-            let x = s.made_up(CPU | RAM | GPU | NET | DISK);
-            for v in [x.cpu, x.ram, x.gpu, x.disk] {
-                assert!(v.is_some_and(|v| (0.0..=100.0).contains(&v)), "{x:?}");
-            }
-            assert!(x.ram_bytes.is_some_and(|(used, total)| used <= total));
-            assert!(x.vram.is_some_and(|(used, size)| size.is_some_and(|s| used <= s)));
-            assert!([x.up, x.down, x.disk_read, x.disk_write].iter().all(|v| v.is_some_and(|v| v >= 0.0)));
-        }
-        assert_eq!(s.tick, 50);
-        let cpu = s.made_up(CPU);
-        assert!(cpu.cpu.is_some() && cpu.ram.is_none() && cpu.vram.is_none() && cpu.up.is_none());
-    }
-
     /// The sampler reads what's switched on, once a second, until it's switched off.
     #[test]
     fn the_sampler_reports_what_is_on() {
@@ -630,13 +499,5 @@ mod tests {
         let sample = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(sample.ram.is_some() && sample.cpu.is_none());
         on.store(0, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn computes_busy_time() {
-        assert_eq!(busy_percent((100, 1000), (150, 1100)), Some(50.0));
-        assert_eq!(busy_percent((100, 1000), (200, 1100)), Some(0.0));
-        assert_eq!(busy_percent((100, 1000), (100, 1000)), None);
-        assert_eq!(busy_percent((100, 1000), (90, 900)), None);
     }
 }

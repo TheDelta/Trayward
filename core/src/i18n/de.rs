@@ -299,4 +299,14 @@ pub const DE: Table = &[
     ("Merged", "Gemergt"),
     ("Closed", "Geschlossen"),
     ("{0} · {1}", "{0} · {1}"),
+    // From sysmon.rs:
+    ("{0} of {1} · {2}", "{0} von {1} · {2}"),
+    ("{0} (busiest engine)", "{0} (meistgenutzte Engine)"),
+    ("Video memory", "Grafikspeicher"),
+    ("Network", "Netzwerk"),
+    ("↑ {0} sent · ↓ {1} received", "↑ {0} gesendet · ↓ {1} empfangen"),
+    ("{0} busy", "{0} aktiv"),
+    ("read {0}", "Lesen {0}"),
+    ("write {0}", "Schreiben {0}"),
+    ("Disk", "Datenträger"),
 ];

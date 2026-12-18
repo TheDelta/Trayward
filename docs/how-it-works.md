@@ -1749,6 +1749,7 @@ The core, in `core/src/`:
 | `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                          |
 | `gpg.rs`          | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                   |
 | `status.rs`       | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                     |
+| `sysmon.rs`       | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                     |
 | `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                   |
 | `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                         |
 | `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                                                         |
