@@ -1,8 +1,11 @@
 //! How the statistics' lists are searched and sorted, the same in both apps: the sessions, the
-//! files and the projects, each by what its list offers, either way. Equal ones keep an order
+//! files, the projects and the weeks (Monday to Sunday, or the weekly limit's from reset to
+//! reset), each by what its list offers, either way. Equal ones keep an order
 //! that doesn't change from one sort to the next.
 
-use crate::i18n::t;
+use crate::alerts::Week;
+use crate::forecast::LimitWeek;
+use crate::i18n::{f, t};
 use crate::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use std::cmp::Ordering;
 
@@ -229,6 +232,151 @@ impl ProjectSort {
 }
 
 /// `o` the way the list goes: the most (or the latest, the last name) first when `desc`.
+impl Order for WeekSort {
+    const ORDERS: &'static [WeekSort] = &WeekSort::ALL;
+    fn label(self) -> &'static str {
+        WeekSort::label(self)
+    }
+    // Every order of the weeks starts with the most (the latest) first.
+    fn most_first(self) -> bool {
+        true
+    }
+}
+
+impl Order for LimitSort {
+    const ORDERS: &'static [LimitSort] = &LimitSort::ALL;
+    fn label(self) -> &'static str {
+        LimitSort::label(self)
+    }
+    fn most_first(self) -> bool {
+        true
+    }
+}
+
+/// What the list of weeks, Monday to Sunday, is sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeekSort {
+    Recent,
+    Sessions,
+    Prompts,
+    Tokens,
+    Cost,
+    Working,
+}
+
+impl WeekSort {
+    pub const ALL: [WeekSort; 6] =
+        [WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
+
+    pub fn label(self) -> &'static str {
+        t(match self {
+            WeekSort::Recent => "Recent",
+            WeekSort::Sessions => "Sessions",
+            WeekSort::Prompts => "Prompts",
+            WeekSort::Tokens => "Tokens",
+            WeekSort::Cost => "API value",
+            WeekSort::Working => "Claude worked",
+        })
+    }
+}
+
+/// What the list of the weekly limit's reset periods is sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitSort {
+    Recent,
+    Used,
+    Busiest,
+    DaysOver,
+}
+
+impl LimitSort {
+    pub const ALL: [LimitSort; 4] = [LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
+
+    pub fn label(self) -> &'static str {
+        t(match self {
+            LimitSort::Recent => "Recent",
+            LimitSort::Used => "Used",
+            LimitSort::Busiest => "Busiest day",
+            LimitSort::DaysOver => "Days over",
+        })
+    }
+}
+
+/// Sorts the weeks by `by`, the most first when `desc`; equal ones the latest first, whichever
+/// way the sort goes.
+pub fn sort_weeks(rows: &mut [&Week], by: WeekSort, desc: bool) {
+    rows.sort_by(|a, b| {
+        let o = match by {
+            WeekSort::Recent => a.start.cmp(&b.start),
+            WeekSort::Sessions => a.sessions.cmp(&b.sessions),
+            WeekSort::Prompts => a.prompts.cmp(&b.prompts),
+            WeekSort::Tokens => a.tokens.cmp(&b.tokens),
+            WeekSort::Cost => a.cost.total_cmp(&b.cost),
+            WeekSort::Working => a.working.cmp(&b.working),
+        };
+        way(o, desc).then(b.start.cmp(&a.start))
+    });
+}
+
+/// Sorts the limit's weeks by `by`, the most first when `desc`; equal ones the latest first,
+/// whichever way the sort goes.
+pub fn sort_limit_weeks(rows: &mut [&LimitWeek], by: LimitSort, desc: bool) {
+    let busiest = |w: &LimitWeek| w.busiest().and_then(|d| d.used).unwrap_or(0.0);
+    rows.sort_by(|a, b| {
+        let o = match by {
+            LimitSort::Recent => a.resets_at.cmp(&b.resets_at),
+            LimitSort::Used => a.used.total_cmp(&b.used),
+            LimitSort::Busiest => busiest(a).total_cmp(&busiest(b)),
+            LimitSort::DaysOver => a.days_over().cmp(&b.days_over()),
+        };
+        way(o, desc).then(b.resets_at.cmp(&a.resets_at))
+    });
+}
+
+/// A percentage of the week with one decimal: `12.5%`.
+pub fn week_percent(v: f64) -> String {
+    format!("{v:.1}%")
+}
+
+/// What's said under a limit's week's dates: this week or last week, and when it resets.
+pub fn limit_week_note(w: &LimitWeek, now: i64) -> String {
+    let mut note = Vec::new();
+    if w.resets_at > now {
+        note.push(t("This week").to_string());
+    } else if w.resets_at > now - crate::forecast::WEEK {
+        note.push(t("Last week").to_string());
+    }
+    note.push(f("resets {0}", &[&crate::timefmt::local_time(w.resets_at, true)]));
+    note.join(" · ")
+}
+
+/// A limit's week's dates: `9 Nov – 16 Nov`, from its start to its reset.
+pub fn limit_week_dates(w: &LimitWeek) -> String {
+    use crate::timefmt::local_date;
+    format!("{} – {}", local_date(w.resets_at - crate::forecast::WEEK), local_date(w.resets_at))
+}
+
+/// A limit's week's busiest day and what it used: `Tue 18.2%`; `–` when no day used any.
+pub fn busiest_day(w: &LimitWeek) -> String {
+    match w.busiest().filter(|d| d.used.is_some_and(|u| u > 0.0)) {
+        Some(d) => format!("{} {}", crate::timefmt::weekday(d.middle()), week_percent(d.used.unwrap_or(0.0))),
+        None => "–".to_string(),
+    }
+}
+
+/// A day of a limit's week when pointed at: its weekday and date, and what it used of its budget,
+/// the budget of one still to come, or that there were no readings.
+pub fn limit_day_tip(d: &crate::forecast::Day, now: i64) -> (String, String) {
+    let middle = d.middle();
+    let title = format!("{} {}", crate::timefmt::weekday(middle), crate::timefmt::local_date(middle));
+    let line = match d.used {
+        Some(u) => f("Used {0} of its {1}", &[&week_percent(u), &week_percent(d.budget)]),
+        None if d.begin > now => f("Budget {0}", &[&week_percent(d.budget)]),
+        None => t("No readings").to_string(),
+    };
+    (title, line)
+}
+
 fn way(o: Ordering, desc: bool) -> Ordering {
     if desc { o.reverse() } else { o }
 }
@@ -430,5 +578,90 @@ mod tests {
         i18n::set(Choice::English);
         assert_eq!(session_file_label("File history"), "File history");
         assert_eq!(session_file_label("Saved tool output"), "Saved tool output");
+    }
+
+    #[test]
+    fn sorts_weeks() {
+        let week = |start: i64, prompts: u32, cost: f64| Week { start, prompts, cost, ..Week::default() };
+        let l = [week(10, 5, 1.0), week(30, 9, 0.5), week(20, 5, 3.0)];
+        let starts = |by: WeekSort, desc: bool| {
+            let mut rows: Vec<&Week> = l.iter().collect();
+            sort_weeks(&mut rows, by, desc);
+            rows.iter().map(|w| w.start).collect::<Vec<_>>()
+        };
+        assert_eq!(starts(WeekSort::Recent, true), [30, 20, 10]);
+        assert_eq!(starts(WeekSort::Recent, false), [10, 20, 30]);
+        // Equal prompts: the latest first, either way.
+        assert_eq!(starts(WeekSort::Prompts, true), [30, 20, 10]);
+        assert_eq!(starts(WeekSort::Prompts, false), [20, 10, 30]);
+        assert_eq!(starts(WeekSort::Cost, true), [20, 10, 30]);
+        assert_eq!(starts(WeekSort::Sessions, true), [30, 20, 10]);
+        // Every order of the weeks starts with the most first, and each has a name.
+        assert!(WeekSort::ALL.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
+        assert!(LimitSort::ALL.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
+    }
+
+    #[test]
+    fn sorts_the_limits_weeks() {
+        const NOW: i64 = 1_796_048_130;
+        let history = crate::demo::history(NOW);
+        let reset = NOW + 2 * 86_400;
+        let current = crate::forecast::LimitWeek::of(&crate::forecast::plan(&history, 40.0, reset, NOW));
+        let split = (crate::forecast::Budget::Adaptive, None);
+        let l = crate::forecast::all_limit_weeks(&[], Some(current), &history, NOW, split, &|_| 0);
+        assert!(l.len() >= 3, "{}", l.len());
+        let sorted = |by: LimitSort, desc: bool| {
+            let mut rows: Vec<&LimitWeek> = l.iter().collect();
+            sort_limit_weeks(&mut rows, by, desc);
+            rows.into_iter().cloned().collect::<Vec<_>>()
+        };
+        // The latest first, the current one at the top.
+        let resets: Vec<i64> = sorted(LimitSort::Recent, true).iter().map(|w| w.resets_at).collect();
+        assert!(resets.windows(2).all(|p| p[0] > p[1]) && resets[0] > NOW);
+        let used = |desc| sorted(LimitSort::Used, desc).iter().map(|w| w.used).collect::<Vec<_>>();
+        assert!(used(true).windows(2).all(|p| p[0] >= p[1]));
+        assert!(used(false).windows(2).all(|p| p[0] <= p[1]));
+        let over = sorted(LimitSort::DaysOver, true);
+        assert!(over.windows(2).all(|p| p[0].days_over() >= p[1].days_over()));
+        let busiest = |w: &LimitWeek| w.busiest().and_then(|d| d.used).unwrap_or(0.0);
+        let busy = sorted(LimitSort::Busiest, false);
+        assert!(busy.windows(2).all(|p| busiest(&p[0]) <= busiest(&p[1])));
+    }
+
+    #[test]
+    fn says_what_a_limits_week_used() {
+        use crate::forecast::{Day, WEEK};
+        i18n::set(Choice::English);
+        let day = |begin: i64, budget: f64, used: Option<f64>| Day {
+            begin,
+            end: begin + 86_400,
+            budget,
+            used,
+            ..Day::default()
+        };
+        let now = 10 * WEEK;
+        let mut w = LimitWeek { resets_at: now + 86_400, used: 40.0, days: [day(0, 14.0, None); 7] };
+        assert!(limit_week_note(&w, now).starts_with("This week · resets "));
+        assert!(limit_week_dates(&w).contains(" – "));
+        assert_eq!(busiest_day(&w), "–");
+        w.days[2] = day(2 * 86_400, 14.0, Some(18.25));
+        w.days[3] = day(3 * 86_400, 14.0, Some(3.0));
+        assert!(busiest_day(&w).ends_with(" 18.2%") || busiest_day(&w).ends_with(" 18.3%"), "{}", busiest_day(&w));
+        w.resets_at = now - 86_400;
+        assert!(limit_week_note(&w, now).starts_with("Last week · "));
+        w.resets_at = now - 2 * WEEK;
+        assert!(limit_week_note(&w, now).starts_with("resets "));
+        // A day: what it used of its budget, the budget of one to come, or no readings.
+        assert_eq!(limit_day_tip(&day(now - 86_400, 14.0, Some(7.0)), now).1, "Used 7.0% of its 14.0%");
+        assert_eq!(limit_day_tip(&day(now + 86_400, 12.5, None), now).1, "Budget 12.5%");
+        assert_eq!(limit_day_tip(&day(now - 86_400, 12.5, None), now).1, "No readings");
+        assert!(!limit_day_tip(&day(now, 1.0, None), now).0.is_empty());
+        // As a bar: the share of its budget, more when over; full without a budget.
+        assert_eq!(day(0, 10.0, Some(5.0)).fill(), 0.5);
+        assert_eq!(day(0, 10.0, Some(15.0)).fill(), 1.5);
+        assert_eq!(day(0, 0.0, Some(1.0)).fill(), 1.0);
+        assert_eq!(day(0, 0.0, Some(0.0)).fill(), 0.0);
+        assert_eq!(day(0, 10.0, None).fill(), 0.0);
+        assert_eq!(day(0, 10.0, None).middle(), 43_200);
     }
 }

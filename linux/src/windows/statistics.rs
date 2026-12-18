@@ -3,8 +3,10 @@
 //! the totals, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
 //! projects, the models, the tools and commands, the sessions that wrote the most, and the lists
 //! of tool calls, files, sessions and projects (`lists.rs`). A project or a session opens a page
-//! of its own, and so do the weeks; a session's page opens its live view (`live.rs`). Counting
-//! can take seconds: it runs on a thread, with a spinner meanwhile.
+//! of its own, and so do the weeks (Monday to Sunday, or the weekly limit's from reset to reset);
+//! a session's page opens its live view (`live.rs`). Each list and overview can be saved as CSV
+//! (`export.rs`), as on Windows. Counting can take seconds: it runs on a thread, with a spinner
+//! meanwhile.
 
 use super::format::{count, duration};
 use crate::i18n::{f, t};
@@ -12,7 +14,9 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::collections::HashSet;
 use trayward_core::alerts::{self, Week};
-use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
+use trayward_core::export::{self as csv, kind_of};
+use trayward_core::forecast::{self, LimitWeek};
+use trayward_core::lists::{FileSort, LimitSort, ProjectSort, SessionSort, WeekSort};
 use trayward_core::registry::Source;
 use trayward_core::stats::{self, Overview, Period, SessionData, SessionInfo};
 use trayward_core::transcripts::tokens;
@@ -96,7 +100,7 @@ fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
-        scroll.set_child(Some(&page(&o, None, &nav)));
+        scroll.set_child(Some(&page(&o, None, format!("overview-{}", kind_of(period.label())), &nav)));
         stack.set_visible_child_name("shown");
     });
 }
@@ -152,10 +156,36 @@ fn archived() -> HashSet<String> {
     vscode_state::archived_sessions().unwrap_or_default()
 }
 
-/// The weeks, newest first: as counted from the transcripts, and those the tray kept (whose
-/// transcripts may be gone).
-fn count_weeks() -> Vec<Week> {
-    alerts::all_weeks(&store::read().weeks, stats::weeks(&roots(), &timefmt::offsets()))
+/// The weeks, Monday to Sunday and from reset to reset, as of `now`.
+struct Weeks {
+    /// As counted from the transcripts, and those the tray kept (whose transcripts may be gone).
+    weeks: Vec<Week>,
+    /// The weekly limit's: the current one as far as it is, those the tray kept, and those its
+    /// readings still tell.
+    limits: Vec<LimitWeek>,
+    now: i64,
+}
+
+/// The weeks, newest first, both ways. The days of the limit's weeks are split as on Windows by
+/// default (what's left spread over the days to come).
+fn count_weeks() -> Weeks {
+    let saved = store::read();
+    let now = os::now_ms() / 1000;
+    let split = (forecast::Budget::Adaptive, None);
+    let weekly = saved.usage.and_then(|u| u.weekly);
+    let current = forecast::current_limit_week(&saved.history, weekly, now, split, &timefmt::utc_offset);
+    Weeks {
+        weeks: alerts::all_weeks(&saved.weeks, stats::weeks(&roots(), &timefmt::offsets())),
+        limits: forecast::all_limit_weeks(
+            &saved.limit_weeks,
+            current,
+            &saved.history,
+            now,
+            split,
+            &timefmt::utc_offset,
+        ),
+        now,
+    }
 }
 
 /// A row: a title, what it's about and its number, all shown as text (never as markup: names
@@ -201,7 +231,7 @@ fn clamped(content: &gtk::Box) -> gtk::Widget {
 
 /// The page of an overview: of all projects, or of `project`'s sessions (whose projects aren't
 /// listed). A project and a session open their pages over it.
-fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::Widget {
+fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
     let content = content();
     let s = &o.summary;
     if o.sessions == 0 && s.prompts == 0 {
@@ -213,6 +243,15 @@ fn page(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::
         return empty.upcast();
     }
 
+    // As CSV, as on Windows: a period's chart, bucket by bucket; a project's models.
+    let shown = std::rc::Rc::new(o.clone());
+    let of_project = project.is_some();
+    content.append(&super::export::bar(
+        kind,
+        move || {
+            if of_project { csv::models(&shown) } else { csv::overview(&shown) }
+        },
+    ));
     let totals = group(t("Totals"));
     totals.add(&row(t("Sessions"), None, &count(u64::from(o.sessions))));
     totals.add(&row(t("Prompts"), None, &count(u64::from(s.prompts))));
@@ -317,7 +356,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::calls(&roots(), from, to);
             push(&nav, t("Tool calls"), work, |c: &Vec<stats::CallRow>, _| {
-                lists::unsorted(c.clone(), found::call_matches, lists::call_row)
+                lists::unsorted(c.clone(), found::call_matches, Some(calls_csv()), lists::call_row)
             });
         }
     });
@@ -327,8 +366,12 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::files(&roots(), from, to);
             push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-                let sort = lists::Sort { first: FileSort::Edits, sort: found::sort_files };
-                lists::page(f.clone(), found::file_matches, Some(sort), lists::file_row)
+                let list = lists::List {
+                    search: Some(found::file_matches as fn(&stats::FileRow, &str) -> bool),
+                    sort: Some(lists::Sort { first: FileSort::Edits, sort: found::sort_files }),
+                    export: Some(lists::Export { kind: "files", csv: csv::files }),
+                };
+                lists::page(f.clone(), list, lists::file_row)
             });
         }
     });
@@ -339,7 +382,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(longest.clone(), found::turn_matches, move |r| {
+                let list = lists::unsorted(longest.clone(), found::turn_matches, None, move |r| {
                     let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
                     opens(lists::turn_row(r), move || open_session(&nav, &id, &title))
                 });
@@ -354,7 +397,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(failures.clone(), found::failure_matches, move |f| {
+                let list = lists::unsorted(failures.clone(), found::failure_matches, None, move |f| {
                     let (signature, nav) = (f.signature.clone(), over.clone());
                     opens(lists::failure_row(f), move || open_failure(&nav, &signature, from, to))
                 });
@@ -372,8 +415,12 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::sessions(&roots(), &archived());
             push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
                 let nav = nav.clone();
-                let sort = lists::Sort { first: SessionSort::Recent, sort: found::sort_sessions };
-                lists::page(list.clone(), found::session_matches, Some(sort), move |s| {
+                let offers = lists::List {
+                    search: Some(found::session_matches as fn(&SessionInfo, &str) -> bool),
+                    sort: Some(lists::Sort { first: SessionSort::Recent, sort: found::sort_sessions }),
+                    export: Some(lists::Export { kind: "sessions", csv: csv::sessions }),
+                };
+                lists::page(list.clone(), offers, move |s| {
                     let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
                     opens(lists::session_row(s), move || open_session(&nav, &id, &title))
                 })
@@ -387,8 +434,12 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::projects(&stats::sessions(&roots(), &archived()));
             push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
                 let nav = nav.clone();
-                let sort = lists::Sort { first: ProjectSort::Recent, sort: found::sort_projects };
-                lists::page(list.clone(), found::project_matches, Some(sort), move |p| {
+                let offers = lists::List {
+                    search: Some(found::project_matches as fn(&stats::ProjectInfo, &str) -> bool),
+                    sort: Some(lists::Sort { first: ProjectSort::Recent, sort: found::sort_projects }),
+                    export: Some(lists::Export { kind: "projects", csv: csv::projects }),
+                };
+                lists::page(list.clone(), offers, move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
                     opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
                 })
@@ -404,6 +455,11 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
     all.upcast()
 }
 
+/// Saving a list of tool calls as CSV (each has its session).
+fn calls_csv() -> super::lists::Export<stats::CallRow> {
+    super::lists::Export { kind: "tool-calls", csv: |rows| csv::calls(rows, "") }
+}
+
 /// Pushes the tool calls of `from..to` that failed alike (`signature`), counted on a thread.
 fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) {
     let wanted = signature.to_string();
@@ -413,7 +469,7 @@ fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) 
         calls
     };
     push(nav, signature, work, |c: &Vec<stats::CallRow>, _| {
-        super::lists::unsorted(c.clone(), trayward_core::lists::call_matches, super::lists::call_row)
+        super::lists::unsorted(c.clone(), trayward_core::lists::call_matches, Some(calls_csv()), super::lists::call_row)
     });
 }
 
@@ -421,6 +477,8 @@ fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) 
 /// transcripts of each project.
 fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     let content = content();
+    let all = roots.to_vec();
+    content.append(&super::export::bar("storage".to_string(), move || csv::storage(&all)));
     for s in roots {
         let folders = group(&s.label);
         folders.set_description(Some(&format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display())));
@@ -453,7 +511,7 @@ fn open_project(nav: &adw::NavigationView, name: &str, from: i64, to: i64) {
         stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
     };
     let name = name.to_string();
-    push(nav, &name.clone(), work, move |o, nav| page(o, Some(&name), nav));
+    push(nav, &name.clone(), work, move |o, nav| page(o, Some(&name), format!("project-{}", kind_of(&name)), nav));
 }
 
 /// Pushes session `id`'s page (titled `title`), counted on a thread.
@@ -588,11 +646,53 @@ fn resume_row(resume: String) -> adw::ActionRow {
     command
 }
 
-/// The weeks, newest first: Monday to Sunday, each with what Claude did in it.
-fn weeks_page(weeks: &[Week]) -> gtk::Widget {
-    let content = content();
-    let list = adw::PreferencesGroup::builder().description(t("Monday to Sunday, newest first")).build();
-    let shown: Vec<&Week> = weeks.iter().filter(|w| w.prompts > 0 || w.tokens > 0).collect();
+/// The weeks, as on Windows: Monday to Sunday, each with what Claude did in it, or the weekly
+/// limit's from reset to reset, each with what it used, day by day. Each way sorted and saved as
+/// CSV on its own.
+fn weeks_page(w: &Weeks) -> gtk::Widget {
+    let stack = gtk::Stack::new();
+    stack.add_named(&calendar_weeks(&w.weeks), Some("weeks"));
+    stack.add_named(&limit_weeks(&w.limits, w.now), Some("limits"));
+    let ways = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    ways.add_css_class("linked");
+    ways.set_halign(gtk::Align::Center);
+    ways.set_margin_top(18);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (name, label) in [("weeks", t("Monday to Sunday")), ("limits", t("Reset periods"))] {
+        let button = gtk::ToggleButton::with_label(label);
+        button.set_group(first.as_ref());
+        let stack = stack.clone();
+        button.connect_toggled(move |b| {
+            if b.is_active() {
+                stack.set_visible_child_name(name);
+            }
+        });
+        ways.append(&button);
+        first.get_or_insert(button);
+    }
+    if let Some(b) = &first {
+        b.set_active(true);
+    }
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.append(&ways);
+    page.append(&stack);
+    page.upcast()
+}
+
+/// What a way of counting the weeks says it is, over its list.
+fn about(text: &str, list: gtk::Widget) -> gtk::Widget {
+    let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).build();
+    label.add_css_class("dim-label");
+    label.set_margin_top(12);
+    let both = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    both.append(&label);
+    both.append(&list);
+    both.upcast()
+}
+
+/// Every week, Monday to Sunday, the latest first: what the weekly summary says of it.
+fn calendar_weeks(weeks: &[Week]) -> gtk::Widget {
+    let shown: Vec<Week> = weeks.iter().filter(|w| w.prompts > 0 || w.tokens > 0).cloned().collect();
     if shown.is_empty() {
         return adw::StatusPage::builder()
             .icon_name("x-office-calendar-symbolic")
@@ -601,15 +701,52 @@ fn weeks_page(weeks: &[Week]) -> gtk::Widget {
             .build()
             .upcast();
     }
-    for w in shown {
+    let offers = super::lists::List {
+        search: None,
+        sort: Some(super::lists::Sort { first: WeekSort::Recent, sort: trayward_core::lists::sort_weeks }),
+        export: Some(super::lists::Export { kind: "weeks", csv: csv::weeks }),
+    };
+    let list = super::lists::page(shown, offers, |w| {
         let title = format!("{} – {}", os::local_date(w.start), os::local_date(w.start + 6 * 86_400));
         let prompts = if w.prompts == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&w.prompts]) };
         let sessions =
             if w.sessions == 1 { f("{0} session", &[&w.sessions]) } else { f("{0} sessions", &[&w.sessions]) };
         let worked = f("Claude worked {0}", &[&duration(w.working)]);
         let about = [prompts, sessions, worked, stats::dollars(w.cost)].join(" · ");
-        list.add(&row(&title, Some(&about), &tokens(w.tokens)));
+        row(&title, Some(&about), &tokens(w.tokens))
+    });
+    about(t("Monday to Sunday; a week's numbers are saved once it's over"), list)
+}
+
+/// The weekly limit's weeks, from reset to reset, the latest first: what each used, its busiest
+/// day, how many of its days went over their budgets, and its days as segments.
+fn limit_weeks(limits: &[LimitWeek], now: i64) -> gtk::Widget {
+    if limits.is_empty() {
+        return adw::StatusPage::builder()
+            .icon_name("x-office-calendar-symbolic")
+            .title(t("No weekly limit data yet."))
+            .description(t("They show once Trayward has read the weekly limit."))
+            .build()
+            .upcast();
     }
-    content.append(&list);
-    clamped(&content)
+    let offers = super::lists::List {
+        search: None,
+        sort: Some(super::lists::Sort { first: LimitSort::Recent, sort: trayward_core::lists::sort_limit_weeks }),
+        export: Some(super::lists::Export { kind: "limit-weeks", csv: csv::limit_weeks }),
+    };
+    let list = super::lists::page(limits.to_vec(), offers, move |w| {
+        use trayward_core::lists::{busiest_day, limit_week_dates, limit_week_note};
+        let days = f("busiest day {0} · days over {1}", &[&busiest_day(w), &w.days_over()]);
+        let row = row(&limit_week_dates(w), Some(&format!("{}\n{days}", limit_week_note(w, now))), "");
+        row.set_subtitle_lines(2);
+        row.add_suffix(&super::charts::days(w, now));
+        let used = gtk::Label::new(Some(&format!("{:.0}%", w.used)));
+        used.add_css_class("numeric");
+        used.set_width_chars(5);
+        used.set_xalign(1.0);
+        used.set_tooltip_text(Some(t("used")));
+        row.add_suffix(&used);
+        row
+    });
+    about(t("From reset to reset: the weekly limit's use, day by day"), list)
 }

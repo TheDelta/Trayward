@@ -32,8 +32,8 @@ use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::{
-    alerts, codex, collector, copilot, demo, forge, gpg, os, status, store, timefmt, tracking, vscode, vscode_state,
-    web,
+    alerts, codex, collector, copilot, demo, forecast, forge, gpg, os, status, store, timefmt, tracking, vscode,
+    vscode_state, web,
 };
 
 mod run;
@@ -905,6 +905,19 @@ impl App {
         self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
         match result {
             Ok(u) => {
+                // A window that just ended: kept with its days, for the statistics' weeks from reset
+                // to reset (the days split as on Windows by default).
+                if u.weekly.is_some() && !demo::active() {
+                    let split = (forecast::Budget::Adaptive, None);
+                    let saved = &mut self.saved;
+                    forecast::save_limit_weeks(
+                        &mut saved.limit_weeks,
+                        &saved.history,
+                        now(),
+                        split,
+                        &timefmt::utc_offset,
+                    );
+                }
                 // A window that reset: said while the old numbers still show it was nearly used up.
                 self.announce_freed(conn);
                 self.saved.usage = Some(u);
@@ -1612,6 +1625,23 @@ mod tests {
         t.app.handle(Event::Fetched(read, asked, plan), &t.conn);
         assert!(!t.app.fetching);
         assert!(t.collector.try_iter().count() >= 1, "the sessions were asked for too");
+    }
+
+    #[test]
+    fn a_weekly_window_that_ended_is_kept_with_its_days() {
+        let Some(mut t) = Test::new(Prefs::default()) else { return };
+        // Readings of last week's window, which reset an hour ago.
+        let ended = now() - 3600;
+        let sample = |at: i64, used: f64| forecast::Sample { at, used, resets_at: Some(ended), plan: None };
+        t.app.saved.history = vec![sample(ended - 6 * 86_400, 10.0), sample(ended - 7200, 70.0)];
+        let weekly = usage::Limit { used: 2.0, resets_at: Some(ended + forecast::WEEK) };
+        let u = Usage { five_hour: None, weekly: Some(weekly), fable: None };
+        t.app.handle(Event::Fetched(Ok(u), false, None), &t.conn);
+        assert_eq!(t.app.saved.limit_weeks.len(), 1);
+        assert_eq!((t.app.saved.limit_weeks[0].resets_at, t.app.saved.limit_weeks[0].used), (ended, 70.0));
+        // Once only.
+        t.app.handle(Event::Fetched(Ok(u), false, None), &t.conn);
+        assert_eq!(t.app.saved.limit_weeks.len(), 1);
     }
 
     #[test]

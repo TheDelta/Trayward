@@ -353,4 +353,17 @@ pub const DE: Table = &[
     ("Gotify priority", "Gotify-Priorität"),
     ("Cache runs out", "Cache läuft ab"),
     ("Default", "Standard"),
+    ("Claude worked", "Claude arbeitete"),
+    ("Used", "Verbrauch"),
+    ("Busiest day", "Stärkster Tag"),
+    ("Days over", "Tage drüber"),
+    ("Used {0} of its {1}", "Verbraucht {0} von {1}"),
+    ("Budget {0}", "Budget {0}"),
+    ("No readings", "Keine Messwerte"),
+    ("This week", "Diese Woche"),
+    ("Last week", "Letzte Woche"),
+    ("resets {0}", "Reset {0}"),
+    ("Couldn't save {0}:
+{1}", "{0} konnte nicht gespeichert werden:
+{1}"),
 ];
