@@ -642,6 +642,11 @@ stay open (two knocks, a single ping, a small unresolved step up). Custom sounds
 Sounds and bubbles skip the first seconds after start-up, so sessions catching up don't announce
 themselves.
 
+When one plays is the core's (`core/src/sounds.rs`): not while sounds are muted or notifications
+snoozed, and a kind not again within 2 seconds, so several sessions done at once make one sound.
+The Linux app follows the same rules and lets the desktop play the sound from its sound theme
+(the notification's `sound-name`; `suppress-sound` when there's to be none).
+
 **Quiet times.** No sounds or bubbles while Windows says the user is busy (presenting, a full-screen
 app or game: `SHQueryUserNotificationState`) or has **Do not disturb** on. Windows has no documented
 API for Do not disturb; Trayward reads the quiet hours profile the shell publishes

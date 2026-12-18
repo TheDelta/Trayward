@@ -6,11 +6,12 @@
 //! waiting for answers, so nothing in it waits long.
 
 use crate::i18n::{f, t};
+use crate::notify::{self, Sound};
 use crate::prefs::Prefs;
 use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Row, View};
-use crate::{autostart, hooks, notify, signals};
+use crate::{autostart, hooks, signals};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ use trayward_core::hook::HookMessage;
 use trayward_core::refresh::{self, Refresh};
 use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
+use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::{alerts, collector, demo, os, store, timefmt, tracking, vscode, vscode_state};
 
@@ -80,6 +82,8 @@ struct App {
     started: Instant,
     /// The week whose summary is being counted (its Monday).
     week_pending: Option<i64>,
+    /// When each kind of sound last played (the core's rules).
+    sounds: chimes::Gate,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -170,6 +174,7 @@ impl App {
             shell: false,
             started: now,
             week_pending: None,
+            sounds: chimes::Gate::default(),
             events,
             changed: true,
             view_at: now,
@@ -257,7 +262,7 @@ impl App {
                 match changed {
                     Ok(()) => self.autostart = !self.autostart,
                     // Said even with notifications off: it was asked for just now.
-                    Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e),
+                    Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e, Sound::Desktop),
                 }
             }
             Action::Hooks => self.set_tracking(conn),
@@ -400,7 +405,7 @@ impl App {
         let Some(state) = self.tracking else { return };
         if let Err(e) = tracking::set(&self.config_dir, state != tracking::State::On) {
             // Said even with notifications off: it was asked for just now.
-            notify::show(conn, t("Couldn't change the Claude Code hooks"), &e);
+            notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
         }
         self.tracking = Some(tracking::current(&self.config_dir));
     }
@@ -509,19 +514,32 @@ impl App {
 
     /// Says which sessions came to need the user or got done since `before`; not right after
     /// the start, when what's found isn't news.
-    fn announce(&self, before: &HashMap<String, Status>, conn: &LocalConnection) {
+    /// One sound goes with them, as on Windows: "needs you" if one does, else "done".
+    fn announce(&mut self, before: &HashMap<String, Status>, conn: &LocalConnection) {
         if self.started.elapsed() < refresh::STARTUP_QUIET {
             return;
         }
         let sessions = &self.saved.sessions;
-        let lines: Vec<(String, String)> = sessions
+        let lines: Vec<(String, String, Kind)> = sessions
             .announced(before, self.prefs.hide_archived)
             .into_iter()
-            .map(|(s, status)| (sessions::headline(s, status), s.description().unwrap_or_default().to_string()))
+            .map(|(s, status)| {
+                let kind = if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
+                (sessions::headline(s, status), s.description().unwrap_or_default().to_string(), kind)
+            })
             .collect();
-        for (headline, body) in lines {
-            self.notify(conn, &headline, &body);
+        let Some(kind) = lines.iter().map(|l| l.2).min_by_key(|k| *k != Kind::NeedsYou) else { return };
+        let mut sound = Some(self.sound(kind));
+        for (headline, body, of) in lines {
+            let s = if of == kind { sound.take() } else { None };
+            self.notify(conn, &headline, &body, s.unwrap_or(Sound::Silent));
         }
+    }
+
+    /// A kind's sound, as the core's rules let it play: none while sounds are off, and one
+    /// for several notifications of a moment.
+    fn sound(&mut self, kind: Kind) -> Sound {
+        if self.sounds.pass(kind, !self.prefs.sounds) { Sound::Play(kind) } else { Sound::Silent }
     }
 
     /// The first limit warning that's due and wasn't given yet. Right after the start it
@@ -535,7 +553,7 @@ impl App {
         alerts::forget_reset(&mut self.saved.warned, t);
         let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
-            self.notify(conn, &w.headline, &w.detail);
+            self.notify(conn, &w.headline, &w.detail, Sound::Desktop);
         }
     }
 
@@ -550,7 +568,8 @@ impl App {
             return;
         }
         alerts::mark_freed(&mut self.saved.warned, &free);
-        self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."));
+        let sound = self.sound(Kind::Done);
+        self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound);
         self.save();
     }
 
@@ -584,15 +603,15 @@ impl App {
         let this_week = alerts::week_of(now(), &timefmt::offsets());
         alerts::save_weeks(&mut self.saved.weeks, std::slice::from_ref(week), this_week);
         if let Some((headline, detail)) = alerts::week_text(week) {
-            self.notify(conn, &headline, &detail);
+            self.notify(conn, &headline, &detail, Sound::Desktop);
         }
         self.saved.summary_week = Some(monday);
         self.save();
     }
 
-    fn notify(&self, conn: &LocalConnection, headline: &str, body: &str) {
+    fn notify(&self, conn: &LocalConnection, headline: &str, body: &str, sound: Sound) {
         if self.prefs.notifications {
-            notify::show(conn, headline, body);
+            notify::show(conn, headline, body, sound);
         }
     }
 

@@ -15,14 +15,8 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMO
 use windows::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, QUNS_APP, SHQueryUserNotificationState};
 use windows::core::{HSTRING, PCWSTR};
 
-/// What a sound announces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
-    NeedsYou,
-    Done,
-    /// A waiting session's prompt cache is about to run out.
-    Cache,
-}
+/// What a sound announces, and when one plays: the core's.
+pub use trayward_core::sounds::Kind;
 
 /// Names of the built-in sounds, numbered 1 to 3, for each kind.
 pub fn names(kind: Kind) -> [&'static str; 3] {
