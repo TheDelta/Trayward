@@ -7,6 +7,7 @@ use super::settings::{changed, switch};
 use crate::i18n::{f, t};
 use crate::prefs::Prefs;
 use adw::prelude::*;
+use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -104,7 +105,8 @@ struct HostRow {
 fn host_row(key: &(String, String, bool), toasts: &adw::ToastOverlay) -> HostRow {
     let (kind, name, token) = key;
     let forge = if kind == "gitlab" { forge::Forge::GitLab } else { forge::Forge::GitHub };
-    let row = adw::ActionRow::builder().title(name.as_str()).build();
+    // A host's name is the tool's word: never read as markup.
+    let row = adw::ActionRow::builder().title(name.as_str()).use_markup(false).build();
     let icon = gtk::Image::new();
     row.add_suffix(&icon);
     let content = adw::ButtonContent::builder().label(t("Paste token")).icon_name("edit-paste-symbolic").build();
@@ -138,20 +140,25 @@ fn paste_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &a
     let emptied = clipboard.clone();
     clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
         let text = text.ok().flatten().map(|t| t.trim().to_string()).unwrap_or_default();
-        let say = |text: &str| to.add_toast(adw::Toast::new(text));
         if !forge::looks_like_token(&text) {
-            say(t("No token on the clipboard"));
+            to.add_toast(adw::Toast::new(t("No token on the clipboard")));
             return;
         }
-        match forge::save_token(forge, &host, &text) {
-            Ok(()) => {
-                // Not left lying around for the next paste.
-                emptied.set_text("");
-                super::tray_call(super::TRAY_APP, "Recheck", None);
-                say(t("Token saved, checking…"));
+        // The keyring may ask to be unlocked first: on a thread, the window goes on meanwhile.
+        glib::spawn_future_local(async move {
+            let saved = gio::spawn_blocking(move || forge::save_token(forge, &host, &text)).await;
+            let say = |text: &str| to.add_toast(adw::Toast::new(text));
+            match saved {
+                Ok(Ok(())) => {
+                    // Not left lying around for the next paste.
+                    emptied.set_text("");
+                    super::tray_call(super::TRAY_APP, "Recheck", None);
+                    say(t("Token saved, checking…"));
+                }
+                Ok(Err(e)) => say(&f("Not saved: {0}", &[&e])),
+                Err(_) => say(&f("Not saved: {0}", &[&t("Failed")])),
             }
-            Err(e) => say(&f("Not saved: {0}", &[&e])),
-        }
+        });
     });
 }
 
@@ -166,12 +173,16 @@ fn remove_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &
         if demo::active() {
             return;
         }
-        match forge::remove_token(forge, &host) {
-            Ok(()) => {
-                super::tray_call(super::TRAY_APP, "Recheck", None);
-                to.add_toast(adw::Toast::new(t("Token removed, checking…")));
+        let (host, to) = (host.clone(), to.clone());
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || forge::remove_token(forge, &host)).await {
+                Ok(Ok(())) => {
+                    super::tray_call(super::TRAY_APP, "Recheck", None);
+                    to.add_toast(adw::Toast::new(t("Token removed, checking…")));
+                }
+                Ok(Err(e)) => to.add_toast(adw::Toast::new(&e)),
+                Err(_) => to.add_toast(adw::Toast::new(t("Failed"))),
             }
-            Err(e) => to.add_toast(adw::Toast::new(&e)),
-        }
+        });
     });
 }

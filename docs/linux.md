@@ -185,10 +185,11 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **Merge and pull requests** (off until you switch it on, in the settings: GitLab and GitHub):
   your open merge requests (GitLab) and pull requests (GitHub) in the projects your sessions work
   in, in the menu with how their pipelines or checks stand (a click opens one in your browser),
-  and next to each session what its branch has (`!42 Pipeline failed`), asked every minute through
-  `glab` and `gh` with their own logins, or a token you paste for Trayward alone (kept in your
-  keyring and given to the tool only while it runs), as on Windows. A notification when a pipeline
-  of yours ends or a request is merged; a switch turns those off. Install `glab` and `gh` from your
+  and next to each session what its branch has (`!42 Fix the login… · Pipeline failed`), asked
+  every minute through `glab` and `gh` with their own logins, or a token you paste for Trayward
+  alone (kept in your keyring and given to the tool only while it runs), as on Windows. A
+  notification when a pipeline of yours ends or a request is merged (the most urgent, and how many
+  more; a click opens it); a switch turns those off. Install `glab` and `gh` from your
   system's packages.
 - **The GPG key timer** (off until you switch it on, in the settings): when git signs your commits
   with GnuPG (`commit.gpgsign`), how long the key stays unlocked, in the menu: `GPG key unlocked ·
