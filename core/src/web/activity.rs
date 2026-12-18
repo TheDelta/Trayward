@@ -279,10 +279,7 @@ pub fn row(e: &Entry, now_ms: i64) -> Row {
             Err(_) => f("{0} sent a wrong PIN", &[&device]),
         },
         // How many wrong PINs it took then, if logged; else today's number.
-        (Kind::SendTaken, _) => {
-            let tries = e.what.parse::<u32>().unwrap_or(PIN_TRIES);
-            f("{0} may no longer send text: {1} wrong PINs", &[&device, &tries])
-        }
+        (Kind::SendTaken, _) => taken_headline(&device, e.what.parse::<u32>().unwrap_or(PIN_TRIES)),
         (Kind::Pair, true) => f("{0} asked to pair: allowed on the PC", &[&device]),
         (Kind::Pair, false) => f("{0} asked to pair and wasn't", &[&device]),
         (Kind::Other, _) => f("{0}: something a newer version of Trayward logged", &[&device]),
@@ -320,6 +317,18 @@ pub fn row(e: &Entry, now_ms: i64) -> Row {
         (_, false) => Tone::Warn,
     };
     Row { headline, detail: parts.join(" · "), tone }
+}
+
+/// `Pixel may no longer send text: 5 wrong PINs`.
+fn taken_headline(device: &str, tries: u32) -> String {
+    f("{0} may no longer send text: {1} wrong PINs", &[&device, &tries])
+}
+
+/// What the PC says the moment the phone called `name` lost its right to send text, after
+/// [`PIN_TRIES`] wrong PINs: the headline (the log's own) and what to do about it.
+pub fn taken_notice(name: &str) -> (String, String) {
+    let body = t("Allow it again in the web companion's settings, if it was you.");
+    (taken_headline(&phone(name), PIN_TRIES), body.to_string())
 }
 
 /// A device's name, or "A phone" when it gave none.
@@ -875,6 +884,10 @@ mod tests {
             let e = Entry { device: "P".into(), what: what.into(), ..Entry::new(kind, now) };
             assert_eq!(row(&e, now).headline, headline, "{kind:?} {what:?}");
         }
+        // The PC's notice the moment it happens says the same; a phone that gave no name is "A phone".
+        assert_eq!(taken_notice("P").0, "P may no longer send text: 5 wrong PINs");
+        assert_eq!(taken_notice("").0, "A phone may no longer send text: 5 wrong PINs");
+        assert!(taken_notice("P").1.starts_with("Allow it again"));
     }
 
     #[test]
