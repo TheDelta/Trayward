@@ -11,11 +11,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_APP,
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, PostMessageW, WM_APP,
 };
 
 pub use trayward_core::os::{
-    ProcEntry, background_thread, now_ms, process_alive, process_image, process_start_time, process_table, started_by,
+    ProcEntry, background_thread, now_ms, process_alive, process_image, process_start_time, process_table,
     system_program, trim_heap,
 };
 
@@ -97,40 +97,9 @@ pub fn foreground_window() -> Option<(isize, u32, String)> {
     Some((hwnd.0 as isize, pid, String::from_utf16_lossy(title)))
 }
 
-/// The titles of the visible top-level windows of process `pid`.
-pub fn window_titles(pid: u32) -> Vec<String> {
-    windows_of(pid).into_iter().map(|(_, title)| title).collect()
-}
-
 /// The visible top-level windows of process `pid` that have a title: handle and title.
 pub fn windows_of(pid: u32) -> Vec<(SendHwnd, String)> {
-    struct Find {
-        pid: u32,
-        titles: Vec<(SendHwnd, String)>,
-    }
-    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows::core::BOOL {
-        // SAFETY: `lp` points to the `Find` below, alive for the whole EnumWindows call.
-        let find = unsafe { &mut *(lp.0 as *mut Find) };
-        let mut owner = 0u32;
-        let mut buf = [0u16; 512];
-        // SAFETY: plain queries with valid out-pointers; the title comes from
-        // the window's cached caption, without sending it a message.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut owner));
-            if owner == find.pid && IsWindowVisible(hwnd).as_bool() {
-                let len = GetWindowTextW(hwnd, &mut buf);
-                if len > 0 {
-                    let title = buf.get(..usize::try_from(len).unwrap_or(0)).unwrap_or_default();
-                    find.titles.push((SendHwnd::new(hwnd), String::from_utf16_lossy(title)));
-                }
-            }
-        }
-        true.into()
-    }
-    let mut find = Find { pid, titles: Vec::new() };
-    // SAFETY: the callback only uses `find` during this call.
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut find as *mut Find as isize)) };
-    find.titles
+    trayward_core::os::windows_of(pid).into_iter().map(|(hwnd, title)| (SendHwnd(hwnd), title)).collect()
 }
 
 /// The user's Downloads folder (wherever it was moved to).

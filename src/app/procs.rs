@@ -259,7 +259,7 @@ pub fn run() {
             plan_checked: None,
             sessions: saved.sessions,
             tracking: tracking::current(&config_dir),
-            collector: collector::spawn(&config_dir, SendHwnd::new(ctl), POSTED_SNAPSHOT),
+            collector: collector::spawn(&config_dir, win::poster(SendHwnd::new(ctl), POSTED_SNAPSHOT)),
             stats_jobs: spawn_stats(SendHwnd::new(ctl)),
             config_dir,
             widget_options,

@@ -28,9 +28,11 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   system goes through `core/src/os/`. Linux first, on GNOME (Fedora, Wayland), where no program can
   put a window into the top bar and there's no tray without an extension:
   - next: what the Windows app does without windows (timers, refreshing with back-off, alerts,
-    notifications: `src/app/`, `src/collector.rs`) moves into the core, so a second app can share it.
+    notifications: `src/app/`) moves into the core, so a second app can share it, a part at a time.
     Then one reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each
-    parse it, and they differ on a process that ended but wasn't waited for (a zombie).
+    parse it, and they differ on a process that ended but wasn't waited for (a zombie); and the
+    rules for paths (case, separators) in one `os` helper, which `vscode.rs` now branches on in
+    four places.
   - then a `trayward` service (a systemd user service): it reads, receives the hooks over a Unix
     socket in `$XDG_RUNTIME_DIR` instead of `WM_COPYDATA`, notifies over
     `org.freedesktop.Notifications`, keeps its settings in a file, and hands the status to a GNOME
