@@ -7,23 +7,19 @@
 
 use std::time::{Duration, Instant};
 use trayward_core::os;
-use trayward_core::terminal::live::{self as rules, LiveRead, Pick};
+use trayward_core::terminal::live::{Dialogs, Pick};
 use trayward_core::web::screen::Dialog;
 
 /// A live view that hasn't asked for this long is closed.
 const ASKED_WITHIN: Duration = Duration::from_secs(3);
 
-/// What the tray keeps of the live view's dialog.
+/// What the tray keeps of the live view's dialog: which window asked, and the core's
+/// [`Dialogs`].
 #[derive(Default)]
 pub struct Live {
     /// The session whose live view asked last, and when.
     asked: Option<(String, Instant)>,
-    /// The dialog read last.
-    read: Option<LiveRead>,
-    /// A read is under way.
-    looking: bool,
-    /// Counted up whenever keys were pressed in a session: a read started before is dropped.
-    reads: u64,
+    dialogs: Dialogs,
 }
 
 impl Live {
@@ -37,53 +33,31 @@ impl Live {
         self.asked.as_ref().filter(|(_, at)| at.elapsed() < ASKED_WITHIN).map(|(id, _)| id.as_str())
     }
 
-    /// Whether session `id`'s dialog is to be read now (keys `pressing` in it or not); if so, a
-    /// read starts: the number it's to come back with.
+    /// Whether session `id`'s dialog is to be read now ([`Dialogs::start_look`]).
     pub fn start_look(&mut self, id: &str, waits: bool, pressing: bool) -> Option<u64> {
-        if !waits {
-            self.read = None;
-            return None;
-        }
-        if !rules::look_due(self.read.as_ref(), id, os::now_ms(), self.looking, pressing) {
-            return None;
-        }
-        self.looking = true;
-        Some(self.reads)
+        self.dialogs.start_look(id, waits, pressing, os::now_ms())
     }
 
-    /// The dialog read in session `id` (none found) by the read numbered `started`; kept unless
-    /// keys were or are pressed there meanwhile.
+    /// The dialog read in session `id` ([`Dialogs::read`]).
     pub fn read(&mut self, id: String, dialog: Option<Dialog>, started: u64, pressing: bool) {
-        self.looking = false;
-        if rules::read_current(started, self.reads, pressing) {
-            self.read = Some((id, dialog, os::now_ms()));
-        }
+        self.dialogs.read(id, dialog, started, pressing, os::now_ms());
     }
 
     /// Keys were pressed in session `id`: what was read there may be gone.
     pub fn pressed(&mut self, id: &str) {
-        self.reads = self.reads.wrapping_add(1);
-        if self.read.as_ref().is_some_and(|(at, ..)| at == id) {
-            self.read = None;
-        }
+        self.dialogs.pressed(id);
     }
 
-    /// What a pick of option `number` in session `id`'s live view does (its terminal
-    /// `reachable`, keys `pressing` in it or not). Pressing it, or forgetting what was read,
-    /// drops what was read.
+    /// What a pick of option `number` in session `id`'s live view does ([`Dialogs::pick`]).
     pub fn pick(&mut self, id: &str, number: u32, reachable: bool, pressing: bool) -> Pick {
-        let pick = rules::live_pick(self.read.as_ref(), id, number, reachable, pressing);
-        if pick != Pick::Show {
-            self.read = None;
-        }
-        pick
+        self.dialogs.pick(id, number, reachable, pressing)
     }
 
     /// What the window shows of the followed session's dialog (it `waits` for the user or
     /// not): `{"id", "text": [...], "options": [[number, label], ...]}`, or null.
     pub fn json(&self, waits: bool) -> serde_json::Value {
         let Some(id) = self.following() else { return serde_json::Value::Null };
-        let (text, options) = rules::live_choices(self.read.as_ref(), id, waits);
+        let (text, options) = self.dialogs.choices(id, waits);
         if options.is_empty() {
             return serde_json::Value::Null;
         }

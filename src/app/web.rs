@@ -36,7 +36,7 @@ use crate::{settings_window, web_page, win};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use trayward_core::terminal::jobs::{Ask, Situation, keys_until, not_now, outcome};
-use trayward_core::terminal::live::{Pick, live_choices, live_pick, look_due, read_current};
+use trayward_core::terminal::live::Pick;
 use windows::Win32::Foundation::RECT;
 
 /// Where the UI thread says what became of a text a phone sent (the server's thread waits
@@ -327,15 +327,15 @@ impl App {
     pub(super) fn look_live(&mut self) {
         let Some(id) = self.live.session().map(str::to_string) else { return };
         let waits = self.sessions.get(&id).is_some_and(|s| s.status == Status::NeedsInput);
-        if !waits {
-            self.live_dialog = None;
+        // Out of reach: nothing to read (and nothing started).
+        let place = self.session_terminal(&id);
+        if waits && place.is_none() {
             return;
         }
-        let due = look_due(self.live_dialog.as_ref(), &id, now_ms(), self.live_looking, self.jobs.pressing(&id));
-        let Some(place) = self.session_terminal(&id).filter(|_| due) else { return };
-        self.live_looking = true;
+        let pressing = self.jobs.pressing(&id);
+        let Some(started) = self.live_dialogs.start_look(&id, waits, pressing, now_ms()) else { return };
+        let Some(place) = place else { return };
         let ctl = SendHwnd::new(self.ctl);
-        let started = self.live_reads;
         std::thread::spawn(move || {
             let target = crate::terminal::target_of(&place, Instant::now() + crate::terminal::LOCAL_TIME);
             let dialog = target.ok().and_then(|target| crate::terminal::look_at(&target).ok());
@@ -344,14 +344,13 @@ impl App {
     }
 
     /// The dialog read for the live view (none found), by a read started at generation
-    /// `started`. Dropped if keys were or are pressed in the session meanwhile ([`read_current`]):
+    /// `started`. Dropped if keys were or are pressed in the session meanwhile (`Dialogs::read`):
     /// the dialog read may be gone a moment later; it's read again after.
     pub(super) fn on_live_dialog(&mut self, id: String, dialog: Option<Dialog>, started: u64) {
-        self.live_looking = false;
-        if !read_current(started, self.live_reads, self.jobs.pressing(&id)) {
+        let pressing = self.jobs.pressing(&id);
+        if !self.live_dialogs.read(id, dialog, started, pressing, now_ms()) {
             return;
         }
-        self.live_dialog = Some((id, dialog, now_ms()));
         if let Some(model) = self.live_model() {
             self.live.set_model(model);
         }
@@ -361,9 +360,7 @@ impl App {
     /// read there may be gone, so its options go until it's read again (at the next look), and
     /// so does what a read started before brings.
     fn pressed(&mut self, id: &str) {
-        self.live_reads = self.live_reads.wrapping_add(1);
-        if self.live_dialog.as_ref().is_some_and(|(at, ..)| at == id) {
-            self.live_dialog = None;
+        if self.live_dialogs.pressed(id) {
             if let Some(model) = self.live_model() {
                 self.live.set_model(model);
             }
@@ -375,29 +372,25 @@ impl App {
     /// a phone may pick too (one-time Yes and No, a question's own).
     pub(super) fn live_choices(&self, id: &str) -> (Vec<String>, Vec<(u32, String)>) {
         let waits = self.sessions.get(id).is_some_and(|s| s.status == Status::NeedsInput);
-        live_choices(self.live_dialog.as_ref(), id, waits)
+        self.live_dialogs.choices(id, waits)
     }
 
     /// Option `number` of the dialog session `id` shows, picked in the live view: its key is
     /// pressed (the user is at the PC: no waiting for the keyboard to rest), if the dialog is
-    /// still the one read; it's read again after. Not now ([`live_pick`]): the window shows what
+    /// still the one read; it's read again after. Not now (`Dialogs::pick`): the window shows what
     /// it can.
     pub(super) fn answer_live(&mut self, id: &str, number: u32) {
         let place = self.session_terminal(id);
-        let pick = live_pick(self.live_dialog.as_ref(), id, number, place.is_some(), self.jobs.pressing(id));
+        let pick = self.live_dialogs.pick(id, number, place.is_some(), self.jobs.pressing(id));
         let (answer, place) = match (pick, place) {
             (Pick::Press(answer), Some(place)) => (answer, place),
-            (pick, _) => {
-                if pick == Pick::Forget {
-                    self.live_dialog = None;
-                }
+            _ => {
                 if let Some(model) = self.live_model() {
                     self.live.set_model(model);
                 }
                 return;
             }
         };
-        self.live_dialog = None;
         self.jobs.press(id);
         let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
         std::thread::spawn(move || {
