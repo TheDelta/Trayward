@@ -534,7 +534,8 @@ The demo shows made-up values.
 ## GPG key timer
 
 If git signs commits with GPG (`commit.gpgsign`), a thin line along the bottom of the widget and a
-row in the flyout show whether the signing key is unlocked and about how long it stays so. gpg-agent only says
+row in the flyout show whether the signing key is unlocked and about how long it stays so (on Linux, a
+line in the menu). gpg-agent only says
 whether the passphrase is cached (`KEYINFO`), not for how long, so Trayward estimates it from the
 agent's settings (`default-cache-ttl`, restarted by every signature, and `max-cache-ttl`, counted
 from unlocking), when it saw the key get unlocked, and the last signed commit in the repositories of
@@ -553,7 +554,8 @@ never asks for the passphrase.
 
 The setup is looked up in this order, and the card in Settings → Extensions names the first step
 that fails: git in `PATH`; `commit.gpgsign` true and `gpg.format` unset or `openpgp`; GnuPG's tools
-next to git's `gpg.program` or in `Program Files\GnuPG\bin`; the signing key's keygrip
+next to git's `gpg.program` or in `Program Files\GnuPG\bin` (on Linux `/usr/bin` or `/usr/local/bin`);
+the signing key's keygrip
 (`gpg --list-keys` for `user.signingkey`, else the first secret key that can sign, or, while no
 agent runs, the key of git's `user.email`); the agent's
 answer to `KEYINFO`. The setup is looked up again every 10 minutes, the agent asked every 30
@@ -1745,7 +1747,8 @@ The core, in `core/src/`:
 | `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed                                     |
 | `terminal/`       | Keys in a session's terminal: the checks before and after each key, tmux panes, whether a phone's job is done         |
 | `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                          |
-| `gpg.rs`          | The GPG signing key's cache                                                                                           |
+| `gpg.rs`          | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                   |
+| `status.rs`       | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                     |
 | `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                   |
 | `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                         |
 | `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                                                         |

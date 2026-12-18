@@ -3,6 +3,7 @@
 //! (and tell the desktop only that), and the tests can read it.
 
 use crate::i18n::{f, t};
+use trayward_core::gpg::Countdown;
 use trayward_core::sessions::Status;
 use trayward_core::timefmt;
 use trayward_core::usage::{Limit, Usage};
@@ -88,6 +89,8 @@ pub struct State<'a> {
     pub pairing: bool,
     /// Other agents' limits as shown, by name: `Codex weekly`, `Copilot monthly`.
     pub others: &'a [(String, Limit)],
+    /// The GPG signing key's timer, while it's switched on and has looked.
+    pub gpg: Option<Countdown>,
 }
 
 /// The view of `s`.
@@ -118,6 +121,10 @@ pub fn build(s: &State) -> View {
         let line = session_line(row);
         menu.push(if row.can_open { Entry::Action(line, Action::Open(row.id.clone())) } else { Entry::Info(line) });
     }
+    if let Some(key) = &s.gpg {
+        menu.push(Entry::Separator);
+        menu.push(Entry::Info(gpg_line(key)));
+    }
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
     menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
@@ -145,6 +152,7 @@ pub fn build(s: &State) -> View {
     if working > 0 {
         tooltip.push(f("Sessions working: {0}", &[&working]));
     }
+    tooltip.extend(s.gpg.as_ref().filter(|k| k.unlocked).map(gpg_line));
     View { bars, label, tooltip, attention: needs > 0, menu }
 }
 
@@ -155,6 +163,11 @@ fn limit_line(name: &str, l: Limit, now: i64) -> String {
         Some(r) => f("{0}: {1} % · resets {2}", &[&name, &used, &timefmt::local_time(r, r - now >= 86_400)]),
         None => f("{0}: {1} %", &[&name, &used]),
     }
+}
+
+/// `GPG key unlocked · locks in about 23m`.
+fn gpg_line(key: &Countdown) -> String {
+    format!("{} · {}", key.label(), key.note())
 }
 
 /// `shop · Needs you · Fix the login`.
@@ -208,6 +221,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
@@ -243,6 +257,7 @@ mod tests {
             windows: false,
             others: &others,
             pairing: false,
+            gpg: None,
         });
         assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
         assert_eq!(v.menu[3], Entry::Separator);
@@ -263,6 +278,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
@@ -279,6 +295,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
@@ -298,6 +315,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
@@ -317,6 +335,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
@@ -343,6 +362,7 @@ mod tests {
             windows,
             others: &[],
             pairing: false,
+            gpg: None,
         };
         let has = |v: &View, a: Action| v.menu.iter().any(|e| matches!(e, Entry::Action(_, b) if *b == a));
         let without = build(&state(false));
@@ -350,6 +370,39 @@ mod tests {
         let with = build(&state(true));
         assert!(has(&with, Action::Settings) && has(&with, Action::Statistics));
         assert_eq!(with.menu.last(), Some(&Entry::Action("Quit".into(), Action::Quit)));
+    }
+
+    #[test]
+    fn says_how_long_the_gpg_key_stays_unlocked() {
+        i18n::set(Choice::English);
+        let key = |unlocked, left| Countdown { unlocked, left, total: 600, at_least: false };
+        let state = |gpg| State {
+            usage: None,
+            problem: None,
+            rows: &[],
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+            windows: false,
+            others: &[],
+            pairing: false,
+            gpg,
+        };
+        let line = |v: &View| {
+            v.menu.iter().find_map(|e| matches!(e, Entry::Info(l) if l.starts_with("GPG")).then(|| e.clone()))
+        };
+        assert_eq!(line(&build(&state(None))), None);
+        let unlocked = build(&state(Some(key(true, Some(1380)))));
+        assert_eq!(line(&unlocked), Some(Entry::Info("GPG key unlocked · locks in about 23m".into())));
+        assert_eq!(unlocked.tooltip.last().map(String::as_str), Some("GPG key unlocked · locks in about 23m"));
+        let locked = build(&state(Some(key(false, None))));
+        assert_eq!(
+            line(&locked),
+            Some(Entry::Info("GPG key locked · asks for the passphrase on the next commit".into()))
+        );
+        // Locked, the tooltip has nothing to say about it.
+        assert!(!locked.tooltip.iter().any(|l| l.starts_with("GPG")));
     }
 
     #[test]
@@ -374,6 +427,7 @@ mod tests {
             windows: false,
             others: &[],
             pairing: false,
+            gpg: None,
         });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));

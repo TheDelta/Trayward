@@ -252,22 +252,13 @@ pub struct Copilot {
 }
 
 /// The GPG key timer turns amber in its last minutes.
-const GPG_ENDING_SECS: i64 = 5 * 60;
+const GPG_ENDING_SECS: i64 = crate::gpg::ENDING_SECS;
 
 /// Below this many seconds left the cache timer turns red and glows.
 pub const CACHE_WARN_SECS: i64 = crate::sessions::CACHE_WARN_SECS;
 
-/// The GPG signing key: unlocked or not, and roughly how long it stays so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Gpg {
-    pub unlocked: bool,
-    /// Seconds left, when it can be estimated.
-    pub left: Option<i64>,
-    /// The full time one signature keeps it unlocked.
-    pub total: i64,
-    /// `left` is a lower bound: when it was unlocked isn't known.
-    pub at_least: bool,
-}
+/// The GPG signing key: unlocked or not, and roughly how long it stays so (the core's).
+pub use crate::gpg::Countdown as Gpg;
 
 /// State of the refresh button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -902,14 +893,8 @@ pub fn render<'a>(
         }
         y += 1.0 + 12.0;
         let icon = g.glyph(if k.unlocked { '\u{E785}' } else { '\u{E72E}' }, 14.0)?;
-        let label = g.text(if k.unlocked { t("GPG key unlocked") } else { t("GPG key locked") }, 13.0, NORMAL, None)?;
-        let right_text = match (k.unlocked, k.left) {
-            (true, Some(left)) if k.at_least => f("stays so for at least {0}", &[&timefmt::countdown(left)]),
-            (true, Some(left)) => f("locks in about {0}", &[&timefmt::countdown(left)]),
-            (true, None) => t("for now").to_string(),
-            (false, _) => t("asks for the passphrase on the next commit").to_string(),
-        };
-        let note = g.text(&right_text, 12.0, NORMAL, None)?;
+        let label = g.text(k.label(), 13.0, NORMAL, None)?;
+        let note = g.text(&k.note(), 12.0, NORMAL, None)?;
         let color = if k.unlocked { pal.text } else { pal.text_dim };
         if let Some(c) = c {
             c.text(&icon, PAD, y + (label.height - icon.height) / 2.0, color);
