@@ -126,14 +126,30 @@ fn holds(
 /// program didn't answer in time.
 pub fn find<S: Shell + Clone>(shell: &S, pid: u32, tty: &str, until: Instant) -> Result<Pane<S>, Typed> {
     let env = environ(pid).ok_or(Typed::Unreachable)?;
-    let up = ancestors(pid);
-    for (kind, place, pane) in named(&env) {
-        if holds(shell, (kind, &place, &pane), (pid, tty, &up), until)? {
+    found_in(shell, &env, (pid, tty, &ancestors(pid)), until)
+}
+
+/// The first pane `env` names that its terminal confirms is process `pid`'s (on terminal `tty`,
+/// with its parents `up`): [`find`] with what it read of `/proc`.
+fn found_in<S: Shell + Clone>(
+    shell: &S,
+    env: &Env,
+    (pid, tty, up): (u32, &str, &[(u32, String)]),
+    until: Instant,
+) -> Result<Pane<S>, Typed> {
+    for (kind, place, pane) in named(env) {
+        if holds(shell, (kind, &place, &pane), (pid, tty, up), until)? {
             return Ok(Pane::of(kind, shell.clone(), place, pane, until));
         }
     }
     Err(Typed::Unreachable)
 }
+
+/// The terminals' real programs, where they're installed (a file of its own: CI has only some).
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "reach_real.rs"]
+mod real;
 
 #[cfg(test)]
 mod tests {
@@ -230,360 +246,40 @@ mod tests {
         }
     }
 
-    /// The terminals' own programs, for real: a Python program in Claude Code's place draws its
-    /// input line (or a dialog, or a turn running) and logs what it reads, raw; each terminal's
-    /// pane is found from its environment, then typed into, read and answered as a phone would.
-    /// Each runs only where its program is installed (and kitty only with Xvfb), on servers and
-    /// sockets of the test's own.
-    #[cfg(target_os = "linux")]
-    mod real {
-        use super::*;
-        use crate::terminal::tmux::Sh;
-        use crate::terminal::{PART, answer_checked, dialog_of, stop_checked, type_checked};
-        use crate::web::router::Answer;
-        use std::path::{Path, PathBuf};
-        use std::process::Command;
+    /// No process's environment or parents where there's no `/proc` of it (on Windows, none).
+    #[test]
+    fn reads_nothing_of_a_missing_process() {
+        assert_eq!(environ(u32::MAX), None);
+        assert_eq!(ancestors(u32::MAX), Vec::new());
+        #[cfg(not(unix))]
+        assert_eq!(environ(std::process::id()), None, "no /proc to read");
+    }
 
-        /// The stand-in for Claude Code: `log mode draft`; writes its pid to `<log>.ready` once
-        /// it reads its keys.
-        const FAKE: &str = r#"import json, os, select, sys, tty
-log, mode, typed = sys.argv[1], sys.argv[2], sys.argv[3]
-rule = "─" * 60
-working = mode == "working"
-def draw():
-    first, *more = typed.split("\n")
-    footer = "  ⏸ manual mode on · esc to interrupt" if working else "  ? for shortcuts"
-    rows = "".join(f"  {m}\r\n" for m in more)
-    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n❯ {first}\r\n{rows}{rule}\r\n{footer}")
-    sys.stdout.flush()
-if mode == "dialog":
-    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n Bash command\r\n rm -f probe.txt\r\n Do you want to proceed?\r\n")
-    sys.stdout.write(" ❯ 1. Yes\r\n   2. Yes, and don't ask again for rm commands\r\n   3. No\r\n Esc to cancel · Tab to amend")
-    sys.stdout.flush()
-else:
-    draw()
-tty.setraw(0)
-with open(log + ".ready", "w") as f:
-    f.write(str(os.getpid()))
-while True:
-    data = os.read(0, 4096).decode("utf-8", "replace")
-    with open(log, "a") as f:
-        f.write(json.dumps(data) + "\n")
-    if mode == "dialog":
-        typed, mode = "", "line"
-        draw()
-        continue
-    for c in data:
-        if working and c == "\x1b":
-            working = False
-        elif c == "\x7f":
-            typed = typed[:-1]
-        elif c != "\r":
-            typed += c
-        elif typed.endswith("\\"):
-            typed = typed[:-1] + "\n"
-        else:
-            typed = ""
-    draw()
-"#;
-
-        fn installed(program: &str) -> bool {
-            let found = crate::os::find_program(program).is_some();
-            if !found {
-                eprintln!("no {program}: this test checks nothing here");
-            }
-            found
-        }
-
-        /// A folder of the test's own, removed after it.
-        struct Dir(PathBuf);
-
-        impl Dir {
-            fn new(name: &str) -> Dir {
-                let dir = std::env::temp_dir().join(format!("trayward-{name}-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&dir);
-                std::fs::create_dir_all(&dir).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-                }
-                Dir(dir)
-            }
-            fn at(&self, name: &str) -> String {
-                self.0.join(name).to_string_lossy().into_owned()
-            }
-        }
-
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        /// Waits for the fake to read its keys: its pid.
-        fn ready(log: &str) -> u32 {
-            let ready = format!("{log}.ready");
-            for _ in 0..150 {
-                if let Some(pid) = std::fs::read_to_string(&ready).ok().and_then(|p| p.trim().parse().ok()) {
-                    std::thread::sleep(Duration::from_millis(300));
-                    return pid;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            panic!("the fake didn't start");
-        }
-
-        /// What the fake read, one read a line, and forgets it.
-        fn read(log: &str) -> Vec<String> {
-            std::thread::sleep(Duration::from_millis(500));
-            let got = std::fs::read_to_string(log).unwrap_or_default();
-            let _ = std::fs::remove_file(log);
-            got.lines().map(|l| serde_json::from_str::<String>(l).unwrap()).collect()
-        }
-
-        /// The fake's pane, found as the tray finds it: from its environment, checked with its
-        /// terminal's program.
-        fn found(pid: u32, kind: Kind) -> Pane<Sh> {
-            let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap().to_string_lossy().into_owned();
-            let pane = find(&Sh, pid, &tty, Instant::now() + Duration::from_secs(60)).unwrap();
-            assert_eq!(pane.kind(), kind);
-            pane
-        }
-
-        /// What a phone might send: quotes, a variable, an emoji, escapes, semicolons, two lines.
-        const TEXT: &str = "it's \"$HOME\" 🎉 `x` ^M \\n; a long line goes in parts;\nand a second line;";
-        /// The same without the emoji, which screen can't type.
-        const BMP_TEXT: &str = "it's \"$HOME\" ✓ grüße `x` ^M \\n; a long line goes in parts;\nand a second line;";
-
-        /// Types `text`, reads, answers and stops in a fake started in each mode by `start`
-        /// (which returns its log and something that ends it when dropped).
-        fn works<G>(kind: Kind, text: &str, start: impl Fn(&str, &str, &str) -> (String, G)) {
-            let (log, end) = start("line", "", "a");
-            let pane = found(ready(&log), kind);
-            assert_eq!(type_checked(&pane, text, None), Typed::Sent);
-            let got = read(&log);
-            assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
-            assert_eq!(got[..got.len() - 1].concat(), text.replace('\n', "\\\r"));
-            assert!(got.iter().all(|read| read.chars().count() <= PART), "in parts: {got:?}");
-            drop(end);
-            // A draft: the first key, taken back with Backspace.
-            let (log, end) = start("line", "half a thought", "b");
-            let pane = found(ready(&log), kind);
-            assert_eq!((type_checked(&pane, "hi", None), read(&log).concat()), (Typed::Draft, "h\u{7f}".into()));
-            drop(end);
-            // A dialog: read, and answered with its number alone.
-            let (log, end) = start("dialog", "", "c");
-            let pane = found(ready(&log), kind);
-            let shown = dialog_of(&pane).unwrap().expect("a dialog");
-            assert_eq!(read(&log), Vec::<String>::new(), "reading presses nothing");
-            let no = shown.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
-            let answer = Answer { number: no, label: "No".into(), key: shown.key().unwrap(), text: None, tab: None };
-            assert_eq!(answer_checked(&pane, &answer, None), Typed::Sent);
-            assert_eq!(read(&log), [no.to_string()]);
-            drop(end);
-            // A turn running: no text, and Esc alone stops it.
-            let (log, end) = start("working", "", "d");
-            let pane = found(ready(&log), kind);
-            assert_eq!(type_checked(&pane, "hi", None), Typed::Busy);
-            assert_eq!(stop_checked(&pane), Typed::Sent);
-            assert_eq!(read(&log), ["\u{1b}"]);
-            drop(end);
-        }
-
-        /// Ends a process when dropped.
-        struct Ends(Box<dyn FnMut()>);
-
-        impl Drop for Ends {
-            fn drop(&mut self) {
-                (self.0)();
-            }
-        }
-
-        fn script(dir: &Dir) -> String {
-            let path = dir.at("fake.py");
-            std::fs::write(&path, FAKE).unwrap();
-            path
-        }
-
-        #[test]
-        fn works_in_a_screen_window() {
-            if !installed("screen") || !installed("python3") {
-                return;
-            }
-            let dir = Dir::new("screen");
-            let fake = script(&dir);
-            let sockets = dir.at("sockets");
-            std::fs::create_dir(&sockets).unwrap();
-            set_mode(&sockets, 0o700);
-            // Screen 4 (Ubuntu 24.04's) copies its window cut to a byte a character: found, and
-            // refused with why, nothing read or typed.
-            let version = Command::new("screen").arg("-v").output().unwrap();
-            if gnu_screen::major(&String::from_utf8_lossy(&version.stdout)) < Some(gnu_screen::READS_SINCE) {
-                let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "old");
-                let pid = ready(&log);
-                let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap().to_string_lossy().into_owned();
-                let found = find(&Sh, pid, &tty, Instant::now() + Duration::from_secs(60));
-                assert!(matches!(&found, Err(Typed::Failed(why)) if why.contains("version 5")), "{:?}", found.err());
-                assert_eq!(read(&log), Vec::<String>::new());
-                drop(end);
-                return;
-            }
-            // Screen keeps characters in 16 bits: a text with an emoji isn't typed at all.
-            let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "e");
-            let pane = found(ready(&log), Kind::Screen);
-            let refused = type_checked(&pane, "hi 🎉", None);
-            assert!(matches!(&refused, Typed::Failed(why) if why.contains("emoji")), "{refused:?}");
-            assert_eq!(read(&log), Vec::<String>::new());
-            drop(end);
-            works(Kind::Screen, BMP_TEXT, |mode, draft, n| start_screen(&fake, &sockets, &dir, mode, draft, n));
-        }
-
-        /// Starts the fake in a screen of the test's own (its sockets in `sockets`).
-        fn start_screen(fake: &str, sockets: &str, dir: &Dir, mode: &str, draft: &str, n: &str) -> (String, Ends) {
-            let log = dir.at(&format!("{n}.log"));
-            let name = format!("trayward-test-{n}");
-            let started = Command::new("screen")
-                .args(["-S", &name, "-d", "-m", "python3", fake, &log, mode, draft])
-                .env("SCREENDIR", sockets)
-                .status()
-                .unwrap();
-            assert!(started.success());
-            let sockets = sockets.to_string();
-            let end = Ends(Box::new(move || {
-                let _ = Command::new("screen").args(["-S", &name, "-X", "quit"]).env("SCREENDIR", &sockets).status();
-            }));
-            (log, end)
-        }
-
-        fn set_mode(path: &str, mode: u32) {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-
-        #[test]
-        fn works_in_a_wezterm_pane() {
-            if !installed("wezterm") || !installed("wezterm-mux-server") || !installed("python3") {
-                return;
-            }
-            let dir = Dir::new("wezterm");
-            let fake = script(&dir);
-            let socket = dir.at("wez.sock");
-            let config = dir.at("wezterm.lua");
-            std::fs::write(
-                &config,
-                format!("return {{ unix_domains = {{ {{ name = 't', socket_path = '{socket}' }} }} }}"),
-            )
-            .unwrap();
-            let runtime = dir.at("run");
-            std::fs::create_dir(&runtime).unwrap();
-            set_mode(&runtime, 0o700);
-            let server = Command::new("wezterm-mux-server")
-                .arg("--daemonize")
-                .env("WEZTERM_CONFIG_FILE", &config)
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .status()
-                .unwrap();
-            assert!(server.success());
-            for _ in 0..50 {
-                if Path::new(&socket).exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let cli = |args: &[&str]| {
-                Command::new("wezterm")
-                    .args(["cli", "--no-auto-start"])
-                    .args(args)
-                    .env("WEZTERM_UNIX_SOCKET", &socket)
-                    .env("XDG_RUNTIME_DIR", &runtime)
-                    .output()
-                    .unwrap()
-            };
-            let _server = Ends(Box::new({
-                let runtime = runtime.clone();
-                let socket = socket.clone();
-                move || {
-                    // The server ends with its last pane.
-                    let list = Command::new("wezterm")
-                        .args(["cli", "--no-auto-start", "list", "--format", "json"])
-                        .env("WEZTERM_UNIX_SOCKET", &socket)
-                        .env("XDG_RUNTIME_DIR", &runtime)
-                        .output();
-                    let panes: Vec<serde_json::Value> =
-                        list.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
-                    for pane in panes.iter().filter_map(|p| p.get("pane_id")?.as_u64()) {
-                        let _ = Command::new("wezterm")
-                            .args(["cli", "--no-auto-start", "kill-pane", "--pane-id", &pane.to_string()])
-                            .env("WEZTERM_UNIX_SOCKET", &socket)
-                            .env("XDG_RUNTIME_DIR", &runtime)
-                            .status();
-                    }
-                }
-            }));
-            works(Kind::WezTerm, TEXT, |mode, draft, n| {
-                let log = dir.at(&format!("{n}.log"));
-                let out = cli(&["spawn", "--new-window", "--", "python3", &fake, &log, mode, draft]);
-                let pane = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                assert!(pane.parse::<u32>().is_ok(), "{out:?}");
-                let (socket, runtime) = (socket.clone(), runtime.clone());
-                let end = Ends(Box::new(move || {
-                    let _ = Command::new("wezterm")
-                        .args(["cli", "--no-auto-start", "kill-pane", "--pane-id", &pane])
-                        .env("WEZTERM_UNIX_SOCKET", &socket)
-                        .env("XDG_RUNTIME_DIR", &runtime)
-                        .status();
-                }));
-                (log, end)
-            });
-        }
-
-        #[test]
-        fn works_in_a_kitty_window() {
-            if !installed("kitty") || !installed("kitten") || !installed("Xvfb") || !installed("python3") {
-                return;
-            }
-            let dir = Dir::new("kitty");
-            let fake = script(&dir);
-            // A display of the test's own.
-            let display = format!(":{}", 200 + std::process::id() % 500);
-            let mut xvfb = Command::new("Xvfb")
-                .args([display.as_str(), "-screen", "0", "1280x800x24"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            std::thread::sleep(Duration::from_millis(800));
-            let _xvfb = Ends(Box::new(move || {
-                let _ = xvfb.kill();
-                let _ = xvfb.wait();
-            }));
-            works(Kind::Kitty, TEXT, |mode, draft, n| {
-                let log = dir.at(&format!("{n}.log"));
-                let listen = format!("unix:{}", dir.at(&format!("kitty-{n}")));
-                let mut kitty = Command::new("kitty")
-                    .args([
-                        "--config",
-                        "NONE",
-                        "-o",
-                        "linux_display_server=x11",
-                        "-o",
-                        "allow_remote_control=socket-only",
-                    ])
-                    .args(["-o", &format!("listen_on={listen}"), "python3", &fake, &log, mode, draft])
-                    .env_remove("WAYLAND_DISPLAY")
-                    .env("DISPLAY", &display)
-                    .env("LIBGL_ALWAYS_SOFTWARE", "1")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                    .unwrap();
-                let end = Ends(Box::new(move || {
-                    let _ = kitty.kill();
-                    let _ = kitty.wait();
-                }));
-                (log, end)
-            });
-        }
+    /// The pane an environment names, taken when its terminal confirms it, the innermost first;
+    /// one a terminal denies is passed over, and one that didn't answer in time is a failure.
+    #[test]
+    fn takes_the_first_pane_its_terminal_confirms() {
+        let until = Instant::now() + Duration::from_secs(5);
+        let kind = |found: Result<Pane<Says>, Typed>| found.map(|pane| pane.kind());
+        let up = [(250, "claude".to_string()), (200, "screen".to_string())];
+        let session = (250, "/dev/pts/3", &up[..]);
+        let kitty = Env::parse(b"KITTY_WINDOW_ID=2\0KITTY_LISTEN_ON=unix:/tmp/k\0");
+        let ls = r#"[{"tabs": [{"windows": [{"id": 2, "pid": 9, "foreground_processes": [{"pid": 250}]}]}]}]"#;
+        assert_eq!(kind(found_in(&Says(Some((true, true, ls))), &kitty, session, until)), Ok(Kind::Kitty));
+        let other = r#"[{"tabs": [{"windows": [{"id": 5, "pid": 9, "foreground_processes": [{"pid": 250}]}]}]}]"#;
+        let denied = found_in(&Says(Some((true, true, other))), &kitty, session, until);
+        assert!(matches!(denied, Err(Typed::Unreachable)), "another window");
+        assert!(matches!(found_in(&Says(Some((true, false, ls))), &kitty, session, until), Err(Typed::Failed(_))));
+        let wez = Env::parse(b"WEZTERM_PANE=4\0WEZTERM_UNIX_SOCKET=/tmp/w\0");
+        let list = r#"[{"pane_id": 4, "tty_name": "/dev/pts/3"}]"#;
+        assert_eq!(kind(found_in(&Says(Some((true, true, list))), &wez, session, until)), Ok(Kind::WezTerm));
+        let elsewhere = r#"[{"pane_id": 4, "tty_name": "/dev/pts/7"}]"#;
+        let denied = found_in(&Says(Some((true, true, elsewhere))), &wez, session, until);
+        assert!(matches!(denied, Err(Typed::Unreachable)), "another terminal");
+        // A screen inside kitty: the screen, as it's the innermost (screen 5 says so).
+        let both = Env::parse(b"KITTY_WINDOW_ID=2\0KITTY_LISTEN_ON=unix:/tmp/k\0STY=200.work\0WINDOW=0\0");
+        let five = Says(Some((true, true, "Screen version 5.0.3 (build on 2026-11-27 00:00:00)\n")));
+        assert_eq!(kind(found_in(&five, &both, session, until)), Ok(Kind::Screen));
+        assert!(matches!(found_in(&Says(None), &Env::default(), session, until), Err(Typed::Unreachable)));
     }
 }

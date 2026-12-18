@@ -302,7 +302,8 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   it, with the reason in `sonar-project.properties`: `app/` (event handling and window
   procedures), the Win32 glue that only runs with real windows (`win.rs`, `edit.rs`,
   `menu.rs`, `uia.rs`, `main.rs`); on Linux the entry points, the tray's wiring
-  (`app/run.rs`), the GTK windows' widgets, X11 and the keyring. HTTP and TLS are tested against a server on 127.0.0.1. It runs for `main` and for pull
+  (`app/run.rs`), the GTK windows' widgets, X11, the keyring, and the tests that type into real
+  GNU screen, kitty and WezTerm panes (`terminal/reach_real.rs`: CI has only some of them). HTTP and TLS are tested against a server on 127.0.0.1. It runs for `main` and for pull
   requests from this repository only: a fork's pull request gets no secrets in its run,
   and is analyzed once merged. (It used to run on `workflow_run` to analyze forks too,
   checking out their code next to the token; Scorecard and CodeQL rightly flag that

@@ -448,6 +448,28 @@ mod tests {
         assert!(read.press(&[Key::Escape]).is_ok(), "Esc alone goes anyway");
     }
 
+    /// A tmux pane's clients are the terminals its program names (only real ones); a screen
+    /// window types no emoji, before any run; a shell that can't run says so.
+    #[test]
+    fn asks_tmux_for_its_clients_and_screen_for_no_emoji() {
+        struct Clients;
+        impl Shell for Clients {
+            fn run(&self, _: &str, _: &[&str], _: &[(&str, &str)], _: Duration) -> Result<Output, String> {
+                let stdout = b"/dev/pts/3\n not a tty \n/dev/pts/12\n".to_vec();
+                Ok(Output { success: true, complete: true, stdout, stderr: Vec::new() })
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        let tmux = Pane::new(Clients, "/tmp/s".into(), "%1".into(), until);
+        assert_eq!(tmux.clients(), ["/dev/pts/3", "/dev/pts/12"]);
+        assert_eq!((tmux.place(), tmux.pane(), tmux.until()), ("/tmp/s", "%1", until));
+        let screen = Pane::of(Kind::Screen, Nowhere, "-".into(), "200.work#0".into(), until);
+        let _: &Nowhere = screen.shell();
+        let emoji = screen.press(&[Key::Text("hi 🎉")]).unwrap_err().to_string();
+        assert_eq!(emoji, t("GNU screen can't type emoji and other characters like them"));
+        assert_eq!(screen.screen().unwrap_err().to_string(), "not here");
+    }
+
     #[test]
     fn takes_only_plain_arguments() {
         assert!(plain("/tmp/kitty.sock-123", ""));
