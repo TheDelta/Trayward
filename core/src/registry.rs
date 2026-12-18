@@ -92,19 +92,12 @@ pub fn wsl_path(distro: &str, linux: &str) -> PathBuf {
     PathBuf::from(format!(r"\\wsl.localhost\{distro}{}", linux.replace('/', "\\")))
 }
 
-/// Start time (clock ticks after boot) of a Linux process: field 22 of
-/// `/proc/<pid>/stat`, counted after the parenthesised command name.
-pub(crate) fn linux_start_time(stat: &str) -> Option<u64> {
-    let (_, after) = stat.rsplit_once(')')?;
-    after.split_whitespace().nth(19)?.parse().ok()
-}
-
+/// Whether a process in a distribution still runs and is the one that started at
+/// `started`: its `/proc/<pid>/stat` read as on Linux (`os::proc_stat`), so a zombie has
+/// ended here too.
 fn linux_process_alive(distro: &str, pid: u32, started: Option<u64>) -> bool {
     let Ok(stat) = std::fs::read_to_string(wsl_path(distro, &format!("/proc/{pid}/stat"))) else { return false };
-    match started {
-        Some(s) => linux_start_time(&stat) == Some(s),
-        None => true,
-    }
+    os::proc_stat::parse(&stat).is_some_and(|s| s.alive(started))
 }
 
 /// Names of the WSL distributions that are running right now; `None` when
@@ -184,13 +177,6 @@ mod tests {
         let mut path = base.clone();
         path["sessionId"] = json!(r"\\host\share\x");
         assert!(parse(&path, None).is_none());
-    }
-
-    #[test]
-    fn reads_linux_start_time() {
-        let stat = "1924011 (claude (x) y) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 48964645 99 100";
-        assert_eq!(linux_start_time(stat), Some(48_964_645));
-        assert_eq!(linux_start_time("garbage"), None);
     }
 
     #[test]

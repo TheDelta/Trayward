@@ -58,32 +58,9 @@ pub fn current_path() -> Option<std::ffi::OsString> {
     None
 }
 
-/// What `/proc/<pid>/stat` says of a process.
-struct Stat {
-    /// Its name, cut to 15 bytes by the kernel (`bash`, `claude`).
-    name: String,
-    /// `Z` for one that ended but wasn't waited for, `R`, `S` and others while it runs.
-    state: char,
-    parent: u32,
-    /// When it started: clock ticks since the PC started.
-    started: u64,
-}
-
-/// Reads `/proc/<pid>/stat`: `pid (name) state ppid … starttime …`. The name can hold
-/// spaces and parentheses itself: it ends at the last `)`.
-fn parse_stat(text: &str) -> Option<Stat> {
-    let (head, rest) = text.rsplit_once(')')?;
-    let (_, name) = head.split_once(" (")?;
-    let mut fields = rest.split_ascii_whitespace();
-    let state = fields.next()?.chars().next()?;
-    let parent = fields.next()?.parse().ok()?;
-    // starttime is the stat's 22nd field; state was the 3rd, ppid the 4th.
-    let started = fields.nth(17)?.parse().ok()?;
-    Some(Stat { name: name.to_string(), state, parent, started })
-}
-
-fn stat(pid: u32) -> Option<Stat> {
-    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+/// What `/proc/<pid>/stat` says of a process (the reader WSL's sessions use too).
+fn stat(pid: u32) -> Option<super::proc_stat::Stat> {
+    super::proc_stat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 /// When the process started (clock ticks since the PC started). Together with the pid
@@ -103,7 +80,7 @@ pub fn process_alive(pid: u32, started: Option<u64>) -> bool {
         return false;
     }
     match stat(pid) {
-        Some(s) => s.state != 'Z' && started.is_none_or(|t| t == s.started),
+        Some(s) => s.alive(started),
         // Hidden from us (`/proc` mounted with `hidepid`): alive while nothing more is known.
         None => started.is_none() && Path::new(&format!("/proc/{pid}")).exists(),
     }
@@ -358,18 +335,6 @@ fn language_is_german(var: impl Fn(&str) -> Option<String>) -> bool {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
-
-    #[test]
-    fn reads_a_process_stat() {
-        // cspell:disable-next-line
-        let line = "4242 (tmux: server (1)) S 1 4242 4242 0 -1 4194560 1 0 0 0 3 1 0 0 20 0 1 0 987654 9 1 0";
-        let s = parse_stat(line).unwrap();
-        assert_eq!((s.name.as_str(), s.state, s.parent, s.started), ("tmux: server (1)", 'S', 1, 987_654));
-        // Cut off, or not a stat at all: nothing, never a panic.
-        assert!(parse_stat("4242 (bash) S 1 2 3").is_none());
-        assert!(parse_stat("").is_none());
-        assert!(parse_stat("4242 bash) S x").is_none());
-    }
 
     #[test]
     fn knows_its_own_process() {

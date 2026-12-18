@@ -28,11 +28,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   system goes through `core/src/os/`. Linux has a preview (`linux/`, docs/linux.md): a tray icon
   (StatusNotifierItem) that KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and Ubuntu's GNOME show as
   they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
-  - more of the Windows app's logic without windows moves into the core (the week's summary, away
-    mode, MQTT, the sounds' timing), a part at a time, so the Linux app gets them by calling it. Then one
-    reader of `/proc/<pid>/stat`: `os/linux/` and `registry.rs` (WSL's sessions) each parse it, and
-    they differ on a process that ended but wasn't waited for (a zombie); and the rules for paths
-    (case, separators) in one `os` helper, which `vscode.rs` now branches on in four places.
+  - the rules for paths (case, separators) in one `os` helper, which `vscode.rs` now branches on
+    in four places.
   - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
     tried on the Shell versions it lists besides 51.
   - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' pages of a session,

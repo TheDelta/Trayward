@@ -29,6 +29,7 @@ mod platform;
 #[path = "other.rs"]
 mod platform;
 
+pub mod proc_stat;
 pub mod sqlite;
 
 pub use platform::crypto::{random, sha256};
