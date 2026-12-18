@@ -182,9 +182,11 @@ fn tell_tray() {
 }
 
 /// Shows a status line the tray sent (`{"tone", "text"}`) as `row`'s subtitle, with an icon in
-/// its tone's colour at its end (`icon`), hidden for a plain one.
+/// its tone's colour at its end (`icon`), hidden for a plain one. The line can hold paths, host
+/// names and errors: never read as markup.
 fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &serde_json::Value) {
     let Some(text) = line["text"].as_str() else { return };
+    row.upcast_ref::<adw::ActionRow>().set_use_markup(false);
     row.set_subtitle(text);
     for class in ["success", "warning", "error", "accent"] {
         icon.remove_css_class(class);
