@@ -153,6 +153,7 @@ words:
   - Hwnd
   - hwnd
   - hwnds
+  - Idletime # Mutter's GetIdletime
   - IDXGI
   - iiay
   - inotify

@@ -1,0 +1,158 @@
+//! Away mode: while nobody has used the PC for a while, what needs the user goes to their
+//! phone too, as a push (`push.rs`): a session that needs them always, one that's done or
+//! whose prompt cache runs out when the settings say so. Snoozing stops it. These are the
+//! decisions both apps take, and the pushes that wait until their session's transcript
+//! has been read up to their event, so the reply they carry is the one that came with it.
+//! How long the PC has been idle, the settings and sending are the app's.
+
+use crate::push::Config;
+use crate::sessions::Status;
+
+/// What a push is about. In this order: the Windows app keeps each kind's priority by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    NeedsYou,
+    Done,
+    /// A waiting session's cache runs out.
+    Cache,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::NeedsYou, Kind::Done, Kind::Cache];
+
+    /// A session's new state: it needs the user, or it's done.
+    pub fn of(status: Status) -> Kind {
+        if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done }
+    }
+
+    /// Whether the push carries the last reply (when that's on): "needs you" and "done" do,
+    /// the warning that a cache runs out doesn't.
+    pub fn with_reply(self) -> bool {
+        matches!(self, Kind::NeedsYou | Kind::Done)
+    }
+
+    /// The push's text: the notification's headline, and at its end an emoji for the
+    /// state, to tell them apart at a glance on the phone's lock screen.
+    pub fn text(self, headline: &str) -> String {
+        let emoji = match self {
+            Kind::NeedsYou => "✋",
+            Kind::Done => "✅",
+            Kind::Cache => "⏳",
+        };
+        format!("{headline} {emoji}")
+    }
+}
+
+/// Away mode's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub on: bool,
+    /// After how many idle minutes the user counts as away.
+    pub minutes: u32,
+    /// Sessions that are done go too.
+    pub done: bool,
+    /// Caches that run out go too.
+    pub cache: bool,
+}
+
+/// Whether a push of `kind` goes now: away mode is on and pushes it, notifications
+/// aren't `snoozed`, and nobody has used the PC for the settings' minutes. An idle time
+/// that can't be told (`None`) doesn't count as away.
+pub fn wanted(s: &Settings, kind: Kind, snoozed: bool, idle_secs: Option<u64>) -> bool {
+    let of_kind = match kind {
+        Kind::NeedsYou => true,
+        Kind::Done => s.done,
+        Kind::Cache => s.cache,
+    };
+    s.on && of_kind && !snoozed && idle_secs.is_some_and(|i| i >= u64::from(s.minutes) * 60)
+}
+
+/// How long a push with a reply waits for its transcript to be read, at most (ms).
+pub const WAIT_MS: i64 = 10_000;
+
+/// A push that waits for its session's transcript to be read up to its event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Push {
+    pub config: Config,
+    /// The headline and the state's emoji.
+    pub line: String,
+    /// The service's priority for its kind.
+    pub priority: Option<u8>,
+    /// The session whose last reply goes along.
+    pub session: String,
+    /// A reading of the transcripts that started after this (unix ms) has read it.
+    pub after_ms: i64,
+}
+
+/// The pushes waiting for their reply.
+#[derive(Debug, Default)]
+pub struct Waiting(Vec<Push>);
+
+impl Waiting {
+    pub fn add(&mut self, push: Push) {
+        self.0.push(push);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The pushes to send now, taken out: those a reading that started at `read_ms` has
+    /// read, and any that waited [`WAIT_MS`] already (they take the reply as it is by then).
+    pub fn due(&mut self, read_ms: Option<i64>, now_ms: i64) -> Vec<Push> {
+        let late = now_ms - WAIT_MS;
+        let (due, waiting) = std::mem::take(&mut self.0)
+            .into_iter()
+            .partition(|p| read_ms.is_some_and(|r| p.after_ms <= r) || p.after_ms <= late);
+        self.0 = waiting;
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_push_ends_with_its_states_emoji() {
+        assert_eq!(Kind::of(Status::NeedsInput).text("shop needs you"), "shop needs you ✋");
+        assert_eq!(Kind::of(Status::Done).text("shop is done"), "shop is done ✅");
+        assert_eq!(Kind::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
+        // Only a session that needs you or is done sends its last reply along.
+        assert!(Kind::NeedsYou.with_reply() && Kind::Done.with_reply() && !Kind::Cache.with_reply());
+    }
+
+    #[test]
+    fn pushes_only_while_away() {
+        let s = Settings { on: true, minutes: 10, done: false, cache: true };
+        let away = Some(600);
+        assert!(wanted(&s, Kind::NeedsYou, false, away));
+        assert!(wanted(&s, Kind::Cache, false, away));
+        // Not what the settings push, snoozed, not away long enough, or not known.
+        assert!(!wanted(&s, Kind::Done, false, away));
+        assert!(!wanted(&s, Kind::NeedsYou, true, away));
+        assert!(!wanted(&s, Kind::NeedsYou, false, Some(599)));
+        assert!(!wanted(&s, Kind::NeedsYou, false, None));
+        assert!(!wanted(&Settings { on: false, ..s }, Kind::NeedsYou, false, away));
+    }
+
+    #[test]
+    fn a_push_waits_for_its_reply_a_while_at_most() {
+        let push = |session: &str, after_ms: i64| Push {
+            config: Config::Webhook { address: "https://example.com/hook".into() },
+            line: format!("{session} is done ✅"),
+            priority: None,
+            session: session.into(),
+            after_ms,
+        };
+        let mut waiting = Waiting::default();
+        waiting.add(push("a", 1_000));
+        waiting.add(push("b", 5_000));
+        // A reading that started before b's event read only a's.
+        assert_eq!(waiting.due(Some(2_000), 3_000), [push("a", 1_000)]);
+        assert!(waiting.due(None, 6_000).is_empty());
+        // No reading came: b goes after the wait, with the reply as it is.
+        assert_eq!(waiting.due(None, 5_000 + WAIT_MS), [push("b", 5_000)]);
+        assert!(waiting.is_empty());
+    }
+}

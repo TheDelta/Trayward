@@ -391,7 +391,7 @@ struct App {
     /// How the last test push went, or why a paste didn't take.
     push_status: Option<settings_window::Status>,
     /// Away mode's pushes that carry a reply, waiting for their session's transcript to be read.
-    away_pending: Vec<notify::AwayPush>,
+    away_pending: crate::away::Waiting,
     /// While a snapshot's changes are announced: when its pass started reading (ms).
     read_at: Option<i64>,
     /// A newer release of Trayward.
