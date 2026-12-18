@@ -524,8 +524,8 @@ without Claude Code.
   a real tmux pane by hand (`works_in_a_tmux_pane`, `--ignored`: on Linux with tmux and Python, on
   Windows in WSL's Ubuntu with them; the Linux tray's whole path, `types_into_a_session_in_tmux`,
   needs a session bus with an idle time too). A new check gets a case in the fake. What an app
-  decides on a phone's job before any key (`terminal/jobs.rs`, `admit`) is a plain function with
-  its tests.
+  decides on a phone's job before any key (`terminal/jobs.rs`, `admit`, kept by `Jobs` in both
+  apps) is a plain function with its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
   changelog generator, the release notes, the pull request title help.
 - **The web companion's page** (`scripts/tests/web/`, Node's own `node --test`, no packages;

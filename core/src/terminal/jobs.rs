@@ -222,6 +222,84 @@ pub fn release(job: &Job, typed: &Typed, pressing: &mut HashSet<String>, sent_at
     }
 }
 
+/// How an app and a session stand when a phone's job for it comes, besides what [`Jobs`] keeps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Situation {
+    /// See [`Standing::late`].
+    pub late: bool,
+    /// See [`Standing::kept`].
+    pub kept: bool,
+    /// See [`Standing::sending`].
+    pub sending: bool,
+    /// See [`Standing::answering`].
+    pub answering: bool,
+    /// See [`Standing::status`].
+    pub status: Option<Status>,
+    /// See [`Standing::terminal`].
+    pub terminal: bool,
+    /// See [`Standing::gone`].
+    pub gone: bool,
+}
+
+/// What an app keeps of the jobs that press keys: the sessions keys go into right now (one job
+/// at a time in each: a phone's, the live view's) and when a text last went to each.
+#[derive(Debug, Default)]
+pub struct Jobs {
+    pressing: HashSet<String>,
+    sent_at: HashMap<String, i64>,
+}
+
+impl Jobs {
+    /// Decides a phone's `job` at `now` (unix ms), as [`admit`] does with what's kept here. When
+    /// its keys may go, it's counted (a text as sent, a job that presses keys as pressing until
+    /// [`Jobs::release`]) and what it asks comes back; else what the phone hears and what the PC
+    /// says (none: nothing to say, sending is off).
+    pub fn admit(&mut self, job: &Job, s: Situation, now: i64) -> Result<Ask, (NotNow, Option<String>)> {
+        let (ask, id) = Ask::of(job);
+        self.sent_at.retain(|_, at| lately(*at, now, SESSION_GAP_MS));
+        let standing = Standing {
+            late: s.late,
+            kept: s.kept,
+            sending: s.sending,
+            status: s.status,
+            terminal: s.terminal,
+            answering: s.answering,
+            gone: s.gone,
+            sent_lately: self.sent_at.contains_key(id),
+            pressing: self.pressing.contains(id),
+        };
+        admit(ask, &standing).map_err(|(not, why)| (not, why.map(|why| refusal(ask, why))))?;
+        if ask == Ask::Text {
+            self.sent_at.insert(id.to_string(), now);
+        }
+        if ask.presses() {
+            self.pressing.insert(id.to_string());
+        }
+        Ok(ask)
+    }
+
+    /// A phone's job's keys are through ([`release`]).
+    pub fn release(&mut self, job: &Job, typed: &Typed) {
+        release(job, typed, &mut self.pressing, &mut self.sent_at);
+    }
+
+    /// Whether keys go into session `id` right now.
+    pub fn pressing(&self, id: &str) -> bool {
+        self.pressing.contains(id)
+    }
+
+    /// Keys go into session `id` for something else than a phone (the live view's answer), until
+    /// [`Jobs::pressed`].
+    pub fn press(&mut self, id: &str) {
+        self.pressing.insert(id.to_string());
+    }
+
+    /// Those keys are through.
+    pub fn pressed(&mut self, id: &str) {
+        self.pressing.remove(id);
+    }
+}
+
 /// Whether `at` was less than `gap` before `now` (all ms). A time after `now` (the clock went
 /// back) isn't: it would hold things up until the clock caught up.
 pub fn lately(at: i64, now: i64, gap: i64) -> bool {
@@ -456,6 +534,44 @@ mod tests {
         assert!(sent_at.contains_key("s1"));
         release(&Job::Look("s2".into()), &Typed::NoDialog, &mut pressing, &mut sent_at);
         assert!(pressing.contains("s2"));
+    }
+
+    #[test]
+    fn jobs_keeps_what_admit_needs() {
+        assert!(lately(10_000, 10_000, SESSION_GAP_MS) && lately(10_000, 10_000 + SESSION_GAP_MS - 1, SESSION_GAP_MS));
+        assert!(!lately(10_000, 10_000 + SESSION_GAP_MS, SESSION_GAP_MS));
+        // The clock went back: not lately, or it would wait until the clock caught up.
+        assert!(!lately(10_000, 9_999, SESSION_GAP_MS));
+        assert!(!lately(i64::MAX, i64::MIN, SESSION_GAP_MS));
+        let mut jobs = Jobs::default();
+        let s = Situation {
+            kept: true,
+            sending: true,
+            answering: true,
+            status: Some(Status::Idle),
+            terminal: true,
+            ..Situation::default()
+        };
+        assert_eq!(jobs.admit(&sent("hi", "P"), s, 1_000), Ok(Ask::Text));
+        assert!(jobs.pressing("s1"));
+        // A second text a moment later: held back, and the PC says why.
+        let (not, why) = jobs.admit(&sent("again", "P"), s, 1_500).err().unwrap_or((NotNow::Gone, None));
+        assert_eq!(not, NotNow::Busy);
+        assert!(why.is_some());
+        // Through, but sent: the next text still waits its gap; later it goes.
+        jobs.release(&sent("hi", "P"), &Typed::Sent);
+        assert!(!jobs.pressing("s1"));
+        assert!(jobs.admit(&sent("again", "P"), s, 1_500).is_err());
+        assert_eq!(jobs.admit(&sent("again", "P"), s, 1_000 + SESSION_GAP_MS), Ok(Ask::Text));
+        // Sending off: nothing to say.
+        let off = Situation { sending: false, ..s };
+        assert_eq!(jobs.admit(&sent("x", "P"), off, 0), Err((NotNow::Elsewhere, None)));
+        // The live view's keys hold a phone's back.
+        let mut jobs = Jobs::default();
+        jobs.press("s1");
+        assert!(jobs.admit(&sent("hi", "P"), s, 0).is_err());
+        jobs.pressed("s1");
+        assert!(jobs.admit(&sent("hi", "P"), s, 0).is_ok());
     }
 
     #[test]

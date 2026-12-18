@@ -35,9 +35,7 @@ use crate::{bubble, i18n};
 use crate::{settings_window, web_page, win};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use trayward_core::terminal::jobs::{
-    Ask, SESSION_GAP_MS, Standing, admit, keys_until, lately, not_now, outcome, refusal, release,
-};
+use trayward_core::terminal::jobs::{Ask, Situation, keys_until, lately, not_now, outcome};
 use windows::Win32::Foundation::RECT;
 
 /// Where the UI thread says what became of a text a phone sent (the server's thread waits
@@ -286,41 +284,30 @@ impl App {
     /// the answer (`deadline`). What came of it goes to `reply` and, but for reading, shows in
     /// a bubble.
     pub(super) fn on_web_job(&mut self, job: Job, reply: Reply, deadline: Instant) {
-        let (ask, id) = Ask::of(&job);
-        let id = id.to_string();
+        let id = Ask::of(&job).1.to_string();
         let place = self.web_terminal(&id);
-        let now = now_ms();
-        self.web_sent_at.retain(|_, at| lately(*at, now, SESSION_GAP_MS));
-        let standing = Standing {
+        let situation = Situation {
             // This thread was busy until the server gave up.
             late: Instant::now() > deadline,
             kept: self.web_kept(),
             sending: self.prefs.web_send,
+            answering: self.prefs.web_answer,
             status: self.sessions.get(&id).map(|s| s.status),
             terminal: place.is_some(),
-            answering: self.prefs.web_answer,
             gone: place.as_ref().is_some_and(ended),
-            sent_lately: self.web_sent_at.contains_key(&id),
-            pressing: self.pressing.contains(&id),
         };
-        let place = match (admit(ask, &standing), place) {
-            (Ok(()), Some(place)) => place,
+        let (ask, place) = match (self.jobs.admit(&job, situation, now_ms()), place) {
+            (Ok(ask), Some(place)) => (ask, place),
             (verdict, _) => {
                 let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
                 let _ = reply.send(Err(not));
                 // Off, or switched off: nothing to say (the phone hears it runs elsewhere).
                 if let Some(why) = why {
-                    self.job_ended(&job, Some(refusal(ask, why)));
+                    self.job_ended(&job, Some(why));
                 }
                 return;
             }
         };
-        if ask == Ask::Text {
-            self.web_sent_at.insert(id.clone(), now);
-        }
-        if ask.presses() {
-            self.pressing.insert(id);
-        }
         let ctl = SendHwnd::new(self.ctl);
         // Keys go nowhere once the server has told the phone it failed.
         let until = keys_until(deadline);
@@ -356,7 +343,7 @@ impl App {
 
     /// What became of a text, an answer or a stop.
     pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
-        release(job, typed, &mut self.pressing, &mut self.web_sent_at);
+        self.jobs.release(job, typed);
         self.pressed(Ask::of(job).1);
         self.job_ended(job, crate::terminal::typed_why(Ask::of(job).0.press(), typed));
     }
@@ -418,7 +405,7 @@ impl App {
             self.live_dialog = None;
             return;
         }
-        let due = look_due(self.live_dialog.as_ref(), &id, now_ms(), self.live_looking, self.pressing.contains(&id));
+        let due = look_due(self.live_dialog.as_ref(), &id, now_ms(), self.live_looking, self.jobs.pressing(&id));
         let Some(place) = self.session_terminal(&id).filter(|_| due) else { return };
         self.live_looking = true;
         let ctl = SendHwnd::new(self.ctl);
@@ -435,7 +422,7 @@ impl App {
     /// the dialog read may be gone a moment later; it's read again after.
     pub(super) fn on_live_dialog(&mut self, id: String, dialog: Option<Dialog>, started: u64) {
         self.live_looking = false;
-        if !read_current(started, self.live_reads, self.pressing.contains(&id)) {
+        if !read_current(started, self.live_reads, self.jobs.pressing(&id)) {
             return;
         }
         self.live_dialog = Some((id, dialog, now_ms()));
@@ -471,7 +458,7 @@ impl App {
     /// it can.
     pub(super) fn answer_live(&mut self, id: &str, number: u32) {
         let place = self.session_terminal(id);
-        let pick = live_pick(self.live_dialog.as_ref(), id, number, place.is_some(), self.pressing.contains(id));
+        let pick = live_pick(self.live_dialog.as_ref(), id, number, place.is_some(), self.jobs.pressing(id));
         let (answer, place) = match (pick, place) {
             (Pick::Press(answer), Some(place)) => (answer, place),
             (pick, _) => {
@@ -485,7 +472,7 @@ impl App {
             }
         };
         self.live_dialog = None;
-        self.pressing.insert(id.to_string());
+        self.jobs.press(id);
         let (ctl, id) = (SendHwnd::new(self.ctl), id.to_string());
         std::thread::spawn(move || {
             let typed = match crate::terminal::target_of(&place, Instant::now() + crate::terminal::LOCAL_TIME) {
@@ -501,7 +488,7 @@ impl App {
 
     /// What became of an answer picked in the live view: a bubble only if it wasn't given.
     pub(super) fn on_live_answered(&mut self, id: &str, label: &str, typed: &Typed) {
-        self.pressing.remove(id);
+        self.jobs.pressed(id);
         self.pressed(id);
         let Some(why) = crate::terminal::typed_why(Press::Answer, typed) else { return };
         self.show_bubble(bubble::Model {
@@ -930,10 +917,6 @@ mod tests {
         assert!(!read_lately(None, "s1", 10_000));
         // The clock went back: not read lately, or it would wait until the clock caught up.
         assert!(!read_lately(Some(&read), "s1", 10_000 - 60_000));
-        assert!(lately(10_000, 10_000, SESSION_GAP_MS) && lately(10_000, 10_000 + SESSION_GAP_MS - 1, SESSION_GAP_MS));
-        assert!(!lately(10_000, 10_000 + SESSION_GAP_MS, SESSION_GAP_MS));
-        assert!(!lately(10_000, 9_999, SESSION_GAP_MS));
-        assert!(!lately(i64::MAX, i64::MIN, SESSION_GAP_MS));
         // Not while a read is under way, nor while keys are pressed in it (the live view's own
         // answer, a phone's): the dialog would come back a moment before it goes.
         let later = 10_000 + LIVE_LOOK_GAP_MS;
