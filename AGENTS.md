@@ -230,6 +230,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      when it's read again, what a pick presses)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
+  lists.rs           how the statistics' lists are searched and sorted, and what Claude Code's folders are for
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
