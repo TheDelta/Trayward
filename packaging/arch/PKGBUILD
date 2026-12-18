@@ -1,0 +1,53 @@
+# Trayward for Arch Linux (the AUR): the tray and the windows, and the GNOME Shell extension as a
+# package of its own. Built from the release's tag with cargo; the version is the root
+# Cargo.toml's.
+#
+#   cd packaging/arch && makepkg -si
+
+pkgbase=trayward
+pkgname=(trayward trayward-gnome-shell-extension)
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Your AI coding agents' usage limits and sessions in the tray"
+arch=(x86_64 aarch64)
+url="https://github.com/TheDelta/Trayward"
+license=(MIT Apache-2.0)
+makedepends=(cargo gcc pkgconf)
+depends=(gcc-libs glibc openssl dbus gtk4 libadwaita hicolor-icon-theme)
+source=("$pkgbase-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=(SKIP) # set from the release's tarball when it's published
+
+prepare() {
+  cd "Trayward-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "Trayward-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p trayward-linux --features gtk
+}
+
+check() {
+  cd "Trayward-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release -p trayward-linux --features gtk
+}
+
+package_trayward() {
+  cd "Trayward-$pkgver"
+  sh packaging/linux/install.sh --destdir "$pkgdir" --prefix /usr --no-extension
+}
+
+package_trayward-gnome-shell-extension() {
+  pkgdesc="Trayward in GNOME's top bar, and switching to a session's window on GNOME"
+  arch=(any)
+  depends=(trayward "gnome-shell>=46")
+  cd "Trayward-$pkgver"
+  local uuid=trayward@thedelta.github.io
+  for f in metadata.json extension.js status.js stylesheet.css; do
+    install -Dm644 "gnome-shell/$uuid/$f" "$pkgdir/usr/share/gnome-shell/extensions/$uuid/$f"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
