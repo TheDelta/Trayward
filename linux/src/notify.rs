@@ -96,12 +96,17 @@ pub fn show_link(
 fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link: String, open: impl FnOnce(String)) {
     let clean = crate::tray::clean;
     let actions = vec!["default".to_string(), crate::i18n::t("Open").to_string()];
-    let proxy = conn.with_proxy(NOTIFICATIONS, NOTIFICATIONS_PATH, Duration::from_secs(5));
-    let args = ("Trayward", 0u32, "", clean(summary), clean(body), actions, hints(sound), -1i32);
-    let Ok((id,)): Result<(u32,), _> = proxy.method_call(NOTIFICATIONS, "Notify", args) else { return };
+    let Ok(call) = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify") else { return };
+    let call =
+        call.append3("Trayward", 0u32, "").append3(clean(summary), clean(body), actions).append2(hints(sound), -1i32);
+    let Ok(reply) = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5)) else { return };
+    // Only the desktop's word counts, as the connection that answered: another program on the bus
+    // could send the same signals, to have a link opened.
+    let (Ok(id), Some(desktop)) = (reply.read1::<u32>(), reply.sender().map(|s| s.to_string())) else { return };
     for member in ["ActionInvoked", "NotificationClosed"] {
         let mut rule = MatchRule::new_signal(NOTIFICATIONS, member);
         rule.path = Some(NOTIFICATIONS_PATH.into());
+        rule.sender = Some(desktop.clone().into());
         if conn.add_match_no_cb(&rule.match_str()).is_err() {
             return;
         }
@@ -112,7 +117,7 @@ fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link
             return;
         }
         while let Some(msg) = conn.channel().pop_message() {
-            match clicked(&msg, id) {
+            match clicked(&msg, id, &desktop) {
                 Some(true) => return open(link),
                 Some(false) => return,
                 None => {}
@@ -121,9 +126,10 @@ fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link
     }
 }
 
-/// What `msg` says of notification `id`: clicked (its default action), closed, or nothing.
-fn clicked(msg: &Message, id: u32) -> Option<bool> {
-    if msg.interface().as_deref() != Some(NOTIFICATIONS) {
+/// What `msg` says of notification `id`: clicked (its default action), closed, or nothing; only
+/// when the `desktop` sent it (the connection that showed it).
+fn clicked(msg: &Message, id: u32, desktop: &str) -> Option<bool> {
+    if msg.interface().as_deref() != Some(NOTIFICATIONS) || msg.sender().as_deref() != Some(desktop) {
         return None;
     }
     match msg.member().as_deref() {
@@ -156,14 +162,26 @@ mod tests {
 
     #[test]
     fn a_click_is_its_default_action_on_it() {
-        let signal = |member: &str| Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member).unwrap();
-        assert_eq!(clicked(&signal("ActionInvoked").append2(7u32, "default"), 7), Some(true));
-        assert_eq!(clicked(&signal("ActionInvoked").append2(7u32, "other"), 7), Some(false));
-        assert_eq!(clicked(&signal("ActionInvoked").append2(8u32, "default"), 7), None);
-        assert_eq!(clicked(&signal("NotificationClosed").append2(7u32, 2u32), 7), Some(false));
-        assert_eq!(clicked(&signal("NotificationClosed").append2(8u32, 2u32), 7), None);
-        assert_eq!(clicked(&signal("ActivationToken").append2(7u32, "x"), 7), None);
-        assert_eq!(clicked(&signal("ActionInvoked"), 7), None);
+        let signal = |member: &str| {
+            let mut m = Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member).unwrap();
+            m.set_sender(Some(":1.5".into()));
+            m
+        };
+        let click = |m: Message| clicked(&m, 7, ":1.5");
+        assert_eq!(click(signal("ActionInvoked").append2(7u32, "default")), Some(true));
+        assert_eq!(click(signal("ActionInvoked").append2(7u32, "other")), Some(false));
+        assert_eq!(click(signal("ActionInvoked").append2(8u32, "default")), None);
+        assert_eq!(click(signal("NotificationClosed").append2(7u32, 2u32)), Some(false));
+        assert_eq!(click(signal("NotificationClosed").append2(8u32, 2u32)), None);
+        assert_eq!(click(signal("ActivationToken").append2(7u32, "x")), None);
+        assert_eq!(click(signal("ActionInvoked")), None);
+        // Said by another program than the desktop that showed it, or by nobody: nothing.
+        let mut other = signal("ActionInvoked").append2(7u32, "default");
+        other.set_sender(Some(":1.9".into()));
+        assert_eq!(click(other), None);
+        let mut nobody = signal("ActionInvoked").append2(7u32, "default");
+        nobody.set_sender(None);
+        assert_eq!(click(nobody), None);
     }
 
     #[test]
@@ -182,28 +200,50 @@ mod tests {
 
     #[test]
     fn a_clicked_notification_opens_its_link_and_a_closed_one_nothing() {
-        use crate::test_bus::{Bus, notifications, wait};
+        use crate::test_bus::{Bus, wait};
+        use std::sync::{Arc, Mutex};
         let Some(bus) = Bus::start() else { return };
-        let (_desktop, calls) = notifications(&bus);
+        // The desktop: answers Notify with id 7, and sends a signal of its own when told (`Say`).
+        let shown = Arc::new(Mutex::new(0));
+        let count = shown.clone();
+        let _desktop = bus.serve(NOTIFICATIONS, move |msg, conn| match msg.member().as_deref() {
+            Some("Notify") => {
+                *count.lock().unwrap() += 1;
+                Some(msg.method_return().append1(7u32))
+            }
+            Some("Say") => {
+                let (member, opens): (&str, bool) = msg.read2().unwrap();
+                let m = Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member).unwrap();
+                let m = if opens { m.append2(7u32, "default") } else { m.append2(7u32, 2u32) };
+                let _ = conn.channel().send(m);
+                Some(msg.method_return())
+            }
+            _ => None,
+        });
+        let other = bus.connection();
         for (signal, opens) in [("ActionInvoked", true), ("NotificationClosed", false)] {
-            let opened = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let opened = Arc::new(Mutex::new(None));
             let kept = opened.clone();
             let conn = bus.connection();
-            let shown = std::thread::spawn(move || {
+            let before = *shown.lock().unwrap();
+            let waiting = std::thread::spawn(move || {
                 let open = move |url| *kept.lock().unwrap() = Some(url);
                 show_link_on(&conn, "!42 merged", "shop", Sound::Silent, "https://example.org/42".into(), open);
             });
-            let asked = calls.lock().unwrap().len();
-            assert!(wait(|| calls.lock().unwrap().len() > asked));
-            assert!(calls.lock().unwrap()[asked].1.contains("default"), "it has a default action");
+            assert!(wait(|| *shown.lock().unwrap() > before));
             // Its matches are set right after the answer.
             std::thread::sleep(Duration::from_millis(100));
-            let desktop = bus.connection();
-            let m = Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, signal).unwrap();
-            let m = if opens { m.append2(7u32, "default") } else { m.append2(7u32, 2u32) };
-            desktop.channel().send(m).unwrap();
-            desktop.channel().flush();
-            assert!(wait(|| shown.is_finished()), "{signal} ends the wait");
+            // Another program saying it was clicked: not the desktop, nothing opens.
+            let fake = Message::new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "ActionInvoked").unwrap();
+            other.channel().send(fake.append2(7u32, "default")).unwrap();
+            other.channel().flush();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished(), "a signal from another program is ignored");
+            assert_eq!(*opened.lock().unwrap(), None);
+            // The desktop's own.
+            let desktop = other.with_proxy(NOTIFICATIONS, NOTIFICATIONS_PATH, Duration::from_secs(2));
+            let _: () = desktop.method_call(NOTIFICATIONS, "Say", (signal, opens)).unwrap();
+            assert!(wait(|| waiting.is_finished()), "{signal} ends the wait");
             let want = opens.then(|| "https://example.org/42".to_string());
             assert_eq!(*opened.lock().unwrap(), want);
         }
