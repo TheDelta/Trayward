@@ -4,47 +4,59 @@
 //! thread of its own (the tray's loop never waits for the desktop): [`Watch`].
 
 use dbus::blocking::Connection;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long the desktop may take to answer.
 const CALL: Duration = Duration::from_millis(500);
-/// How often it's asked while away mode is on.
-const EVERY: Duration = Duration::from_secs(10);
+/// How often it's asked while away mode is on: what it says is at most this old.
+const EVERY: Duration = Duration::from_secs(2);
 
-/// The idle time as last asked, kept up to date on a thread while `on`.
+/// The idle time as last asked, kept up to date on a thread while switched on.
 pub struct Watch {
-    on: Arc<AtomicBool>,
-    last: Arc<std::sync::Mutex<Option<(u64, Instant)>>>,
+    switch: Sender<bool>,
+    last: Arc<Mutex<Option<(u64, Instant)>>>,
 }
 
 impl Watch {
     /// Starts the thread; it asks only while [`Watch::set`] says so.
     pub fn spawn() -> Watch {
-        let (on, last) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::Mutex::new(None)));
-        let (asking, kept) = (on.clone(), last.clone());
+        let (switch, switched) = mpsc::channel();
+        let last = Arc::new(Mutex::new(None));
+        let kept = last.clone();
         std::thread::spawn(move || {
-            let mut conn = None;
+            let (mut on, mut conn) = (false, None);
             loop {
-                if asking.load(Ordering::Relaxed) {
+                if on {
                     if conn.is_none() {
                         conn = Connection::new_session().ok();
                     }
                     let read = conn.as_ref().and_then(secs).map(|s| (s, Instant::now()));
-                    if let Ok(mut k) = kept.lock() {
-                        *k = read;
-                    }
+                    store(&kept, read);
                 }
-                std::thread::sleep(EVERY);
+                match switched.recv_timeout(EVERY) {
+                    Ok(now) => {
+                        on = now;
+                        // Off forgets what it read: switched on again, it isn't known until asked.
+                        if !on {
+                            store(&kept, None);
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
             }
         });
-        Watch { on, last }
+        Watch { switch, last }
     }
 
-    /// Asks (away mode is on) or not.
+    /// Asks (away mode is on, at once) or not (and forgets the last answer).
     pub fn set(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
+        if !on {
+            store(&self.last, None);
+        }
+        let _ = self.switch.send(on);
     }
 
     /// Seconds since the last input, as last asked plus the time since: not known when the
@@ -52,6 +64,12 @@ impl Watch {
     pub fn secs(&self) -> Option<u64> {
         let last = self.last.lock().ok().and_then(|l| *l)?;
         Some(last.0 + last.1.elapsed().as_secs())
+    }
+}
+
+fn store(last: &Mutex<Option<(u64, Instant)>>, read: Option<(u64, Instant)>) {
+    if let Ok(mut l) = last.lock() {
+        *l = read;
     }
 }
 
