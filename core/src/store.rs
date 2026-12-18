@@ -96,7 +96,12 @@ pub fn read() -> Saved {
     if crate::demo::active() {
         return load();
     }
-    let bytes = path().and_then(|path| std::fs::read(path).ok());
+    read_from(path().as_deref())
+}
+
+/// What can be read of the state file at `path`; the defaults without one.
+fn read_from(path: Option<&std::path::Path>) -> Saved {
+    let bytes = path.and_then(|path| std::fs::read(path).ok());
     bytes.and_then(|b| parse(&b)).map(|(saved, _)| saved).unwrap_or_default()
 }
 
@@ -305,6 +310,21 @@ mod tests {
         let (back, whole) = parse(state.to_string().as_bytes()).unwrap();
         assert!(!whole);
         assert_eq!(back.web_activity, log);
+    }
+
+    /// Another program reads what it can of the file, and never sets it aside.
+    #[test]
+    fn reading_only_takes_what_it_can_and_moves_nothing() {
+        let dir = test_dir("read-only");
+        let path = dir.join("state.json");
+        std::fs::write(&path, r#"{"plan": "max", "fetched_at": "not a number"}"#).unwrap();
+        let saved = read_from(Some(&path));
+        assert_eq!(saved.plan.as_deref(), Some("max"));
+        assert_eq!(saved.fetched_at, None);
+        assert!(path.exists() && !path.with_extension("bad.json").exists(), "left where it is");
+        assert_eq!(read_from(Some(&dir.join("missing.json"))).plan, None);
+        assert_eq!(read_from(None).plan, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn test_dir(name: &str) -> PathBuf {
