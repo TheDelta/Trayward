@@ -68,8 +68,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **No personal data in the repository**: no tokens, project names, paths, window
   titles or screenshots of real sessions. Screenshots come from `--demo` only (the web companion's
   page from `npm run web-preview`, whose data is made up too).
-- **Tokens the user gives Trayward** (for `glab` and `gh`) live only in Windows Credential
-  Manager (`os::secret`), go to the tool only as an environment variable of its process (never
+- **Tokens the user gives Trayward** (for `glab` and `gh`) live only in the system's secret store
+  (`os::secret`: Windows Credential Manager; on Linux the Secret Service, GNOME Keyring or
+  KWallet), go to the tool only as an environment variable of its process (never
   as an argument), and are never written elsewhere, logged or shown; errors pass through
   `forge::redact`. Trayward never reads another program's stored logins.
 
@@ -173,7 +174,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      certificates, keys and signatures over CNG, an exclusive listening port,
                      randomness and SHA-256),
                      linux/ (processes from /proc, local time, language, folder changes over
-                     inotify, HTTPS and TLS as a client over OpenSSL; the rest from other.rs),
+                     inotify, HTTPS and TLS as a client over OpenSSL, secrets in the Secret
+                     Service over D-Bus; the rest from other.rs),
                      other.rs (fallbacks elsewhere, so the core builds there; checked for FreeBSD)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage

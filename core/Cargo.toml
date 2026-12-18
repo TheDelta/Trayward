@@ -27,11 +27,13 @@ serde_json = { workspace = true }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 # Linux (os/linux/): HTTPS and TLS over the system's OpenSSL (its headers to build:
-# openssl-devel on Fedora, libssl-dev on Debian and Ubuntu), and the C library's
-# calls for processes, inotify and local time.
+# openssl-devel on Fedora, libssl-dev on Debian and Ubuntu), the C library's calls for
+# processes, inotify and local time, and the session's D-Bus for the Secret Service
+# (the system's libdbus, as the Linux app's).
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = "0.10.82"
 libc = "0.2.191"
+dbus = "0.9.12"
 
 # TLS for MQTT and the web companion over Windows' own SChannel (os/windows/tls.rs).
 [target.'cfg(windows)'.dependencies]

@@ -1,21 +1,22 @@
 //! Linux: processes (`/proc`), local time (the C library's time zone), the display
 //! language (`LANGUAGE`, `LC_*`, `LANG`), changes in a folder (inotify), HTTPS and TLS
-//! over the system's OpenSSL. What Linux has no own version of yet (certificates and
-//! keys, secrets, the PC's addresses: the web companion and tokens for `glab` and `gh`)
-//! comes from `other.rs`'s fallbacks.
+//! over the system's OpenSSL, secrets in the desktop's Secret Service. What Linux has no own
+//! version of yet (certificates and keys, the PC's addresses: the web companion) comes from
+//! `other.rs`'s fallbacks.
 
 use super::ProcEntry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub mod http;
+pub mod secret;
 pub mod tls;
 
 #[allow(dead_code, reason = "Linux takes only the parts it has no own version of yet")]
 #[path = "../other.rs"]
 mod fallback;
 
-pub use fallback::{cert, crypto, net, secret, window_titles};
+pub use fallback::{cert, crypto, net, window_titles};
 
 /// A system library loaded at run time (see `os::sqlite`), by its versioned name
 /// (`libsqlite3.so.0`) from the system's library folders.
