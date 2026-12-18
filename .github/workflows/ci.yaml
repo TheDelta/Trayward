@@ -97,23 +97,45 @@ jobs:
 
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal --component clippy,llvm-tools-preview
           rustup default stable
           rustc --version
 
       # The Linux app talks to the session's D-Bus through the system's libdbus, and its windows
-      # (trayward-gtk) use GTK 4 and libadwaita: their headers (OpenSSL's are on the runner already)
+      # (trayward-gtk) use GTK 4 and libadwaita: their headers (OpenSSL's are on the runner already).
+      # Its tests start a bus of their own (dbus-daemon) with stand-ins for the desktop's services.
       - name: System libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev dbus-daemon
 
       - name: Clippy
         run: cargo clippy -p trayward-core -p trayward-linux --features trayward-linux/gtk --all-targets --locked -- -D warnings
 
-      # The core's Linux module (os/linux/), its paths and the Linux app are only tested here
-      - name: Tests
-        run: cargo test -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked
+      # A prebuilt cargo-llvm-cov, as in the Rust job
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: cargo-llvm-cov@0.9.1
+
+      # The core's Linux module (os/linux/), its paths and the Linux app are only tested here,
+      # measured: lcov.info is for SonarQube Cloud next to the Rust job's (the core's files are in
+      # both, and the scanner counts a line covered by either), its paths relative to the repository
+      - name: Tests (with coverage)
+        run: |
+          mkdir -p coverage/rust-linux # llvm-cov doesn't make the folder
+          cargo llvm-cov -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked --no-report
+          cargo llvm-cov report -p trayward-core -p trayward-linux --lcov --output-path coverage/rust-linux/lcov.info
+          cargo llvm-cov report -p trayward-core -p trayward-linux --summary-only
+          sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" coverage/rust-linux/lcov.info
+          grep -m 3 '^SF:' coverage/rust-linux/lcov.info
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: coverage-rust-linux
+          path: coverage/rust-linux/
+          if-no-files-found: ignore
+          retention-days: 7
 
       # The fallbacks (os/other.rs) as a whole platform, on a system that is neither
       # Windows nor Linux: Linux takes only a few of them
@@ -254,7 +276,7 @@ jobs:
   # SONAR_ORGANIZATION, SONAR_PROJECT_KEY; without the token it does nothing.
   sonar:
     name: SonarQube Cloud
-    needs: [checks, rust]
+    needs: [checks, rust, core-linux]
     if: >-
       !cancelled() && github.event_name != 'workflow_dispatch' &&
       (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -304,6 +326,14 @@ jobs:
           name: coverage-rust
           path: coverage/rust
 
+      - name: Coverage report (Rust on Linux)
+        if: steps.target.outputs.args
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true # a Linux job that failed early has none; analyze without it
+        with:
+          name: coverage-rust-linux
+          path: coverage/rust-linux
+
       - name: Coverage report (Python)
         if: steps.target.outputs.args
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -327,12 +357,19 @@ jobs:
         id: coverage
         if: steps.target.outputs.args
         run: |
-          if [ -f coverage/rust/lcov.info ]; then
-            sed -i "s|^SF:\([^/]\)|SF:$GITHUB_WORKSPACE/\1|" coverage/rust/lcov.info
-            grep -m 2 '^SF:' coverage/rust/lcov.info
-            echo "args=-Dsonar.rust.lcov.reportPaths=$GITHUB_WORKSPACE/coverage/rust/lcov.info" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No coverage-rust from the Rust job: analyzed without coverage"
+          # Windows' (the app, the core) and Linux's (the core, the Linux app), as one list
+          reports=()
+          for report in coverage/rust/lcov.info coverage/rust-linux/lcov.info; do
+            if [ -f "$report" ]; then
+              sed -i "s|^SF:\([^/]\)|SF:$GITHUB_WORKSPACE/\1|" "$report"
+              grep -m 2 '^SF:' "$report"
+              reports+=("$GITHUB_WORKSPACE/$report")
+            else
+              echo "::warning::No $report from its job: analyzed without it"
+            fi
+          done
+          if [ ${#reports[@]} -gt 0 ]; then
+            echo "args=-Dsonar.rust.lcov.reportPaths=$(IFS=,; echo "${reports[*]}")" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Analysis
