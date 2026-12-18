@@ -69,6 +69,12 @@ pub struct Prefs {
     pub away_done: bool,
     /// A push carries the agent's last reply.
     pub away_reply: bool,
+    /// Codex CLI's limits and sessions (from `~/.codex`).
+    pub codex: bool,
+    /// Copilot's agent's sessions (from `~/.copilot`).
+    pub copilot: bool,
+    /// Copilot's monthly limit, asked through `gh` with its own login.
+    pub copilot_limit: bool,
     /// MQTT: limits and sessions to the user's broker (Home Assistant).
     pub mqtt: bool,
     /// The broker, as `mqtt[s]://[user@]host[:port]`: without its password, which is in the
@@ -93,6 +99,9 @@ impl Default for Prefs {
             away_minutes: 10,
             away_done: true,
             away_reply: false,
+            codex: true,
+            copilot: true,
+            copilot_limit: false,
             mqtt: false,
             mqtt_broker: None,
             language: Language::System,
@@ -169,6 +178,8 @@ mod tests {
         // Away mode is off until switched on, and sends no replies.
         assert!(!p.away && p.away_done && !p.away_reply && p.away_minutes == 10);
         assert!(!p.mqtt && p.mqtt_broker.is_none());
+        // The other agents as on Windows: read when found, Copilot's limit only when asked for.
+        assert!(p.codex && p.copilot && !p.copilot_limit);
         assert_eq!(p.language, Language::System);
         // A file from before the window: only what the menu changed.
         let old = Prefs::from_json(br#"{"notifications": false}"#);

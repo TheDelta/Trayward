@@ -16,6 +16,8 @@ use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use trayward_core::away;
@@ -27,7 +29,7 @@ use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, collector, demo, os, store, timefmt, tracking, vscode, vscode_state};
+use trayward_core::{alerts, codex, collector, copilot, demo, os, store, timefmt, tracking, vscode, vscode_state};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -60,6 +62,69 @@ enum Event {
     MqttPassword(Option<String>),
     /// How the connection to the MQTT broker goes.
     Mqtt(mqtt::Status),
+    /// What Codex's files say: its limits, plan and sessions.
+    Codex(Box<codex::Snapshot>),
+    /// Copilot's agent's sessions.
+    Copilot(Vec<codex::Session>),
+    /// Copilot's monthly limit, as `gh` answered.
+    CopilotQuota(copilot::QuotaResult),
+}
+
+/// Whether the other agents' readers look (the settings), shared with their threads.
+struct Readers {
+    codex: Arc<AtomicBool>,
+    copilot: Arc<AtomicBool>,
+    quota: Arc<AtomicBool>,
+    /// Ask for Copilot's limit now.
+    poke: Arc<AtomicBool>,
+}
+
+impl Readers {
+    /// Starts the readers, looking as `prefs` say; what they read goes to `events`.
+    fn spawn(prefs: &Prefs, events: &Sender<Event>) -> Readers {
+        let r = Readers {
+            codex: Arc::new(AtomicBool::new(false)),
+            copilot: Arc::new(AtomicBool::new(false)),
+            quota: Arc::new(AtomicBool::new(false)),
+            poke: Arc::new(AtomicBool::new(false)),
+        };
+        r.set(prefs);
+        let to = events.clone();
+        codex::spawn(
+            move |snap| {
+                let _ = to.send(Event::Codex(Box::new(snap)));
+            },
+            r.codex.clone(),
+        );
+        let to = events.clone();
+        copilot::spawn(
+            move |sessions| {
+                let _ = to.send(Event::Copilot(sessions));
+            },
+            r.copilot.clone(),
+        );
+        let to = events.clone();
+        copilot::spawn_quota(
+            move |q| {
+                let _ = to.send(Event::CopilotQuota(q));
+            },
+            r.quota.clone(),
+            r.poke.clone(),
+        );
+        r
+    }
+
+    /// Looks as `prefs` say; Copilot's limit switched on is asked for at once.
+    fn set(&self, prefs: &Prefs) {
+        let quota = prefs.copilot && prefs.copilot_limit;
+        if quota && !self.quota.load(Ordering::Relaxed) {
+            self.poke.store(true, Ordering::Relaxed);
+        }
+        self.codex.store(prefs.codex, Ordering::Relaxed);
+        self.copilot.store(prefs.copilot, Ordering::Relaxed);
+        self.quota.store(quota, Ordering::Relaxed);
+        copilot::set_on(prefs.copilot);
+    }
 }
 
 /// The app's version (the root Cargo.toml's, see `build.rs`).
@@ -108,6 +173,12 @@ struct App {
     mqtt_password: Option<String>,
     /// Why the broker couldn't be reached, as last said.
     mqtt_error: Option<String>,
+    /// Codex's limits, plan and sessions, as last read.
+    codex: codex::Snapshot,
+    /// Copilot's agent's sessions, and its monthly limit while it's asked for.
+    copilot: Vec<codex::Session>,
+    copilot_quota: Option<copilot::Quota>,
+    readers: Readers,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -198,11 +269,13 @@ impl App {
         let mqtt = mqtt::Publisher::new(mqtt::spawn(move |status| {
             let _ = to_loop.send(Event::Mqtt(status));
         }));
+        let prefs = Prefs::load();
+        let readers = Readers::spawn(&prefs, &events);
         App {
             config_dir,
             saved: store::load(),
             writer: store::Writer::spawn(),
-            prefs: Prefs::load(),
+            prefs,
             autostart: !demo::active() && autostart::enabled(),
             tracking: None,
             problem: None,
@@ -225,6 +298,10 @@ impl App {
             mqtt,
             mqtt_password: None,
             mqtt_error: None,
+            codex: codex::Snapshot::default(),
+            copilot: Vec::new(),
+            copilot_quota: None,
+            readers,
             events,
             changed: true,
             view_at: now,
@@ -273,7 +350,15 @@ impl App {
                 can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
             })
             .collect();
+        rows.extend(self.other_sessions().map(|(s, provider)| Row {
+            id: s.id.clone(),
+            name: format!("{provider} · {}", s.project()),
+            status: s.status,
+            about: Some(s.title.clone()).filter(|t| !t.is_empty()),
+            can_open: false,
+        }));
         rows.sort_by_key(|r| r.status.rank());
+        let others = self.other_limits();
         view::build(&view::State {
             usage: self.saved.usage.as_ref(),
             problem: self.problem.as_ref().map(ToString::to_string),
@@ -283,7 +368,86 @@ impl App {
             autostart: self.autostart,
             instant: self.tracking.map(|s| s == tracking::State::On),
             windows: self.windows.is_some(),
+            others: &others,
         })
+    }
+
+    /// Codex's and Copilot's sessions while they're shown, with whose they are.
+    fn other_sessions(&self) -> impl Iterator<Item = (&codex::Session, &'static str)> {
+        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
+        codex.chain(self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot")))
+    }
+
+    /// Codex's limits while they're shown.
+    fn codex_limits(&self) -> Option<codex::Limits> {
+        self.codex.limits.filter(|_| self.prefs.codex)
+    }
+
+    /// Copilot's monthly limit while it's shown.
+    fn copilot_shown(&self) -> Option<&copilot::Quota> {
+        self.copilot_quota.as_ref().filter(|_| self.prefs.copilot && self.prefs.copilot_limit)
+    }
+
+    /// The other agents' limits as the menu lists them.
+    fn other_limits(&self) -> Vec<(String, usage::Limit)> {
+        let mut out = Vec::new();
+        if let Some(l) = self.codex_limits() {
+            out.extend(l.five_hour.map(|f| (t("Codex 5-hour").to_string(), f)));
+            out.extend(l.weekly.map(|w| (t("Codex weekly").to_string(), w)));
+        }
+        out.extend(self.copilot_shown().map(|q| (t("Copilot monthly").to_string(), q.limit)));
+        out
+    }
+
+    /// A notification, with a sound, when a session of another agent (`name`: Codex,
+    /// Copilot) comes to need the user or gets done; to the phone in away mode and to MQTT
+    /// too, as on Windows. Not right after the start.
+    fn announce_other(
+        &mut self,
+        conn: &LocalConnection,
+        name: &str,
+        before: &[codex::Session],
+        next: &[codex::Session],
+    ) {
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let prev = |id: &str| before.iter().find(|s| s.id == id).map(|s| s.status);
+        let changed = sessions::news(next.iter().filter_map(|s| prev(&s.id).map(|p| (s, p, s.status))));
+        let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
+        // The most urgent first: its sound is the one played.
+        let Some(kind) = changed.first().map(|(_, status)| sound_of(*status)) else { return };
+        let mut sound = Some(self.sound(kind));
+        for (s, status) in changed {
+            let headline = if status == Status::NeedsInput {
+                f("{0} in {1} needs you", &[&name, &s.project()])
+            } else {
+                f("{0} in {1} is done", &[&name, &s.project()])
+            };
+            let played = if sound_of(status) == kind { sound.take() } else { None };
+            self.notify(conn, &headline, &s.title, played.unwrap_or(Sound::Silent));
+            // Their readers don't keep what the agent wrote: no reply goes along.
+            self.push_away(conn, &headline, away::Kind::of(status), None);
+            let event = if status == Status::NeedsInput { "needs_you" } else { "done" };
+            self.mqtt.event(event, Some(&format!("{name} · {}", s.project())), &headline);
+        }
+    }
+
+    /// Copilot's monthly limit at the weekly limit's warning level, and at 95 %: once per
+    /// month each (the core's rules), remembered across restarts.
+    fn warn_copilot(&mut self, conn: &LocalConnection) {
+        if self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let Some((limit, reset)) = self.copilot_shown().and_then(|q| Some((q.limit, q.limit.resets_at?))) else {
+            return;
+        };
+        let due = alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
+        if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
+            self.mqtt.event("limit_warning", None, &w.headline);
+            self.notify(conn, &w.headline, &w.detail, Sound::Desktop);
+            self.save();
+        }
     }
 
     fn act(&mut self, action: Action, conn: &LocalConnection) {
@@ -352,6 +516,7 @@ impl App {
         self.autostart = autostart::enabled();
         self.read_secrets();
         self.configure_mqtt();
+        self.readers.set(&self.prefs);
         if self.tracking.is_some() {
             self.tracking = Some(tracking::current(&self.config_dir));
         }
@@ -433,6 +598,24 @@ impl App {
             Event::MqttPassword(password) => {
                 self.mqtt_password = password;
                 self.configure_mqtt();
+            }
+            Event::Codex(snap) => {
+                let before = std::mem::take(&mut self.codex.sessions);
+                self.announce_other(conn, "Codex", &before, &snap.sessions);
+                self.codex = *snap;
+            }
+            Event::Copilot(next) => {
+                let before = std::mem::take(&mut self.copilot);
+                self.announce_other(conn, "Copilot", &before, &next);
+                self.copilot = next;
+            }
+            Event::CopilotQuota(answer) => {
+                match answer {
+                    Ok(quota) => self.copilot_quota = quota,
+                    // Kept as it was; why it failed is said once to whoever started it from a terminal.
+                    Err(e) => say(&f("Copilot's limit: {0}", &[&e])),
+                }
+                self.warn_copilot(conn);
             }
             Event::Mqtt(status) => {
                 // Said once each time it fails anew, for whoever started it from a terminal.
@@ -648,16 +831,28 @@ impl App {
         let sessions = &self.saved.sessions;
         let shown: Vec<&sessions::Session> =
             sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived)).collect();
-        let count = |status: Status| shown.iter().filter(|s| s.status == status).count();
+        // As on Windows, the other agents' sessions that are done aren't counted.
+        let count = |status: Status| {
+            let others = self.other_sessions().filter(|(s, _)| s.status == status && status != Status::Done);
+            shown.iter().filter(|s| s.status == status).count() + others.count()
+        };
+        let mut listed: Vec<mqtt::Listed> = shown
+            .iter()
+            .map(|s| mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
+            .collect();
+        listed.extend(self.other_sessions().map(|(s, provider)| mqtt::Listed {
+            name: s.project().to_string(),
+            status: s.status,
+            provider: if provider == "Codex" { "codex" } else { "copilot" },
+        }));
         mqtt::Report {
             claude_plan: self.saved.plan.clone(),
             claude: self.saved.usage.unwrap_or_default(),
+            codex: self.codex_limits().map(|l| (self.codex.plan.clone(), l)),
+            copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
             counts: [count(Status::NeedsInput), count(Status::Done), count(Status::Working)],
-            sessions: shown
-                .iter()
-                .map(|s| mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
-                .collect(),
-            ..mqtt::Report::default()
+            caches: Vec::new(),
+            sessions: listed,
         }
     }
 
@@ -670,7 +865,9 @@ impl App {
             claude: !matches!(self.problem, Some(FetchError::NotUsed)),
             claude_five_hour: !read || u.five_hour.is_some(),
             claude_fable: !read || u.fable.is_some(),
-            ..mqtt::Providers::default()
+            codex: self.codex_limits().is_some(),
+            copilot: self.copilot_shown().is_some(),
+            codex_five_hour: self.codex_limits().is_some_and(|c| c.five_hour.is_some()),
         };
         let state = match self.mqtt.broker() {
             Some(_) => mqtt::state(&self.mqtt_report(), now()),
