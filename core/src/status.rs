@@ -121,14 +121,11 @@ pub fn gpg_status(on: bool, check: Option<crate::gpg::Check>) -> Status {
     }
 }
 
-/// How many hosts the page of GitLab and GitHub lists: as many as fit.
-pub const HOST_ROWS: usize = 3;
-
 /// The hosts the page of GitLab and GitHub lists: those the tools were asked
-/// about, and github.com (for a token before gh is there). At most as many as
-/// fit: first the ones with Trayward's token (it must stay removable), then
-/// github.com, then the others; shown in their order.
-pub fn host_rows(tools: &crate::forge::Tools) -> Vec<(crate::forge::Forge, crate::forge::Host)> {
+/// about, and github.com (for a token before gh is there). At most `at_most` (as many as
+/// fit on the app's page): first the ones with Trayward's token (it must stay removable),
+/// then github.com, then the others; shown in their order.
+pub fn host_rows(tools: &crate::forge::Tools, at_most: usize) -> Vec<(crate::forge::Forge, crate::forge::Host)> {
     use crate::forge::{Forge, Host};
     let mut rows: Vec<(Forge, Host)> = tools.glab.hosts.iter().map(|h| (Forge::GitLab, h.clone())).collect();
     rows.extend(tools.gh.hosts.iter().map(|h| (Forge::GitHub, h.clone())));
@@ -148,7 +145,7 @@ pub fn host_rows(tools: &crate::forge::Tools) -> Vec<(crate::forge::Forge, crate
     };
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by_key(|&i| rows.get(i).map_or(3, rank));
-    order.truncate(HOST_ROWS);
+    order.truncate(at_most);
     order.sort_unstable();
     order.iter().filter_map(|&i| rows.get(i).cloned()).collect()
 }
@@ -269,28 +266,32 @@ mod tests {
         let github = Host { name: "github.com".into(), ..Default::default() };
         assert_eq!(host_status(Forge::GitHub, &github, &tools, now).text, "gh not found");
         // github.com is always listed, for a token before gh is there; at most a page full.
-        let rows = host_rows(&tools);
+        let rows = host_rows(&tools, 3);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].0, rows[0].1.name.as_str()), (Forge::GitHub, "github.com"));
         let many =
             Tool { found: true, hosts: (0..9).map(|i| host(false, true, Some(i))).collect(), ..Default::default() };
-        let rows = host_rows(&Tools { glab: many, ..tools.clone() });
-        assert_eq!(rows.len(), HOST_ROWS);
+        let rows = host_rows(&Tools { glab: many, ..tools.clone() }, 3);
+        assert_eq!(rows.len(), 3);
         // github.com and hosts with Trayward's token are never left out.
         assert_eq!((rows[2].0, rows[2].1.name.as_str()), (Forge::GitHub, "github.com"));
         let mut kept =
             Tool { found: true, hosts: (0..9).map(|i| host(false, true, Some(i))).collect(), ..Default::default() };
         kept.hosts[7] = Host { name: "kept.example.com".into(), ..host(true, true, None) };
-        let rows = host_rows(&Tools { glab: kept, ..tools.clone() });
+        let rows = host_rows(&Tools { glab: kept, ..tools.clone() }, 3);
         let names: Vec<&str> = rows.iter().map(|(_, h)| h.name.as_str()).collect();
-        assert_eq!(names.len(), HOST_ROWS);
+        assert_eq!(names.len(), 3);
         assert!(names.contains(&"kept.example.com") && names.contains(&"github.com"), "{names:?}");
         // Never more than fit, tokens first: four hosts with a token show three.
         let tokens =
             Tool { found: true, hosts: (0..4).map(|i| host(true, true, Some(i))).collect(), ..Default::default() };
-        let rows = host_rows(&Tools { glab: tokens, ..tools.clone() });
-        assert_eq!(rows.len(), HOST_ROWS);
+        let rows = host_rows(&Tools { glab: tokens, ..tools.clone() }, 3);
+        assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|(_, h)| h.token));
+        // Where the page scrolls (Linux): every host.
+        let many =
+            Tool { found: true, hosts: (0..9).map(|i| host(false, true, Some(i))).collect(), ..Default::default() };
+        assert_eq!(host_rows(&Tools { glab: many, ..tools.clone() }, usize::MAX).len(), 10);
         // A tool's card: how to install it, in yellow only when a host needs it.
         assert_eq!(install_hint(Forge::GitHub, true), "Not found: winget install --id GitHub.cli");
         assert_eq!(install_hint(Forge::GitHub, false), "Not found: install gh from your system's packages");

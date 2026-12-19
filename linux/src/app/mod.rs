@@ -497,7 +497,8 @@ impl App {
                 line: line(status::tool_status(f, tool)),
             })
             .collect();
-        let hosts = status::host_rows(tools)
+        // The page scrolls: every host, so each can get a token.
+        let hosts = status::host_rows(tools, usize::MAX)
             .into_iter()
             .map(|(f, host)| {
                 let line = line(status::host_status(f, &host, tools, now()));

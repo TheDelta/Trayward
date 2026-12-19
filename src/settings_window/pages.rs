@@ -17,6 +17,9 @@ use crate::theme;
 use crate::tracking;
 use windows::core::Result;
 
+/// How many hosts the page of GitLab and GitHub lists: as many as fit on its card.
+const HOST_ROWS: usize = 3;
+
 const DISPLAY_CARD_H: f32 = 52.0;
 /// Cards on the page with the most of them (Limits): eight. 56 with seven (the
 /// "Weekly bar" card is there to try its two styles).
@@ -562,7 +565,7 @@ pub(super) fn render<'a>(
             }
             // Each host: which login is used there, and Trayward's own token for it.
             let now = crate::win::now_ms() / 1000;
-            for (forge, host) in host_rows(tools) {
+            for (forge, host) in host_rows(tools, HOST_ROWS) {
                 let status = match &m.forge_note {
                     Some((name, note)) if *name == host.name => note.clone(),
                     _ => host_status(forge, &host, tools, now),
