@@ -171,8 +171,12 @@ Turn on **Start at login** in its menu to keep it: that writes
   Windows' flyout shows, a little more than the menu here: the plan, a session's model and what it
   waits for. Its keys are kept in
   Trayward's data folder, readable only by you. Linux doesn't tell a home network from a café's:
-  it listens on the PC's local addresses on Ethernet and Wi-Fi (not on containers' or VPNs'), so
-  switch it off on networks you don't trust.
+  it listens on the PC's local addresses on its own network adapters, Ethernet and Wi-Fi as the
+  kernel describes them (not on containers', VMs' or VPNs', whatever they're called, nor on IPv6
+  addresses made up for privacy), so switch it off on networks you don't trust. The settings
+  window shows the pairing code and allows a phone only to Trayward's own window, by the program
+  the tray started; a program of yours that runs as you could get past that, as it could read
+  your files: it keeps other programs from pairing by mistake, not a program that wants to.
 - **Typing from your phone** (experimental, off until you switch it on, with a PIN, in the
   settings): a phone you allow may send a text to a session, answer its dialog (a permission, a
   question) and stop its turn, as on Windows, with the same checks before each key: nobody used
@@ -289,12 +293,24 @@ Windows: the key is pressed only if the dialog is still the one read.
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
 `~/.local/share/trayward/state.json`; the secrets (away mode's push service, the MQTT broker's
-password, the tokens for GitLab and GitHub) in your keyring. Where `XDG_CONFIG_HOME` or
+password, the tokens for GitLab and GitHub) in your keyring. A locked keyring (after an automatic
+login) is asked to unlock once when Trayward starts, when you change a setting and when you click
+Recheck, only if something you switched on keeps a secret there; never every time it reads. If you
+close its dialog, what's in it isn't used until you click Recheck (or change a setting), and the
+settings say the keyring is locked. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
 `~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
 network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike on Windows, there's no update check: your
 distribution's packages update it.
+
+**Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
+do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service over plain HTTP,
+`all_proxy` for both, and `no_proxy` for the hosts reached without one. Only an `http://` proxy
+(HTTPS goes through it in a tunnel, so it sees only the host's name); a user and password in its
+address go to it as its login and are never shown. Each exchange has a minute at most. Unlike
+Windows, Trayward doesn't check whether a server's certificate was revoked: OpenSSL doesn't ask
+the authorities' revocation lists by itself.
 
 ## What's not there yet
 
