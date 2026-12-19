@@ -193,11 +193,15 @@ impl<S: Shell> Tmux<S> {
         &self.shell
     }
 
-    pub fn socket(&self) -> &str {
+    /// The server's socket, for a test's own `tmux` commands.
+    #[cfg(test)]
+    fn socket(&self) -> &str {
         &self.socket
     }
 
-    pub fn pane(&self) -> &str {
+    /// The pane, for a test's own `tmux` commands.
+    #[cfg(test)]
+    fn pane(&self) -> &str {
         &self.pane
     }
 

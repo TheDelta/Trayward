@@ -1,0 +1,143 @@
+//! What the tray tells its windows over `App1.State` (JSON): the settings' status lines (the GPG
+//! key timer's setup, merge and pull requests, `glab` and `gh`, each host's login) and the live
+//! view's dialog. The same types on both ends, so neither names a field or a tone by hand.
+
+use serde::{Deserialize, Serialize};
+use trayward_core::forge::Forge;
+use trayward_core::status::Status;
+
+/// How what the settings and the live view show stands.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// The followed session's dialog, while its live view is open and it shows one.
+    pub live: Option<Dialog>,
+    /// The GPG key timer's setup.
+    pub gpg: Status,
+    pub forge: Forges,
+}
+
+/// How merge and pull requests stand: on or off and why, each tool, each host's login.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Forges {
+    pub line: Status,
+    #[serde(deserialize_with = "understood")]
+    pub tools: Vec<Tool>,
+    #[serde(deserialize_with = "understood")]
+    pub hosts: Vec<Host>,
+}
+
+/// The entries of a list that this version understands: the tray and its windows can be of
+/// different versions for a while (a package updated while the tray runs), and one entry of a
+/// newer shape mustn't cost the window every line it shows.
+fn understood<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
+}
+
+/// `glab` or `gh`, and how it stands.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tool {
+    pub name: String,
+    pub line: Status,
+}
+
+/// A host a tool knows, and how its login stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Host {
+    /// Without one this version knows, the host isn't shown.
+    pub forge: Forge,
+    #[serde(default)]
+    pub name: String,
+    /// Trayward keeps a token of its own for it.
+    #[serde(default)]
+    pub token: bool,
+    #[serde(default)]
+    pub line: Status,
+}
+
+impl Host {
+    /// What its row is made of: when this changes, the row is made anew (its line changes in
+    /// place).
+    pub fn key(&self) -> (Forge, String, bool) {
+        (self.forge, self.name.clone(), self.token)
+    }
+}
+
+/// The dialog a session shows in tmux, for its live view: what it asks, and the options that
+/// can be picked there (their numbers and labels).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dialog {
+    /// The session.
+    pub id: String,
+    pub text: Vec<String>,
+    pub options: Vec<(u32, String)>,
+}
+
+impl State {
+    /// The state as the tray sent it; nothing known when it doesn't run or sent something else.
+    pub fn parse(json: &str) -> State {
+        serde_json::from_str(json).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trayward_core::status::Tone;
+
+    #[test]
+    fn goes_to_the_window_and_back_as_it_was() {
+        let state = State {
+            live: Some(Dialog { id: "s1".into(), text: vec!["Proceed?".into()], options: vec![(1, "Yes".into())] }),
+            gpg: Status::new(Tone::Good, "✓ gpg-agent"),
+            forge: Forges {
+                line: Status::new(Tone::Warn, "No tool"),
+                tools: vec![Tool { name: "glab".into(), line: Status::new(Tone::Bad, "Not found") }],
+                hosts: vec![Host {
+                    forge: Forge::GitHub,
+                    name: "github.com".into(),
+                    token: true,
+                    line: Status::new(Tone::Busy, "Checking…"),
+                }],
+            },
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        // Tones and forges by name.
+        assert!(json.contains(r#""tone":"warn""#) && json.contains(r#""forge":"github""#), "{json}");
+        assert_eq!(State::parse(&json), state);
+        assert_eq!(state.forge.hosts[0].key(), (Forge::GitHub, "github.com".to_string(), true));
+        // The tray doesn't run, or an older one sent less: what's missing is its default.
+        assert_eq!(State::parse(""), State::default());
+        assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).gpg, Status::new(Tone::Bad, "x"));
+        assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).live, None);
+    }
+
+    /// A tray of another version: what this window doesn't know costs only itself.
+    #[test]
+    fn keeps_what_it_understands_of_another_versions_state() {
+        let newer = r#"{"later":1,"gpg":{"tone":"sparkling","text":"x","more":true},
+            "live":{"id":"s1","asked":"new"},
+            "forge":{"line":{"text":"on"},
+                "tools":[{"name":"glab"},{"name":"gh","line":{"tone":"good","text":"ok"},"path":"/usr/bin/gh"},7],
+                "hosts":[{"forge":"gitea","name":"git.example.com"},{"forge":"github","name":"github.com"}]}}"#;
+        let state = State::parse(newer);
+        // A tone it doesn't know is a plain line, not a lost state.
+        assert_eq!(state.gpg, Status::new(Tone::Plain, "x"));
+        assert_eq!(state.live, Some(Dialog { id: "s1".into(), ..Dialog::default() }));
+        assert_eq!(state.forge.line, Status::new(Tone::Plain, "on"));
+        let tools: Vec<&str> = state.forge.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tools, ["glab", "gh"]);
+        assert_eq!(state.forge.tools[1].line, Status::new(Tone::Good, "ok"));
+        // A forge it doesn't know isn't shown; the others are.
+        assert_eq!(state.forge.hosts.len(), 1);
+        assert_eq!(state.forge.hosts[0].key(), (Forge::GitHub, "github.com".to_string(), false));
+    }
+}

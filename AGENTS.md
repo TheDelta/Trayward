@@ -248,6 +248,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   send.rs            typing from a phone into a session that runs in tmux: the core's decision and checks,
                      whether a session's terminal is tmux (found out on the side); a dialog read or answered
   live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
+  state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the live
+                     view's dialog; typed the same on both ends
   sysmon.rs          the system monitor's readings: /proc, the network adapters, the disks, AMD's and NVIDIA's GPUs
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,

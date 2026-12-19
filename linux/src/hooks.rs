@@ -16,7 +16,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use trayward_core::hook::{self, HookMessage};
-use trayward_core::os;
+use trayward_core::{os, tracking};
+
+/// How Claude Code's hooks (in its folder `config_dir`) stand for this app's tray program: on,
+/// off, or naming another program (moved since they were added).
+pub fn state(config_dir: &Path) -> tracking::State {
+    crate::program::tray().map_or(tracking::State::Off, |tray| tracking::current_for(config_dir, &tray))
+}
 
 /// How long either end waits for the other.
 const WAIT: Duration = Duration::from_secs(2);
@@ -147,6 +153,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trayward-hooks-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn the_hooks_stand_as_they_name_this_program() {
+        let dir = folder("state");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(state(&dir), tracking::State::Off);
+        let me = crate::program::tray().unwrap();
+        tracking::set_for(&dir, true, &me).unwrap();
+        assert_eq!(state(&dir), tracking::State::On);
+        // Added for a program somewhere else: to be updated.
+        tracking::set_for(&dir, true, "/opt/elsewhere/trayward").unwrap();
+        assert_eq!(state(&dir), tracking::State::Outdated);
+        tracking::set_for(&dir, false, &me).unwrap();
+        assert_eq!(state(&dir), tracking::State::Off);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -297,10 +297,6 @@ mod nvml {
             unsafe { (self.shutdown)() };
         }
     }
-
-    // SAFETY: NVML's calls are thread-safe (its documentation says so); the sampler uses it from
-    // its one thread.
-    unsafe impl Send for Nvml {}
 }
 
 #[cfg(test)]

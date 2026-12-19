@@ -7,6 +7,7 @@
 //! and answers it: `live.rs` in the tray).
 
 use crate::i18n::t;
+use crate::state::Dialog;
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::RefCell;
@@ -132,11 +133,11 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
     bar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     bar.append(&asks);
     bar.append(&buttons);
-    let shown = RefCell::new(serde_json::Value::Null);
+    let shown: RefCell<Option<Dialog>> = RefCell::new(None);
     let (session, shown_bar) = (id.to_string(), bar.clone());
     super::follow_state(alive, move |state| {
         super::tray_call(super::TRAY_APP, "Look", Some(&(session.as_str(),).to_variant()));
-        let dialog = of_session(&state["live"], &session);
+        let dialog = of_session(state.live.as_ref(), &session);
         if *shown.borrow() == dialog {
             return;
         }
@@ -144,17 +145,11 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
         while let Some(child) = buttons.first_child() {
             buttons.remove(&child);
         }
-        let options = dialog["options"].as_array().cloned().unwrap_or_default();
+        let (text, options) = dialog.map(|d| (d.text, d.options)).unwrap_or_default();
         shown_bar.set_visible(!options.is_empty());
-        let text: Vec<&str> = dialog["text"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
         asks.set_text(&text.join("\n"));
-        for option in options {
-            let (Some(number), Some(label)) =
-                (option[0].as_u64().and_then(|n| u32::try_from(n).ok()), option[1].as_str())
-            else {
-                continue;
-            };
-            let button = gtk::Button::with_label(label);
+        for (number, label) in options {
+            let button = gtk::Button::with_label(&label);
             let session = session.clone();
             let all = buttons.clone();
             button.connect_clicked(move |_| {
@@ -170,8 +165,8 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
 }
 
 /// The live view's dialog the tray sent, if it's session `id`'s.
-fn of_session(dialog: &serde_json::Value, id: &str) -> serde_json::Value {
-    if dialog["id"].as_str() == Some(id) { dialog.clone() } else { serde_json::Value::Null }
+fn of_session(dialog: Option<&Dialog>, id: &str) -> Option<Dialog> {
+    dialog.filter(|d| d.id == id).cloned()
 }
 
 /// What the window's title says under "Live view": the session's project and title.

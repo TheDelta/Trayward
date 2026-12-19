@@ -110,16 +110,28 @@ fn push<T: Send + 'static>(
     build: impl FnOnce(&T, &adw::NavigationView) -> gtk::Widget + 'static,
 ) {
     let (stack, scroll) = loading();
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
-    view.set_content(Some(&stack));
-    nav.push(&adw::NavigationPage::builder().title(title).child(&view).build());
+    show(nav, title, &stack);
     let nav = nav.clone();
     glib::spawn_future_local(async move {
         let Ok(found) = gio::spawn_blocking(work).await else { return };
         scroll.set_child(Some(&build(&found, &nav)));
         stack.set_visible_child_name("shown");
     });
+}
+
+/// Pushes a page titled `title` with `content` over the others.
+fn show(nav: &adw::NavigationView, title: &str, content: &impl IsA<gtk::Widget>) {
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(content));
+    nav.push(&adw::NavigationPage::builder().title(title).child(&view).build());
+}
+
+/// A page of what's already counted (no thread to wait for), scrolled.
+fn scrolled(content: &gtk::Widget) -> gtk::ScrolledWindow {
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+    scroll.set_child(Some(content));
+    scroll
 }
 
 /// This PC's Claude Code.
@@ -297,6 +309,7 @@ fn activity(o: &Overview) -> gtk::Widget {
 /// only on the overview of all projects).
 fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk::Widget {
     use super::lists;
+    use trayward_core::lists as found;
     let all = group(t("Lists"));
     let (from, to) = (o.from, o.to);
     let calls = opens(row(t("Tool calls"), Some(t("Each call, the newest first")), ""), {
@@ -304,7 +317,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::calls(&roots(), from, to);
             push(&nav, t("Tool calls"), work, |c: &Vec<stats::CallRow>, _| {
-                lists::page(c.clone(), lists::call_matches, None, lists::call_row)
+                lists::unsorted(c.clone(), found::call_matches, lists::call_row)
             });
         }
     });
@@ -314,8 +327,8 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         move || {
             let work = move || stats::files(&roots(), from, to);
             push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-                let sort = lists::sorts(FileSort::Edits, trayward_core::lists::sort_files);
-                lists::page(f.clone(), lists::file_matches, Some(sort), lists::file_row)
+                let sort = lists::Sort { first: FileSort::Edits, sort: found::sort_files };
+                lists::page(f.clone(), found::file_matches, Some(sort), lists::file_row)
             });
         }
     });
@@ -325,19 +338,12 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         let turns = opens(row(t("Longest turns"), Some(t("From a prompt to its last step")), ""), {
             let nav = nav.clone();
             move || {
-                let turns = longest.clone();
-                push(
-                    &nav,
-                    t("Longest turns"),
-                    move || turns,
-                    |list: &Vec<stats::TurnRow>, nav| {
-                        let nav = nav.clone();
-                        lists::page(list.clone(), lists::turn_matches, None, move |r| {
-                            let (id, title, nav) = (r.id.clone(), r.title.clone(), nav.clone());
-                            opens(lists::turn_row(r), move || open_session(&nav, &id, &title))
-                        })
-                    },
-                );
+                let over = nav.clone();
+                let list = lists::unsorted(longest.clone(), found::turn_matches, move |r| {
+                    let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
+                    opens(lists::turn_row(r), move || open_session(&nav, &id, &title))
+                });
+                show(&nav, t("Longest turns"), &scrolled(&list));
             }
         });
         all.add(&turns);
@@ -347,19 +353,12 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         let failed = opens(row(t("Common failures"), Some(t("Alike errors grouped")), ""), {
             let nav = nav.clone();
             move || {
-                let found = failures.clone();
-                push(
-                    &nav,
-                    t("Common failures"),
-                    move || found,
-                    move |list: &Vec<stats::Failure>, nav| {
-                        let nav = nav.clone();
-                        lists::page(list.clone(), lists::failure_matches, None, move |f| {
-                            let (signature, nav) = (f.signature.clone(), nav.clone());
-                            opens(lists::failure_row(f), move || open_failure(&nav, &signature, from, to))
-                        })
-                    },
-                );
+                let over = nav.clone();
+                let list = lists::unsorted(failures.clone(), found::failure_matches, move |f| {
+                    let (signature, nav) = (f.signature.clone(), over.clone());
+                    opens(lists::failure_row(f), move || open_failure(&nav, &signature, from, to))
+                });
+                show(&nav, t("Common failures"), &scrolled(&list));
             }
         });
         all.add(&failed);
@@ -373,8 +372,8 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::sessions(&roots(), &archived());
             push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
                 let nav = nav.clone();
-                let sort = lists::sorts(SessionSort::Recent, trayward_core::lists::sort_sessions);
-                lists::page(list.clone(), lists::session_matches, Some(sort), move |s| {
+                let sort = lists::Sort { first: SessionSort::Recent, sort: found::sort_sessions };
+                lists::page(list.clone(), found::session_matches, Some(sort), move |s| {
                     let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
                     opens(lists::session_row(s), move || open_session(&nav, &id, &title))
                 })
@@ -388,8 +387,8 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let work = || stats::projects(&stats::sessions(&roots(), &archived()));
             push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
                 let nav = nav.clone();
-                let sort = lists::sorts(ProjectSort::Recent, trayward_core::lists::sort_projects);
-                lists::page(list.clone(), lists::project_matches, Some(sort), move |p| {
+                let sort = lists::Sort { first: ProjectSort::Recent, sort: found::sort_projects };
+                lists::page(list.clone(), found::project_matches, Some(sort), move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
                     opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
                 })
@@ -414,7 +413,7 @@ fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) 
         calls
     };
     push(nav, signature, work, |c: &Vec<stats::CallRow>, _| {
-        super::lists::page(c.clone(), super::lists::call_matches, None, super::lists::call_row)
+        super::lists::unsorted(c.clone(), trayward_core::lists::call_matches, super::lists::call_row)
     });
 }
 
@@ -539,7 +538,7 @@ fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
     if !d.storage.is_empty() {
         let storage = group(t("Space on disk"));
         for u in &d.storage {
-            storage.add(&row(&storage_label(&u.label), None, &stats::bytes(u.size.bytes)));
+            storage.add(&row(&trayward_core::lists::session_file_label(&u.label), None, &stats::bytes(u.size.bytes)));
         }
         content.append(&storage);
     }
@@ -587,19 +586,6 @@ fn resume_row(resume: String) -> adw::ActionRow {
     });
     command.add_suffix(&copy);
     command
-}
-
-/// What a session's files are, in the app's language (a folder of its own by its name).
-fn storage_label(label: &str) -> String {
-    match label {
-        "Transcript" => t("Transcript"),
-        "Subagent transcripts" => t("Subagent transcripts"),
-        "Saved tool output" => t("Saved tool output"),
-        "File history" => t("File history"),
-        "Session environment" => t("Session environment"),
-        other => return other.to_string(),
-    }
-    .to_string()
 }
 
 /// The weeks, newest first: Monday to Sunday, each with what Claude did in it.

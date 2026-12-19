@@ -395,9 +395,6 @@ fn list_tools(ui: &Ui, y: f32, search: &str) -> Result<f32> {
     Ok(w + 8.0 + b + 12.0)
 }
 
-/// Case-insensitive match of `search` in any of `fields`.
-pub(super) use trayward_core::lists::matches;
-
 /// The sort pills of a list: the selected one shows its direction.
 pub(super) fn sort_items<T: Copy + PartialEq>(
     all: &[T],
@@ -428,10 +425,7 @@ pub(super) fn call_rows(l: &Listing<CallRow>, filter: &Filter, search: &str, ord
             Filter::Tool(t) => r.call.tool == *t,
             Filter::Error(sig) => r.call.signature().as_ref() == Some(sig),
         })
-        .filter(|(_, r)| {
-            let session = r.session.as_ref().map_or("", |(_, t)| t.as_str());
-            matches(search, &[&r.call.tool, &r.call.detail, r.call.error.as_deref().unwrap_or(""), session])
-        })
+        .filter(|(_, r)| trayward_core::lists::call_matches(r, search))
         .map(|(i, _)| i)
         .collect();
     // Listed newest first.
@@ -448,7 +442,7 @@ pub(super) fn indices<T>(all: &[T], picked: &[&T]) -> Vec<usize> {
 }
 
 pub(super) fn file_rows<'a>(l: &'a Listing<FileRow>, search: &str, order: &Order) -> Vec<&'a FileRow> {
-    let mut rows: Vec<&FileRow> = l.items.iter().filter(|f| matches(search, &[&f.path])).collect();
+    let mut rows: Vec<&FileRow> = l.items.iter().filter(|f| trayward_core::lists::file_matches(f, search)).collect();
     trayward_core::lists::sort_files(&mut rows, order.files, order.files_desc);
     rows
 }
@@ -469,7 +463,7 @@ pub(super) fn session_rows<'a>(
     let mut rows: Vec<&SessionInfo> = l
         .iter()
         .filter(|s| archived.is_none_or(|a| s.archived == a))
-        .filter(|s| matches(search, &[&s.title, &s.project, &s.id, s.distro.as_deref().unwrap_or("")]))
+        .filter(|s| trayward_core::lists::session_matches(s, search))
         .collect();
     trayward_core::lists::sort_sessions(&mut rows, order.sessions, order.sessions_desc);
     rows

@@ -7,12 +7,31 @@ use super::jobs::lately;
 use crate::web::router::Answer;
 use crate::web::screen::Dialog;
 
-/// The dialog the live view read last: the session's id, the dialog (none found), when (ms).
-pub type LiveRead = (String, Option<Dialog>, i64);
+/// The dialog the live view read last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveRead {
+    /// The session it was read in.
+    pub id: String,
+    /// The dialog; none found.
+    pub dialog: Option<Dialog>,
+    /// When (unix ms).
+    pub at: i64,
+}
+
+impl LiveRead {
+    pub fn new(id: impl Into<String>, dialog: Option<Dialog>, at: i64) -> LiveRead {
+        LiveRead { id: id.into(), dialog, at }
+    }
+
+    /// The dialog, if it was read in session `id`.
+    fn of(&self, id: &str) -> Option<&Dialog> {
+        self.dialog.as_ref().filter(|_| self.id == id)
+    }
+}
 
 /// Whether the live view read session `id`'s dialog less than [`LIVE_LOOK_GAP_MS`] ago.
 pub fn read_lately(read: Option<&LiveRead>, id: &str, now: i64) -> bool {
-    read.is_some_and(|(at, _, when)| at == id && lately(*when, now, LIVE_LOOK_GAP_MS))
+    read.is_some_and(|r| r.id == id && lately(r.at, now, LIVE_LOOK_GAP_MS))
 }
 
 /// What the live view shows of session `id`'s dialog while it `waits` for you, from what was
@@ -20,8 +39,8 @@ pub fn read_lately(read: Option<&LiveRead>, id: &str, now: i64) -> bool {
 /// and No, a question's own, Submit; not a question's field, typed into in the terminal).
 /// Nothing for another session's, or once it doesn't wait.
 pub fn live_choices(read: Option<&LiveRead>, id: &str, waits: bool) -> (Vec<String>, Vec<(u32, String)>) {
-    match read {
-        Some((at, Some(dialog), _)) if at == id && waits => {
+    match read.and_then(|r| r.of(id)) {
+        Some(dialog) if waits => {
             let picks = dialog.answers().into_iter().filter(|c| !c.typed);
             (dialog.text.clone(), picks.map(|c| (c.number, c.label.clone())).collect())
         }
@@ -33,11 +52,8 @@ pub fn live_choices(read: Option<&LiveRead>, id: &str, waits: bool) -> (Vec<Stri
 /// that was `read` there (its key goes along, so the helper presses nothing if another one
 /// shows by then), if it's one of the options that can be picked there.
 pub fn live_answer(read: &LiveRead, id: &str, number: u32) -> Option<Answer> {
-    let (at, Some(dialog), _) = read else { return None };
+    let dialog = read.of(id)?;
     let choice = dialog.answers().into_iter().find(|c| c.number == number && !c.typed)?;
-    if at != id {
-        return None;
-    }
     Some(Answer { number, label: choice.label.clone(), key: dialog.key()?, text: None, tab: None })
 }
 
@@ -113,7 +129,7 @@ impl Dialogs {
         self.looking = false;
         let current = read_current(started, self.reads, pressing);
         if current {
-            self.read = Some((id, dialog, now));
+            self.read = Some(LiveRead { id, dialog, at: now });
         }
         current
     }
@@ -122,7 +138,7 @@ impl Dialogs {
     /// dropped.
     pub fn pressed(&mut self, id: &str) -> bool {
         self.reads = self.reads.wrapping_add(1);
-        let dropped = self.read.as_ref().is_some_and(|(at, ..)| at == id);
+        let dropped = self.read.as_ref().is_some_and(|r| r.id == id);
         if dropped {
             self.read = None;
         }
@@ -170,7 +186,7 @@ mod tests {
 
     #[test]
     fn the_live_view_offers_only_what_a_phone_may_pick() {
-        let read: LiveRead = ("s1".into(), Some(permission()), 1_000);
+        let read = LiveRead::new("s1", Some(permission()), 1_000);
         let (text, options) = live_choices(Some(&read), "s1", true);
         assert_eq!(text.last().map(String::as_str), Some("Do you want to proceed?"));
         assert_eq!(options, [(1, "Yes".to_string()), (3, "No".to_string())], "nothing that lasts");
@@ -178,13 +194,13 @@ mod tests {
         let none = (Vec::new(), Vec::new());
         assert_eq!(live_choices(Some(&read), "s2", true), none);
         assert_eq!(live_choices(Some(&read), "s1", false), none);
-        assert_eq!(live_choices(Some(&("s1".into(), None, 1_000)), "s1", true), none);
+        assert_eq!(live_choices(Some(&LiveRead::new("s1", None, 1_000)), "s1", true), none);
         assert_eq!(live_choices(None, "s1", true), none);
     }
 
     #[test]
     fn the_live_view_answers_only_the_dialog_it_read() {
-        let read: LiveRead = ("s1".into(), Some(permission()), 1_000);
+        let read = LiveRead::new("s1", Some(permission()), 1_000);
         let answer = live_answer(&read, "s1", 3).unwrap();
         assert_eq!((answer.number, answer.label.as_str()), (3, "No"));
         // The key of what was read goes along: the helper presses nothing for another dialog.
@@ -193,12 +209,12 @@ mod tests {
         assert!(live_answer(&read, "s1", 2).is_none());
         assert!(live_answer(&read, "s1", 7).is_none());
         assert!(live_answer(&read, "s2", 1).is_none());
-        assert!(live_answer(&("s1".into(), None, 1_000), "s1", 1).is_none());
+        assert!(live_answer(&LiveRead::new("s1", None, 1_000), "s1", 1).is_none());
     }
 
     #[test]
     fn the_live_view_reads_a_dialog_again_after_a_while() {
-        let read: LiveRead = ("s1".into(), None, 10_000);
+        let read = LiveRead::new("s1", None, 10_000);
         assert!(read_lately(Some(&read), "s1", 10_000 + LIVE_LOOK_GAP_MS - 1));
         assert!(!read_lately(Some(&read), "s1", 10_000 + LIVE_LOOK_GAP_MS));
         assert!(!read_lately(Some(&read), "s2", 10_000));
@@ -230,7 +246,7 @@ mod tests {
 
     #[test]
     fn the_live_view_presses_only_what_it_can_now() {
-        let read: LiveRead = ("s1".into(), Some(permission()), 1_000);
+        let read = LiveRead::new("s1", Some(permission()), 1_000);
         let Pick::Press(answer) = live_pick(Some(&read), "s1", 1, true, false) else { panic!("pressed") };
         assert_eq!((answer.number, answer.label.as_str()), (1, "Yes"));
         // An option the dialog read hasn't (an older window): it shows what was read.
