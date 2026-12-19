@@ -1,7 +1,10 @@
-//! Numbers and times as the windows show them, in the user's language.
+//! Numbers, times and the lines the windows' rows say, in the user's language: kept apart from
+//! the windows' widgets so they're tested.
 
-use crate::i18n::f;
+use crate::i18n::{f, t};
+use crate::state::{Web, WebPhase};
 use trayward_core::i18n::{self, Lang};
+use trayward_core::mailbox::InboxRow;
 
 /// A count with its thousands grouped: `12,345` (German `12.345`).
 pub fn count(n: u64) -> String {
@@ -27,10 +30,89 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
+/// What the web companion's status row says: where it is (`web`, none while the tray doesn't
+/// run), or that the demo doesn't listen.
+pub fn web_phase(web: Option<&Web>, demo: bool) -> String {
+    let Some(web) = web else { return t("Trayward isn't running").to_string() };
+    match web.phase {
+        Some(WebPhase::Listening) => match web.listening.first() {
+            Some(at) => f("Listening on https://{0}", &[at]),
+            None => t("Listening").to_string(),
+        },
+        Some(WebPhase::Starting) => t("Starting…").to_string(),
+        Some(WebPhase::NoNetwork) => t("No private network: it listens once there is one").to_string(),
+        Some(WebPhase::Failed) => web.failure.clone().unwrap_or_default(),
+        Some(WebPhase::Off | WebPhase::Unknown) => t("Off").to_string(),
+        None if demo => t("Not in the demo: it doesn't listen").to_string(),
+        None => t("Off").to_string(),
+    }
+}
+
+/// How many phones are paired: `None yet`, `1 phone`, `3 phones`.
+pub fn phones(n: usize) -> String {
+    match n {
+        0 => t("None yet").to_string(),
+        1 => t("1 phone").to_string(),
+        n => f("{0} phones", &[&n]),
+    }
+}
+
+/// An inbox's line: `2 unread · 14h · 26 handled, the last 2h ago · a session works there`.
+pub fn inbox_line(inbox: &InboxRow) -> String {
+    let unread = match &inbox.waiting {
+        Some(waited) => f("{0} unread · {1}", &[&inbox.unread, waited]),
+        None => f("{0} unread", &[&inbox.unread]),
+    };
+    let done = match &inbox.last_done {
+        Some(ago) => f("{0} handled, the last {1} ago", &[&inbox.done, ago]),
+        None => f("{0} handled", &[&inbox.done]),
+    };
+    let mut parts = vec![unread, done];
+    if inbox.session {
+        parts.push(t("a session works there").to_string());
+    }
+    parts.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use trayward_core::i18n::Choice;
+
+    #[test]
+    fn says_how_the_web_companion_stands() {
+        i18n::set(Choice::English);
+        let web = |phase, listening: &[&str], failure: Option<&str>| Web {
+            phase,
+            listening: listening.iter().map(ToString::to_string).collect(),
+            failure: failure.map(str::to_string),
+            ..Web::default()
+        };
+        let listening = web(Some(WebPhase::Listening), &["192.168.1.20:47832"], None);
+        assert_eq!(web_phase(Some(&listening), false), "Listening on https://192.168.1.20:47832");
+        assert_eq!(web_phase(Some(&web(Some(WebPhase::Listening), &[], None)), false), "Listening");
+        assert_eq!(web_phase(Some(&web(Some(WebPhase::Off), &[], None)), false), "Off");
+        assert_eq!(web_phase(Some(&web(Some(WebPhase::Unknown), &[], None)), false), "Off");
+        assert_eq!(web_phase(Some(&web(Some(WebPhase::Starting), &[], None)), false), "Starting…");
+        assert!(web_phase(Some(&web(Some(WebPhase::NoNetwork), &[], None)), false).starts_with("No private network"));
+        let failed = web(Some(WebPhase::Failed), &[], Some("Port 1 is taken"));
+        assert_eq!(web_phase(Some(&failed), false), "Port 1 is taken");
+        assert_eq!(web_phase(Some(&web(None, &[], None)), true), "Not in the demo: it doesn't listen");
+        assert_eq!(web_phase(Some(&web(None, &[], None)), false), "Off");
+        assert_eq!(web_phase(None, false), "Trayward isn't running");
+        assert_eq!((phones(0).as_str(), phones(1).as_str(), phones(3).as_str()), ("None yet", "1 phone", "3 phones"));
+    }
+
+    #[test]
+    fn says_how_an_inbox_stands() {
+        i18n::set(Choice::English);
+        let mut inbox = InboxRow { name: "shop".into(), unread: 2, done: 26, ..InboxRow::default() };
+        assert_eq!(inbox_line(&inbox), "2 unread · 26 handled");
+        inbox.waiting = Some("14h".into());
+        inbox.last_done = Some("2h".into());
+        inbox.session = true;
+        assert_eq!(inbox_line(&inbox), "2 unread · 14h · 26 handled, the last 2h ago · a session works there");
+    }
 
     #[test]
     fn groups_thousands_as_the_language_does() {

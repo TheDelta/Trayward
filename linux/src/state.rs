@@ -1,12 +1,14 @@
-//! What the tray tells its windows over `App1.State` (JSON): the settings' status lines (the GPG
+//! What the tray tells its windows (JSON): over `App1.State` the settings' status lines (the GPG
 //! key timer's setup, merge and pull requests, `glab` and `gh`, each host's login, the mailbox's
-//! folder and inboxes, the extensions' files) and the open live views' dialogs. The same types on
-//! both ends, so neither names a field or a tone by hand.
+//! folder and inboxes, the extensions' files) and the open live views' dialogs; over `Web1.State`
+//! how the web companion stands ([`Web`]). The same types on both ends, so neither names a field
+//! or a tone by hand.
 
 use serde::{Deserialize, Serialize};
 use trayward_core::forge::Forge;
 use trayward_core::mailbox::InboxRow;
 use trayward_core::status::Status;
+use trayward_core::web::activity::Row;
 
 /// How what the settings and the live view show stands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -143,6 +145,88 @@ impl State {
     }
 }
 
+/// How the web companion stands, for the settings window (`Web1.State`): never a device's key.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Web {
+    /// Where it is; none in the demo, where nothing listens.
+    pub phase: Option<WebPhase>,
+    /// The addresses it listens on, while it does.
+    pub listening: Vec<String>,
+    /// Why it couldn't start.
+    pub failure: Option<String>,
+    /// The PC's public addresses it found and left out.
+    pub public: Vec<String>,
+    pub cert: Option<Cert>,
+    /// The pairing code the pairing window shows, or why there's none.
+    pub code: Option<PairCode>,
+    /// A phone that sent the code and asks to pair.
+    pub asking: Option<Asking>,
+    #[serde(deserialize_with = "understood")]
+    pub devices: Vec<Device>,
+    /// A PIN for typing from phones is kept.
+    pub pin: bool,
+    /// What phones did and tried, the newest first.
+    #[serde(deserialize_with = "understood")]
+    pub activity: Vec<Row>,
+}
+
+/// Where the web companion is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebPhase {
+    Off,
+    Starting,
+    Listening,
+    /// No private network to listen on.
+    NoNetwork,
+    Failed,
+    /// One a newer tray knows: shown as off.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Its certificates' fingerprints, to compare on the phone, and until when the CA holds (unix s).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cert {
+    pub ca: String,
+    pub ca_until: i64,
+    pub server: String,
+}
+
+/// A pairing code: the address its QR code holds, the page's address, and how long it lasts; or
+/// why there's none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PairCode {
+    pub url: String,
+    pub address: String,
+    pub seconds_left: i64,
+    pub error: Option<String>,
+}
+
+/// A phone asking to pair: its name, the number both show, where it asks from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asking {
+    pub name: String,
+    pub check: String,
+    pub from: String,
+}
+
+/// A paired phone: its id, name, when it paired and was last seen (unix ms), and its right to
+/// type.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub paired_at: i64,
+    pub last_seen: i64,
+    pub may_send: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +277,32 @@ mod tests {
         assert!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).dialogs.is_empty());
         assert_eq!(state.dialog_of("s1").map(|d| d.key.as_str()), Some("k"));
         assert_eq!(state.dialog_of("s2"), None);
+    }
+
+    #[test]
+    fn the_web_companions_state_goes_to_the_window_and_back() {
+        let web = Web {
+            phase: Some(WebPhase::Listening),
+            listening: vec!["192.168.1.20:47100".into()],
+            cert: Some(Cert { ca: "AB:CD".into(), ..Cert::default() }),
+            code: Some(PairCode { url: "https://x/#c".into(), seconds_left: 30, ..PairCode::default() }),
+            asking: Some(Asking { name: "Pixel".into(), check: "482 913".into(), from: "192.168.1.30".into() }),
+            devices: vec![Device { id: "d1".into(), name: "Pixel".into(), may_send: true, ..Device::default() }],
+            pin: true,
+            activity: vec![Row { headline: "Pixel sent".into(), detail: "now".into(), tone: Tone::Good }],
+            ..Web::default()
+        };
+        let json = serde_json::to_string(&web).unwrap();
+        assert!(json.contains(r#""phase":"listening""#), "{json}");
+        assert_eq!(serde_json::from_str::<Web>(&json).unwrap(), web);
+        // The demo's: nothing but the log; a newer tray's phase, and a device of a shape this
+        // window doesn't know, cost only themselves.
+        let demo: Web = serde_json::from_str(r#"{"activity":[]}"#).unwrap();
+        assert_eq!(demo.phase, None);
+        let newer: Web =
+            serde_json::from_str(r#"{"phase":"sleeping","devices":[{"id":"d1","name":"P"},7],"later":1}"#).unwrap();
+        assert_eq!(newer.phase, Some(WebPhase::Unknown));
+        assert_eq!(newer.devices.len(), 1);
     }
 
     /// A tray of another version: what this window doesn't know costs only itself.

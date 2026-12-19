@@ -41,7 +41,7 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let stack = adw::ViewStack::new();
     let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build();
     header.set_title_widget(Some(&switcher));
-    let (window, toasts) = frame(app, t("Trayward settings"), (760, 720), &header, &stack);
+    let (window, toasts) = frame(app, t("Trayward settings"), (760, 720), &header, &stack, true);
     let prefs = Rc::new(RefCell::new(Prefs::load()));
     let page = adw::PreferencesPage::new();
     fill(&page, &prefs, &toasts);
