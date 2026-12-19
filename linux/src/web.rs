@@ -64,8 +64,13 @@ impl Web {
     /// Starts the companion's thread with the `devices` paired before; its reports go to
     /// `post`.
     pub fn start(devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
+        Web::start_in(cert::STORE, devices, post)
+    }
+
+    /// [`Web::start`] with its certificates in `store` (a test's own).
+    fn start_in(store: &str, devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
         let page = Arc::new(Page::new(site::FILES));
-        let commands = companion::spawn(System::new(cert::STORE, page.clone()), devices, post);
+        let commands = companion::spawn(System::new(store, page.clone()), devices, post);
         Web {
             commands,
             page,
@@ -345,5 +350,79 @@ mod tests {
         assert_eq!(v["devices"][0]["name"], "Pixel");
         assert_eq!(v["devices"][0]["may_send"], false);
         assert!(!v.to_string().contains("secret-hash"));
+    }
+
+    /// The companion as the tray runs it, switched off, its certificates in a folder of the
+    /// test's own: it takes what the window asks, keeps what the companion reports, and tells the
+    /// page nothing while off.
+    #[test]
+    fn runs_the_companion_as_the_window_asks() {
+        let store = std::env::temp_dir().join(format!("trayward-web-store-{}", std::process::id()));
+        std::fs::create_dir_all(&store).unwrap();
+        let (reports, reported) = std::sync::mpsc::channel();
+        let reports = Mutex::new(reports);
+        let mut web = Web::start_in(&store.to_string_lossy(), Vec::new(), move |r| {
+            let _ = reports.lock().unwrap().send(r);
+        });
+        web.configure(false, 47100, None, false);
+        for ask in [
+            Ask::Pair,
+            Ask::CancelPair,
+            Ask::Answer(true),
+            Ask::Revoke("d1".into()),
+            Ask::RevokeAll,
+            Ask::MaySend("d1".into(), true),
+            Ask::Renew,
+        ] {
+            web.ask(ask);
+        }
+        // Pairing while off: no code, and why.
+        let code = (0..50).find_map(|_| match reported.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Report::Code(code)) => Some(code),
+            _ => None,
+        });
+        assert!(matches!(code, Some(Err(_))), "{code:?}");
+        // Forgetting removes the certificates and their folder.
+        web.ask(Ask::Forget);
+        web.stop();
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !store.exists()
+        });
+        assert!(gone, "Forget leaves no certificate behind");
+        assert!(reported.try_iter().count() > 0, "it reported how it stands");
+        let asking =
+            Asking { name: "iPhone".into(), from: "192.168.1.30".parse().unwrap(), expires: 9, check: "1".into() };
+        assert_eq!(web.report(Report::Asking(Some(asking))), None);
+        assert_eq!(web.asking().map(|a| a.name.as_str()), Some("iPhone"));
+        let listening =
+            State { phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]), ..State::default() };
+        web.report(Report::State(listening));
+        assert!(web.listening() && web.asking().is_some());
+        // It stopped listening: nobody can be asking.
+        web.report(Report::State(State::default()));
+        assert!(!web.listening() && web.asking().is_none());
+        web.report(Report::Code(Err("no network".into())));
+        let devices = vec![Device { id: "d1".into(), ..Device::default() }];
+        assert_eq!(web.report(Report::Devices(devices.clone())), Some(devices.clone()));
+        let v: Value = serde_json::from_str(&web.json(&devices, 0)).unwrap();
+        assert_eq!((v["phase"].as_str(), v["pin"].as_bool()), (Some("off"), Some(false)));
+        assert_eq!(v["code"]["error"], "no network");
+        // Off: the page gets nothing, no live view is read.
+        let status = data::Status::default();
+        web.publish(&status, 0);
+        assert!(web.live_ids().is_empty());
+        web.follow(std::collections::HashMap::new(), &|_: String, _: u64, _: Value| {});
+        web.feed("s1", 1, Value::Null);
+        // Its status for the page, as on: sent once, then again only when it changed.
+        web.on = true;
+        web.publish(&status, 1_000);
+        web.publish(&status, 1_500);
+        assert!(web.live_ids().is_empty(), "no session shows");
+        let pin = Pin::new("a long enough pin 4711").ok();
+        web.configure(false, 47100, pin, true);
+        assert!(!web.on);
+        let _ = std::fs::remove_dir_all(&store);
+        assert!(terminals().not_here.contains("tmux"));
     }
 }

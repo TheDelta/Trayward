@@ -137,7 +137,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     the release build as an artifact). The coverage report's file paths are made
     relative to the repository before upload: llvm-cov writes absolute Windows paths,
     which the scanner on Linux couldn't match to the sources. Rust runs on Windows because the app only
-    builds there (`build.rs` needs the Windows SDK's `rc.exe`). "Core on Linux" runs Clippy and the tests of the core
+    builds there (`build.rs` needs the Windows SDK's `rc.exe`). "Core on Linux" runs Clippy and the tests (measured) of the core
     crate (`core/`) and of the Linux app (`linux/`, with libdbus's headers installed) on Linux, so the logic keeps building and working on other systems (its Linux module
     `os/linux/` and the fallbacks it takes from `os/other.rs` are tested only there; the runner has
     OpenSSL's headers), and Clippy for FreeBSD, where the core runs on `os/other.rs` alone, so no
@@ -294,11 +294,15 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   module's folder, so the core got none. "Lint and checks" runs the release scripts' tests
   again under coverage.py and uploads `coverage-python` (Cobertura XML) for it too, and the
   web companion's page's tests under Node's runner (`coverage-js`, lcov with relative paths).
-  **Coverage** aims at 80 % overall, Sonar's bar for new code: the windows are laid out
-  and drawn in tests into memory (`gfx::testing::offscreen`, no window). Left out of it,
-  with the reason in `sonar-project.properties`: `app/` (event handling and window
+  "Core on Linux" measures the core and the Linux app the same way (`coverage-rust-linux`), and
+  the SonarQube job passes both Rust reports. **Coverage** aims at 80 % overall, Sonar's bar for
+  new code: the windows are laid out and drawn in tests into memory (`gfx::testing::offscreen`,
+  no window), and the Linux app's D-Bus parts run on a bus its tests start (`linux/src/test_bus.rs`,
+  `dbus-daemon` with stand-ins for the tray, notifications, KWin, the idle monitor). Left out of
+  it, with the reason in `sonar-project.properties`: `app/` (event handling and window
   procedures), the Win32 glue that only runs with real windows (`win.rs`, `edit.rs`,
-  `menu.rs`, `uia.rs`, `main.rs`). HTTP and TLS are tested against a server on 127.0.0.1. It runs for `main` and for pull
+  `menu.rs`, `uia.rs`, `main.rs`); on Linux the entry points, the tray's wiring
+  (`app/run.rs`), the GTK windows' widgets, X11 and the keyring. HTTP and TLS are tested against a server on 127.0.0.1. It runs for `main` and for pull
   requests from this repository only: a fork's pull request gets no secrets in its run,
   and is analyzed once merged. (It used to run on `workflow_run` to analyze forks too,
   checking out their code next to the token; Scorecard and CodeQL rightly flag that
