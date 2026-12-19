@@ -1358,7 +1358,9 @@ fn resolve(
 ) -> Result<Resolved, Typed> {
     let (pid, started) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
     let keys = if keys { "keys" } else { "" };
+    // An answer that isn't the script's: said as on Windows' other ways of not finding it.
     resolved(&wsl_sh(distro, TTY_SCRIPT, &[&pid, &started, comm, keys], until)?)
+        .map_err(|e| if e == tmux::not_found() { not_shown() } else { e })
 }
 
 /// Finds the console of the terminal process `pid` (named `comm`, started at `started`) runs
