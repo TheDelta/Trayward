@@ -287,18 +287,9 @@ fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Where GnuPG is installed when git doesn't say: Gpg4win's folders on Windows, the system's
-/// elsewhere.
+/// Where GnuPG is installed when git doesn't say: the system's usual folders.
 fn usual_folders() -> Vec<PathBuf> {
-    if cfg!(windows) {
-        ["ProgramFiles", "ProgramFiles(x86)"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|p| PathBuf::from(p).join("GnuPG").join("bin"))
-            .collect()
-    } else {
-        ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].iter().map(PathBuf::from).collect()
-    }
+    crate::os::system::gpg_folders()
 }
 
 /// The first of `configured` and the usual install folders that has GnuPG's tools.

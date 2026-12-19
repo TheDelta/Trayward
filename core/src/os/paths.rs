@@ -1,5 +1,6 @@
 //! How a system writes and compares paths: Windows ignores case and takes `\` (and `/`) as
-//! its separator; Linux and the others don't ignore case, with `/`. One place for these
+//! its separator; Linux and the others don't ignore case, with `/` alone (a `\` is part of a
+//! name there). One place for these
 //! rules, so code that compares folders (VS Code's windows, `vscode.rs`) doesn't branch on
 //! the system itself, and tests can check both rule sets anywhere.
 
@@ -21,20 +22,23 @@ impl PathRules {
         if self.windows { '\\' } else { '/' }
     }
 
-    /// A path as it's compared: the system's separator, none at the end, and in lower case
-    /// where the system ignores case.
+    /// A path as it's compared: the system's separator, none at the end (but the root's), and
+    /// in lower case where the system ignores case.
     pub fn normalize(self, path: &str) -> String {
         if self.windows {
             path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
         } else {
-            path.replace('\\', "/").trim_end_matches('/').to_string()
+            let trimmed = path.trim_end_matches('/');
+            if trimmed.is_empty() && path.starts_with('/') { "/".to_string() } else { trimmed.to_string() }
         }
     }
 
     /// Whether `dir` is `folder` or inside it.
     pub fn contains(self, folder: &str, dir: &str) -> bool {
         let (f, d) = (self.normalize(folder), self.normalize(dir));
-        !f.is_empty() && (d == f || d.strip_prefix(&f).is_some_and(|rest| rest.starts_with(self.separator())))
+        // The root (`/`) ends in its separator already.
+        let inside = |rest: &str| f.ends_with(self.separator()) || rest.starts_with(self.separator());
+        !f.is_empty() && (d == f || d.strip_prefix(f.as_str()).is_some_and(inside))
     }
 
     /// Whether two paths are the same folder or file.
@@ -71,6 +75,10 @@ mod tests {
         assert!(!u.contains("/home/u/app", "/home/u/application"));
         assert!(!u.contains("", "/home"));
         assert!(!u.same("/home/u/App", "/home/u/app"));
+        // A `\` is part of a name, not a separator; the root holds everything.
+        assert!(!u.same(r"/a\b", "/a/b"));
+        assert!(!u.contains("/a", r"/a\b"));
+        assert!(u.contains("/", "/home/u/app") && u.contains("/", "/") && u.same("/", "//"));
         assert_eq!(u.from_file_uri("home/u/my app"), "/home/u/my app");
         assert_eq!(PathRules::HERE, if cfg!(windows) { PathRules::WINDOWS } else { PathRules::UNIX });
     }

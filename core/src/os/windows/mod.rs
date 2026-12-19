@@ -20,6 +20,47 @@ use windows::core::{PCWSTR, PWSTR, w};
 
 pub mod cert;
 pub mod crypto;
+
+/// What the core says of this system: its name, where its programs are, how a tool is installed.
+pub mod system {
+    use std::path::PathBuf;
+
+    /// Its name, as the storage page calls this PC's own Claude Code folder next to WSL's.
+    pub fn name() -> String {
+        "Windows".to_string()
+    }
+
+    /// VS Code's main programs, by the name the process list has for them: stable, Insiders.
+    pub const VSCODE_PROGRAMS: [&str; 2] = ["Code.exe", "Code - Insiders.exe"];
+
+    /// Where GnuPG is installed when git doesn't say: Gpg4win's folders.
+    pub fn gpg_folders() -> Vec<PathBuf> {
+        ["ProgramFiles", "ProgramFiles(x86)"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|p| PathBuf::from(p).join("GnuPG").join("bin"))
+            .collect()
+    }
+
+    /// Whether a missing tool is installed with winget (else: from the system's packages).
+    pub const WINGET: bool = true;
+
+    /// Where a program `name` would be installed (the demo's made-up tools).
+    pub fn program_path(name: &str) -> String {
+        format!(r"C:\Program Files\{name}\{name}.exe")
+    }
+
+    /// The variable that names the user's home folder.
+    pub const HOME_VAR: &str = "USERPROFILE";
+
+    /// What a program's name may end in, in the order they're tried.
+    pub const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat"];
+
+    /// The PC's name on the network, as the system says it.
+    pub fn host_name() -> Option<String> {
+        std::env::var("COMPUTERNAME").ok()
+    }
+}
 pub mod http;
 pub mod net;
 pub mod secret;
@@ -118,13 +159,6 @@ pub fn process_alive(pid: u32, started: Option<u64>) -> bool {
         Some(s) => creation_time(&h).is_none_or(|c| c == s),
         None => true,
     }
-}
-
-/// Whether the process `pid` started no later than `unix_secs` (a few
-/// seconds of slack). A file that names a pid (a lock) was written by that
-/// process only if so: Windows reuses pids. Unknown counts as yes.
-pub fn started_by(pid: u32, unix_secs: i64) -> bool {
-    process_started(pid).is_none_or(|s| s <= unix_secs + 5)
 }
 
 /// When the process `pid` started, in unix seconds.
@@ -233,7 +267,7 @@ pub fn process_table() -> HashMap<u32, ProcEntry> {
                 e.th32ProcessID,
                 ProcEntry {
                     parent: e.th32ParentProcessID,
-                    exe: String::from_utf16_lossy(e.szExeFile.get(..len).unwrap_or(&e.szExeFile)),
+                    name: String::from_utf16_lossy(e.szExeFile.get(..len).unwrap_or(&e.szExeFile)),
                 },
             );
             ok = Process32NextW(snap.0, &mut e).is_ok();
@@ -439,6 +473,7 @@ pub fn system_language_is_german() -> bool {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
+    use crate::os::started_by;
 
     #[test]
     fn knows_its_own_process() {
@@ -456,7 +491,7 @@ mod tests {
         );
         let table = process_table();
         let own = table.get(&me).unwrap();
-        assert!(exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&own.exe)), "{}", own.exe);
+        assert!(exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&own.name)), "{}", own.name);
         assert!(table.contains_key(&own.parent) || own.parent != 0);
         trim_heap();
         std::thread::spawn(background_thread).join().unwrap();
