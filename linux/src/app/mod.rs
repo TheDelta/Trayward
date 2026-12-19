@@ -285,17 +285,33 @@ fn send_push(config: push::Config, line: String, reply: Option<String>, priority
 }
 
 /// Opens a request's page in the browser (`xdg-open`): only an `https://` address, as on Windows.
+/// On a thread of its own: finding `xdg-open` the first time searches PATH.
 pub fn open_link(url: &str) {
-    if let Some(opener) = os::find_program("xdg-open").filter(|_| url.starts_with("https://")) {
-        launch(&opener, &[url]);
+    if !url.starts_with("https://") {
+        return;
     }
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        if let Some(opener) = xdg_open() {
+            launch(opener, &[&url]);
+        }
+    });
+}
+
+/// `xdg-open`, which opens a link or a folder the desktop's way: looked for once.
+fn xdg_open() -> Option<&'static Path> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| os::find_program("xdg-open")).as_deref()
 }
 
 /// Starts `program` with `args` on its own: not waited for (a thread reaps it when it ends), no
 /// output kept, and never stopped: `xdg-open` and `code` may run the browser or VS Code itself.
+/// In a process group of its own, so Ctrl+C in the terminal the tray runs in doesn't end it.
 fn launch(program: &Path, args: &[&str]) {
+    use std::os::unix::process::CommandExt;
     let _ = std::process::Command::new(program)
         .args(args)
+        .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

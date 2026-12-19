@@ -31,6 +31,9 @@ pub const DE: Table = &[
     ("MQTT: {0}", "MQTT: {0}"),
     ("Trayward's tray program isn't next to the settings window", "Das Tray-Programm von Trayward liegt nicht neben dem Einstellungsfenster"),
     ("There's no folder for settings (HOME isn't set)", "Es gibt keinen Ordner für Einstellungen (HOME ist nicht gesetzt)"),
+    // From hooks.rs:
+    ("The login's runtime folder (XDG_RUNTIME_DIR) isn't set", "Der Laufzeitordner der Anmeldung (XDG_RUNTIME_DIR) ist nicht gesetzt"),
+    ("The hooks' socket has no folder", "Der Socket der Hooks hat keinen Ordner"),
     ("{0} asks to pair", "{0} möchte sich koppeln"),
     ("Allow it in Trayward's settings if your phone shows {0} too.", "Erlaube es in den Einstellungen von Trayward, wenn dein Handy auch {0} zeigt."),
     ("Copilot's limit: {0}", "Limit von Copilot: {0}"),
