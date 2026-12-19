@@ -2,11 +2,12 @@
 //! input line (or a dialog, or a turn running) and logs what it reads, raw; each terminal's
 //! pane is found from its environment, then typed into, read and answered as a phone would.
 //! Each runs only where its program is installed (and kitty only with Xvfb), on servers and
-//! sockets of the test's own.
+//! sockets of the test's own; where the environment names a terminal as one that's here
+//! (`TRAYWARD_REAL_TERMINALS`, see [`real_terminal`]), its test fails rather than checks nothing.
 
 use super::*;
-use crate::terminal::tmux::Sh;
-use crate::terminal::{PART, answer_checked, dialog_of, stop_checked, type_checked};
+use crate::terminal::pane::Sh;
+use crate::terminal::{PART, answer_checked, dialog_of, named_real, real_terminal, stop_checked, type_checked};
 use crate::web::router::Answer;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -54,14 +55,6 @@ while True:
             typed = ""
     draw()
 "#;
-
-fn installed(program: &str) -> bool {
-    let found = crate::os::find_program(program).is_some();
-    if !found {
-        eprintln!("no {program}: this test checks nothing here");
-    }
-    found
-}
 
 /// A folder of the test's own, removed after it.
 struct Dir(PathBuf);
@@ -119,9 +112,22 @@ fn found(pid: u32, kind: Kind) -> Pane<Sh> {
     pane
 }
 
+/// What finding the fake's pane says when none is found.
+fn missing(pid: u32) -> Option<Missing> {
+    let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap().to_string_lossy().into_owned();
+    find(&Sh, pid, &tty, Instant::now() + Duration::from_secs(60)).err()
+}
+
+/// The command that runs the fake on a terminal of its own inside the pane it's started in (as
+/// an editor's terminal or `script` would): the pane's terminal isn't the fake's then.
+fn nested(fake: &str, log: &str) -> Vec<String> {
+    let inner = "import pty, sys; pty.spawn(sys.argv[1:])";
+    ["python3", "-c", inner, "python3", fake, log, "line", ""].map(String::from).to_vec()
+}
+
 /// What a phone might send: quotes, a variable, an emoji, escapes, semicolons, two lines.
 const TEXT: &str = "it's \"$HOME\" 🎉 `x` ^M \\n; a long line goes in parts;\nand a second line;";
-/// The same without the emoji, which screen can't type.
+/// The same without the emoji, which a screen window can't show.
 const BMP_TEXT: &str = "it's \"$HOME\" ✓ grüße `x` ^M \\n; a long line goes in parts;\nand a second line;";
 
 /// Types `text`, reads, answers and stops in a fake started in each mode by `start`
@@ -129,8 +135,9 @@ const BMP_TEXT: &str = "it's \"$HOME\" ✓ grüße `x` ^M \\n; a long line goes 
 fn works<G>(kind: Kind, text: &str, start: impl Fn(&str, &str, &str) -> (String, G)) {
     let (log, end) = start("line", "", "a");
     let pane = found(ready(&log), kind);
-    assert_eq!(type_checked(&pane, text, None), Typed::Sent);
+    let typed = type_checked(&pane, text, None);
     let got = read(&log);
+    assert_eq!(typed, Typed::Sent, "{got:?}");
     assert_eq!(got.last().map(String::as_str), Some("\r"), "Enter on its own: {got:?}");
     assert_eq!(got[..got.len() - 1].concat(), text.replace('\n', "\\\r"));
     assert!(got.iter().all(|read| read.chars().count() <= PART), "in parts: {got:?}");
@@ -176,7 +183,7 @@ fn script(dir: &Dir) -> String {
 
 #[test]
 fn works_in_a_screen_window() {
-    if !installed("screen") || !installed("python3") {
+    if !real_terminal("screen", &["screen", "python3"]) {
         return;
     }
     let dir = Dir::new("screen");
@@ -188,16 +195,15 @@ fn works_in_a_screen_window() {
     // refused with why, nothing read or typed.
     let version = Command::new("screen").arg("-v").output().unwrap();
     if gnu_screen::major(&String::from_utf8_lossy(&version.stdout)) < Some(gnu_screen::READS_SINCE) {
+        assert!(!named_real("screen5"), "screen 5 is named in TRAYWARD_REAL_TERMINALS, but screen here is older");
         let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "old");
-        let pid = ready(&log);
-        let tty = std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap().to_string_lossy().into_owned();
-        let found = find(&Sh, pid, &tty, Instant::now() + Duration::from_secs(60));
-        assert!(matches!(&found, Err(Typed::Failed(why)) if why.contains("version 5")), "{:?}", found.err());
+        let refused = missing(ready(&log));
+        assert!(matches!(&refused, Some(Missing::Refused(why)) if why.contains("version 5")), "{refused:?}");
         assert_eq!(read(&log), Vec::<String>::new());
         drop(end);
         return;
     }
-    // Screen keeps characters in 16 bits: a text with an emoji isn't typed at all.
+    // Screen keeps a window's characters in 16 bits: a text with an emoji isn't typed at all.
     let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "e");
     let pane = found(ready(&log), Kind::Screen);
     let refused = type_checked(&pane, "hi 🎉", None);
@@ -205,6 +211,44 @@ fn works_in_a_screen_window() {
     assert_eq!(read(&log), Vec::<String>::new());
     drop(end);
     works(Kind::Screen, BMP_TEXT, |mode, draft, n| start_screen(&fake, &sockets, &dir, mode, draft, n));
+    let screen = |name: &str, args: &[&str]| {
+        let ran = Command::new("screen").args(["-S", name]).args(args).env("SCREENDIR", &sockets).status().unwrap();
+        assert!(ran.success(), "{args:?}");
+    };
+    // The windows renumbered since the fake started (its environment still says window 0): the
+    // text goes to the window the fake is in, not to the one with its old number.
+    let (log, end) = start_screen(&fake, &sockets, &dir, "line", "", "n");
+    let pid = ready(&log);
+    let other = dir.at("other.log");
+    screen("trayward-test-n", &["-X", "screen", "-t", "other", "python3", &fake, &other, "line", ""]);
+    ready(&other);
+    screen("trayward-test-n", &["-p", "0", "-X", "number", "1"]);
+    let pane = found(pid, Kind::Screen);
+    assert!(pane.pane().ends_with("#1"), "{}", pane.pane());
+    assert_eq!(type_checked(&pane, "to the right one", None), Typed::Sent);
+    assert_eq!(read(&log).concat(), "to the right one\r");
+    assert_eq!(read(&other), Vec::<String>::new(), "nothing went to the other window");
+    // Its title is as it was: the marker it was found by is gone.
+    let titles = Command::new("screen")
+        .args(["-S", "trayward-test-n", "-Q", "windows", "%n %t|"])
+        .env("SCREENDIR", &sockets)
+        .output()
+        .unwrap();
+    let titles = String::from_utf8_lossy(&titles.stdout).into_owned();
+    assert!(titles.contains("0 other|") && !titles.contains("trayward-"), "{titles}");
+    drop(end);
+    // On a terminal of its own inside the window: keys would go to the program around it.
+    let log = dir.at("nested.log");
+    let inside = nested(&fake, &log);
+    let inside: Vec<&str> = inside.iter().map(String::as_str).collect();
+    screen("trayward-test-x", &[&["-d", "-m"][..], &inside[..]].concat());
+    let sockets = sockets.clone();
+    let _end = Ends(Box::new(move || {
+        let _ =
+            Command::new("screen").args(["-S", "trayward-test-x", "-X", "quit"]).env("SCREENDIR", &sockets).status();
+    }));
+    assert_eq!(missing(ready(&log)), Some(Missing::Unreachable));
+    assert_eq!(read(&log), Vec::<String>::new());
 }
 
 /// Starts the fake in a screen of the test's own (its sockets in `sockets`).
@@ -231,7 +275,7 @@ fn set_mode(path: &str, mode: u32) {
 
 #[test]
 fn works_in_a_wezterm_pane() {
-    if !installed("wezterm") || !installed("wezterm-mux-server") || !installed("python3") {
+    if !real_terminal("wezterm", &["wezterm", "wezterm-mux-server", "python3"]) {
         return;
     }
     let dir = Dir::new("wezterm");
@@ -305,7 +349,7 @@ fn works_in_a_wezterm_pane() {
 
 #[test]
 fn works_in_a_kitty_window() {
-    if !installed("kitty") || !installed("kitten") || !installed("Xvfb") || !installed("python3") {
+    if !real_terminal("kitty", &["kitty", "kitten", "Xvfb", "python3"]) {
         return;
     }
     let dir = Dir::new("kitty");
@@ -342,4 +386,25 @@ fn works_in_a_kitty_window() {
         }));
         (log, end)
     });
+    // On a terminal of its own inside the window: keys would go to the program around it.
+    let log = dir.at("nested.log");
+    let inside = nested(&fake, &log);
+    let listen = format!("unix:{}", dir.at("kitty-nested"));
+    let mut kitty = Command::new("kitty")
+        .args(["--config", "NONE", "-o", "linux_display_server=x11", "-o", "allow_remote_control=socket-only"])
+        .args(["-o", &format!("listen_on={listen}")])
+        .args(&inside)
+        .env_remove("WAYLAND_DISPLAY")
+        .env("DISPLAY", &display)
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _end = Ends(Box::new(move || {
+        let _ = kitty.kill();
+        let _ = kitty.wait();
+    }));
+    assert_eq!(missing(ready(&log)), Some(Missing::Unreachable));
+    assert_eq!(read(&log), Vec::<String>::new());
 }

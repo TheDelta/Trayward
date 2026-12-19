@@ -1233,8 +1233,10 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
   server's socket) and `TMUX_PANE` from `/proc/<pid>/environ`, and takes them only when that pane's
   terminal (`#{pane_tty}`) is the session's own; the socket must be an absolute path of plain
   characters and the pane `%` and digits, and both go to tmux as arguments, never into a script.
-  Then Trayward reads the pane with `tmux capture-pane -p` and types with `tmux send-keys`: a text
-  literally (`-l`), from an environment variable passed into WSL (`WSLENV`), never on a command line;
+  Then Trayward reads the pane with `tmux capture-pane -p` and types through tmux: a text from an
+  environment variable passed into WSL (`WSLENV`) goes through standard input into a buffer of its
+  own (`load-buffer`), which is pasted as it is and dropped (`paste-buffer -d -r`, not as a
+  bracketed paste), never on a command line; keys with `send-keys`,
   semicolons at its end as their key code (`-H 3b`), since tmux takes an argument that ends in one as
   the end of its command. Every step is one `wsl.exe` run (about 150 ms): pressing keys and reading
   the pane after a moment go in one, and no run starts or goes on after the phone was told it
@@ -1259,21 +1261,32 @@ no-store`; no CORS headers, ever. No `Strict-Transport-Security`: browsers ignor
 
   **Other terminals on Linux** (`terminal::reach`): a session that's in no tmux pane may be in a
   terminal that takes keys and gives its text from outside, named in its `/proc/<pid>/environ`
-  (only a process of the user's own), the innermost first: a **GNU screen** window (`STY`,
-  `WINDOW`, `SCREENDIR`; taken only while that screen's server, the `STY`'s pid, is one of the
-  session's parents), a **kitty** window (`KITTY_WINDOW_ID` and `KITTY_LISTEN_ON`, which kitty
-  sets only with its remote control listening on a socket; taken only while `kitten @ ls` shows
-  the session's process in front in that window, or that window's own process among its
-  parents), a **WezTerm** pane (`WEZTERM_PANE` and `WEZTERM_UNIX_SOCKET`; taken only while
-  `wezterm cli list` shows that pane on the session's terminal). Each name must be plain (an
-  absolute path, digits) and goes to the program as an argument. Each runs the same script as tmux
-  (`terminal::pane`), with its own way to read and type: screen with `hardcopy` (into a file of
-  its own, removed) and `stuff` (a text's `\`, `^` and `$` escaped, which screen would read; no
-  text with characters past 16 bits, such as emoji, which screen breaks), kitty with `kitten @
-get-text` and `send-text --stdin` (taken as it is) and `send-key`, WezTerm with `wezterm cli
-get-text` and `send-text --no-paste` (not as a paste), keys as the bytes a terminal sends. The
-  text goes in an environment variable and through standard input, never on a command line. The
-  same hash of what the checks read holds keys back when the pane changed since it was read.
+  (only a process of the user's own, `os::process_environ`), the innermost first: a **GNU screen**
+  (`STY`, `SCREENDIR`; taken only while that screen's server, the `STY`'s pid, is one of the
+  session's parents and the process it started for the window is on the session's terminal; the
+  window isn't taken from `WINDOW`, the number it started with, but asked for: the window's title
+  is set to a marker through the session's terminal, `screen -Q windows` says which window has
+  it, and the title is put back), a **kitty** window (`KITTY_WINDOW_ID` and `KITTY_LISTEN_ON`,
+  which kitty sets only with its remote control listening on a socket; taken only while `kitten @
+ls` shows the session's process in front in that window, or that window's own process among
+  its parents and on the session's terminal), a **WezTerm** pane (`WEZTERM_PANE` and
+  `WEZTERM_UNIX_SOCKET`; taken only while `wezterm cli list` shows that pane on the session's
+  terminal). So a session on a terminal of its own inside a pane (an editor's terminal, `script`)
+  is passed over: the keys would go to the program around it. Each name must be plain (an
+  absolute path, digits) and goes to the terminal's program as an argument; the program is run by
+  its whole path (`os::find_program`), and one that isn't installed is why the session can't be
+  typed into. Each runs the same script as tmux (`terminal::pane`), with its own way to read and
+  type: screen with `hardcopy` (into a file of the user's own, removed) and, for a text, that file
+  read into a register and pasted (`readreg`, `paste`: as it is, in screen's register `T`, which
+  that overwrites; no text with characters past 16
+  bits, such as emoji, which a screen window can't show), kitty with `kitten @ get-text` and
+  `send-text --stdin` (taken as it is) and `send-key`, WezTerm with `wezterm cli get-text` and
+  `send-text --no-paste` (not as a paste), keys as the bytes a terminal sends. A text reaches the
+  script in an environment variable and the program through standard input or that file, never
+  on a command line. The same hash of what the checks read holds keys back when the pane changed
+  since it was read. A screen 4 is refused (its `hardcopy` cuts each character to a byte), which
+  the PC says once. Whether a screen window is scrolled back (copy mode) can't be told from
+  outside: keys end it and don't reach Claude Code, and the checks after the first key stop there.
   Other terminals (GNOME Terminal, Konsole, Alacritty) take no keys from outside; zellij's actions
   reach only the pane in focus.
 

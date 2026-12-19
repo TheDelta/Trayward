@@ -202,6 +202,25 @@ pub fn web(data: &[u8]) {
     }
 }
 
+/// What a session's terminal and its program say on Linux, before any key goes: a process's
+/// environment (any program writes its own), kitty's and WezTerm's lists of their windows and
+/// panes (JSON), which screen it is and which window, what a read of a pane wrote, and a
+/// process's `stat` with its terminal.
+pub fn terminal(data: &[u8]) {
+    use crate::terminal::reach::{Env, Process, named};
+    use crate::terminal::{gnu_screen, kitty, pane, wezterm};
+    let _ = named(&Env::parse(data));
+    let said = text(data);
+    let up = [crate::os::Ancestor { pid: 9, name: "bash".into(), tty: Some("/dev/pts/3".into()) }];
+    let on = Process { pid: 250, tty: "/dev/pts/3", up: &up };
+    let _ = kitty::holds(&said, "2", &on);
+    let _ = wezterm::holds(&said, "4", on.tty);
+    let _ = gnu_screen::holds(&said, on.tty, &up);
+    let _ = (gnu_screen::major(&said), gnu_screen::window(&said));
+    let _ = pane::read_of(&said).map(|(_, rows)| pane::pane_rows(rows));
+    let _ = crate::os::proc_stat::parse(&said).map(|stat| stat.pty());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,7 +228,7 @@ mod tests {
     /// Every entry point takes a few odd inputs, the way the fuzzer starts.
     #[test]
     fn takes_anything() {
-        let inputs: [&[u8]; 9] = [
+        let inputs: [&[u8]; 12] = [
             b"",
             b"\xff\xfe not text",
             b"{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T10:00:00Z\",\"message\":{\"id\":\"m\",\"usage\":{}}}",
@@ -219,6 +238,9 @@ mod tests {
             b"\x10GET /api/status HTTP/1.1\r\nHost: pc:47832\r\nCookie: __Host-trayward=AAAA\r\n\r\nGET / HTTP/1.1\r\n\r\n",
             b"\x00POST /pair HTTP/1.1\r\nHost: pc:47832\r\nOrigin: https://pc:47832\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"code\":\"x\"}",
             b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{}",
+            b"STY=12.a/b\0WINDOW=\xff\0KITTY_WINDOW_ID=2\0KITTY_LISTEN_ON=unix:@\0WEZTERM_PANE=-1\0=\0",
+            b"[{\"tabs\":[{\"windows\":[{\"id\":2,\"pid\":9,\"foreground_processes\":[{\"pid\":-250},7]}]},3],\"pane_id\":4,\"tty_name\":9}]",
+            b"4242 (a) b) S 1 2 3 -34819 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22",
         ];
         for data in inputs {
             transcript(data);
@@ -229,6 +251,7 @@ mod tests {
             state(data);
             addresses(data);
             web(data);
+            terminal(data);
         }
     }
 }

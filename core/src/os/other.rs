@@ -12,6 +12,16 @@ use super::ProcEntry;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// A process's environment: not read here.
+pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
+    None
+}
+
+/// A process and its parents: not known here.
+pub fn process_ancestors(_pid: u32) -> Vec<crate::os::Ancestor> {
+    Vec::new()
+}
+
 /// When the process started: unknown here.
 pub fn process_start_time(_pid: u32) -> Option<u64> {
     None

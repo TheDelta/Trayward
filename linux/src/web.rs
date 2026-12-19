@@ -316,10 +316,10 @@ pub fn terminals() -> site::Terminals {
             "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed.",
         ),
         not_here: t(
-            "Sending and answering from here work only for Claude Code running on the PC in tmux, GNU screen, kitty or WezTerm. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.",
+            "Sending and answering from here work only for Claude Code running on the PC in tmux, GNU screen (version 5 or newer), kitty (with remote control on) or WezTerm. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.",
         ),
         unreachable: t(
-            "Its terminal can't be reached from here: Trayward types only into tmux, GNU screen, kitty (with remote control on) and WezTerm. Started in one of them, it can.",
+            "Its terminal can't be reached from here: Trayward types only into tmux, GNU screen (version 5 or newer), kitty (with remote control on) and WezTerm. Started in one of them, it can.",
         ),
     }
 }

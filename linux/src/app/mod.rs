@@ -871,6 +871,18 @@ impl App {
         self.warn_caches(conn);
         self.send_away(None);
         self.look_live();
+        self.say_refused(conn);
+    }
+
+    /// A session found in a terminal keys can't go into, for a reason worth knowing (GNU screen
+    /// 4, a terminal whose program isn't installed): said once, on the PC, as the phone only
+    /// shows that it can't type there.
+    fn say_refused(&mut self, conn: &LocalConnection) {
+        for (place, why) in self.sending.reach.refused() {
+            let session = self.saved.sessions.iter().find(|s| crate::send::place(s) == Some(place));
+            let name = session.map(sessions::Session::display_name).unwrap_or_default();
+            notify::show(conn, &f("Phones can't type into {0}", &[&name]), &why, Sound::Silent);
+        }
     }
 
     /// While a live view is open and its session waits for the user in a terminal keys reach: the
@@ -1978,6 +1990,16 @@ mod tests {
         assert!(answer.recv_timeout(Duration::from_secs(1)).unwrap().is_err());
         let shown = t.shown(2);
         assert!(shown.iter().any(|s| s.contains("Pixel")), "{shown:?}");
+        // Its terminal found to be one that can't be used: said once, with why.
+        let place = crate::send::Place::of(4242, 7);
+        t.app.sending.reach.refuse(place, "typing into GNU screen needs version 5 or newer");
+        let had = t.shown(0).len();
+        t.app.say_refused(&t.conn);
+        let shown = t.shown(had + 1);
+        let said = shown.last().is_some_and(|s| s.contains("Phones can't type into") && s.contains("version 5"));
+        assert!(shown.len() == had + 1 && said, "{shown:?}");
+        t.app.say_refused(&t.conn);
+        assert_eq!(t.shown(had + 1).len(), had + 1, "once");
         // A job's keys that went through: the session may take the next.
         t.app.sending.press("a");
         t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);

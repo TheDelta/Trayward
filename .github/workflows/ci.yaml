@@ -104,12 +104,14 @@ jobs:
       # The Linux app talks to the session's D-Bus through the system's libdbus, and its windows
       # (trayward-gtk) use GTK 4 and libadwaita: their headers (OpenSSL's are on the runner already).
       # Its tests start a bus of their own (dbus-daemon) with stand-ins for the desktop's services,
-      # and type into a stand-in for Claude Code in tmux and GNU screen (a server of their own;
-      # Python is there). kitty's and WezTerm's tests run where they're installed (they skip here).
+      # and type into a stand-in for Claude Code in tmux and in kitty (under Xvfb), each on a server
+      # of the test's own (Python is there). The runner's GNU screen is 4, which can't be read: the
+      # test there is that it's refused. WezTerm isn't in Ubuntu's packages: its test runs where
+      # it's installed, and says SKIPPED here. kitty draws nothing without fontconfig and a font.
       - name: System libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev dbus-daemon tmux screen
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libgtk-4-dev libadwaita-1-dev dbus-daemon tmux screen kitty xvfb libfontconfig1 fonts-dejavu-core
 
       - name: Clippy
         run: cargo clippy -p trayward-core -p trayward-linux --features trayward-linux/gtk --all-targets --locked -- -D warnings
@@ -122,7 +124,11 @@ jobs:
       # The core's Linux module (os/linux/), its paths and the Linux app are only tested here,
       # measured: lcov.info is for SonarQube Cloud next to the Rust job's (the core's files are in
       # both, and the scanner counts a line covered by either), its paths relative to the repository
+      # The terminals named are installed above: a test of theirs that can't run fails, instead of
+      # passing without having typed anything (terminal::real_terminal).
       - name: Tests (with coverage)
+        env:
+          TRAYWARD_REAL_TERMINALS: tmux,screen,kitty
         run: |
           mkdir -p coverage/rust-linux # llvm-cov doesn't make the folder
           cargo llvm-cov -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked --no-report

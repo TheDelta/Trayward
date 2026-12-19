@@ -67,6 +67,28 @@ pub const PART_GAP: Duration = Duration::from_millis(10);
 /// Before a line break's Enter, and after it: time for Claude Code to show the line.
 pub const LINE_LOOK: Duration = Duration::from_millis(150);
 
+/// Tests that type into a real terminal: whether `terminal`'s can run here, which takes
+/// `programs`. Where one is missing the test checks nothing, and says so; unless the environment
+/// names the terminal as one that's here (`TRAYWARD_REAL_TERMINALS=tmux,kitty`, as CI and the
+/// Linux check set it): then it fails, so that a test can't pass there without having run.
+#[cfg(any(test, feature = "testing"))]
+#[allow(clippy::print_stderr, reason = "a test's note of what it left out, read in its output")]
+pub fn real_terminal(terminal: &str, programs: &[&str]) -> bool {
+    let Some(missing) = programs.iter().find(|program| crate::os::find_program(program).is_none()) else {
+        return true;
+    };
+    assert!(!named_real(terminal), "{terminal} is named in TRAYWARD_REAL_TERMINALS, but {missing} isn't installed");
+    eprintln!("SKIPPED: no {missing}, so nothing is typed into {terminal} here");
+    false
+}
+
+/// Whether the environment names `terminal` as one whose real test must run here
+/// ([`real_terminal`]).
+#[cfg(any(test, feature = "testing"))]
+pub fn named_real(terminal: &str) -> bool {
+    std::env::var("TRAYWARD_REAL_TERMINALS").is_ok_and(|named| named.split(',').any(|name| name.trim() == terminal))
+}
+
 /// What became of a text the helper was to type, and the word it writes for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Typed {
