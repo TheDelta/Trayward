@@ -301,6 +301,7 @@ impl ItemState {
             "levels": self.view.bars.map(level),
             "label": self.view.label,
             "tooltip": self.view.tooltip,
+            "details": self.view.details,
             "attention": self.view.attention,
             "items": items,
         })
@@ -776,6 +777,7 @@ mod tests {
             bars: [Some(40.0), Some(90.0)],
             label: "40% 90%".into(),
             tooltip: vec!["5-hour: 40 %".into(), "Weekly: 90 %".into()],
+            details: Vec::new(),
             attention: true,
             menu: vec![
                 Entry::Info("5-hour: 40 %".into()),

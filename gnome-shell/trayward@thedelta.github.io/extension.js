@@ -19,7 +19,15 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
-import { barWidths, levelClass, mayRaise, parseStatus, pickWindow, sameItems } from "./status.js";
+import {
+  barWidths,
+  levelClass,
+  mayRaise,
+  menuItems,
+  parseStatus,
+  pickWindow,
+  sameItems,
+} from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
 /** The demo's (`trayward --demo`), which runs next to the real one. */
@@ -149,9 +157,10 @@ const Indicator = GObject.registerClass(
       this._label.text = status.label;
       if (status.attention) this.add_style_class_name("trayward-attention");
       else this.remove_style_class_name("trayward-attention");
-      if (!sameItems(this._items, status.items)) {
-        this._items = status.items;
-        this._fillMenu(status.items);
+      const items = menuItems(status);
+      if (!sameItems(this._items, items)) {
+        this._items = items;
+        this._fillMenu(items);
       }
     }
 
