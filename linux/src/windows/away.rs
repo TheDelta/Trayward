@@ -36,6 +36,9 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
         .title(t("Away mode"))
         .description(t("While you're away, notifications go to your phone too"))
         .build();
+    group.add(&super::unknown_idle_row(t(
+        "This desktop doesn't say how long the PC has been idle, so away mode can't tell when you're away",
+    )));
     group.add(&s.choice(
         t("Away after"),
         t("Minutes without keyboard or mouse"),

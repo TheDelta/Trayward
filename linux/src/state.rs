@@ -22,6 +22,9 @@ pub struct State {
     pub forge: Forges,
     pub mailbox: Mailbox,
     pub extensions: Extensions,
+    /// Whether the desktop says how long the PC has been idle (away mode and phones typing need
+    /// it): `None` until the tray asked, or from another version.
+    pub idle: Option<bool>,
     /// The menu's switches as they are, so the window's follow what the menu changed.
     pub menu: Menu,
 }
@@ -252,6 +255,7 @@ mod tests {
                     line: Status::new(Tone::Busy, "Checking…"),
                 }],
             },
+            idle: Some(false),
             mailbox: Mailbox {
                 line: Status::new(Tone::Good, "✓ /m"),
                 inboxes: vec![InboxRow { name: "shop".into(), unread: 2, session: true, ..InboxRow::default() }],

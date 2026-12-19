@@ -288,6 +288,28 @@ fn not_running() -> adw::Banner {
     banner
 }
 
+/// A row that says, while the tray says so, that the desktop doesn't tell how long the PC has
+/// been idle (KDE Plasma on Wayland, sway, Hyprland): `text` says what that leaves out. Hidden
+/// elsewhere.
+pub(super) fn unknown_idle_row(text: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(crate::i18n::t("Idle time unknown"))
+        .subtitle(text)
+        .use_markup(false)
+        .visible(false)
+        .build();
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.add_css_class("warning");
+    row.add_suffix(&icon);
+    let shown = row.downgrade();
+    follow_state(&row, move |state| {
+        if let Some(row) = shown.upgrade() {
+            row.set_visible(state.idle == Some(false));
+        }
+    });
+    row
+}
+
 /// Shows `text` in a toast: plain text, never markup (it can hold a path or an error with `&` or
 /// `<`, which as markup would show nothing).
 pub(super) fn toast(overlay: &adw::ToastOverlay, text: &str) {

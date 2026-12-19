@@ -136,6 +136,12 @@ impl Reach {
         places.known.insert(place, known);
     }
 
+    /// A test's stand-in for a lookup that found `place`'s pane.
+    #[cfg(test)]
+    pub(crate) fn reach(&self, place: Place) {
+        self.keep(place, Known::Reached);
+    }
+
     /// A test's stand-in for a lookup that found `place` in a terminal that can't be used.
     #[cfg(test)]
     pub(crate) fn refuse(&self, place: Place, why: &str) {

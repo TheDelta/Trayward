@@ -510,6 +510,7 @@ impl App {
             forge: state::Forges { line: status::forge_status(self.prefs.forge, tools), tools: programs, hosts },
             mailbox: self.mailbox_state(),
             extensions: self.extensions_state(),
+            idle: self.idle.known(),
             menu: state::Menu {
                 notifications: Some(self.prefs.notifications),
                 autostart: Some(self.autostart),
@@ -774,7 +775,7 @@ impl App {
         if self.prefs.monitor.bits() == 0 {
             self.monitor = None;
         }
-        self.idle.set(self.prefs.away);
+        self.idle.set(self.idle_wanted());
         self.configure_web();
         // A shorter interval: the next refresh comes sooner. Only then: another setting changed
         // mustn't cut short the wait the server asked for (a rate limit).
@@ -893,6 +894,7 @@ impl App {
             }
             Event::WebPin(pin) => {
                 self.web_pin = pin.map(|p| *p);
+                self.idle.set(self.idle_wanted());
                 self.configure_web();
                 self.changed = true;
             }
@@ -901,7 +903,8 @@ impl App {
                 let (job, typed) = *done;
                 self.sending.through(&job, &typed);
                 self.live.pressed(job.session());
-                self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).press(), &typed), conn);
+                let why = self.why_not_typed(jobs::Ask::of(&job).press(), &typed);
+                self.job_ended(&job, why, conn);
             }
             Event::WebDialog(dialog) => self.web_log.dialog(&dialog),
             Event::Forge(snap) => self.on_forge(*snap),
@@ -913,7 +916,7 @@ impl App {
                 let (id, label, typed) = *answered;
                 self.sending.release(&id);
                 self.live.pressed(&id);
-                if let Some(why) = trayward_core::terminal::typed_why(trayward_core::terminal::Press::Answer, &typed) {
+                if let Some(why) = self.why_not_typed(trayward_core::terminal::Press::Answer, &typed) {
                     notify::show(conn, &f("Not answered: {0}", &[&label]), &why, Sound::Silent);
                 }
             }
@@ -1259,6 +1262,33 @@ impl App {
         self.prefs.web_send && self.web_pin.is_some()
     }
 
+    /// Whether the idle time is asked: for away mode, and for phones typing (keys go only after
+    /// nobody used the PC for a while, so where the desktop doesn't say, phones aren't offered it).
+    fn idle_wanted(&self) -> bool {
+        self.prefs.away || self.web_sending()
+    }
+
+    /// Why keys didn't go, for the PC's notification: where the desktop doesn't say how long the
+    /// PC has been idle, "in use" is that, not someone at the keyboard.
+    fn why_not_typed(
+        &self,
+        press: trayward_core::terminal::Press,
+        typed: &trayward_core::terminal::Typed,
+    ) -> Option<String> {
+        use trayward_core::terminal::{Press, Typed};
+        match typed {
+            Typed::InUse if self.idle.known() == Some(false) => Some(
+                if press == Press::Text {
+                    t("This desktop doesn't say how long the PC has been idle, so nothing was typed.")
+                } else {
+                    t("This desktop doesn't say how long the PC has been idle, so nothing was pressed.")
+                }
+                .to_string(),
+            ),
+            _ => trayward_core::terminal::typed_why(press, typed),
+        }
+    }
+
     /// A phone asks something of a session's terminal: done as `send.rs` and the core decide.
     /// Every job but reading a dialog shows a notification on the PC, done or not.
     fn on_web_job(
@@ -1428,7 +1458,11 @@ impl App {
                 agents: s.agents.len(),
                 watching: None,
                 live: true,
-                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
+                // Keys go only after nobody used the PC for a while: not offered where the
+                // desktop doesn't say how long it's been idle.
+                terminal: self.web_sending()
+                    && self.idle.known() != Some(false)
+                    && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
             })
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {
@@ -2147,6 +2181,44 @@ mod tests {
         t.app.own.poke.store(false, Ordering::Relaxed);
         t.app.own.set(&off, &off);
         assert!(!t.app.own.poke.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn phones_type_only_where_the_desktop_says_how_long_the_pc_is_idle() {
+        use trayward_core::terminal::{Press, Typed};
+        let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };
+        t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
+        assert!(t.app.idle_wanted(), "asked for phones typing, away mode off");
+        // A session in a terminal that takes keys.
+        let m = HookMessage {
+            event: "UserPromptSubmit".into(),
+            session_id: "a".into(),
+            cwd: "/home/me/a".into(),
+            at_ms: os::now_ms(),
+            entrypoint: Some("cli".into()),
+            claude_pid: Some(4242),
+            claude_started: Some(7),
+            ..HookMessage::default()
+        };
+        t.app.handle(Event::Hook(Box::new(m)), &t.conn);
+        t.app.sending.reach.reach(crate::send::Place::of(4242, 7));
+        let offered = |t: &Test| t.app.web_status().sessions.iter().find(|s| s.id == "a").is_some_and(|s| s.terminal);
+        // Not asked yet, or the desktop says: offered, and "in use" is someone at the PC.
+        assert!(offered(&t));
+        let in_use = t.app.why_not_typed(Press::Text, &Typed::InUse).unwrap();
+        assert!(in_use.contains("in use"), "{in_use}");
+        assert_eq!(t.app.window_state().idle, None);
+        // KDE Plasma on Wayland, sway: not offered, and why says so.
+        t.app.idle.set_known(Some(false));
+        assert!(!offered(&t));
+        assert_eq!(t.app.window_state().idle, Some(false));
+        for press in [Press::Text, Press::Answer] {
+            let why = t.app.why_not_typed(press, &Typed::InUse).unwrap();
+            assert!(why.contains("doesn't say how long"), "{why}");
+        }
+        assert_eq!(t.app.why_not_typed(Press::Text, &Typed::Sent), None);
+        t.app.idle.set_known(Some(true));
+        assert!(offered(&t));
     }
 
     #[test]
