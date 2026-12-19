@@ -491,9 +491,7 @@ struct App {
     /// the one the user answered until the companion says whether that counted, and the
     /// dialogs read for phones lately (by their keys), for the log.
     web_activity: crate::web::activity::Activity,
-    web_asking: Option<crate::web::pairing::Asking>,
-    web_answered: Option<crate::web::pairing::Asking>,
-    web_dialogs: Vec<(String, crate::web::screen::Dialog)>,
+    web_log: crate::web::activity::Recorder,
     /// The pairing window, where pairing stands while it's open, and the devices paired
     /// before (to tell which one is new).
     pair: PairWindow,

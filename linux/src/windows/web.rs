@@ -1,7 +1,8 @@
 //! The settings window's web companion (experimental): on or off, its port, how it stands,
 //! pairing a phone (a window with the QR code to scan, and the question whether to allow the
 //! phone that sent it), typing from phones (on, its PIN in the keyring, answering dialogs), and
-//! the paired devices, each with its right to type. The tray runs the companion: what this shows
+//! the paired devices, each with its right to type, and what phones did and tried (the activity
+//! log, kept by the tray, with Clear log). The tray runs the companion: what this shows
 //! and does goes over the tray's `Web1` interface on D-Bus (`web.rs` in the tray), asked again
 //! once a second while the window is open.
 
@@ -13,6 +14,8 @@ use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
+use trayward_core::status::Status;
+use trayward_core::web::activity::Row;
 use trayward_core::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
 use trayward_core::{demo, os};
 
@@ -101,6 +104,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
     group.add(&devices);
     let device_rows: Rc<super::Rows<Value, adw::ActionRow>> = Rc::default();
+    let log = Rc::new(Log::new(&group));
 
     // How it stands, again once a second while the group is shown.
     let refresh = {
@@ -114,6 +118,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
             send.downgrade(),
         );
         move || {
+            let log = log.clone();
             let (status, ca, pair_row, devices, rows, pin, send) = (
                 status.clone(),
                 ca.clone(),
@@ -141,6 +146,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
                 ca.set_visible(!fingerprint.is_empty());
                 pair_row.set_sensitive(s["phase"] == "listening");
                 rows.renew(&s["devices"], |old| devices.remove(old), || device_rows_of(&devices, &s["devices"], &send));
+                log.show(&s["activity"]);
             });
         }
     };
@@ -285,6 +291,70 @@ fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::Swit
         rows.push(all);
     }
     rows
+}
+
+/// The activity log: what phones did and tried, the newest first, as the tray lists it (the
+/// core's rows), with Clear log; filled again only when it changed.
+struct Log {
+    expander: adw::ExpanderRow,
+    rows: super::Rows<Value, adw::ActionRow>,
+}
+
+impl Log {
+    fn new(group: &adw::PreferencesGroup) -> Log {
+        let expander = adw::ExpanderRow::builder()
+            .title(t("Phone activity"))
+            .subtitle(t(
+                "What phones sent, answered and tried here: wrong PINs, requests to pair. Only on this PC, for 30 days, a text's start only.",
+            ))
+            .build();
+        group.add(&expander);
+        Log { expander, rows: super::Rows::default() }
+    }
+
+    /// Shows `activity` (the tray's rows), unless it's what shows already.
+    fn show(&self, activity: &Value) {
+        self.rows.renew(activity, |old| self.expander.remove(old), || self.rows_of(activity));
+    }
+
+    /// The rows of `activity`, added to the list: one per entry and Clear log, or that there's
+    /// nothing yet.
+    fn rows_of(&self, activity: &Value) -> Vec<adw::ActionRow> {
+        let entries: Vec<Row> = serde_json::from_value(activity.clone()).unwrap_or_default();
+        let mut rows = Vec::new();
+        if entries.is_empty() {
+            let none = adw::ActionRow::builder()
+                .title(t("Nothing yet: what phones send, answer or try shows here."))
+                .use_markup(false)
+                .build();
+            self.expander.add_row(&none);
+            return vec![none];
+        }
+        for entry in &entries {
+            let row = adw::ActionRow::builder().title(&entry.headline).use_markup(false).build();
+            let icon = gtk::Image::new();
+            row.add_prefix(&icon);
+            super::show_status(&row, &icon, &Status::new(entry.tone, &entry.detail));
+            self.expander.add_row(&row);
+            rows.push(row);
+        }
+        let clear = adw::ActionRow::builder().title(t("Clear log")).activatable(true).build();
+        clear.add_css_class("error");
+        // The demo keeps nothing to clear.
+        clear.set_sensitive(!demo::active());
+        clear.connect_activated(|row| {
+            super::confirm(
+                row,
+                t("Clear the activity log?"),
+                t("What phones sent, answered and tried so far is forgotten; it can't be brought back."),
+                t("Clear log"),
+                || call("ClearLog", None),
+            );
+        });
+        self.expander.add_row(&clear);
+        rows.push(clear);
+        rows
+    }
 }
 
 /// The pairing window: a code from the tray as a QR code, the address, the certificate to
