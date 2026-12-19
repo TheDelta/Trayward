@@ -19,6 +19,7 @@ mod lists;
 mod live;
 mod monitor;
 mod mqtt;
+mod pages;
 mod settings;
 mod statistics;
 mod web;
@@ -36,13 +37,7 @@ const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
 /// The demo's, so it runs next to the real one.
 const DEMO_APP_ID: &str = "io.github.thedelta.Trayward.Windows.Demo";
 
-/// The windows, by the name the tray starts the program with.
-const SETTINGS: &str = "settings";
-const STATISTICS: &str = "statistics";
-/// Pairing a phone with the web companion.
-const PAIR: &str = "pair";
-/// A session's live view: `live <session id>`.
-const LIVE: &str = "live";
+use pages::{LIVE, PAIR, SETTINGS, STATISTICS, live_id, which};
 
 /// Runs the windows' program; the exit code.
 pub fn main() -> i32 {
@@ -68,26 +63,6 @@ pub fn main() -> i32 {
     forwarded.extend(id.as_deref().filter(|_| which == LIVE));
     let code = app.run_with_args(&forwarded);
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
-}
-
-/// Which window the arguments ask for: the settings unless it's the statistics or pairing; a
-/// page of the settings by its name (`web`) opens them on it.
-fn which(args: &[String]) -> &'static str {
-    let asks = |name: &str| args.iter().skip(1).any(|a| a == name);
-    if asks(STATISTICS) {
-        STATISTICS
-    } else if asks(LIVE) {
-        LIVE
-    } else if asks(PAIR) {
-        PAIR
-    } else {
-        settings::PAGES.iter().find(|p| asks(p)).copied().unwrap_or(SETTINGS)
-    }
-}
-
-/// The session whose live view the arguments ask for: the word after `live`.
-fn live_id(args: &[String]) -> Option<String> {
-    args.iter().skip(1).skip_while(|a| *a != LIVE).nth(1).cloned()
 }
 
 /// Shows session `id`'s live view: the one that's open, or a new one.
@@ -122,8 +97,8 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
     }
     // The settings, on the page asked for (one window for all its pages).
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == SETTINGS) {
-        if let Some(pages) = settings::pages_of(&open).filter(|_| settings::PAGES.contains(&name)) {
-            pages.set_visible_child_name(name);
+        if let Some(pages) = settings::pages_of(&open).filter(|_| pages::page(name).is_some()) {
+            settings::show_page(&pages, name);
         }
         open.present();
         return;
@@ -409,6 +384,32 @@ impl<K: PartialEq + Clone, W> Rows<K, W> {
     }
 }
 
+/// Opens `url` (https only: the docs' help) in the default browser, from `from`'s window.
+fn open_link(from: &impl IsA<gtk::Widget>, url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let parent = from.root().and_downcast::<gtk::Window>();
+    gtk::UriLauncher::new(url).launch(parent.as_ref(), gio::Cancellable::NONE, |_| {});
+}
+
+/// The red Remove button with a waste bin, as everywhere something saved is forgotten: it asks
+/// first (`heading`, what it means: `body`), and `then` runs only when Remove is chosen.
+fn remove_button(heading: &str, body: &str, then: impl Fn() + 'static) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text(crate::i18n::t("Remove"))
+        .valign(gtk::Align::Center)
+        .css_classes(["destructive-action"])
+        .build();
+    let (heading, body, then) = (heading.to_string(), body.to_string(), Rc::new(then));
+    button.connect_clicked(move |button| {
+        let then = then.clone();
+        confirm(button, &heading, &body, crate::i18n::t("Remove"), move || then());
+    });
+    button
+}
+
 /// Asks before something saved is forgotten, as Remove does everywhere: `heading`, what it
 /// means (`body`), and the red button's `action`; `then` runs only when that's chosen.
 fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str, then: impl Fn() + 'static) {
@@ -462,22 +463,5 @@ mod tests {
     fn text_for_markup_shows_as_it_is() {
         assert_eq!(plain("R&D <old> \"x\""), "R&amp;D &lt;old&gt; &quot;x&quot;");
         assert_eq!(plain("~/.claude"), "~/.claude");
-    }
-
-    #[test]
-    fn opens_the_window_asked_for() {
-        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
-        assert_eq!(which(&args(&["trayward-gtk", "statistics"])), STATISTICS);
-        assert_eq!(which(&args(&["trayward-gtk", "--demo", "statistics"])), STATISTICS);
-        assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
-        assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
-        assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
-        assert_eq!(which(&args(&["trayward-gtk", "extensions"])), "extensions");
-        assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
-        let live = args(&["trayward-gtk", "live", "0b8f-11"]);
-        assert_eq!((which(&live), live_id(&live).as_deref()), (LIVE, Some("0b8f-11")));
-        assert_eq!(live_id(&args(&["trayward-gtk", "live"])), None);
-        // The program's own name is no request.
-        assert_eq!(which(&args(&["statistics"])), SETTINGS);
     }
 }

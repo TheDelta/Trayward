@@ -47,6 +47,7 @@ pub const DE: Table = &[
     ("Trayward isn't running: start it to see how things stand here", "Trayward läuft nicht: starte es, um hier zu sehen, wie alles steht"),
     // From windows/settings.rs:
     ("Trayward settings", "Trayward-Einstellungen"),
+    ("Switched on, an extension adds its page to the list on the left, or its part of the menu.", "Eingeschaltet fügt eine Erweiterung ihre Seite links in die Liste ein, oder ihren Teil des Menüs."),
     ("1 minute", "1 Minute"),
     ("{0} minutes", "{0} Minuten"),
     ("As the system", "Wie das System"),
@@ -148,6 +149,8 @@ pub const DE: Table = &[
     ("No transcript yet: it comes with the session's first prompt.", "Noch kein Protokoll: Es kommt mit dem ersten Prompt der Sitzung."),
     ("Earlier entries aren't shown here.", "Frühere Einträge werden hier nicht gezeigt."),
     // From windows/forge.rs and the menu's merge requests:
+    ("Remove the token?", "Das Token entfernen?"),
+    ("Not removed: {0}", "Nicht entfernt: {0}"),
     ("Merge and pull requests", "Merge- und Pull-Requests"),
     ("Paste token", "Token einfügen"),
     ("The demo keeps no tokens", "Die Demo speichert keine Tokens"),
