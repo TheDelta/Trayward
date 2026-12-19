@@ -89,6 +89,10 @@ pub enum Budget {
 /// Sunday; the days without one share what the others leave, adaptive or even.
 pub type DayBudgets = [Option<u8>; 7];
 
+/// How a week is split into its days where nothing else is chosen: what's left spread over the
+/// days to come, no day with a budget of its own.
+pub const DEFAULT_SPLIT: (Budget, Option<DayBudgets>) = (Budget::Adaptive, None);
+
 /// Budgets as typed: none when no day has one.
 pub fn own_budgets(typed: DayBudgets) -> Option<DayBudgets> {
     typed.iter().any(Option::is_some).then_some(typed)
@@ -204,6 +208,22 @@ impl Day {
     /// Used, as a share of the day's budget (100: all of it).
     pub fn share(&self) -> Option<f64> {
         self.used.filter(|_| self.budget > 0.0).map(|u| u / self.budget * 100.0)
+    }
+
+    /// What it used of its budget as a bar's fill: 1 is the whole budget, more when it went over;
+    /// a day without a budget that used some is full.
+    pub fn fill(&self) -> f64 {
+        match (self.used, self.budget > 0.0) {
+            (Some(u), true) => u / self.budget,
+            (Some(u), false) if u > 0.0 => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Its middle (what its weekday and date are named by: a window's first and last day can be
+    /// cut short).
+    pub fn middle(&self) -> i64 {
+        self.begin + (self.end - self.begin) / 2
     }
 
     /// It used more than its budget.
@@ -399,6 +419,20 @@ pub fn all_limit_weeks(
     all
 }
 
+/// The current window, as far as it is: the weekly limit's latest reading (`weekly`: percent used,
+/// when it resets) split into its days; none without one, or when it has reset.
+pub fn current_limit_week(
+    history: &[Sample],
+    weekly: Option<crate::usage::Limit>,
+    now: i64,
+    split: (Budget, Option<DayBudgets>),
+    offset: Offset,
+) -> Option<LimitWeek> {
+    let w = weekly?;
+    let reset = w.resets_at.filter(|r| *r > now)?;
+    Some(LimitWeek::of(&plan_with(history, w.used_at(now), reset, now, split, offset)))
+}
+
 /// Average percent per day over the history: the rise within each window,
 /// divided by the time observed.
 fn pace<S: std::borrow::Borrow<Sample>>(history: &[S]) -> Option<f64> {
@@ -453,7 +487,7 @@ pub fn day_spans(start: i64, end: i64, offset: Offset) -> [(i64, i64); 7] {
 /// The plan with days from UTC midnight and adaptive budgets: for what doesn't
 /// depend on the days (the pace, when the limit runs out), and for tests.
 pub fn plan(history: &[Sample], used: f64, resets_at: i64, now: i64) -> Plan {
-    plan_with(history, used, resets_at, now, (Budget::Adaptive, None), &|_| 0)
+    plan_with(history, used, resets_at, now, DEFAULT_SPLIT, &|_| 0)
 }
 
 /// The plan with the days' budgets set as `split` says: adaptive or even, and the
@@ -616,6 +650,23 @@ mod tests {
 
     fn on(plan: &str, at: i64, used: f64) -> Sample {
         Sample { plan: Some(plan.into()), ..s(at, used) }
+    }
+
+    #[test]
+    fn splits_the_current_window_into_its_days() {
+        let start = RESET - WEEK;
+        let now = start + 3 * DAY;
+        let h = [s(start, 0.0), s(now, 30.0)];
+        let split = (Budget::Adaptive, None);
+        let weekly = crate::usage::Limit { used: 30.0, resets_at: Some(RESET) };
+        let w = current_limit_week(&h, Some(weekly), now, split, &|_| 0).unwrap();
+        assert_eq!((w.resets_at, w.used), (RESET, 30.0));
+        assert_eq!(w.days[0].begin, start);
+        // No reading, no reset time, or one that has passed: none.
+        assert_eq!(current_limit_week(&h, None, now, split, &|_| 0), None);
+        let unknown = crate::usage::Limit { resets_at: None, ..weekly };
+        assert_eq!(current_limit_week(&h, Some(unknown), now, split, &|_| 0), None);
+        assert_eq!(current_limit_week(&h, Some(weekly), RESET + 1, split, &|_| 0), None);
     }
 
     #[test]

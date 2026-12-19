@@ -12,6 +12,7 @@ pub mod codex;
 pub mod collector;
 pub mod copilot;
 pub mod demo;
+pub mod export;
 pub mod extensions;
 pub mod forecast;
 pub mod forge;
