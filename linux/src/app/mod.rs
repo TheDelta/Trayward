@@ -505,7 +505,7 @@ impl App {
             .collect();
         let waits = |id: &str| self.saved.sessions.get(id).is_some_and(|s| s.status == Status::NeedsInput);
         state::State {
-            live: self.live.dialog(self.live.following().is_some_and(waits)),
+            dialogs: self.live.dialogs(waits),
             gpg: status::gpg_status(self.prefs.gpg_timer, self.gpg_check),
             forge: state::Forges { line: status::forge_status(self.prefs.forge, tools), tools: programs, hosts },
             mailbox: self.mailbox_state(),
@@ -632,7 +632,7 @@ impl App {
             Action::Pair => self.open_window("pair"),
             Action::Live(id) => self.open_live(&id),
             Action::LiveLook(id) => self.live.asked(id),
-            Action::LiveAnswer(id, number) => self.answer_live(&id, number),
+            Action::LiveAnswer(id, number, key) => self.answer_live(&id, number, key.as_deref()),
             Action::Reload => self.reload(),
             Action::Web(ask) => {
                 match ask {
@@ -1014,29 +1014,31 @@ impl App {
         }
     }
 
-    /// While a live view is open and its session waits for the user in a terminal keys reach: the
-    /// dialog there, read on a thread of its own now and then (the core's rules).
+    /// While live views are open and their sessions wait for the user in a terminal keys reach:
+    /// the dialog there, read on a thread of its own now and then (the core's rules), for each.
     fn look_live(&mut self) {
-        let Some(id) = self.live.following().map(str::to_string) else { return };
-        let Some(s) = self.saved.sessions.get(&id) else { return };
-        let waits = s.status == Status::NeedsInput;
-        let place = crate::send::place(s).filter(|p| self.sending.reach.reachable(*p));
-        let pressing = self.sending.pressing(&id);
-        let Some(started) = self.live.start_look(&id, waits && place.is_some(), pressing) else { return };
-        let Some(place) = place else { return };
-        let events = self.events.clone();
-        std::thread::spawn(move || {
-            let dialog = crate::send::look(place).map(Box::new);
-            let _ = events.send(Event::LiveDialog(id, dialog, started));
-        });
+        for id in self.live.following() {
+            let Some(s) = self.saved.sessions.get(&id) else { continue };
+            let waits = s.status == Status::NeedsInput;
+            let place = crate::send::place(s).filter(|p| self.sending.reach.reachable(*p));
+            let pressing = self.sending.pressing(&id);
+            let Some(started) = self.live.start_look(&id, waits && place.is_some(), pressing) else { continue };
+            let Some(place) = place else { continue };
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                let dialog = crate::send::look(place).map(Box::new);
+                let _ = events.send(Event::LiveDialog(id, dialog, started));
+            });
+        }
     }
 
-    /// Option `number` of session `id`'s dialog, picked in its live view: its key is pressed if
-    /// the dialog is still the one read; a notification says when it couldn't be.
-    fn answer_live(&mut self, id: &str, number: u32) {
+    /// Option `number` of session `id`'s dialog, picked in its live view under the dialog keyed
+    /// `shown`: its key is pressed if that dialog is still the one read; a notification says when
+    /// it couldn't be.
+    fn answer_live(&mut self, id: &str, number: u32, shown: Option<&str>) {
         let place =
             self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.reachable(*p));
-        let pick = self.live.pick(id, number, place.is_some(), self.sending.pressing(id));
+        let pick = self.live.pick(id, number, shown, place.is_some(), self.sending.pressing(id));
         let (trayward_core::terminal::live::Pick::Press(answer), Some(place)) = (pick, place) else { return };
         self.sending.press(id);
         let (events, id) = (self.events.clone(), id.to_string());
@@ -1954,7 +1956,7 @@ mod tests {
         // The window's state: each tool and the line above them.
         let state = t.app.window_state();
         assert_eq!(state.forge.tools.len(), 2);
-        assert!(state.live.is_none());
+        assert!(state.dialogs.is_empty());
         // Off: no branch lines, no requests in the menu.
         t.app.prefs.forge = false;
         assert_eq!(t.app.branch_line("/home/me/a", "Work on a"), None);
@@ -1983,11 +1985,11 @@ mod tests {
             Action::Web(crate::web::Ask::Pair),
             Action::Link("http://example.org".into()),
             Action::LiveLook("a".into()),
-            Action::LiveAnswer("a".into(), 1),
+            Action::LiveAnswer("a".into(), 1, None),
         ] {
             t.app.act(action);
         }
-        assert_eq!(t.app.live.following(), Some("a"));
+        assert_eq!(t.app.live.following(), ["a"]);
         // The live view's session waits in no tmux: nothing is read or pressed.
         t.hook("a", "Notification", Some("permission_prompt"));
         t.app.look_live();

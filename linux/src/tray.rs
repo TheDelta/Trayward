@@ -180,10 +180,16 @@ impl ItemState {
                 self.clicks.push(Action::LiveLook(id.to_string()));
                 msg.method_return()
             }),
-            (APP, "Answer") if path == PANEL_PATH => msg.read2::<&str, u32>().map_err(bad).map(|(id, number)| {
-                self.clicks.push(Action::LiveAnswer(id.to_string(), number));
-                msg.method_return()
-            }),
+            // With the key of the dialog the window showed; an older window sends none.
+            (APP, "Answer") if path == PANEL_PATH => msg
+                .read3::<&str, u32, &str>()
+                .map(|(id, number, key)| (id, number, Some(key.to_string())))
+                .or_else(|_| msg.read2::<&str, u32>().map(|(id, number)| (id, number, None)))
+                .map_err(bad)
+                .map(|(id, number, key)| {
+                    self.clicks.push(Action::LiveAnswer(id.to_string(), number, key));
+                    msg.method_return()
+                }),
             // A token was kept or removed: GitLab and GitHub are asked again.
             (APP, "Recheck") if path == PANEL_PATH => {
                 self.clicks.push(Action::Recheck);
@@ -546,7 +552,7 @@ fn introspect(path: &str) -> String {
 <method name="Reload"/>
 <method name="Recheck"/>
 <method name="Look"><arg type="s" name="session" direction="in"/></method>
-<method name="Answer"><arg type="s" name="session" direction="in"/><arg type="u" name="option" direction="in"/></method>
+<method name="Answer"><arg type="s" name="session" direction="in"/><arg type="u" name="option" direction="in"/><arg type="s" name="dialog" direction="in"/></method>
 <method name="State"><arg type="s" name="state" direction="out"/></method>
 <signal name="Changed"/>
 </interface>
@@ -1002,7 +1008,8 @@ mod tests {
             web("Forget"),
             web("ClearLog"),
             call(PANEL_PATH, APP, "Look").append1("s1"),
-            call(PANEL_PATH, APP, "Answer").append2("s1", 2u32),
+            call(PANEL_PATH, APP, "Answer").append3("s1", 2u32, "k"),
+            call(PANEL_PATH, APP, "Answer").append2("s1", 3u32),
             call(PANEL_PATH, APP, "Recheck"),
         ] {
             assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::MethodReturn);
@@ -1019,7 +1026,12 @@ mod tests {
             Ask::ClearLog,
         ];
         let mut want: Vec<Action> = asks.into_iter().map(Action::Web).collect();
-        want.extend([Action::LiveLook("s1".into()), Action::LiveAnswer("s1".into(), 2), Action::Recheck]);
+        want.extend([
+            Action::LiveLook("s1".into()),
+            Action::LiveAnswer("s1".into(), 2, Some("k".into())),
+            Action::LiveAnswer("s1".into(), 3, None),
+            Action::Recheck,
+        ]);
         assert_eq!(state.clicks, want);
         // What isn't one of them, or has the wrong arguments: an error, no click.
         for m in [web("Explode"), web("Answer").append1("yes"), call(PANEL_PATH, PANEL, "Explode")] {

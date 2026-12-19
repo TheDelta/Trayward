@@ -12,20 +12,27 @@ mod away;
 mod charts;
 mod export;
 mod extensions;
+mod feed;
 mod forge;
 mod format;
 mod lists;
 mod live;
 mod monitor;
 mod mqtt;
+mod pages;
+mod plot;
+mod session;
 mod settings;
 mod statistics;
 mod web;
+mod weeks;
 
 use crate::prefs::Prefs;
 use crate::state::State;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use trayward_core::demo;
 use trayward_core::status::{Status, Tone};
 
@@ -33,13 +40,7 @@ const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
 /// The demo's, so it runs next to the real one.
 const DEMO_APP_ID: &str = "io.github.thedelta.Trayward.Windows.Demo";
 
-/// The windows, by the name the tray starts the program with.
-const SETTINGS: &str = "settings";
-const STATISTICS: &str = "statistics";
-/// Pairing a phone with the web companion.
-const PAIR: &str = "pair";
-/// A session's live view: `live <session id>`.
-const LIVE: &str = "live";
+use pages::{LIVE, PAIR, SETTINGS, STATISTICS, live_id, which};
 
 /// Runs the windows' program; the exit code.
 pub fn main() -> i32 {
@@ -53,6 +54,9 @@ pub fn main() -> i32 {
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    // Trayward's icon on every window, once GTK runs (its desktop entry,
+    // io.github.thedelta.Trayward.Windows, says the same to the desktop).
+    app.connect_startup(|_| gtk::Window::set_default_icon_name("io.github.thedelta.Trayward"));
     app.connect_command_line(|app, line| {
         let args: Vec<String> = line.arguments().iter().filter_map(|a| a.to_str().map(str::to_string)).collect();
         show(app, which(&args), live_id(&args));
@@ -65,26 +69,6 @@ pub fn main() -> i32 {
     forwarded.extend(id.as_deref().filter(|_| which == LIVE));
     let code = app.run_with_args(&forwarded);
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
-}
-
-/// Which window the arguments ask for: the settings unless it's the statistics or pairing; a
-/// page of the settings by its name (`web`) opens them on it.
-fn which(args: &[String]) -> &'static str {
-    let asks = |name: &str| args.iter().skip(1).any(|a| a == name);
-    if asks(STATISTICS) {
-        STATISTICS
-    } else if asks(LIVE) {
-        LIVE
-    } else if asks(PAIR) {
-        PAIR
-    } else {
-        settings::PAGES.iter().find(|p| asks(p)).copied().unwrap_or(SETTINGS)
-    }
-}
-
-/// The session whose live view the arguments ask for: the word after `live`.
-fn live_id(args: &[String]) -> Option<String> {
-    args.iter().skip(1).skip_while(|a| *a != LIVE).nth(1).cloned()
 }
 
 /// Shows session `id`'s live view: the one that's open, or a new one.
@@ -119,8 +103,8 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
     }
     // The settings, on the page asked for (one window for all its pages).
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == SETTINGS) {
-        if let Some(pages) = settings::pages_of(&open).filter(|_| settings::PAGES.contains(&name)) {
-            pages.set_visible_child_name(name);
+        if let Some(pages) = settings::pages_of(&open).filter(|_| pages::page(name).is_some()) {
+            settings::show_page(&pages, name);
         }
         open.present();
         return;
@@ -158,10 +142,13 @@ fn tray_call(interface: &str, method: &str, args: Option<&glib::Variant>) {
     );
 }
 
-/// How `interface` of the tray stands (its `State`, JSON; the default when the tray doesn't run
-/// or sent something else), to `then`.
-fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: impl FnOnce(T) + 'static) {
-    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+/// How `interface` of the tray stands (its `State`, JSON; what this version doesn't know of it is
+/// its default), to `then`; `None` when the tray doesn't run or didn't answer.
+fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: impl FnOnce(Option<T>) + 'static) {
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        then(None);
+        return;
+    };
     conn.call(
         Some(tray()),
         TRAY_PATH,
@@ -173,10 +160,132 @@ fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: i
         2000,
         gio::Cancellable::NONE,
         move |answer| {
-            let text = answer.ok().and_then(|v| v.child_value(0).get::<String>()).unwrap_or_default();
-            then(serde_json::from_str(&text).unwrap_or_default());
+            let text = answer.ok().map(|v| v.child_value(0).get::<String>().unwrap_or_default());
+            then(text.map(|text| serde_json::from_str(&text).unwrap_or_default()));
         },
     );
+}
+
+/// What a [`Follower`] does with the state it's told (`None`: the tray doesn't run).
+type Then<T> = Box<dyn Fn(Option<&T>)>;
+
+/// What follows an interface of the tray for a widget: what it does with the state, and what it
+/// listens to; both dropped once the widget's window closes, so nothing it holds stays.
+struct Follower<T> {
+    then: RefCell<Option<Then<T>>>,
+    heard: RefCell<Vec<gio::SignalSubscription>>,
+    interface: &'static str,
+    widget: glib::WeakRef<gtk::Widget>,
+}
+
+impl<T: serde::de::DeserializeOwned + Default + 'static> Follower<T> {
+    /// Asks the tray how it stands, while the widget is shown, and hands it on.
+    fn ask(self: &Rc<Self>) {
+        if self.then.borrow().is_none() || !self.widget.upgrade().is_some_and(|w| w.is_mapped()) {
+            return;
+        }
+        let me = Rc::downgrade(self);
+        tray_state(self.interface, move |state: Option<T>| {
+            let Some(me) = me.upgrade() else { return };
+            if let Some(then) = me.then.borrow().as_ref() {
+                then(state.as_ref());
+            }
+        });
+    }
+
+    /// Listens, once, for the tray saying it changed (`Changed`), and for it starting or ending.
+    fn listen(self: &Rc<Self>) {
+        if !self.heard.borrow().is_empty() || self.then.borrow().is_none() {
+            return;
+        }
+        let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+        let ask = |me: std::rc::Weak<Self>| {
+            move |_: gio::DBusSignalRef| {
+                if let Some(me) = me.upgrade() {
+                    me.ask();
+                }
+            }
+        };
+        let flags = gio::DBusSignalFlags::NONE;
+        let changed = conn.subscribe_to_signal(
+            Some(tray()),
+            Some(self.interface),
+            Some("Changed"),
+            Some(TRAY_PATH),
+            None,
+            flags,
+            ask(Rc::downgrade(self)),
+        );
+        let owner = conn.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(tray()),
+            flags,
+            ask(Rc::downgrade(self)),
+        );
+        self.heard.replace(vec![changed, owner]);
+    }
+
+    /// The widget's window closed: nothing more is asked or heard, and what was kept goes.
+    fn end(&self) {
+        self.heard.take();
+        self.then.take();
+    }
+}
+
+/// Follows interface `interface` of the tray for `widget`: how it stands whenever `widget` is
+/// shown, and again whenever the tray says it changed (`Changed`) or starts or ends; to `then`
+/// (`None`: the tray doesn't run). It ends when `widget`'s window closes.
+fn follow<T: serde::de::DeserializeOwned + Default + 'static>(
+    widget: &impl IsA<gtk::Widget>,
+    interface: &'static str,
+    then: impl Fn(Option<&T>) + 'static,
+) {
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    let follower = Rc::new(Follower {
+        then: RefCell::new(Some(Box::new(then))),
+        heard: RefCell::default(),
+        interface,
+        widget: widget.downgrade(),
+    });
+    let hooked = Cell::new(false);
+    widget.connect_map(move |widget| {
+        // Its window, the first time it's shown: closing it ends the following.
+        if !hooked.replace(true) {
+            if let Some(window) = widget.root().and_downcast::<gtk::Window>() {
+                let ended = Rc::downgrade(&follower);
+                window.connect_close_request(move |_| {
+                    if let Some(follower) = ended.upgrade() {
+                        follower.end();
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+        }
+        follower.listen();
+        follower.ask();
+    });
+}
+
+/// [`follow`]s `App1`: how what the settings and the live view show stands (nothing known while
+/// the tray doesn't run).
+fn follow_state(widget: &impl IsA<gtk::Widget>, then: impl Fn(&State) + 'static) {
+    follow(widget, TRAY_APP, move |state: Option<&State>| then(state.unwrap_or(&State::default())));
+}
+
+/// A banner that says Trayward isn't running while it doesn't (what the window shows comes from
+/// it), for the top of a window's content.
+fn not_running() -> adw::Banner {
+    let banner = adw::Banner::new(crate::i18n::t("Trayward isn't running: start it to see how things stand here"));
+    let shown = banner.downgrade();
+    follow(&banner, TRAY_APP, move |state: Option<&State>| {
+        if let Some(banner) = shown.upgrade() {
+            banner.set_revealed(state.is_none());
+        }
+    });
+    banner
 }
 
 /// Shows `text` in a toast: plain text, never markup (it can hold a path or an error with `&` or
@@ -244,27 +353,8 @@ fn show_status(row: &impl IsA<adw::ActionRow>, icon: &gtk::Image, line: &Status)
     }
 }
 
-/// Asks the tray once a second, while `widget` is shown, how what the settings show stands
-/// (`App1.State`), and hands it to `then`.
-fn follow_state(widget: &impl IsA<gtk::Widget>, then: impl Fn(&State) + 'static) {
-    let alive = widget.upcast_ref::<gtk::Widget>().downgrade();
-    let then = std::rc::Rc::new(then);
-    let ask = move || {
-        let then = then.clone();
-        tray_state(TRAY_APP, move |state: State| then(&state));
-    };
-    ask();
-    glib::timeout_add_seconds_local(1, move || {
-        let Some(widget) = alive.upgrade() else { return glib::ControlFlow::Break };
-        if widget.is_mapped() {
-            ask();
-        }
-        glib::ControlFlow::Continue
-    });
-}
-
-/// Rows made of what the tray says once a second: made anew only when that changed (a row made
-/// again every second would lose the focus and what's open on it).
+/// Rows made of what the tray says: made anew only when that changed (a row made again whenever
+/// the tray says something would lose the focus and what's open on it).
 pub(crate) struct Rows<K, W> {
     made_of: std::cell::RefCell<Option<K>>,
     rows: std::cell::RefCell<Vec<W>>,
@@ -300,6 +390,32 @@ impl<K: PartialEq + Clone, W> Rows<K, W> {
     }
 }
 
+/// Opens `url` (https only: the docs' help) in the default browser, from `from`'s window.
+fn open_link(from: &impl IsA<gtk::Widget>, url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let parent = from.root().and_downcast::<gtk::Window>();
+    gtk::UriLauncher::new(url).launch(parent.as_ref(), gio::Cancellable::NONE, |_| {});
+}
+
+/// The red Remove button with a waste bin, as everywhere something saved is forgotten: it asks
+/// first (`heading`, what it means: `body`), and `then` runs only when Remove is chosen.
+fn remove_button(heading: &str, body: &str, then: impl Fn() + 'static) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text(crate::i18n::t("Remove"))
+        .valign(gtk::Align::Center)
+        .css_classes(["destructive-action"])
+        .build();
+    let (heading, body, then) = (heading.to_string(), body.to_string(), Rc::new(then));
+    button.connect_clicked(move |button| {
+        let then = then.clone();
+        confirm(button, &heading, &body, crate::i18n::t("Remove"), move || then());
+    });
+    button
+}
+
 /// Asks before something saved is forgotten, as Remove does everywhere: `heading`, what it
 /// means (`body`), and the red button's `action`; `then` runs only when that's chosen.
 fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str, then: impl Fn() + 'static) {
@@ -317,18 +433,23 @@ fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str
     dialog.present();
 }
 
-/// A window with a header bar over `content`, and room for short messages (toasts).
+/// A window with a header bar over `content`, and room for short messages (toasts); one that
+/// shows what the tray says (`from_tray`) says under its header bar when the tray doesn't run.
 fn frame(
     app: &adw::Application,
     title: &str,
     size: (i32, i32),
     header: &adw::HeaderBar,
     content: &impl IsA<gtk::Widget>,
+    from_tray: bool,
 ) -> (adw::ApplicationWindow, adw::ToastOverlay) {
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(content));
     let view = adw::ToolbarView::new();
     view.add_top_bar(header);
+    if from_tray {
+        view.add_top_bar(&not_running());
+    }
     view.set_content(Some(&toasts));
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -348,22 +469,5 @@ mod tests {
     fn text_for_markup_shows_as_it_is() {
         assert_eq!(plain("R&D <old> \"x\""), "R&amp;D &lt;old&gt; &quot;x&quot;");
         assert_eq!(plain("~/.claude"), "~/.claude");
-    }
-
-    #[test]
-    fn opens_the_window_asked_for() {
-        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
-        assert_eq!(which(&args(&["trayward-gtk", "statistics"])), STATISTICS);
-        assert_eq!(which(&args(&["trayward-gtk", "--demo", "statistics"])), STATISTICS);
-        assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
-        assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
-        assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
-        assert_eq!(which(&args(&["trayward-gtk", "extensions"])), "extensions");
-        assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
-        let live = args(&["trayward-gtk", "live", "0b8f-11"]);
-        assert_eq!((which(&live), live_id(&live).as_deref()), (LIVE, Some("0b8f-11")));
-        assert_eq!(live_id(&args(&["trayward-gtk", "live"])), None);
-        // The program's own name is no request.
-        assert_eq!(which(&args(&["statistics"])), SETTINGS);
     }
 }

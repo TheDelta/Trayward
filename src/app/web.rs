@@ -304,7 +304,7 @@ impl App {
     /// it can.
     pub(super) fn answer_live(&mut self, id: &str, number: u32) {
         let place = self.session_terminal(id);
-        let pick = self.live_dialogs.pick(id, number, place.is_some(), self.jobs.pressing(id));
+        let pick = self.live_dialogs.pick(id, number, None, place.is_some(), self.jobs.pressing(id));
         let (answer, place) = match (pick, place) {
             (Pick::Press(answer), Some(place)) => (answer, place),
             _ => {

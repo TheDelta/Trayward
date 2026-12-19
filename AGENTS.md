@@ -183,6 +183,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      by a read), the PC's addresses on its real interfaces; the rest from other.rs),
                      other.rs (fallbacks elsewhere, so the core builds there; checked for FreeBSD)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
+  docs.rs            where the repository's docs and their headings are on GitHub (the settings' help)
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
   setup.rs           what a session loads (skills, MCP, instructions, memory) and its starting context
   keep.rs            kept statistics: sessions' numbers after their transcripts are deleted, and where
@@ -259,16 +260,20 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   send.rs            typing from a phone into a session in tmux, GNU screen, kitty or WezTerm: the core's
                      decision and checks, whether a session's terminal takes keys (found out on the side); a
                      dialog read or answered
-  live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
-  state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the mailbox's
-                     inboxes, the extensions' files, the live view's dialog; typed the same on both ends
+  live.rs            the live views' dialogs on the tray's side, each open one its own: read while its window
+                     asks, answered from it
+  state.rs           what the tray tells its windows (`App1.State`, `Web1.State`): the settings' status lines,
+                     the mailbox's inboxes, the extensions' files, the live views' dialogs, the web companion;
+                     typed the same on both ends
   sysmon.rs          the system monitor's readings: /proc, the network adapters, the disks, AMD's and NVIDIA's GPUs
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
-                     phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
-                     its pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs, extensions.rs, their pages and the pairing
-                     window; statistics.rs, a period, a project, a session, the weeks; lists.rs, its lists;
-                     charts.rs, its charts; export.rs, saving a list as CSV; live.rs, a session's live view and its
-                     dialog; format.rs)
+                     phone, GTK4 and libadwaita (mod.rs: one instance, following the tray by its signals, the
+                     tray told to reload; pages.rs, the settings' pages, which show and their help; settings.rs,
+                     the window, General and Extensions; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
+                     extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
+                     project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
+                     charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
+                     session's live view and its dialog, feed.rs what changes in it; format.rs, its texts)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars

@@ -1,40 +1,30 @@
-//! The settings window's page of GitLab and GitHub: merge and pull requests on or off, their
-//! notifications, how `glab` and `gh` stand, and each host's login, with Trayward's own token
-//! pasted or removed there (kept in the keyring, `forge::save_token`). How the tools and hosts
-//! stand is the tray's (it runs them): asked over `App1.State` once a second while it's shown.
+//! The settings window's page of GitLab and GitHub (merge and pull requests, switched on and off
+//! on the Extensions page): their notifications, how `glab` and `gh` stand, and each host's
+//! login, with Trayward's own token pasted or removed there (kept in the keyring,
+//! `forge::save_token`). How the tools and hosts stand is the tray's (it runs them): asked over
+//! `App1.State` whenever the tray says it changed.
 
-use super::settings::{changed, switch};
+use super::settings::Settings;
 use crate::i18n::{f, t};
-use crate::prefs::Prefs;
 use crate::state::Host;
 use adw::prelude::*;
-use gtk::{gio, glib};
-use std::cell::RefCell;
-use std::rc::Rc;
 use trayward_core::{demo, forge};
 
 /// The page's groups.
-pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesPage {
+pub fn page(s: &Settings) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
-    let p = prefs.borrow().clone();
-
     let main = adw::PreferencesGroup::builder()
         .title(t("Merge and pull requests"))
         .description(t(
             "Your open merge and pull requests in the sessions' projects, and how the sessions' branches' pipelines stand, through glab and gh with their logins",
         ))
         .build();
-    let on = switch(t("Merge and pull requests"), "", p.forge);
-    let icon = gtk::Image::new();
-    on.add_suffix(&icon);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    on.connect_active_notify(move |row| changed(&pr, &to, |p| p.forge = row.is_active()));
-    main.add(&on);
-    let notify = switch(t("Notifications"), t("When a pipeline of yours ends or a request is merged"), p.forge_notify);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    notify.connect_active_notify(move |row| changed(&pr, &to, |p| p.forge_notify = row.is_active()));
-    on.bind_property("active", &notify, "sensitive").sync_create().build();
-    main.add(&notify);
+    main.add(&s.switch(
+        t("Notifications"),
+        t("When a pipeline of yours ends or a request is merged"),
+        |p| p.forge_notify,
+        |p, v| p.forge_notify = v,
+    ));
     page.add(&main);
 
     let tools = adw::PreferencesGroup::builder().title(t("Tools")).build();
@@ -59,10 +49,9 @@ pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pref
     page.add(&hosts);
     let shown = HostRows::default();
 
-    let toasts = toasts.clone();
+    let settings = s.clone();
     super::follow_state(&page, move |state| {
         let forge = &state.forge;
-        super::show_status(&on, &icon, &forge.line);
         for ((row, icon), tool) in tool_rows.iter().zip(&forge.tools) {
             super::show_status(row, icon, &tool.line);
         }
@@ -72,7 +61,7 @@ pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pref
             &keys,
             |old| hosts.remove(&old.row),
             || {
-                let rows: Vec<HostRow> = forge.hosts.iter().map(|host| host_row(host, &toasts)).collect();
+                let rows: Vec<HostRow> = forge.hosts.iter().map(|host| host_row(host, &settings)).collect();
                 rows.iter().for_each(|row| hosts.add(&row.row));
                 rows
             },
@@ -96,7 +85,7 @@ struct HostRow {
 }
 
 /// The row of a host: Paste token, and Remove while Trayward keeps one.
-fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
+fn host_row(host: &Host, s: &Settings) -> HostRow {
     let (forge, name) = (host.forge, &host.name);
     // A host's name is the tool's word: never read as markup.
     let row = adw::ActionRow::builder().title(name.as_str()).use_markup(false).build();
@@ -104,18 +93,16 @@ fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
     row.add_suffix(&icon);
     let content = adw::ButtonContent::builder().label(t("Paste token")).icon_name("edit-paste-symbolic").build();
     let paste = gtk::Button::builder().child(&content).valign(gtk::Align::Center).build();
-    let (named, to) = (name.clone(), toasts.clone());
-    paste.connect_clicked(move |button| paste_token(button, forge, &named, &to));
+    let (named, me) = (name.clone(), s.clone());
+    paste.connect_clicked(move |button| paste_token(button, forge, &named, &me));
     row.add_suffix(&paste);
     if host.token {
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text(t("Remove"))
-            .valign(gtk::Align::Center)
-            .css_classes(["destructive-action"])
-            .build();
-        let (named, to) = (name.clone(), toasts.clone());
-        remove.connect_clicked(move |button| remove_token(button, forge, &named, &to));
+        let ask = f(
+            "Remove Trayward's token for {0}? {1} then uses its own login there again.",
+            &[&name, &forge::program(forge)],
+        );
+        let (named, me) = (name.clone(), s.clone());
+        let remove = super::remove_button(t("Remove the token?"), &ask, move || remove_token(forge, &named, &me));
         row.add_suffix(&remove);
     }
     HostRow { row, icon }
@@ -123,59 +110,46 @@ fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
 
 /// Takes the token from the clipboard, keeps it in the keyring and empties the clipboard; the
 /// tray asks GitLab or GitHub again.
-fn paste_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &adw::ToastOverlay) {
+fn paste_token(button: &gtk::Button, forge: forge::Forge, host: &str, s: &Settings) {
     if demo::active() {
-        super::toast(toasts, t("The demo keeps no tokens"));
+        s.toast(t("The demo keeps no tokens"));
         return;
     }
     let clipboard = button.clipboard();
-    let (host, to) = (host.to_string(), toasts.clone());
+    let (host, me) = (host.to_string(), s.clone());
     let emptied = clipboard.clone();
     clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
         let text = text.ok().flatten().map(|t| t.trim().to_string()).unwrap_or_default();
         if !forge::looks_like_token(&text) {
-            super::toast(&to, t("No token on the clipboard"));
+            me.toast(t("No token on the clipboard"));
             return;
         }
-        // The keyring may ask to be unlocked first: on a thread, the window goes on meanwhile.
-        glib::spawn_future_local(async move {
-            let saved = gio::spawn_blocking(move || forge::save_token(forge, &host, &text)).await;
-            let say = |text: &str| super::toast(&to, text);
-            match saved {
-                Ok(Ok(())) => {
-                    // Not left lying around for the next paste.
-                    emptied.set_text("");
-                    super::tray_call(super::TRAY_APP, "Recheck", None);
-                    say(t("Token saved, checking…"));
-                }
-                Ok(Err(e)) => say(&f("Not saved: {0}", &[&e])),
-                Err(_) => say(&f("Not saved: {0}", &[&t("Failed")])),
-            }
-        });
+        let said = me.clone();
+        me.keyring(
+            move || forge::save_token(forge, &host, &text),
+            |e| f("Not saved: {0}", &[&e]),
+            move || {
+                // Not left lying around for the next paste.
+                emptied.set_text("");
+                super::tray_call(super::TRAY_APP, "Recheck", None);
+                said.toast(t("Token saved, checking…"));
+            },
+        );
     });
 }
 
-/// Forgets Trayward's token for `host`, after asking: the tool's own login is used again.
-fn remove_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &adw::ToastOverlay) {
-    let ask = f(
-        "Remove Trayward's token for {0}? {1} then uses its own login there again.",
-        &[&host, &forge::program(forge)],
+/// Forgets Trayward's token for `host` (asked first): the tool's own login is used again.
+fn remove_token(forge: forge::Forge, host: &str, s: &Settings) {
+    if demo::active() {
+        return;
+    }
+    let (host, said) = (host.to_string(), s.clone());
+    s.keyring(
+        move || forge::remove_token(forge, &host),
+        |e| f("Not removed: {0}", &[&e]),
+        move || {
+            super::tray_call(super::TRAY_APP, "Recheck", None);
+            said.toast(t("Token removed, checking…"));
+        },
     );
-    let (host, to) = (host.to_string(), toasts.clone());
-    super::confirm(button, t("Remove"), &ask, t("Remove"), move || {
-        if demo::active() {
-            return;
-        }
-        let (host, to) = (host.clone(), to.clone());
-        glib::spawn_future_local(async move {
-            match gio::spawn_blocking(move || forge::remove_token(forge, &host)).await {
-                Ok(Ok(())) => {
-                    super::tray_call(super::TRAY_APP, "Recheck", None);
-                    super::toast(&to, t("Token removed, checking…"));
-                }
-                Ok(Err(e)) => super::toast(&to, &e),
-                Err(_) => super::toast(&to, t("Failed")),
-            }
-        });
-    });
 }
