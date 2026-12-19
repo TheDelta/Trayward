@@ -246,12 +246,12 @@ mod nvml {
             // header (nvml.h) gives; they stay valid while `lib` is loaded, which `Nvml` keeps.
             let (init, count, by_index, rates, memory, shutdown) = unsafe {
                 (
-                    std::mem::transmute::<*const (), Init>(lib.symbol("nvmlInit_v2")?),
-                    std::mem::transmute::<*const (), Count>(lib.symbol("nvmlDeviceGetCount_v2")?),
-                    std::mem::transmute::<*const (), ByIndex>(lib.symbol("nvmlDeviceGetHandleByIndex_v2")?),
-                    std::mem::transmute::<*const (), Rates>(lib.symbol("nvmlDeviceGetUtilizationRates")?),
-                    std::mem::transmute::<*const (), MemoryInfo>(lib.symbol("nvmlDeviceGetMemoryInfo")?),
-                    std::mem::transmute::<*const (), Shutdown>(lib.symbol("nvmlShutdown")?),
+                    lib.function::<Init>("nvmlInit_v2")?,
+                    lib.function::<Count>("nvmlDeviceGetCount_v2")?,
+                    lib.function::<ByIndex>("nvmlDeviceGetHandleByIndex_v2")?,
+                    lib.function::<Rates>("nvmlDeviceGetUtilizationRates")?,
+                    lib.function::<MemoryInfo>("nvmlDeviceGetMemoryInfo")?,
+                    lib.function::<Shutdown>("nvmlShutdown")?,
                 )
             };
             // SAFETY: NVML's set-up; every other call comes after it succeeded.
@@ -342,8 +342,8 @@ mod tests {
 
     #[test]
     fn counts_only_hardware_adapters() {
-        let net = std::env::temp_dir().join(format!("trayward-net-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&net);
+        let folder = crate::test_bus::Dir::new("net");
+        let net = folder.path().to_path_buf();
         let adapter = |name: &str, hardware: bool, rx: u64, tx: u64| {
             let stats = net.join(name).join("statistics");
             std::fs::create_dir_all(&stats).unwrap();
@@ -359,7 +359,6 @@ mod tests {
         adapter("docker0", false, 777, 777);
         assert_eq!(adapters_traffic(&net), (1500, 250));
         assert_eq!(adapters_traffic(&net.join("missing")), (0, 0));
-        let _ = std::fs::remove_dir_all(&net);
     }
 
     /// This PC's numbers: the CPU and memory always, the rest where it has them.

@@ -32,6 +32,7 @@ pub struct Refresh {
 }
 
 /// What a reading says about the plan's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// Not asked for this time.
     NotAsked,

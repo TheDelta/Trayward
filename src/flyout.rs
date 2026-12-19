@@ -1661,11 +1661,9 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], no
     }
     y += head.height + 6.0;
     for (i, ch) in list.iter().take(6).enumerate() {
-        let state_text = match (ch.draft, ch.checks) {
-            (_, Some(k)) => checks_text(ch.forge, k),
-            (true, None) => t("Draft"),
-            (false, None) => t("open"),
-        };
+        // The same words as Linux's menu (its open requests: their checks, else a draft or open).
+        let state_text = crate::forge::state_text(ch);
+        let state_text = state_text.as_str();
         let state = g.text(state_text, 12.0, NORMAL, None)?;
         let reference = g.text(&ch.reference(), 13.0, SEMIBOLD, None)?;
         let project = ch.project.rsplit('/').next().unwrap_or(&ch.project);

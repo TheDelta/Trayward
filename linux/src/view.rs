@@ -63,24 +63,31 @@ pub enum Action {
     Pair,
     /// Opens a Claude Code session's live view.
     Live(String),
-    /// Not a click: the live view of a session is open and asks about its dialog.
-    LiveLook(String),
-    /// Not a click: an option of a session's dialog, picked in its live view under the dialog
-    /// keyed as it says (none: an older window that doesn't say).
-    LiveAnswer(String, u32, Option<String>),
     Quit,
-    /// Not a click: the settings window saved, its settings are read again.
-    Reload,
     /// Not a click: the menu was opened, so what's done counts as seen.
     Opened,
-    /// Not a click: the settings window asks the web companion something.
-    Web(crate::web::Ask),
     /// Opens a merge or pull request's page in the browser.
     Link(String),
-    /// Not a click: the settings window kept or removed a token, GitLab and GitHub are asked again.
-    Recheck,
     /// Opens a folder of the session mailbox (an inbox, or the mailbox) in the file manager.
     Folder(PathBuf),
+}
+
+/// What Trayward's own windows ask of the tray (`App1`, `Web1`), apart from the menu's clicks:
+/// only the calls that pass the windows' check become one, and no menu entry can hold one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// The settings window saved: its settings are read again.
+    Reload,
+    /// The live view of a session is open and asks about its dialog.
+    LiveLook(String),
+    /// An option of a session's dialog, picked in its live view under the dialog keyed as it says
+    /// (none: an older window that doesn't say).
+    LiveAnswer(String, u32, Option<String>),
+    /// The settings window asks the web companion something.
+    Web(crate::web::Ask),
+    /// The settings window kept or removed a token, or asks again: GitLab and GitHub are asked
+    /// again, and a locked keyring to unlock.
+    Recheck,
 }
 
 /// A session as the menu lists it.
@@ -113,17 +120,7 @@ pub struct Change {
 
 impl Change {
     pub fn of(c: &trayward_core::forge::Change) -> Change {
-        let mut line = c.reference();
-        if !c.title.is_empty() {
-            line = format!("{line} {}", short(&c.title, 48));
-        }
-        if c.draft {
-            line = format!("{line} · {}", t("Draft"));
-        }
-        if let Some(k) = c.checks {
-            line = format!("{line} · {}", trayward_core::forge::checks_text(c.forge, k));
-        }
-        Change { line, url: c.url.clone() }
+        Change { line: trayward_core::forge::mine_line(c), url: c.url.clone() }
     }
 }
 

@@ -929,6 +929,20 @@ pub fn state_text(c: &Change) -> String {
 /// How many characters of a request's title a session's line shows.
 pub const LINE_TITLE: usize = 24;
 
+/// How many characters of a request's title a line of the user's own requests shows.
+pub const MINE_TITLE: usize = 48;
+
+/// A line of the user's own requests (Linux's menu): its reference, a short title and how it
+/// stands (`!42 Fix the login · Pipeline failed`), the words Windows' flyout shows ([`state_text`]).
+pub fn mine_line(c: &Change) -> String {
+    let f = crate::i18n::f;
+    let state = state_text(c);
+    match short_title(&c.title, MINE_TITLE) {
+        Some(title) => f("{0} {1} · {2}", &[&c.reference(), &title, &state]),
+        None => f("{0} · {1}", &[&c.reference(), &state]),
+    }
+}
+
 /// A session's line for its branch: its request, with a short title unless it would only repeat
 /// the session's own (`session_title`), and how it stands (`!39 Fix the flaky login… · Pipeline
 /// failed`); else the branch's own pipeline (`main · Pipeline passed`, GitLab).
@@ -1068,6 +1082,11 @@ mod tests {
         // No request: the branch's pipeline, or nothing.
         assert_eq!(line(None, Some(Checks::Passed), "Shop").as_deref(), Some("main · Pipeline passed"));
         assert_eq!(line(None, None, "Shop"), None);
+        // A line of the user's own: the title longer, the same words.
+        let mine = change(State::Open, Some(Checks::Failed), true);
+        assert_eq!(mine_line(&mine), "!39 Fix the flaky login test in CI · Pipeline failed");
+        let untitled = Change { title: String::new(), ..change(State::Open, None, true) };
+        assert_eq!(mine_line(&untitled), "!39 · Draft");
     }
 
     #[test]
