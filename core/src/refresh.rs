@@ -7,7 +7,7 @@
 use crate::forecast::{self, Sample};
 use crate::timefmt;
 use crate::usage::{self, FetchError, Usage};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the plan's name is asked for: it changes rarely, and the login file's is
 /// only updated when signing in.
@@ -23,8 +23,10 @@ pub const REST: Duration = Duration::from_secs(15);
 pub struct Refresh {
     /// Rate limits in a row, for the back-off.
     rate_limited: u32,
-    /// The server asked to wait: from when, until when (unix seconds).
-    held: Option<(i64, i64)>,
+    /// The server asked to wait: from when, and how long. On the steady clock, as Windows
+    /// had it: a clock set forward or back (a time sync after sleep, another system booted)
+    /// neither ends the wait before the server's time nor holds the usage longer.
+    held: Option<(Instant, Duration)>,
     /// When the plan's name was last asked for (or when a failed check counts from).
     plan_checked: Option<i64>,
     /// When a refresh by hand last started (unix milliseconds).
@@ -46,14 +48,17 @@ impl Refresh {
         timefmt::due(self.plan_checked, PLAN_EVERY_SECS, now)
     }
 
-    /// How long the server asked to wait still (seconds); `None` when a request may go now.
-    pub fn held_for(&self, now: i64) -> Option<u32> {
-        let (from, until) = self.held?;
-        // Never longer than the server asked for: a clock set back since (a time sync after
-        // sleep, another system booted) would otherwise hold the usage for as long as it went
-        // back, and refuse a refresh by hand too.
-        let left = (until - now).min(until - from);
-        (left > 0).then(|| u32::try_from(left).unwrap_or(u32::MAX))
+    /// How long the server asked to wait still (seconds, rounded up); `None` when a request
+    /// may go now.
+    pub fn held_for(&self) -> Option<u32> {
+        self.held_for_at(Instant::now())
+    }
+
+    fn held_for_at(&self, at: Instant) -> Option<u32> {
+        let (from, length) = self.held?;
+        let left = (from + length).saturating_duration_since(at);
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        (secs > 0).then(|| u32::try_from(secs).unwrap_or(u32::MAX))
     }
 
     /// Whether a refresh by hand may start now (`now_ms`), and if so, notes it.
@@ -108,7 +113,8 @@ impl Refresh {
             }
             Err(_) => self.rate_limited = 0,
         }
-        self.held = retry_after.map(|s| (now, now + i64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
+        let at = Instant::now();
+        self.held = retry_after.map(|s| (at, Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS)))));
         usage::fetch_wait(interval, self.rate_limited, retry_after)
     }
 }
@@ -127,17 +133,18 @@ mod tests {
         let (mut r, mut plan, mut history) = (Refresh::default(), None, Vec::new());
         let limited = Err(FetchError::RateLimited(Some(600)));
         assert_eq!(r.fetched(&limited, Plan::NotAsked, &mut plan, &mut history, 120, 1000), 600);
-        assert_eq!(r.held_for(1000), Some(600));
-        assert_eq!(r.held_for(1600), None);
-        // The clock set back an hour meanwhile: still no longer than the server asked for.
-        assert_eq!(r.held_for(1000 - 3600), Some(600));
-        assert_eq!(r.held_for(1300), Some(300));
+        // On the steady clock, whatever the wall clock does meanwhile.
+        let (from, _) = r.held.unwrap();
+        assert_eq!(r.held_for_at(from), Some(600));
+        assert_eq!(r.held_for_at(from + Duration::from_millis(300_500)), Some(300));
+        assert_eq!(r.held_for_at(from + Duration::from_secs(600)), None);
+        assert!(r.held_for().is_some_and(|s| s <= 600));
         // Doubled for each in a row.
         assert_eq!(
             r.fetched(&Err(FetchError::RateLimited(None)), Plan::NotAsked, &mut plan, &mut history, 120, 2000),
             480
         );
-        assert_eq!(r.held_for(2000), None);
+        assert_eq!(r.held_for(), None);
         // A reading ends it.
         assert_eq!(r.fetched(&Ok(usage(10.0)), Plan::NotAsked, &mut plan, &mut history, 120, 3000), 120);
         assert_eq!(history.len(), 1);
