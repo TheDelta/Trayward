@@ -1,12 +1,12 @@
-//! The settings window's away mode: its switches, and the push service it sends to, kept in
-//! the Secret Service (`os::secret`), never in the settings file: an address or token is a
-//! secret. The keyring is read and written on a thread (a locked one asks for its password
-//! first); the demo doesn't touch it.
+//! The settings window's away mode (switched on and off on the Extensions page): its switches,
+//! and the push service it sends to, kept in the Secret Service (`os::secret`), never in the
+//! settings file: an address or token is a secret. The keyring is read and written on a thread (a
+//! locked one asks for its password first); the demo doesn't touch it.
 
-use super::settings::{changed, choice, switch};
+use super::settings::Settings;
 use super::tell_tray;
 use crate::i18n::{f, t, tr};
-use crate::prefs::{AWAY_MINUTES, PUSH_SECRET, Prefs};
+use crate::prefs::{AWAY_MINUTES, PUSH_SECRET};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -30,48 +30,42 @@ fn minutes(m: u32) -> String {
     f("{0} minutes", &[&m])
 }
 
-/// The away mode group.
-pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
-    let p = prefs.borrow().clone();
+/// The away mode group (it shows while away mode is on: its switch is on the Extensions page).
+pub fn group(s: &Settings) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title(t("Away mode"))
         .description(t("While you're away, notifications go to your phone too"))
         .build();
-    let on = switch(t("Away mode"), t("A session that needs you goes to your phone as a push"), p.away);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    on.connect_active_notify(move |row| changed(&pr, &to, |p| p.away = row.is_active()));
-    group.add(&on);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    group.add(&choice(
+    group.add(&s.choice(
         t("Away after"),
         t("Minutes without keyboard or mouse"),
         &AWAY_MINUTES,
-        p.away_minutes,
+        |p| p.away_minutes,
         minutes,
-        move |v| changed(&pr, &to, |p| p.away_minutes = v),
+        |p, v| p.away_minutes = v,
     ));
-    let done = switch(t("Notify when done"), t("A session finished its turn"), p.away_done);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    done.connect_active_notify(move |row| changed(&pr, &to, |p| p.away_done = row.is_active()));
-    group.add(&done);
-    let reply = switch(
+    group.add(&s.switch(
+        t("Notify when done"),
+        t("A session finished its turn"),
+        |p| p.away_done,
+        |p, v| {
+            p.away_done = v;
+        },
+    ));
+    group.add(&s.switch(
         t("Include the last reply"),
         t("Replies can hold code, paths and secrets: they go to your push service too"),
-        p.away_reply,
-    );
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    reply.connect_active_notify(move |row| changed(&pr, &to, |p| p.away_reply = row.is_active()));
-    group.add(&reply);
-    let cache = switch(
+        |p| p.away_reply,
+        |p, v| p.away_reply = v,
+    ));
+    group.add(&s.switch(
         t("Notify when a cache runs out"),
         t("A session waiting for you, in its cache's last minutes"),
-        p.away_cache,
-    );
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    cache.connect_active_notify(move |row| changed(&pr, &to, |p| p.away_cache = row.is_active()));
-    group.add(&cache);
-    let priorities = Priorities::new(&group, prefs, toasts);
-    service(&group, prefs, toasts, priorities);
+        |p| p.away_cache,
+        |p, v| p.away_cache = v,
+    ));
+    let priorities = Priorities::new(&group, s);
+    service(&group, s, priorities);
     group
 }
 
@@ -84,12 +78,11 @@ fn priority_name(service: push::Service, n: u8) -> String {
 struct Priorities {
     /// Each kind's row, and what's connected to it for the service shown.
     rows: Vec<(trayward_core::away::Kind, adw::ComboRow, RefCell<Option<glib::SignalHandlerId>>)>,
-    prefs: Rc<RefCell<Prefs>>,
-    toasts: adw::ToastOverlay,
+    settings: Settings,
 }
 
 impl Priorities {
-    fn new(group: &adw::PreferencesGroup, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> Rc<Priorities> {
+    fn new(group: &adw::PreferencesGroup, s: &Settings) -> Rc<Priorities> {
         use trayward_core::away::Kind;
         let rows = Kind::ALL
             .into_iter()
@@ -99,7 +92,7 @@ impl Priorities {
                 (kind, row, RefCell::new(None))
             })
             .collect();
-        Rc::new(Priorities { rows, prefs: prefs.clone(), toasts: toasts.clone() })
+        Rc::new(Priorities { rows, settings: s.clone() })
     }
 
     /// Shows the rows for `service`, with its priorities and the ones chosen; none for a
@@ -122,7 +115,7 @@ impl Priorities {
                 .collect();
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             row.set_model(Some(&gtk::StringList::new(&refs)));
-            let now = self.prefs.borrow().priorities.get(service, *kind);
+            let now = self.settings.get().priorities.get(service, *kind);
             let at = values.iter().position(|v| *v == now).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
             row.set_selected(at);
             row.set_subtitle(&tr(service.priority_title().unwrap_or_default()));
@@ -131,7 +124,18 @@ impl Priorities {
             let id = row.connect_selected_notify(move |row| {
                 let Some(me) = me.upgrade() else { return };
                 let Some(&value) = usize::try_from(row.selected()).ok().and_then(|i| values.get(i)) else { return };
-                changed(&me.prefs, &me.toasts, |p| p.priorities.set(service, kind, value));
+                // Put back when it couldn't be saved.
+                let now = me.settings.get().priorities.get(service, kind);
+                let was = values.iter().position(|v| *v == now).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+                let back = row.downgrade();
+                me.settings.change(
+                    |p| p.priorities.set(service, kind, value),
+                    move || {
+                        if let Some(row) = back.upgrade() {
+                            row.set_selected(was);
+                        }
+                    },
+                );
             });
             *handler.borrow_mut() = Some(id);
         }
@@ -140,126 +144,122 @@ impl Priorities {
 
 /// The push service: what's saved, a test, removing it, and an address to save; `priorities`
 /// follow the service saved.
-fn service(
-    group: &adw::PreferencesGroup,
-    prefs: &Rc<RefCell<Prefs>>,
-    toasts: &adw::ToastOverlay,
-    priorities: Rc<Priorities>,
-) {
+fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Priorities>) {
     let saved: Rc<RefCell<Option<push::Config>>> = Rc::new(RefCell::new(None));
     let row = adw::ActionRow::builder().title(t("Push service")).use_markup(false).build();
     let test = gtk::Button::builder().label(t("Test")).valign(gtk::Align::Center).sensitive(false).build();
-    let remove = gtk::Button::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text(t("Remove"))
-        .valign(gtk::Align::Center)
-        .sensitive(false)
-        .build();
-    remove.add_css_class("destructive-action");
     row.add_suffix(&test);
-    row.add_suffix(&remove);
     group.add(&row);
     let entry = adw::PasswordEntryRow::builder().title(t("Paste its address")).show_apply_button(true).build();
     group.add(&entry);
 
-    // What's saved, shown once read.
-    let show = {
-        let (row, test, remove, saved) = (row.clone(), test.clone(), remove.clone(), saved.clone());
-        move |config: Option<push::Config>| {
+    // What's saved, shown once read; Remove while there's one.
+    let remove_slot: Rc<RefCell<Option<gtk::Button>>> = Rc::default();
+    let show: Rc<dyn Fn(Option<push::Config>)> = {
+        let (row, test, saved, slot) = (row.downgrade(), test.downgrade(), saved.clone(), remove_slot.clone());
+        Rc::new(move |config: Option<push::Config>| {
             priorities.show(config.as_ref().map(push::Config::service));
-            row.set_subtitle(&config.as_ref().map_or_else(|| t("None yet: paste its address below").into(), describe));
-            test.set_sensitive(config.is_some());
-            remove.set_sensitive(config.is_some());
+            if let (Some(row), Some(test)) = (row.upgrade(), test.upgrade()) {
+                row.set_subtitle(
+                    &config.as_ref().map_or_else(|| t("None yet: paste its address below").into(), describe),
+                );
+                test.set_sensitive(config.is_some());
+                if let Some(remove) = slot.borrow().as_ref() {
+                    remove.set_sensitive(config.is_some());
+                }
+            }
             *saved.borrow_mut() = config;
-        }
+        })
     };
+    let remove = {
+        let (me, show) = (s.clone(), Rc::downgrade(&show));
+        super::remove_button(
+            t("Remove the push service?"),
+            t("Its address is forgotten; to use it again, paste it again."),
+            move || {
+                let show = show.clone();
+                let failed = |e: &str| f("The keyring didn't let it go: {0}", &[&e]);
+                me.keyring(
+                    || os::secret::delete(PUSH_SECRET),
+                    failed,
+                    move || {
+                        if let Some(show) = show.upgrade() {
+                            show(None);
+                        }
+                        tell_tray();
+                    },
+                );
+            },
+        )
+    };
+    remove.set_sensitive(false);
+    row.add_suffix(&remove);
+    remove_slot.replace(Some(remove));
+
     if demo::active() {
         // Nothing of the user's: no keyring.
         entry.set_sensitive(false);
         show(None);
     } else {
         row.set_subtitle(t("Reading the keyring…"));
-        let (show, row) = (show.clone(), row.clone());
-        let to = toasts.clone();
+        let (show, row, me) = (show.clone(), row.downgrade(), s.clone());
         glib::spawn_future_local(async move {
             // A locked keyring isn't unlocked for this: it says so instead.
             match gio::spawn_blocking(|| (os::secret::read(PUSH_SECRET), os::secret::locked())).await {
                 Ok((None, true)) => {
                     show(None);
-                    row.set_subtitle(trayward_core::status::keyring_locked());
+                    if let Some(row) = row.upgrade() {
+                        row.set_subtitle(trayward_core::status::keyring_locked());
+                    }
                 }
                 Ok((text, _)) => show(text.and_then(|s| push::Config::load(&s))),
-                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
+                Err(_) => me.toast(t("The keyring couldn't be reached")),
             }
         });
     }
 
-    let to = toasts.clone();
-    let show_saved = show.clone();
+    // The entry holds `show` (the reading and the buttons hold it weakly).
+    let (me, show_saved) = (s.clone(), show.clone());
     entry.connect_apply(move |entry| {
         let Some(config) = push::Config::from_address(&entry.text()) else {
-            super::toast(&to, t("That isn't an address a push can go to"));
+            me.toast(t("That isn't an address a push can go to"));
             return;
         };
         entry.set_text("");
-        let (to, show) = (to.clone(), show_saved.clone());
-        glib::spawn_future_local(async move {
-            let stored = config.stored();
-            let written = gio::spawn_blocking(move || os::secret::write(PUSH_SECRET, "", &stored)).await;
-            match written {
-                Ok(Ok(())) => {
+        let (stored, show) = (config.stored(), Rc::downgrade(&show_saved));
+        let failed = |e: &str| f("The keyring didn't keep it: {0}", &[&e]);
+        me.keyring(
+            move || os::secret::write(PUSH_SECRET, "", &stored),
+            failed,
+            move || {
+                if let Some(show) = show.upgrade() {
                     show(Some(config));
-                    tell_tray();
                 }
-                Ok(Err(e)) => super::toast(&to, &f("The keyring didn't keep it: {0}", &[&e])),
-                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
-            }
-        });
+                tell_tray();
+            },
+        );
     });
 
-    let (to, pr, from) = (toasts.clone(), prefs.clone(), saved.clone());
+    let (me, from) = (s.clone(), saved.clone());
     test.connect_clicked(move |button| {
         let Some(config) = from.borrow().clone() else { return };
         // With the reply switched on, a sample of one, to see how the service shows it.
-        let reply = pr.borrow().away_reply.then(|| t("The agent's last reply comes here.").to_string());
+        let reply = me.get().away_reply.then(|| t("The agent's last reply comes here.").to_string());
         let text = t("Trayward can reach your phone.").to_string();
         button.set_sensitive(false);
-        let (to, button) = (to.clone(), button.clone());
+        let (me, button) = (me.clone(), button.downgrade());
         glib::spawn_future_local(async move {
             let sent = gio::spawn_blocking(move || push::send(&config, &text, reply.as_deref(), None)).await;
-            button.set_sensitive(true);
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(true);
+            }
             let message = match sent {
                 Ok(Ok(())) => t("Sent: have a look at your phone").to_string(),
                 Ok(Err(e)) => f("Not sent: {0}", &[&e]),
                 Err(_) => t("Not sent: the test didn't finish").to_string(),
             };
-            super::toast(&to, &message);
+            me.toast(&message);
         });
-    });
-
-    let to = toasts.clone();
-    remove.connect_clicked(move |button| {
-        let (to, show) = (to.clone(), show.clone());
-        let forget = move || {
-            let (to, show) = (to.clone(), show.clone());
-            glib::spawn_future_local(async move {
-                match gio::spawn_blocking(|| os::secret::delete(PUSH_SECRET)).await {
-                    Ok(Ok(())) => {
-                        show(None);
-                        tell_tray();
-                    }
-                    Ok(Err(e)) => super::toast(&to, &f("The keyring didn't let it go: {0}", &[&e])),
-                    Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
-                }
-            });
-        };
-        super::confirm(
-            button,
-            t("Remove the push service?"),
-            t("Its address is forgotten; to use it again, paste it again."),
-            t("Remove"),
-            forget,
-        );
     });
 }
 
