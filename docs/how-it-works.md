@@ -1767,6 +1767,7 @@ The core, in `core/src/`:
 | `vscode.rs`       | VS Code windows: which one holds a session, its name                                                                                                  |
 | `vscode_state.rs` | Archived sessions, from VS Code's global state                                                                                                        |
 | `i18n.rs`         | English and German: the language; the core's German in `i18n/de.rs`                                                                                   |
+| `docs.rs`         | Where the docs' headings are on GitHub: the settings' help, on both systems                                                                           |
 | `stats.rs`        | Statistics from transcripts, prices, disk usage                                                                                                       |
 | `setup.rs`        | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                                                      |
 | `keep.rs`         | Kept statistics: sessions' numbers after Claude Code deletes their transcripts                                                                        |
@@ -1829,7 +1830,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                 |
 | `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)    |
 | `send.rs`      | Typing from a phone into a session in tmux, screen, kitty or WezTerm, as the core checks |
-| `state.rs`     | What the tray tells its windows (`App1.State`): status lines, the live view's dialog     |
+| `state.rs`     | What the tray tells its windows (`App1.State`, `Web1.State`): status lines, live dialogs |
 | `app/files.rs` | The session mailbox and the user's own extensions: the core's readers, what they read    |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
