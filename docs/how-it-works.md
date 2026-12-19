@@ -1462,7 +1462,7 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   fingerprints and two made-up phones; its QR code holds a made-up code; removing and the
   certificate's buttons only say what they would do.
 
-**The page** a paired phone sees (`assets/web/`, built into the exe by `src/web_page.rs`; its data
+**The page** a paired phone sees (`assets/web/`, built into the exe by `core/src/web/site.rs`; its data
 `core/src/web/data.rs` and `web/page.rs`; its settings and what it shows:
 [Web companion page](settings.md#web-companion-page)):
 
@@ -1527,7 +1527,7 @@ app; its settings: [Web companion page](settings.md#web-companion-page)):
   counts "3m" and "Resets in 2h 05m" right on a phone whose clock is off. The project is what the
   flyout shows (the VS Code window's or the folder's name), never a whole path; Codex's and
   Copilot's rows are there when they're on. `text` holds every text the page shows, in the app's
-  language (`web_page::texts`, translated like the rest of the app).
+  language (`web::site::texts`, translated like the rest of the app).
 
 - **A live view** (`GET /api/live/<session>`, then `…/events`): only of a session the status lists
   with `"live": true` (a Claude Code session, with Session details on); any other is 404. It's the
@@ -1726,7 +1726,7 @@ The app:
 | `src/stats_window/`      | The statistics window (`mod.rs`), what its pages are drawn with (`ui.rs`), its pages |
 | `src/live_window.rs`     | The live view's window: a session's prompts, replies, tool calls, what it waits for  |
 | `src/web_companion.rs`   | The web companion on the app's side: what the settings show, the demo's              |
-| `src/web_page.rs`        | The web companion's page: its files, its texts, its status from the flyout's models  |
+| `src/web_page.rs`        | The web companion's page on Windows: its status from the flyout's models             |
 | `assets/web/`            | The page itself: HTML, CSS, `app.js` and `page.js` (no third-party code)             |
 | `src/pair_window.rs`     | The web companion's pairing window: a QR code, the address, the fingerprints         |
 | `src/qr.rs`              | QR codes (`qrcodegen`) as whole-pixel rectangles, with their quiet zone              |

@@ -259,3 +259,65 @@ pub fn texts(terminals: &Terminals) -> Value {
     let text: Map<String, Value> = pairs.iter().chain(&own).map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     json!({ "lang": lang, "text": text })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::page::Page;
+    use crate::web::router::Site;
+
+    #[test]
+    fn serves_every_file_of_the_page_with_its_type() {
+        let page = Page::new(FILES);
+        let mut on_disk: Vec<String> =
+            std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/web"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+        on_disk.sort();
+        let mut served: Vec<&str> =
+            FILES.iter().map(|f| if f.path == "/" { "index.html" } else { f.path.trim_start_matches('/') }).collect();
+        served.sort();
+        assert_eq!(on_disk, served, "every file in assets/web is served, and nothing else");
+        for (path, kind) in [
+            ("/", "text/html; charset=utf-8"),
+            ("/app.js", "text/javascript; charset=utf-8"),
+            ("/page.js", "text/javascript; charset=utf-8"),
+            ("/app.css", "text/css; charset=utf-8"),
+            ("/icon.svg", "image/svg+xml"),
+            ("/text.json", "application/json"),
+        ] {
+            let asset = page.asset(path).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(asset.content_type, kind, "{path}");
+            assert!(!asset.body.is_empty());
+        }
+        assert!(page.asset("/index.html").is_none() && page.asset("/page").is_none());
+    }
+
+    /// The CSP allows no inline script or style, and the page loads nothing from elsewhere.
+    #[test]
+    fn the_page_has_nothing_inline_and_nothing_from_elsewhere() {
+        let html = std::str::from_utf8(FILES[0].body).unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains(r#"<script type="module" src="/app.js"></script>"#));
+        assert_eq!(html.matches("<script").count(), 1, "one script, by its address");
+        for inline in ["<style", " style=", "javascript:", "http:", "https:", "//"] {
+            assert!(!html.contains(inline), "{inline} in index.html");
+        }
+        // No event handler attributes (` onclick=`).
+        let handler = html.split(" on").skip(1).find(|rest| {
+            let name: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+            !name.is_empty() && rest.get(name.len()..).is_some_and(|r| r.starts_with('='))
+        });
+        assert!(handler.is_none(), "an event handler in index.html: on{handler:?}");
+        // The text files (the icons are pictures, drawn from icon.svg).
+        for file in FILES.iter().filter(|f| f.path != "/" && f.content_type != "image/png") {
+            let text = std::str::from_utf8(file.body).unwrap();
+            for remote in ["http:", "https:", "@import", "url("] {
+                let found = text.lines().find(|l| l.contains(remote) && !l.trim_start().starts_with("//"));
+                assert!(found.is_none() || file.path == "/icon.svg", "{remote} in {}: {found:?}", file.path);
+            }
+        }
+    }
+}

@@ -151,8 +151,8 @@ src/                 the Windows app
   vscode_switch.rs   switching to a session's VS Code window (which window, and its name: the core's)
   web_companion.rs   the web companion on the app's side: what the settings and the pairing window
                      show, the demo's made-up companion
-  web_page.rs        the web companion's page: its files (assets/web/), its texts in the app's language,
-                     its status made from the flyout's limits and rows
+  web_page.rs        the web companion's page on the app's side: its status made from the flyout's limits
+                     and rows, what it says of Windows' terminals (its files and texts: the core's web/site.rs)
   pair_window.rs, qr.rs  the pairing window (a QR code, the fingerprints), QR codes as rectangles
   terminal.rs        switching to a session in a terminal (console window, Windows Terminal tab), and the
                      helper process that attaches to its console to read it and press keys there (the core's
@@ -221,7 +221,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      companion.rs (where and when it runs: private networks only, its lifecycle on a
                      thread of its own, the paired devices the app keeps), data.rs (the status and
                      live views as JSON), page.rs (the page as served: a shared snapshot, publishing,
-                     transcripts read only while a phone follows them)
+                     transcripts read only while a phone follows them), site.rs (the page's files,
+                     built in, and its texts in the app's language)
   terminal/          keys in a session's terminal for a phone or the live view, for both apps: mod.rs (the
                      checks before and after each key, over any terminal, `Term`, and the PC's idle time, `Pc`),
                      pane.rs (a pane a program reads and types into from outside: one script for all, through
@@ -435,8 +436,8 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   `textContent`, never HTML from data (`innerHTML` and the like fail a test); links in what the
   agents write are text with their address, images their words. One Trusted Types policy only, in
   `app.js`, for the service worker's address (a test holds it to that); the service worker keeps
-  nothing and answers no request. Its texts are the app's (`t(…)` in
-  `web_page.rs`, German in `de.rs`), sent with the status. What it shows is only what the flyout and
+  nothing and answers no request. Its texts are the app's language (`t(…)` in the core's
+  `web/site.rs`, German in the core's `de.rs`), sent with the status. What it shows is only what the flyout and
   the live view show; a session's transcript is read for it only while a phone follows its live view
   (`page::Watches`), and the status goes out at most once a second (`page::Throttle`). The data's
   shape is a contract between `web/data.rs` and `page.js`: the preview's fixture is made by the same
