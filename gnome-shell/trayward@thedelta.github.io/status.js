@@ -93,10 +93,14 @@ export function pickWindow(windows, pids) {
   return null;
 }
 
+/** Trayward's program as installed, and as cargo builds it. */
+const PROGRAMS = ["trayward", "trayward-linux"];
+
 /**
  * Whether a process may ask for a window (`Raise`): `asker` (its pid, as the bus says) is the
  * process behind one of `owners` (the pids of the connections that hold Trayward's names), and
- * the program it runs (`program`, its /proc/<pid>/exe) is Trayward's, `trayward`. A name on the
+ * the program it runs (`program`, its /proc/<pid>/exe) is Trayward's: `trayward` as installed,
+ * `trayward-linux` as cargo builds it (docs/linux.md, "Build and run"). A name on the
  * bus is anyone's who takes it while Trayward isn't running; the program's name too is only a
  * hurdle, as anything a program of the user's could get past (it runs as the user).
  */
@@ -106,5 +110,5 @@ export function mayRaise(asker, owners, program) {
   if (typeof program !== "string") return false;
   // Replaced by an update while it runs, the kernel names the old file so.
   const path = program.endsWith(" (deleted)") ? program.slice(0, -" (deleted)".length) : program;
-  return path.split("/").pop() === "trayward";
+  return PROGRAMS.includes(path.split("/").pop());
 }
