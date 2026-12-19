@@ -1,12 +1,17 @@
 //! A minimal HTTPS client: HTTP/1.1 over a TCP connection, TLS from `tls.rs` (the
 //! system's OpenSSL). One request per connection (`Connection: close`). Like WinHTTP on
 //! Windows it follows no redirect: a request and its login header reach the host they
-//! were meant for and no other. Unlike there, no proxy is used.
+//! were meant for and no other. A proxy the environment names is used (`proxy.rs`), as
+//! WinHTTP uses the system's. A whole exchange (connecting, the proxy's tunnel, the request,
+//! the answer) has a time limit of its own, besides each read's and write's, so a server that
+//! sends its answer a byte at a time can't keep a thread for long; and what came is read once,
+//! not again with each part that comes. Unlike WinHTTP, no certificate's revocation is checked
+//! (OpenSSL doesn't ask the authorities' lists by itself).
 
-use super::tls;
+use super::{proxy, tls};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::os::Response;
 
@@ -17,10 +22,18 @@ const MAX_HEAD: usize = 64 * 1024;
 /// How long connecting, and then each read and write, may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a whole exchange may take: connecting, the request and its answer.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The proxy for a request to `host` (`secure`: HTTPS), as the environment names one.
+fn proxy_for(secure: bool, host: &str) -> Result<Option<proxy::Proxy>, String> {
+    proxy::for_target(secure, host, &|name| std::env::var(name).ok()).map_err(net_err)
+}
 
 /// `GET https://{host}{path}` with the given extra request headers.
 pub fn get(host: &str, path: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
-    request("GET", (host, 443, true), path, headers, &[], &|| Ok(tls::client()?.build()))
+    let via = proxy_for(true, host)?;
+    request("GET", (host, 443, true), path, headers, &[], (&|| Ok(tls::client()?.build()), via.as_ref()))
 }
 
 /// `POST https://{host}:{port}{path}` with a body; `http://` when `secure` is false (only
@@ -31,7 +44,8 @@ pub fn post(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Response, String> {
-    request("POST", (host, port, secure), path, headers, body, &|| Ok(tls::client()?.build()))
+    let via = proxy_for(secure, host)?;
+    request("POST", (host, port, secure), path, headers, body, (&|| Ok(tls::client()?.build()), via.as_ref()))
 }
 
 fn net_err(e: impl std::fmt::Display) -> String {
@@ -44,15 +58,20 @@ fn plain(text: &str) -> bool {
     !text.chars().any(char::is_control)
 }
 
-/// A request; over TLS by the connector `tls` makes (the client's settings: `tls::client`).
+/// How a request goes: over TLS by the connector the function makes (the client's settings:
+/// `tls::client`), and through a proxy or not.
+type Route<'a> = (&'a dyn Fn() -> io::Result<openssl::ssl::SslConnector>, Option<&'a proxy::Proxy>);
+
+/// A request, the way `route` says.
 fn request(
     method: &str,
     (host, port, secure): (&str, u16, bool),
     path: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-    tls: &dyn Fn() -> io::Result<openssl::ssl::SslConnector>,
+    (tls, via): Route<'_>,
 ) -> Result<Response, String> {
+    let until = Instant::now() + EXCHANGE_TIMEOUT;
     let fields = headers.iter().flat_map(|(k, v)| [*k, *v]);
     if host.is_empty() || !path.starts_with('/') || ![host, path].into_iter().chain(fields).all(plain) {
         return Err(net_err("not a request that can be sent"));
@@ -64,9 +83,15 @@ fn request(
         (false, true) => host.to_string(),
         (false, false) => format!("{host}:{port}"),
     };
+    // Plain HTTP through a proxy is sent to it whole, the host's address as its target (HTTPS goes
+    // through a tunnel, which the proxy doesn't read).
+    let (target, login) = match via {
+        Some(p) if !secure => (format!("http://{host_header}{path}"), p.login_header()),
+        _ => (path.to_string(), String::new()),
+    };
     let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: trayward/0.1\r\nConnection: close\r\n\
-         Content-Length: {}\r\n",
+        "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: trayward/0.1\r\nConnection: close\r\n\
+         {login}Content-Length: {}\r\n",
         body.len()
     );
     for (k, v) in headers {
@@ -76,18 +101,22 @@ fn request(
     let mut message = head.into_bytes();
     message.extend_from_slice(body);
 
-    let tcp = connect(host, port)?;
+    let tcp = match via {
+        Some(p) if secure => proxy::tunnel(p, host, port, until).map_err(net_err)?,
+        Some(p) => connect(&p.host, p.port)?,
+        None => connect(host, port)?,
+    };
     if secure {
         let mut stream = tls::connect_with(&tls().map_err(net_err)?, tcp, host).map_err(net_err)?;
-        exchange(&mut stream, &message)
+        exchange(&mut stream, &message, until)
     } else {
-        exchange(&mut &tcp, &message)
+        exchange(&mut &tcp, &message, until)
     }
 }
 
 /// A connection to `host` at `port`: each of its addresses in turn, each for up to
 /// [`CONNECT_TIMEOUT`].
-fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+pub(super) fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for the host");
     for addr in (host, port).to_socket_addrs().map_err(net_err)? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
@@ -102,16 +131,20 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
     Err(net_err(last))
 }
 
-/// Sends the request and reads the response, until it's whole or the server closes.
-fn exchange(stream: &mut (impl Read + Write), message: &[u8]) -> Result<Response, String> {
+/// Sends the request and reads the response, until it's whole or the server closes, before
+/// `until`.
+fn exchange(stream: &mut (impl Read + Write), message: &[u8], until: Instant) -> Result<Response, String> {
     stream.write_all(message).and_then(|()| stream.flush()).map_err(net_err)?;
-    let mut got = Vec::new();
+    let mut answer = Answer::default();
     let mut chunk = [0u8; 16 * 1024];
     loop {
+        if Instant::now() >= until {
+            return Err(net_err("no answer in time"));
+        }
         let closed = match stream.read(&mut chunk) {
             Ok(0) => true,
             Ok(n) => {
-                got.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                answer.got.extend_from_slice(chunk.get(..n).unwrap_or_default());
                 false
             }
             Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
@@ -123,14 +156,14 @@ fn exchange(stream: &mut (impl Read + Write), message: &[u8]) -> Result<Response
             // an error, as with WinHTTP.
             Err(_) => true,
         };
-        let end = if got.len() >= MAX_HEAD + MAX_BODY {
+        let end = if answer.got.len() >= MAX_HEAD + MAX_BODY {
             End::Full
         } else if closed {
             End::Closed
         } else {
             End::Open
         };
-        if let Some(response) = parse(&got, end)? {
+        if let Some(response) = answer.step(end)? {
             return Ok(response);
         }
     }
@@ -149,94 +182,212 @@ pub(crate) enum End {
 
 /// The response in `got`, once it's whole; `None` while more is to come. A connection
 /// that ends before a body whose length is known is whole is an error; a body without
-/// one ends with the connection.
-pub(crate) fn parse(mut got: &[u8], end: End) -> Result<Option<Response>, String> {
-    // Interim answers (100 Continue) come before the real one: a loop, as a server may
-    // send any number of them.
-    let (status, head, rest) = loop {
-        let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-            if end != End::Open || got.len() > MAX_HEAD {
-                return Err(net_err("the server's answer isn't HTTP"));
-            }
-            return Ok(None);
-        };
-        let head = String::from_utf8_lossy(got.get(..at).unwrap_or_default());
-        let rest = got.get(at + 4..).unwrap_or_default();
-        let status = head
-            .split("\r\n")
-            .next()
-            .unwrap_or_default()
-            .strip_prefix("HTTP/1.")
-            .and_then(|s| s.get(2..))
-            .and_then(|s| s.split(' ').next())
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|s| (100..1000).contains(s))
-            .ok_or_else(|| net_err("the server's answer isn't HTTP"))?;
-        if status >= 200 {
-            break (status, head, rest);
-        }
-        got = rest;
-    };
-    // What came of a body that isn't whole yet: more to wait for, cut off, or too little.
-    let partial = |body: Vec<u8>| match end {
-        End::Open => Ok(None),
-        End::Full => Ok(Some(body)),
-        End::Closed => Err(net_err("the connection ended before the whole answer came")),
-    };
-    let header = |name: &str| {
-        head.split("\r\n").skip(1).find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
-        })
-    };
-    let retry_after = header("retry-after").and_then(|v| v.parse::<u32>().ok());
-    let chunked = header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let length = header("content-length").and_then(|v| v.parse::<usize>().ok());
-    let body = if status == 204 || status == 304 {
-        Some(Vec::new())
-    } else if chunked {
-        match dechunk(rest) {
-            (body, true) => Some(body),
-            (body, false) => partial(body)?,
-        }
-    } else if let Some(length) = length {
-        match rest.get(..length) {
-            Some(body) => Some(body.to_vec()),
-            None => partial(rest.to_vec())?,
-        }
-    } else {
-        (end != End::Open).then(|| rest.to_vec())
-    };
-    Ok(body.map(|mut body| {
-        body.truncate(MAX_BODY);
-        Response { status, body, retry_after }
-    }))
+/// one ends with the connection. (All of it at once: for the tests and the fuzzer; a connection
+/// reads it as it comes, `Answer`.)
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn parse(got: &[u8], end: End) -> Result<Option<Response>, String> {
+    Answer { got: got.to_vec(), ..Answer::default() }.step(end)
 }
 
-/// A chunked body's data, and whether its last chunk came: each chunk is its size in
-/// hex (perhaps with `;extensions`), a line break, its data and a line break.
-fn dechunk(mut rest: &[u8]) -> (Vec<u8>, bool) {
-    let mut body = Vec::new();
-    loop {
-        let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") else { return (body, false) };
-        let line = String::from_utf8_lossy(rest.get(..line_end).unwrap_or_default());
-        let size = line.split(';').next().unwrap_or_default().trim();
-        let Ok(size) = usize::from_str_radix(size, 16) else { return (body, false) };
-        if size == 0 {
-            return (body, true);
-        }
-        let data_start = line_end + 2;
-        let Some(data) = data_start.checked_add(size).and_then(|end| rest.get(data_start..end)) else {
-            // Cut off in the middle of a chunk: what came of it.
-            body.extend_from_slice(rest.get(data_start..).unwrap_or_default());
-            return (body, false);
+/// How a body ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    /// It has none (204, 304).
+    None,
+    /// After this many bytes.
+    Length(usize),
+    /// In chunks, the last one empty.
+    Chunked,
+    /// When the server closes.
+    Closed,
+}
+
+/// A response's head, once it came: its status, `Retry-After`, how its body ends and where it
+/// starts.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    status: u32,
+    retry_after: Option<u32>,
+    framing: Framing,
+    body_at: usize,
+}
+
+/// A response as it comes in: what came (`got`), and how far it was read, so each part that
+/// comes is read once (a server sending a byte at a time costs no more than one sending it all).
+#[derive(Default)]
+struct Answer {
+    got: Vec<u8>,
+    /// Where the head being looked for starts (after interim answers), and how far its end was
+    /// looked for.
+    head_from: usize,
+    scanned: usize,
+    head: Option<Head>,
+    chunks: Chunks,
+}
+
+impl Answer {
+    /// The response, once it's whole given `end`; `None` while more is to come.
+    fn step(&mut self, end: End) -> Result<Option<Response>, String> {
+        let head = match self.head {
+            Some(head) => head,
+            None => match self.read_head(end)? {
+                Some(head) => head,
+                None => return Ok(None),
+            },
         };
-        body.extend_from_slice(data);
-        if body.len() > MAX_BODY {
-            return (body, true);
-        }
-        rest = rest.get(data_start + size + 2..).unwrap_or_default();
+        // What came of a body that isn't whole yet: more to wait for, cut off, or too little.
+        let partial = |body: Vec<u8>| match end {
+            End::Open => Ok(None),
+            End::Full => Ok(Some(body)),
+            End::Closed => Err(net_err("the connection ended before the whole answer came")),
+        };
+        let rest = self.got.get(head.body_at..).unwrap_or_default();
+        let body = match head.framing {
+            Framing::None => Some(Vec::new()),
+            Framing::Chunked => {
+                self.chunks.read(&self.got);
+                match self.chunks.body(&self.got) {
+                    (body, true) => Some(body),
+                    (body, false) => partial(body)?,
+                }
+            }
+            Framing::Length(length) => match rest.get(..length) {
+                Some(body) => Some(body.to_vec()),
+                None => partial(rest.to_vec())?,
+            },
+            Framing::Closed => (end != End::Open).then(|| rest.to_vec()),
+        };
+        Ok(body.map(|mut body| {
+            body.truncate(MAX_BODY);
+            Response { status: head.status, body, retry_after: head.retry_after }
+        }))
     }
+
+    /// Looks for the head's end where it wasn't looked for yet; reads it once it came, passing
+    /// over interim answers (100 Continue: a loop, as a server may send any number of them).
+    fn read_head(&mut self, end: End) -> Result<Option<Head>, String> {
+        loop {
+            // The end may have begun in what was looked at last time: three bytes back.
+            let from = self.scanned.saturating_sub(3).max(self.head_from);
+            let found = self.got.get(from..).and_then(|g| g.windows(4).position(|w| w == b"\r\n\r\n"));
+            let Some(at) = found.map(|p| from + p) else {
+                self.scanned = self.got.len();
+                if end != End::Open || self.got.len() - self.head_from > MAX_HEAD {
+                    return Err(net_err("the server's answer isn't HTTP"));
+                }
+                return Ok(None);
+            };
+            let head = String::from_utf8_lossy(self.got.get(self.head_from..at).unwrap_or_default()).into_owned();
+            let body_at = at + 4;
+            let status = head
+                .split("\r\n")
+                .next()
+                .unwrap_or_default()
+                .strip_prefix("HTTP/1.")
+                .and_then(|s| s.get(2..))
+                .and_then(|s| s.split(' ').next())
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|s| (100..1000).contains(s))
+                .ok_or_else(|| net_err("the server's answer isn't HTTP"))?;
+            if status < 200 {
+                self.head_from = body_at;
+                self.scanned = body_at;
+                continue;
+            }
+            let header = |name: &str| {
+                head.split("\r\n").skip(1).find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+                })
+            };
+            let chunked = header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+            let framing = if status == 204 || status == 304 {
+                Framing::None
+            } else if chunked {
+                Framing::Chunked
+            } else if let Some(length) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+                Framing::Length(length)
+            } else {
+                Framing::Closed
+            };
+            let retry_after = header("retry-after").and_then(|v| v.parse::<u32>().ok());
+            let read = Head { status, retry_after, framing, body_at };
+            self.head = Some(read);
+            self.chunks = Chunks { at: body_at, ..Chunks::default() };
+            return Ok(Some(read));
+        }
+    }
+}
+
+/// The longest line a chunk's size may take (its hex digits and any `;extensions`).
+const MAX_CHUNK_LINE: usize = 4096;
+
+/// A chunked body read as it comes: the chunks read whole so far, and where the next starts.
+#[derive(Default)]
+struct Chunks {
+    /// Where the next chunk's size line starts in the response.
+    at: usize,
+    body: Vec<u8>,
+    /// The last chunk (size 0) came, or the body is as long as is taken.
+    done: bool,
+    /// What came can't be read as chunks: no more is read of it.
+    broken: bool,
+}
+
+impl Chunks {
+    /// Reads the chunks that came whole since the last time (each chunk is its size in hex,
+    /// perhaps with `;extensions`, a line break, its data and a line break).
+    fn read(&mut self, got: &[u8]) {
+        while !self.done && !self.broken {
+            let rest = got.get(self.at..).unwrap_or_default();
+            let Some(line_end) = rest.windows(2).take(MAX_CHUNK_LINE).position(|w| w == b"\r\n") else {
+                self.broken = rest.len() > MAX_CHUNK_LINE;
+                return;
+            };
+            let line = String::from_utf8_lossy(rest.get(..line_end).unwrap_or_default());
+            let size = line.split(';').next().unwrap_or_default().trim();
+            let Ok(size) = usize::from_str_radix(size, 16) else {
+                self.broken = true;
+                return;
+            };
+            if size == 0 {
+                self.done = true;
+                return;
+            }
+            let data_start = line_end + 2;
+            let Some(data) = data_start.checked_add(size).and_then(|end| rest.get(data_start..end)) else { return };
+            self.body.extend_from_slice(data);
+            if self.body.len() > MAX_BODY {
+                self.done = true;
+                return;
+            }
+            self.at += data_start + size + 2;
+        }
+    }
+
+    /// The body so far, and whether it's whole: the chunks read whole, then what came of the one
+    /// cut off (once more can't come, what came is all there is).
+    fn body(&self, got: &[u8]) -> (Vec<u8>, bool) {
+        if self.done {
+            return (self.body.clone(), true);
+        }
+        let mut body = self.body.clone();
+        if !self.broken {
+            let rest = got.get(self.at..).unwrap_or_default();
+            if let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") {
+                body.extend_from_slice(rest.get(line_end + 2..).unwrap_or_default());
+            }
+        }
+        (body, false)
+    }
+}
+
+/// A chunked body's data, and whether its last chunk came (all of `rest` at once).
+#[cfg(test)]
+fn dechunk(rest: &[u8]) -> (Vec<u8>, bool) {
+    let mut chunks = Chunks::default();
+    chunks.read(rest);
+    chunks.body(rest)
 }
 
 #[cfg(test)]
@@ -281,8 +432,15 @@ mod tests {
         (port, server)
     }
 
+    /// The client's own TLS settings.
+    fn plain_tls() -> io::Result<openssl::ssl::SslConnector> {
+        Ok(tls::client()?.build())
+    }
+
+    /// A push to 127.0.0.1, straight there: no proxy the test's environment may name.
     fn post_to(port: u16, secure: bool) -> Result<Response, String> {
-        post(("127.0.0.1", port, secure), "/push?to=me", &[("X-Test", "yes"), ("Content-Type", "text/plain")], b"hello")
+        let headers = [("X-Test", "yes"), ("Content-Type", "text/plain")];
+        request("POST", ("127.0.0.1", port, secure), "/push?to=me", &headers, b"hello", (&plain_tls, None))
     }
 
     #[test]
@@ -350,13 +508,14 @@ mod tests {
     fn reads_an_answer_over_tls() {
         let (ca, port, server) = tls::testing::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
         let trusting = || Ok(tls::testing::trusting(&ca));
-        let r = request("GET", ("localhost", port, true), "/api/oauth/usage", &[], &[], &trusting).unwrap();
+        let r = request("GET", ("localhost", port, true), "/api/oauth/usage", &[], &[], (&trusting, None)).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (200, &b"{}"[..]));
         let got = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(got.starts_with("GET /api/oauth/usage HTTP/1.1\r\n"), "{got}");
         // Without trusting its CA: refused.
         let (_, port, server) = tls::testing::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        assert!(request("GET", ("localhost", port, true), "/", &[], &[], &|| Ok(tls::client()?.build())).is_err());
+        let plain = || Ok(tls::client()?.build());
+        assert!(request("GET", ("localhost", port, true), "/", &[], &[], (&plain, None)).is_err());
         server.join().unwrap();
     }
 
@@ -399,6 +558,95 @@ mod tests {
         assert!(parse(b"HTTP/1.1 200 OK\r\n", End::Closed).is_err());
         assert!(parse(b"HTTP/2 200\r\n\r\n", End::Open).is_err());
         assert!(parse(b"HTTP/1.1 abc OK\r\n\r\n", End::Open).is_err());
+    }
+
+    /// A server sending its answer in the smallest parts reads as one sending it at once, each
+    /// part read once.
+    #[test]
+    fn reads_an_answer_that_comes_a_byte_at_a_time() {
+        let answers: [&[u8]; 4] = [
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\nRetry-After: 9\r\n\r\nhello",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x\r\nhey\r\n4\r\n you\r\n0\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\n\r\n",
+            b"HTTP/1.0 200 OK\r\n\r\nuntil it closes",
+        ];
+        for whole in answers {
+            let mut answer = Answer::default();
+            let mut done = None;
+            for (i, byte) in whole.iter().enumerate() {
+                answer.got.push(*byte);
+                let end = if i + 1 == whole.len() { End::Closed } else { End::Open };
+                if let Some(r) = answer.step(end).unwrap() {
+                    done = Some(r);
+                    break;
+                }
+            }
+            let at_once = parse(whole, End::Closed).unwrap().unwrap();
+            let done = done.unwrap();
+            assert_eq!(
+                (done.status, &done.body, done.retry_after),
+                (at_once.status, &at_once.body, at_once.retry_after)
+            );
+        }
+        // A size line that never ends: not read without end.
+        let mut endless = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        endless.extend(std::iter::repeat_n(b'1', 2 * MAX_CHUNK_LINE));
+        assert!(parse(&endless, End::Closed).is_err());
+        assert_eq!(parse(&endless, End::Full).unwrap().unwrap().body, b"");
+    }
+
+    /// A server that answers a byte at a time, slowly: the exchange ends at its time limit,
+    /// whatever each read does.
+    #[test]
+    fn gives_up_on_an_answer_that_takes_too_long() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".iter().cycle().take(40) {
+                if s.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let tcp = connect("127.0.0.1", port).unwrap();
+        let started = Instant::now();
+        let r = exchange(&mut &tcp, b"GET / HTTP/1.1\r\n\r\n", started + Duration::from_millis(300));
+        assert_eq!(r.err().as_deref(), Some("Network error: no answer in time"));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        drop(tcp);
+        server.join().unwrap();
+    }
+
+    /// Plain HTTP through a proxy: the request goes to it whole, the host's address its target,
+    /// with the proxy's login; nothing goes to the host itself.
+    #[test]
+    fn sends_plain_http_through_a_proxy() {
+        let (port, proxy) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", true);
+        let via = proxy::parse(&format!("http://me:pw@127.0.0.1:{port}")).unwrap();
+        let r = request("POST", ("ntfy.home", 8080, false), "/topic", &[], b"hi", (&plain_tls, Some(&via))).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"ok"[..]));
+        let got = proxy.join().unwrap();
+        assert!(got.starts_with("POST http://ntfy.home:8080/topic HTTP/1.1\r\n"), "{got}");
+        assert!(got.contains("Host: ntfy.home:8080\r\n") && got.contains("Proxy-Authorization: Basic bWU6cHc=\r\n"));
+    }
+
+    /// HTTPS through a proxy: a tunnel to the host, TLS with the host itself (its certificate
+    /// checked); the proxy sees the host's name and port, and no login of the request's.
+    #[test]
+    fn reads_an_answer_over_tls_through_a_proxy() {
+        let (ca, port, server) = tls::testing::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let (proxy_port, proxy) = proxy::testing::proxy_serving("200 Connection established");
+        let via = proxy::parse(&format!("127.0.0.1:{proxy_port}")).unwrap();
+        let trusting = || Ok(tls::testing::trusting(&ca));
+        let login = [("Authorization", "Bearer secret")];
+        let r = request("GET", ("localhost", port, true), "/api", &login, &[], (&trusting, Some(&via))).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"{}"[..]));
+        assert!(String::from_utf8(server.join().unwrap()).unwrap().contains("Authorization: Bearer secret"));
+        let asked = proxy.join().unwrap();
+        assert!(asked.starts_with(&format!("CONNECT localhost:{port} HTTP/1.1\r\n")), "{asked}");
+        assert!(!asked.contains("secret"), "{asked}");
     }
 
     #[test]
