@@ -10,7 +10,7 @@ use crate::notify::{self, Sound};
 use crate::prefs::Prefs;
 use crate::switch::{self, Way};
 use crate::tray::Item;
-use crate::view::{self, Action, Row, View};
+use crate::view::{self, Action, Request, Row, View};
 use crate::{autostart, hooks, idle, signals, state};
 use dbus::blocking::LocalConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
@@ -54,10 +54,21 @@ fn now() -> i64 {
 /// What's left to do on the loop with what was done off it.
 type Then = Box<dyn FnOnce(&mut App, &LocalConnection) + Send>;
 
+/// A session that came to need the user or got done, as it's told ([`App::tell`]): the
+/// notification's headline and body, the session's name for MQTT, and whose last reply may go
+/// to the phone.
+struct News {
+    headline: String,
+    body: String,
+    status: Status,
+    name: Option<String>,
+    reply_of: Option<String>,
+}
+
 /// What the readers send the loop.
 enum Event {
     /// The usage, whether the plan's name was asked for, and the name.
-    Fetched(Result<Usage, FetchError>, bool, Option<String>),
+    Fetched(Result<Usage, FetchError>, refresh::Plan),
     Snapshot(Box<collector::Snapshot>),
     /// A hook's event: a session's state as it changes (`hooks.rs`).
     Hook(Box<HookMessage>),
@@ -510,6 +521,7 @@ impl App {
             forge: state::Forges { line: status::forge_status(self.prefs.forge, tools), tools: programs, hosts },
             mailbox: self.mailbox_state(),
             extensions: self.extensions_state(),
+            idle: self.idle.known(),
             menu: state::Menu {
                 notifications: Some(self.prefs.notifications),
                 autostart: Some(self.autostart),
@@ -572,22 +584,37 @@ impl App {
         }
         let prev = |id: &str| before.iter().find(|s| s.id == id).map(|s| s.status);
         let changed = sessions::news(next.iter().filter_map(|s| prev(&s.id).map(|p| (s, p, s.status))));
+        let news = changed
+            .into_iter()
+            .map(|(s, status)| News {
+                headline: if status == Status::NeedsInput {
+                    f("{0} in {1} needs you", &[&name, &s.project()])
+                } else {
+                    f("{0} in {1} is done", &[&name, &s.project()])
+                },
+                body: s.title.clone(),
+                status,
+                name: Some(format!("{name} · {}", s.project())),
+                // Their readers don't keep what the agent wrote: no reply goes along.
+                reply_of: None,
+            })
+            .collect();
+        self.tell(conn, news);
+    }
+
+    /// Notifies of each session that came to need the user or got done, the most urgent's sound
+    /// alone (one sound for several, as on Windows: "needs you" if one does, else "done"); each
+    /// to MQTT, and to the phone while the user is away.
+    fn tell(&mut self, conn: &LocalConnection, news: Vec<News>) {
         let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
-        // The most urgent first: its sound is the one played.
-        let Some(kind) = changed.first().map(|(_, status)| sound_of(*status)) else { return };
+        let Some(kind) = news.iter().map(|n| sound_of(n.status)).min_by_key(|k| *k != Kind::NeedsYou) else { return };
         let mut sound = Some(self.sound(kind));
-        for (s, status) in changed {
-            let headline = if status == Status::NeedsInput {
-                f("{0} in {1} needs you", &[&name, &s.project()])
-            } else {
-                f("{0} in {1} is done", &[&name, &s.project()])
-            };
-            let played = if sound_of(status) == kind { sound.take() } else { None };
-            self.notify(conn, &headline, &s.title, played.unwrap_or(Sound::Silent));
-            // Their readers don't keep what the agent wrote: no reply goes along.
-            self.push_away(&headline, away::Kind::of(status), None);
-            let event = if status == Status::NeedsInput { "needs_you" } else { "done" };
-            self.mqtt.event(event, Some(&format!("{name} · {}", s.project())), &headline);
+        for n in news {
+            let played = if sound_of(n.status) == kind { sound.take() } else { None };
+            self.notify(conn, &n.headline, &n.body, played.unwrap_or(Sound::Silent));
+            let event = if n.status == Status::NeedsInput { "needs_you" } else { "done" };
+            self.mqtt.event(event, n.name.as_deref(), &n.headline);
+            self.push_away(&n.headline, away::Kind::of(n.status), n.reply_of.as_deref());
         }
     }
 
@@ -631,21 +658,6 @@ impl App {
             Action::Statistics => self.open_window("statistics"),
             Action::Pair => self.open_window("pair"),
             Action::Live(id) => self.open_live(&id),
-            Action::LiveLook(id) => self.live.asked(id),
-            Action::LiveAnswer(id, number, key) => self.answer_live(&id, number, key.as_deref()),
-            Action::Reload => self.reload(),
-            Action::Web(ask) => {
-                match ask {
-                    // Logged once the companion says whether the answer counted.
-                    crate::web::Ask::Answer(..) => self.web_log.answering(),
-                    // Forgetting the companion clears its log too, as on Windows.
-                    crate::web::Ask::ClearLog | crate::web::Ask::Forget => self.clear_web_log(),
-                    _ => {}
-                }
-                if let Some(web) = &mut self.web {
-                    web.ask(ask);
-                }
-            }
             Action::Autostart => {
                 let on = !self.autostart;
                 // The demo changes nothing of the user's.
@@ -666,12 +678,34 @@ impl App {
             Action::Opened => self.seen(),
             Action::Link(url) => open_link(&url),
             Action::Folder(path) => files::open_folder(&path),
-            Action::Recheck => {
+            Action::Quit => self.quit = true,
+        }
+    }
+
+    /// Does what one of Trayward's windows asked (`App1`, `Web1`).
+    fn request(&mut self, request: Request) {
+        self.changed = true;
+        match request {
+            Request::LiveLook(id) => self.live.asked(id),
+            Request::LiveAnswer(id, number, key) => self.answer_live(&id, number, key.as_deref()),
+            Request::Reload => self.reload(),
+            Request::Web(ask) => {
+                match ask {
+                    // Logged once the companion says whether the answer counted.
+                    crate::web::Ask::Answer(..) => self.web_log.answering(),
+                    // Forgetting the companion clears its log too, as on Windows.
+                    crate::web::Ask::ClearLog | crate::web::Ask::Forget => self.clear_web_log(),
+                    _ => {}
+                }
+                if let Some(web) = &mut self.web {
+                    web.ask(ask);
+                }
+            }
+            Request::Recheck => {
                 // The user asked: a locked keyring may be unlocked now, for the tokens too.
                 self.read_secrets(true);
                 self.forges.poke();
             }
-            Action::Quit => self.quit = true,
         }
     }
 
@@ -774,7 +808,7 @@ impl App {
         if self.prefs.monitor.bits() == 0 {
             self.monitor = None;
         }
-        self.idle.set(self.prefs.away);
+        self.idle.set(self.idle_wanted());
         self.configure_web();
         // A shorter interval: the next refresh comes sooner. Only then: another setting changed
         // mustn't cut short the wait the server asked for (a rate limit).
@@ -852,7 +886,7 @@ impl App {
     fn handle(&mut self, event: Event, conn: &LocalConnection) {
         self.changed = true;
         match event {
-            Event::Fetched(usage, asked, plan) => self.on_fetched(usage, asked, plan, conn),
+            Event::Fetched(usage, plan) => self.on_fetched(usage, plan, conn),
             Event::Snapshot(snap) => self.on_snapshot(*snap, conn),
             Event::Hook(m) => {
                 let before = self.saved.sessions.states();
@@ -893,15 +927,17 @@ impl App {
             }
             Event::WebPin(pin) => {
                 self.web_pin = pin.map(|p| *p);
+                self.idle.set(self.idle_wanted());
                 self.configure_web();
                 self.changed = true;
             }
             Event::WebJob(job, reply, deadline) => self.on_web_job(*job, reply, deadline, conn),
             Event::WebTyped(done) => {
                 let (job, typed) = *done;
-                self.sending.through(&job, &typed);
+                self.sending.release(&job, &typed);
                 self.live.pressed(job.session());
-                self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).press(), &typed), conn);
+                let why = self.why_not_typed(jobs::Ask::of(&job).press(), &typed);
+                self.job_ended(&job, why, conn);
             }
             Event::WebDialog(dialog) => self.web_log.dialog(&dialog),
             Event::Forge(snap) => self.on_forge(*snap),
@@ -911,9 +947,9 @@ impl App {
             }
             Event::LiveAnswered(answered) => {
                 let (id, label, typed) = *answered;
-                self.sending.release(&id);
+                self.sending.pressed(&id);
                 self.live.pressed(&id);
-                if let Some(why) = trayward_core::terminal::typed_why(trayward_core::terminal::Press::Answer, &typed) {
+                if let Some(why) = self.why_not_typed(trayward_core::terminal::Press::Answer, &typed) {
                     notify::show(conn, &f("Not answered: {0}", &[&label]), &why, Sound::Silent);
                 }
             }
@@ -981,7 +1017,7 @@ impl App {
     fn tick(&mut self, conn: &LocalConnection) {
         let at = Instant::now();
         if !self.fetching && at >= self.next_fetch {
-            match self.refresh.held_for(now()) {
+            match self.refresh.held_for() {
                 // The server asked to wait (Retry-After): not before then, whoever asks.
                 Some(wait) => self.next_fetch = at + Duration::from_secs(u64::from(wait)),
                 None => self.fetch(),
@@ -1075,30 +1111,26 @@ impl App {
         let plan_due = self.refresh.plan_due(now());
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let (usage, asked, plan) = if demo::active() {
-                (Ok(demo::usage(now())), true, Some(demo::plan().to_string()))
+            let (usage, plan) = if demo::active() {
+                (Ok(demo::usage(now())), refresh::Plan::Asked(Some(demo::plan().to_string())))
             } else {
                 let usage = usage::fetch(&dir);
-                let asked = plan_due && usage.is_ok();
-                let plan = if asked { usage::fetch_plan(&dir).ok() } else { None };
-                (usage, asked, plan)
+                let plan = if plan_due && usage.is_ok() {
+                    refresh::Plan::Asked(usage::fetch_plan(&dir).ok())
+                } else {
+                    refresh::Plan::NotAsked
+                };
+                (usage, plan)
             };
-            let _ = events.send(Event::Fetched(usage, asked, plan));
+            let _ = events.send(Event::Fetched(usage, plan));
         });
     }
 
-    fn on_fetched(
-        &mut self,
-        result: Result<Usage, FetchError>,
-        asked: bool,
-        plan: Option<String>,
-        conn: &LocalConnection,
-    ) {
+    fn on_fetched(&mut self, result: Result<Usage, FetchError>, plan: refresh::Plan, conn: &LocalConnection) {
         self.fetching = false;
-        let asked = if asked { refresh::Plan::Asked(plan) } else { refresh::Plan::NotAsked };
         let saved = &mut self.saved;
         let interval = self.prefs.interval_secs;
-        let wait = self.refresh.fetched(&result, asked, &mut saved.plan, &mut saved.history, interval, now());
+        let wait = self.refresh.fetched(&result, plan, &mut saved.plan, &mut saved.history, interval, now());
         self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
         match result {
             Ok(u) => {
@@ -1181,34 +1213,26 @@ impl App {
         }
     }
 
-    /// Says which sessions came to need the user or got done since `before`; not right after
-    /// the start, when what's found isn't news.
-    /// One sound goes with them, as on Windows: "needs you" if one does, else "done".
+    /// Says which sessions came to need the user or got done since `before` ([`App::tell`]);
+    /// not right after the start, when what's found isn't news.
     fn announce(&mut self, before: &HashMap<String, Status>, conn: &LocalConnection) {
         if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
-        let sessions = &self.saved.sessions;
-        let lines: Vec<(String, String, Status, String)> = sessions
+        let news = self
+            .saved
+            .sessions
             .announced(before, self.prefs.hide_archived)
             .into_iter()
-            .map(|(s, status)| {
-                let body = s.description().unwrap_or_default().to_string();
-                (sessions::headline(s, status), body, status, s.id.clone())
+            .map(|(s, status)| News {
+                headline: sessions::headline(s, status),
+                body: s.description().unwrap_or_default().to_string(),
+                status,
+                name: Some(s.display_name()),
+                reply_of: Some(s.id.clone()),
             })
             .collect();
-        let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
-        let Some(kind) = lines.iter().map(|l| sound_of(l.2)).min_by_key(|k| *k != Kind::NeedsYou) else { return };
-        let mut sound = Some(self.sound(kind));
-        for (headline, body, status, id) in lines {
-            let s = if sound_of(status) == kind { sound.take() } else { None };
-            self.notify(conn, &headline, &body, s.unwrap_or(Sound::Silent));
-            let name = self.saved.sessions.get(&id).map(sessions::Session::display_name);
-            let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
-            self.mqtt.event(kind, name.as_deref(), &headline);
-            // Each one goes to the phone too, while the user is away.
-            self.push_away(&headline, away::Kind::of(status), Some(&id));
-        }
+        self.tell(conn, news);
     }
 
     /// Reads the secrets of what's switched on (away mode's push service, the MQTT broker's
@@ -1257,6 +1281,33 @@ impl App {
     /// Phones may type now: sending switched on, with a PIN.
     fn web_sending(&self) -> bool {
         self.prefs.web_send && self.web_pin.is_some()
+    }
+
+    /// Whether the idle time is asked: for away mode, and for phones typing (keys go only after
+    /// nobody used the PC for a while, so where the desktop doesn't say, phones aren't offered it).
+    fn idle_wanted(&self) -> bool {
+        self.prefs.away || self.web_sending()
+    }
+
+    /// Why keys didn't go, for the PC's notification: where the desktop doesn't say how long the
+    /// PC has been idle, "in use" is that, not someone at the keyboard.
+    fn why_not_typed(
+        &self,
+        press: trayward_core::terminal::Press,
+        typed: &trayward_core::terminal::Typed,
+    ) -> Option<String> {
+        use trayward_core::terminal::{Press, Typed};
+        match typed {
+            Typed::InUse if self.idle.known() == Some(false) => Some(
+                if press == Press::Text {
+                    t("This desktop doesn't say how long the PC has been idle, so nothing was typed.")
+                } else {
+                    t("This desktop doesn't say how long the PC has been idle, so nothing was pressed.")
+                }
+                .to_string(),
+            ),
+            _ => trayward_core::terminal::typed_why(press, typed),
+        }
     }
 
     /// A phone asks something of a session's terminal: done as `send.rs` and the core decide.
@@ -1428,7 +1479,11 @@ impl App {
                 agents: s.agents.len(),
                 watching: None,
                 live: true,
-                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
+                // Keys go only after nobody used the PC for a while: not offered where the
+                // desktop doesn't say how long it's been idle.
+                terminal: self.web_sending()
+                    && self.idle.known() != Some(false)
+                    && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
             })
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {
@@ -1842,7 +1897,7 @@ mod tests {
         let weekly = usage::Limit { used: 96.0, resets_at: Some(now() + 3 * 86_400) };
         let five = usage::Limit { used: 20.0, resets_at: Some(now() + 3600) };
         let u = Usage { five_hour: Some(five), weekly: Some(weekly), fable: None };
-        t.app.handle(Event::Fetched(Ok(u), true, Some("Max".into())), &t.conn);
+        t.app.handle(Event::Fetched(Ok(u), refresh::Plan::Asked(Some("Max".into()))), &t.conn);
         assert_eq!(t.app.saved.usage, Some(u));
         assert!(!t.shown(1).is_empty(), "the weekly limit's warning");
         let status = t.app.web_status();
@@ -1850,10 +1905,10 @@ mod tests {
         assert!(t.app.view().label.contains("96"));
         t.app.publish_mqtt();
         // A failed reading keeps the numbers and says why.
-        t.app.handle(Event::Fetched(Err(FetchError::BadResponse), false, None), &t.conn);
+        t.app.handle(Event::Fetched(Err(FetchError::BadResponse), refresh::Plan::NotAsked), &t.conn);
         assert!(t.app.problem.is_some() && t.app.saved.usage.is_some());
         // Claude Code not used here: nothing to show.
-        t.app.handle(Event::Fetched(Err(FetchError::NotUsed), false, None), &t.conn);
+        t.app.handle(Event::Fetched(Err(FetchError::NotUsed), refresh::Plan::NotAsked), &t.conn);
         assert_eq!(t.app.saved.usage, None);
         assert!(t.app.web_status().limits.is_empty());
         // The next reading: asked on a thread, in a folder that isn't there (nothing online).
@@ -1862,14 +1917,14 @@ mod tests {
         assert!(t.app.fetching);
         // The tick asks other readers too: their answers may come first.
         let until = Instant::now() + Duration::from_secs(5);
-        let (read, asked, plan) = loop {
+        let (read, plan) = loop {
             let event = t.events.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
-            if let Event::Fetched(read, asked, plan) = event {
-                break (read, asked, plan);
+            if let Event::Fetched(read, plan) = event {
+                break (read, plan);
             }
         };
-        assert_eq!((&read, asked, &plan), (&Err(FetchError::NotUsed), false, &None));
-        t.app.handle(Event::Fetched(read, asked, plan), &t.conn);
+        assert_eq!((&read, &plan), (&Err(FetchError::NotUsed), &refresh::Plan::NotAsked));
+        t.app.handle(Event::Fetched(read, plan), &t.conn);
         assert!(!t.app.fetching);
         assert!(t.collector.try_iter().count() >= 1, "the sessions were asked for too");
     }
@@ -1883,11 +1938,11 @@ mod tests {
         t.app.saved.history = vec![sample(ended - 6 * 86_400, 10.0), sample(ended - 7200, 70.0)];
         let weekly = usage::Limit { used: 2.0, resets_at: Some(ended + forecast::WEEK) };
         let u = Usage { five_hour: None, weekly: Some(weekly), fable: None };
-        t.app.handle(Event::Fetched(Ok(u), false, None), &t.conn);
+        t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
         assert_eq!(t.app.saved.limit_weeks.len(), 1);
         assert_eq!((t.app.saved.limit_weeks[0].resets_at, t.app.saved.limit_weeks[0].used), (ended, 70.0));
         // Once only.
-        t.app.handle(Event::Fetched(Ok(u), false, None), &t.conn);
+        t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
         assert_eq!(t.app.saved.limit_weeks.len(), 1);
     }
 
@@ -1897,7 +1952,7 @@ mod tests {
         // Nearly used up and warned about, then reset.
         let weekly = usage::Limit { used: 99.0, resets_at: Some(now() + 3 * 86_400) };
         let u = Usage { five_hour: None, weekly: Some(weekly), fable: None };
-        t.app.handle(Event::Fetched(Ok(u), false, None), &t.conn);
+        t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
         let warned = t.shown(1).len();
         let reset = usage::Limit { used: 99.0, resets_at: Some(now() - 1) };
         t.app.saved.usage = Some(Usage { weekly: Some(reset), ..u });
@@ -1965,7 +2020,7 @@ mod tests {
         t.app.forges.set_folders(vec!["/a".into(), "/b".into()]);
         assert_eq!(*t.app.forges.folders.lock().unwrap(), ["/a", "/b"]);
         assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 1);
-        t.app.act(Action::Recheck);
+        t.app.request(Request::Recheck);
         assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 2);
     }
 
@@ -1982,12 +2037,16 @@ mod tests {
             Action::Live("a".into()),
             Action::Live("../x".into()),
             Action::Hooks,
-            Action::Web(crate::web::Ask::Pair),
             Action::Link("http://example.org".into()),
-            Action::LiveLook("a".into()),
-            Action::LiveAnswer("a".into(), 1, None),
         ] {
             t.app.act(action);
+        }
+        for request in [
+            Request::Web(crate::web::Ask::Pair),
+            Request::LiveLook("a".into()),
+            Request::LiveAnswer("a".into(), 1, None),
+        ] {
+            t.app.request(request);
         }
         assert_eq!(t.app.live.following(), ["a"]);
         // The live view's session waits in no tmux: nothing is read or pressed.
@@ -2150,6 +2209,44 @@ mod tests {
     }
 
     #[test]
+    fn phones_type_only_where_the_desktop_says_how_long_the_pc_is_idle() {
+        use trayward_core::terminal::{Press, Typed};
+        let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };
+        t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
+        assert!(t.app.idle_wanted(), "asked for phones typing, away mode off");
+        // A session in a terminal that takes keys.
+        let m = HookMessage {
+            event: "UserPromptSubmit".into(),
+            session_id: "a".into(),
+            cwd: "/home/me/a".into(),
+            at_ms: os::now_ms(),
+            entrypoint: Some("cli".into()),
+            claude_pid: Some(4242),
+            claude_started: Some(7),
+            ..HookMessage::default()
+        };
+        t.app.handle(Event::Hook(Box::new(m)), &t.conn);
+        t.app.sending.reach.reach(crate::send::Place::of(4242, 7));
+        let offered = |t: &Test| t.app.web_status().sessions.iter().find(|s| s.id == "a").is_some_and(|s| s.terminal);
+        // Not asked yet, or the desktop says: offered, and "in use" is someone at the PC.
+        assert!(offered(&t));
+        let in_use = t.app.why_not_typed(Press::Text, &Typed::InUse).unwrap();
+        assert!(in_use.contains("in use"), "{in_use}");
+        assert_eq!(t.app.window_state().idle, None);
+        // KDE Plasma on Wayland, sway: not offered, and why says so.
+        t.app.idle.set_known(Some(false));
+        assert!(!offered(&t));
+        assert_eq!(t.app.window_state().idle, Some(false));
+        for press in [Press::Text, Press::Answer] {
+            let why = t.app.why_not_typed(press, &Typed::InUse).unwrap();
+            assert!(why.contains("doesn't say how long"), "{why}");
+        }
+        assert_eq!(t.app.why_not_typed(Press::Text, &Typed::Sent), None);
+        t.app.idle.set_known(Some(true));
+        assert!(offered(&t));
+    }
+
+    #[test]
     fn a_phones_job_that_cant_be_done_is_refused_and_said() {
         let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };
         t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
@@ -2211,7 +2308,7 @@ mod tests {
         let asking =
             Asking { name: "iPad".into(), from: "192.168.1.31".parse().unwrap(), expires: i64::MAX, check: "1".into() };
         report(&mut t, Report::Asking(Some(asking)));
-        t.app.act(Action::Web(crate::web::Ask::Answer(true, "1".into())));
+        t.app.request(Request::Web(crate::web::Ask::Answer(true, "1".into())));
         report(&mut t, Report::Asking(None));
         report(&mut t, Report::Answered { allow: true, counted: true });
         // A dialog read for a phone, then answered: what the answer approved.
@@ -2245,11 +2342,11 @@ mod tests {
         t.app.saved.web_activity.entries.last_mut().unwrap().at = 0;
         t.app.tick(&t.conn);
         assert_eq!(t.app.saved.web_activity.len(), 4, "a month old: gone");
-        t.app.act(Action::Web(crate::web::Ask::ClearLog));
+        t.app.request(Request::Web(crate::web::Ask::ClearLog));
         assert!(t.app.saved.web_activity.is_empty());
         // Forgetting the companion clears it too.
         report(&mut t, Report::WrongPin(Phone::default(), 1));
-        t.app.act(Action::Web(crate::web::Ask::Forget));
+        t.app.request(Request::Web(crate::web::Ask::Forget));
         assert!(t.app.saved.web_activity.is_empty());
         if let Some(web) = t.app.web.take() {
             web.stop();
