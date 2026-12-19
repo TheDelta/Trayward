@@ -9,7 +9,7 @@ use super::server::{Config, Limits, Server, StartError};
 use crate::os::cert::testing::{TestStore, verify};
 use schannel::schannel_cred::{Direction, Protocol, SchannelCred};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -294,6 +294,16 @@ fn limits_connections_and_their_time() {
     // Nothing to listen on.
     let none = Config { addresses: vec![], port: 0, names: vec![], limits: Limits::default() };
     let refused = Server::start(&none, &certificate, pairing(), Arc::new(TestSite));
+    assert_eq!(refused.err(), Some(StartError::NoAddress));
+    // An address the PC doesn't have (any more): the others are listened on; none of them, nothing.
+    let gone: IpAddr = "192.0.2.1".parse().unwrap();
+    let names = vec!["localhost".into()];
+    let some = Config { addresses: vec![gone, localhost()], port: 0, names: names.clone(), limits: Limits::default() };
+    let started = Server::start(&some, &certificate, pairing(), Arc::new(TestSite)).unwrap();
+    assert_eq!(started.addresses().iter().map(SocketAddr::ip).collect::<Vec<_>>(), [localhost()]);
+    started.stop();
+    let only = Config { addresses: vec![gone], port: 0, names, limits: Limits::default() };
+    let refused = Server::start(&only, &certificate, pairing(), Arc::new(TestSite));
     assert_eq!(refused.err(), Some(StartError::NoAddress));
 }
 
