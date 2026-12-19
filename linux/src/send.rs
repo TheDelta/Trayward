@@ -483,8 +483,10 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
             let server = format!("trayward-send-{}-{n}", std::process::id());
             let tmp = std::env::temp_dir().display().to_string();
             let (log, sockets) = (format!("{tmp}/{server}.log"), format!("{tmp}/{server}.screens"));
+            // The session in a UTF-8 locale, as a user's starts: its window's copy is in the
+            // session's own encoding, whatever the tray's (rpmbuild's %check has no locale).
             let start = r#"s=$1; l=$2; m=$3; f=$4; d=$5
-mkdir -m 700 "$d" && SCREENDIR=$d screen -S "$s" -d -m python3 -c "$f" "$l" "$m" || exit 1
+mkdir -m 700 "$d" && SCREENDIR=$d LC_ALL=C.UTF-8 screen -S "$s" -d -m python3 -c "$f" "$l" "$m" || exit 1
 i=0; while [ ! -s "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 sleep 0.2
 cat "$l.ready""#;
