@@ -9,6 +9,7 @@
 //! `send.rs` does it, as the core decides.
 
 use crate::i18n::t;
+use crate::state as window;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -240,10 +241,10 @@ impl Web {
     /// fingerprints, the paired `devices`, the pairing code, a phone that asks, and what phones
     /// did and tried (`log`, the newest first).
     pub fn json(&self, devices: &[Device], log: &Activity, now_ms: i64) -> String {
-        let mut v = state_json(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms);
-        v["pin"] = json!(self.pin);
-        v["activity"] = json!(activity::rows(log, now_ms));
-        v.to_string()
+        let mut web = window_state(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms);
+        web.pin = self.pin;
+        web.activity = activity::rows(log, now_ms);
+        serde_json::to_string(&web).unwrap_or_default()
     }
 
     /// Stops the server (the app ends).
@@ -255,63 +256,65 @@ impl Web {
 /// What the settings window shows in the demo, where nothing listens: the core's made-up
 /// activity log, as on Windows.
 pub fn demo_json(now_ms: i64) -> String {
-    json!({ "activity": activity::rows(&activity::demo(now_ms), now_ms) }).to_string()
+    let web = window::Web { activity: activity::rows(&activity::demo(now_ms), now_ms), ..window::Web::default() };
+    serde_json::to_string(&web).unwrap_or_default()
 }
 
 /// [`Web::json`]: what the settings window shows, never a device's key.
-fn state_json(
+fn window_state(
     state: &State,
     code: Option<&Result<Code, String>>,
     asking: Option<&Asking>,
     devices: &[Device],
     now_ms: i64,
-) -> Value {
+) -> window::Web {
     let (phase, listening, failure) = match &state.phase {
-        Phase::Off => ("off", Vec::new(), None),
-        Phase::Starting => ("starting", Vec::new(), None),
-        Phase::Listening(addresses) => ("listening", addresses.iter().map(ToString::to_string).collect(), None),
-        Phase::NoNetwork => ("no-network", Vec::new(), None),
-        Phase::Failed(why) => ("failed", Vec::new(), Some(why.text())),
+        Phase::Off => (window::WebPhase::Off, Vec::new(), None),
+        Phase::Starting => (window::WebPhase::Starting, Vec::new(), None),
+        Phase::Listening(addresses) => {
+            (window::WebPhase::Listening, addresses.iter().map(ToString::to_string).collect(), None)
+        }
+        Phase::NoNetwork => (window::WebPhase::NoNetwork, Vec::new(), None),
+        Phase::Failed(why) => (window::WebPhase::Failed, Vec::new(), Some(why.text())),
     };
     let fingerprint = |sha: &[u8; 32]| cert::fingerprint_text(sha);
-    let cert = state.cert.as_ref().map(|c| {
-        json!({
-            "ca": fingerprint(&c.ca_sha256),
-            "ca_until": c.ca_not_after,
-            "server": fingerprint(&c.server_sha256),
-        })
+    let cert = state.cert.as_ref().map(|c| window::Cert {
+        ca: fingerprint(&c.ca_sha256),
+        ca_until: c.ca_not_after,
+        server: fingerprint(&c.server_sha256),
     });
     let code = code.map(|c| match c {
-        Ok(code) => json!({
-            "url": code.url.expose(),
-            "address": code.address,
-            "seconds_left": (code.expires_at - now_ms).max(0) / 1000,
-        }),
-        Err(why) => json!({ "error": why }),
+        Ok(code) => window::PairCode {
+            url: code.url.expose().to_string(),
+            address: code.address.clone(),
+            seconds_left: (code.expires_at - now_ms).max(0) / 1000,
+            error: None,
+        },
+        Err(why) => window::PairCode { error: Some(why.clone()), ..window::PairCode::default() },
     });
-    let asking = asking.map(|a| json!({ "name": a.name, "check": a.check, "from": a.from.to_string() }));
-    let devices: Vec<Value> = devices
+    let asking =
+        asking.map(|a| window::Asking { name: a.name.clone(), check: a.check.clone(), from: a.from.to_string() });
+    let devices = devices
         .iter()
-        .map(|d| {
-            json!({
-                "id": d.id,
-                "name": d.name,
-                "paired_at": d.paired_at,
-                "last_seen": d.last_seen,
-                "may_send": d.may_send,
-            })
+        .map(|d| window::Device {
+            id: d.id.clone(),
+            name: d.name.clone(),
+            paired_at: d.paired_at,
+            last_seen: d.last_seen,
+            may_send: d.may_send,
         })
         .collect();
-    json!({
-        "phase": phase,
-        "listening": listening,
-        "failure": failure,
-        "public": state.public.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "cert": cert,
-        "code": code,
-        "asking": asking,
-        "devices": devices,
-    })
+    window::Web {
+        phase: Some(phase),
+        listening,
+        failure,
+        public: state.public.iter().map(ToString::to_string).collect(),
+        cert,
+        code,
+        asking,
+        devices,
+        ..window::Web::default()
+    }
 }
 
 /// What the page says of the terminals Trayward types into on Linux: tmux, GNU screen, kitty and
@@ -362,15 +365,15 @@ mod tests {
             expires: 9,
             check: "482 913".into(),
         };
-        let v = state_json(&state, Some(&Err("no server".into())), Some(&asking), &[device], 0);
-        assert_eq!(v["phase"], "listening");
-        assert_eq!(v["listening"], json!(["192.168.1.20:47100"]));
-        assert!(v["cert"]["ca"].as_str().unwrap().starts_with("AB:AB:"));
-        assert_eq!(v["code"]["error"], "no server");
-        assert_eq!(v["asking"]["check"], "482 913");
-        assert_eq!(v["devices"][0]["name"], "Pixel");
-        assert_eq!(v["devices"][0]["may_send"], false);
-        assert!(!v.to_string().contains("secret-hash"));
+        let web = window_state(&state, Some(&Err("no server".into())), Some(&asking), &[device], 0);
+        assert_eq!(web.phase, Some(window::WebPhase::Listening));
+        assert_eq!(web.listening, ["192.168.1.20:47100"]);
+        assert!(web.cert.as_ref().unwrap().ca.starts_with("AB:AB:"));
+        assert_eq!(web.code.as_ref().unwrap().error.as_deref(), Some("no server"));
+        assert_eq!(web.asking.as_ref().unwrap().check, "482 913");
+        assert_eq!(web.devices[0].name, "Pixel");
+        assert!(!web.devices[0].may_send);
+        assert!(!serde_json::to_string(&web).unwrap().contains("secret-hash"));
     }
 
     /// The companion as the tray runs it, switched off, its certificates in a folder of the

@@ -1,7 +1,7 @@
 //! The settings window's page of extensions: the session mailbox (its folder, found or pasted,
 //! and its inboxes) and the user's own extensions (their folder, and a switch for each file
 //! found), as Windows' Extensions page. What's in the folders is the tray's (it reads them):
-//! asked over `App1.State` once a second while the page is shown.
+//! asked over `App1.State` whenever the tray says it changed.
 
 use super::settings::{changed, switch};
 use crate::i18n::{f, t};
@@ -86,29 +86,12 @@ fn inboxes_group(prefs: &Rc<RefCell<Prefs>>) -> Group {
 fn inbox_row(group: &adw::PreferencesGroup, inbox: &InboxRow) -> adw::ActionRow {
     // An inbox's name is a folder's: never read as markup.
     let row = adw::ActionRow::builder().title(inbox.name.as_str()).use_markup(false).build();
-    row.set_subtitle(&inbox_line(inbox));
+    row.set_subtitle(&super::format::inbox_line(inbox));
     if inbox.unread > 0 {
         row.add_suffix(&gtk::Image::from_icon_name("mail-unread-symbolic"));
     }
     group.add(&row);
     row
-}
-
-/// `2 unread · 14h · 26 handled, the last 2h ago · a session works there`.
-fn inbox_line(inbox: &InboxRow) -> String {
-    let unread = match &inbox.waiting {
-        Some(waited) => f("{0} unread · {1}", &[&inbox.unread, waited]),
-        None => f("{0} unread", &[&inbox.unread]),
-    };
-    let done = match &inbox.last_done {
-        Some(ago) => f("{0} handled, the last {1} ago", &[&inbox.done, ago]),
-        None => f("{0} handled", &[&inbox.done]),
-    };
-    let mut parts = vec![unread, done];
-    if inbox.session {
-        parts.push(t("a session works there").to_string());
-    }
-    parts.join(" · ")
 }
 
 /// The own extensions' switch and their folder, with Open.

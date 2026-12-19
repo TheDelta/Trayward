@@ -1,7 +1,7 @@
 //! The settings window's page of GitLab and GitHub: merge and pull requests on or off, their
 //! notifications, how `glab` and `gh` stand, and each host's login, with Trayward's own token
 //! pasted or removed there (kept in the keyring, `forge::save_token`). How the tools and hosts
-//! stand is the tray's (it runs them): asked over `App1.State` once a second while it's shown.
+//! stand is the tray's (it runs them): asked over `App1.State` whenever the tray says it changed.
 
 use super::settings::{changed, switch};
 use crate::i18n::{f, t};
