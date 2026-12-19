@@ -2,8 +2,8 @@
 //! settings window.
 
 use super::{
-    App, DEMO_EXE_DIR, GPG_ENDING_SECS, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS,
-    T_TIP, URGENT_AFTER_MS, now, stats_roots,
+    App, DEMO_EXE_DIR, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS, T_TIP,
+    URGENT_AFTER_MS, now, stats_roots,
 };
 use crate::sessions::{Session, Status, status_line};
 use crate::usage::{self, Usage};
@@ -685,10 +685,7 @@ impl App {
         }
         let view = self.gpg.view(now())?;
         let left = view.left.filter(|_| view.unlocked)?;
-        Some(widget::GpgLeft {
-            fraction: (left * 100 / view.total.max(1)).clamp(0, 100) as u8,
-            ending: left <= GPG_ENDING_SECS,
-        })
+        Some(widget::GpgLeft { fraction: (left * 100 / view.total.max(1)).clamp(0, 100) as u8, ending: view.ending() })
     }
 
     /// The usage to show: as reported, plus a simulated 5-hour limit on plans

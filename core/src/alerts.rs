@@ -68,6 +68,11 @@ impl Week {
 /// How many weeks are saved (ten years).
 const WEEKS_KEPT: usize = 520;
 
+/// Right after the start, changes were there before it: the apps announce nothing yet
+/// (and a warning waits for the next reading rather than be lost at login, before the
+/// desktop's notifications are up).
+pub const STARTUP_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Puts counts of weeks into the saved ones (`saved`, the latest first): a week
 /// that is over (it started before `this_week`) and has prompts is saved when
 /// it's new, and replaced when the new count found more. Returns whether

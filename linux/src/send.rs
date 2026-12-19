@@ -173,7 +173,7 @@ fn located(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Lost> {
         Resolved::Tmux(socket, pane) => {
             // tmux by its whole path, as the other terminals' programs.
             let tmux = os::find_program("tmux").map(|path| path.to_string_lossy().into_owned());
-            Ok(Pane::new(Sh, socket, pane, until).by(tmux))
+            Ok(Pane::tmux(Sh, socket, pane, until).by(tmux))
         }
         Resolved::Tty(tty) => reach::find(&Sh, place.pid, &tty, until).map_err(|missing| {
             let refused = if let Missing::Refused(why) = &missing { Some(why.clone()) } else { None };

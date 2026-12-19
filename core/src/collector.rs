@@ -41,13 +41,10 @@ pub struct Snapshot {
     /// Sessions archived in the Claude Code extension, when read in this pass.
     pub archived: Option<std::collections::HashSet<String>>,
     /// The GPG signing key's cache, when checked in this pass.
-    pub gpg: Option<GpgReading>,
+    pub gpg: Option<crate::gpg::Reading>,
     /// How the GPG key timer's setup stands, when looked at in this pass.
     pub gpg_check: Option<crate::gpg::Check>,
 }
-
-/// What the collector saw of the GPG signing key (the GPG timer reads it).
-pub use crate::gpg::Reading as GpgReading;
 
 /// How often the GPG agent is asked (it starts a small program).
 const GPG_EVERY: Duration = Duration::from_secs(30);
@@ -175,7 +172,7 @@ impl Collector {
     /// The GPG key timer's reading and how its setup stands, when looked at in
     /// this pass. Switched off, nothing is run: git and GnuPG are only looked up,
     /// now and then.
-    fn gpg_pass(&mut self, req: &Request, known: &[Known]) -> (Option<GpgReading>, Option<crate::gpg::Check>) {
+    fn gpg_pass(&mut self, req: &Request, known: &[Known]) -> (Option<crate::gpg::Reading>, Option<crate::gpg::Check>) {
         if !req.gpg {
             self.gpg_checked = None;
             if !req.force && self.gpg_found.is_some_and(|t| t.elapsed() < GPG_SETUP_EVERY) {
@@ -198,7 +195,7 @@ impl Collector {
 
     /// Checks the signing key's cache, now and then: the reading, if there's a
     /// key to watch, and how the setup stands.
-    fn gpg(&mut self, force: bool, known: &[Known]) -> Option<(Option<GpgReading>, crate::gpg::Check)> {
+    fn gpg(&mut self, force: bool, known: &[Known]) -> Option<(Option<crate::gpg::Reading>, crate::gpg::Check)> {
         use crate::gpg::{Check, Missing};
         if !force && self.gpg_checked.is_some_and(|t| t.elapsed() < GPG_EVERY) {
             return None;
@@ -225,7 +222,7 @@ impl Collector {
             .filter(|k| k.distro.is_none() && !k.cwd.is_empty())
             .filter_map(|k| crate::gpg::last_commit(Path::new(&k.cwd)))
             .max();
-        let reading = GpgReading {
+        let reading = crate::gpg::Reading {
             cached: agent.cached,
             agent: agent.pid,
             agent_started: agent.pid.and_then(crate::os::process_started),

@@ -239,9 +239,6 @@ pub struct Copilot {
     pub at: i64,
 }
 
-/// The GPG key timer turns amber in its last minutes.
-const GPG_ENDING_SECS: i64 = crate::gpg::ENDING_SECS;
-
 /// Below this many seconds left the cache timer turns red and glows.
 pub const CACHE_WARN_SECS: i64 = crate::sessions::CACHE_WARN_SECS;
 
@@ -894,7 +891,7 @@ pub fn render<'a>(
             let fraction = (left as f32 / k.total.max(1) as f32).clamp(0.0, 1.0);
             if let Some(c) = c {
                 c.fill_round_rect(PAD, y, inner, 4.0, 2.0, pal.track);
-                let bar = if left <= GPG_ENDING_SECS { pal.warn } else { pal.accent };
+                let bar = if k.ending() { pal.warn } else { pal.accent };
                 c.fill_round_rect(PAD, y, (inner * fraction).max(4.0), 4.0, 2.0, bar);
             }
             y += 4.0 + 6.0;

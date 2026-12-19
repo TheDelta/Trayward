@@ -258,7 +258,7 @@ pub(crate) fn words_of(keys: &[Key<'_>]) -> (Vec<&'static str>, String) {
 
 impl<S: Shell> Pane<S> {
     /// A tmux pane: the server's socket, the pane's id (`%3`).
-    pub fn new(shell: S, socket: String, pane: String, until: Instant) -> Self {
+    pub fn tmux(shell: S, socket: String, pane: String, until: Instant) -> Self {
         Pane::of(Kind::Tmux, shell, socket, pane, until)
     }
 
@@ -466,7 +466,7 @@ mod tests {
         // Twenty lines at about 300 ms a run: more than a phone's text has.
         assert!(!fits(ms(300), 41, LINE_LOOK * 38 + ENTER_AFTER * 2, TYPE_TIMEOUT));
         assert!(!fits(Duration::MAX, u32::MAX, Duration::MAX, TYPE_TIMEOUT));
-        let pane = Pane::new(Nowhere, "/tmp/s".into(), "%1".into(), Instant::now() + ms(1_000));
+        let pane = Pane::tmux(Nowhere, "/tmp/s".into(), "%1".into(), Instant::now() + ms(1_000));
         assert!(!pane.in_time(3, ms(800)), "untimed, a run is taken to take {RUN:?}");
         *pane.cost.lock().unwrap() = Some(ms(10));
         assert!(pane.in_time(3, ms(700)));
@@ -536,7 +536,7 @@ mod tests {
             }
         }
         let until = Instant::now() + Duration::from_secs(5);
-        let tmux = Pane::new(Clients, "/tmp/s".into(), "%1".into(), until);
+        let tmux = Pane::tmux(Clients, "/tmp/s".into(), "%1".into(), until);
         assert_eq!(tmux.clients(), ["/dev/pts/3", "/dev/pts/12"]);
         assert_eq!((tmux.place(), tmux.pane(), tmux.until()), ("/tmp/s", "%1", until));
         let screen = Pane::of(Kind::Screen, Nowhere, "-".into(), "200.work#0".into(), until);
@@ -568,7 +568,7 @@ mod tests {
         let pane =
             Pane::of(Kind::Kitty, &seen, "unix:/tmp/k".into(), "2".into(), until).by(Some("/usr/bin/kitten".into()));
         pane.run(&["text"], Some("my secret\n"), None, false).unwrap();
-        Pane::new(&seen, "/tmp/s".into(), "%1".into(), until).run(&["enter"], None, None, false).unwrap();
+        Pane::tmux(&seen, "/tmp/s".into(), "%1".into(), until).run(&["enter"], None, None, false).unwrap();
         let runs = seen.0.lock().unwrap();
         let (args, env) = &runs[0];
         assert!(args.iter().all(|a| !a.contains("secret") && !a.contains("kitten")), "{args:?}");

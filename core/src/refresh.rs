@@ -17,10 +17,6 @@ pub const PLAN_EVERY_SECS: i64 = 6 * 3600;
 pub const PLAN_RETRY_SECS: i64 = 15 * 60;
 /// A refresh by hand rests this long before the next: the usage API is rate-limited.
 pub const REST: Duration = Duration::from_secs(15);
-/// Right after the start, changes were there before it: the apps announce nothing yet
-/// (and a warning waits for the next reading rather than be lost at login, before the
-/// desktop's notifications are up).
-pub const STARTUP_QUIET: Duration = Duration::from_secs(10);
 
 /// When to ask for the usage next.
 #[derive(Clone, Debug, Default, PartialEq)]
