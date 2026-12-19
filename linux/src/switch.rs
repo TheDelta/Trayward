@@ -128,9 +128,10 @@ fn kwin_on(conn: &Connection, dir: &Path, pids: &[u32]) -> bool {
     let path = file.to_string_lossy().into_owned();
     let loaded: Result<(i32,), _> = scripting.method_call("org.kde.kwin.Scripting", "loadScript", (path, PLUGIN));
     let ran = loaded.is_ok_and(|(id,)| {
-        // KWin 6 (and 5.27) put the script at /Scripting/Script<id>, older ones at /<id>.
-        [format!("/Scripting/Script{id}"), format!("/{id}")].iter().any(|object| {
-            let script = conn.with_proxy("org.kde.KWin", object.as_str(), wait);
+        // KWin 6 (and 5.27) put the script at /Scripting/Script<id>, older ones at /<id>. A
+        // negative id is a failure (and no object path: dbus would panic on it).
+        script_objects(id).iter().any(|object| {
+            let script = conn.with_proxy("org.kde.KWin", object.clone(), wait);
             script.method_call::<(), _, _, _>("org.kde.kwin.Script", "run", ()).is_ok()
         })
     });
@@ -139,9 +140,26 @@ fn kwin_on(conn: &Connection, dir: &Path, pids: &[u32]) -> bool {
     ran
 }
 
+/// Where KWin puts the script it loaded as `id`: none for an id that isn't one (KWin says -1
+/// when it didn't load it).
+fn script_objects(id: i32) -> Vec<dbus::Path<'static>> {
+    if id < 0 {
+        return Vec::new();
+    }
+    [format!("/Scripting/Script{id}"), format!("/{id}")].into_iter().filter_map(|p| dbus::Path::new(p).ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script id KWin didn't give (-1) names no object, rather than ending the tray.
+    #[test]
+    fn a_negative_script_id_names_no_object() {
+        assert!(script_objects(-1).is_empty());
+        let paths: Vec<String> = script_objects(3).iter().map(ToString::to_string).collect();
+        assert_eq!(paths, ["/Scripting/Script3", "/3"]);
+    }
 
     #[test]
     fn finds_the_way_from_the_login() {

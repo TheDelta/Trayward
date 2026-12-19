@@ -6,12 +6,13 @@
 //! preference rows. Each change is saved at once and the tray told; the demo changes nothing
 //! of the user's.
 
-use super::{frame, tell_tray};
+use super::{follow_state, frame, tell_tray, toast};
 use crate::i18n::{f, t};
 use crate::prefs::{INTERVALS, Language, Prefs, WARN_FIVE_HOUR, WARN_WEEKLY};
 use crate::{autostart, hooks};
 use adw::prelude::*;
-use std::cell::RefCell;
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::{demo, tracking, usage};
 
@@ -120,17 +121,28 @@ pub(super) fn switch(title: &str, subtitle: &str, on: bool) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
 }
 
-/// Changes the settings with `change`, saves them and tells the tray; a toast says when they
-/// couldn't be saved.
+/// Changes the settings with `change`, saves that change and tells the tray; a toast says when it
+/// couldn't be saved. Saved on a thread into the file as it is then, so what the menu changed
+/// meanwhile stays (`Prefs::save_change`).
 pub(super) fn changed(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, change: impl FnOnce(&mut Prefs)) {
+    let before = prefs.borrow().clone();
     change(&mut prefs.borrow_mut());
-    if demo::active() {
+    let after = prefs.borrow().clone();
+    // Nothing changed (a switch set to what the tray said): nothing to save.
+    if demo::active() || after == before {
         return;
     }
-    match prefs.borrow().save() {
-        Ok(()) => tell_tray(),
-        Err(e) => toasts.add_toast(adw::Toast::new(&f("The settings couldn't be saved: {0}", &[&e]))),
-    }
+    let (prefs, toasts) = (prefs.clone(), toasts.clone());
+    glib::spawn_future_local(async move {
+        match gio::spawn_blocking(move || Prefs::save_change(&before, &after)).await {
+            Ok(Ok(saved)) => {
+                *prefs.borrow_mut() = saved;
+                tell_tray();
+            }
+            Ok(Err(e)) => toast(&toasts, &f("The settings couldn't be saved: {0}", &[&e])),
+            Err(_) => toast(&toasts, &f("The settings couldn't be saved: {0}", &[&t("Failed")])),
+        }
+    });
 }
 
 /// The page's groups and rows, from the settings as they are.
@@ -142,6 +154,15 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
         switch(t("Notifications"), t("When a session needs you or is done, and the limit warnings"), p.notifications);
     let (pr, to) = (prefs.clone(), toasts.clone());
     on.connect_active_notify(move |row| changed(&pr, &to, |p| p.notifications = row.is_active()));
+    // The menu switches it too: shown as the tray has it (and then nothing to save).
+    let (shown, pr) = (on.downgrade(), prefs.clone());
+    follow_state(&on, move |state| {
+        let (Some(now), Some(row)) = (state.menu.notifications, shown.upgrade()) else { return };
+        if row.is_active() != now {
+            pr.borrow_mut().notifications = now;
+            row.set_active(now);
+        }
+    });
     alerts.add(&on);
     let sounds =
         switch(t("Sounds"), t("When a session needs you or is done, from the desktop's sound theme"), p.sounds);
@@ -265,23 +286,46 @@ fn hooks(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
         on,
     );
     let to = toasts.clone();
-    let back = Rc::new(std::cell::Cell::new(false));
+    let back = Rc::new(Cell::new(false));
+    let quiet = back.clone();
     row.connect_active_notify(move |row| {
         if demo::active() || back.get() {
             return;
         }
-        let set = crate::program::tray().and_then(|tray| tracking::set_for(&dir, row.is_active(), &tray));
-        if let Err(e) = set {
-            to.add_toast(adw::Toast::new(&f("Couldn't change the Claude Code hooks: {0}", &[&e])));
-            flip_back(row, &back);
-        }
-        tell_tray();
+        // Claude Code's settings are read and written on a thread: the window goes on meanwhile.
+        let (dir, on, row, to, back) = (dir.clone(), row.is_active(), row.clone(), to.clone(), back.clone());
+        glib::spawn_future_local(async move {
+            let set =
+                gio::spawn_blocking(move || crate::program::tray().and_then(|tray| tracking::set_for(&dir, on, &tray)))
+                    .await
+                    .unwrap_or_else(|_| Err(t("Failed").to_string()));
+            if let Err(e) = set {
+                toast(&to, &f("Couldn't change the Claude Code hooks: {0}", &[&e]));
+                flip_back(&row, &back);
+            }
+            tell_tray();
+        });
     });
+    follow_menu(&row, &quiet, |menu| menu.hooks);
     row
 }
 
+/// Shows `row` as the tray has its switch in the menu (`of`), without acting on that (`quiet`):
+/// switched in the menu, it doesn't stay as it was here.
+fn follow_menu(row: &adw::SwitchRow, quiet: &Rc<Cell<bool>>, of: fn(&crate::state::Menu) -> Option<bool>) {
+    let (shown, quiet) = (row.downgrade(), quiet.clone());
+    follow_state(row, move |state| {
+        let (Some(now), Some(row)) = (of(&state.menu), shown.upgrade()) else { return };
+        if row.is_active() != now && !quiet.get() {
+            quiet.set(true);
+            row.set_active(now);
+            quiet.set(false);
+        }
+    });
+}
+
 /// Puts a switch whose change failed back as it was, without acting on that (`back`).
-fn flip_back(row: &adw::SwitchRow, back: &Rc<std::cell::Cell<bool>>) {
+fn flip_back(row: &adw::SwitchRow, back: &Rc<Cell<bool>>) {
     back.set(true);
     row.set_active(!row.is_active());
     back.set(false);
@@ -292,17 +336,24 @@ fn start_at_login(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
     let on = !demo::active() && autostart::enabled();
     let row = switch(t("Start at login"), t("Starts Trayward when you log in"), on);
     let to = toasts.clone();
-    let back = Rc::new(std::cell::Cell::new(false));
+    let back = Rc::new(Cell::new(false));
+    let quiet = back.clone();
     row.connect_active_notify(move |row| {
         if demo::active() || back.get() {
             return;
         }
-        if let Err(e) = autostart::set(row.is_active()) {
-            to.add_toast(adw::Toast::new(&f("Start at login couldn't be changed: {0}", &[&e])));
-            flip_back(row, &back);
-        }
-        tell_tray();
+        let (on, row, to, back) = (row.is_active(), row.clone(), to.clone(), back.clone());
+        glib::spawn_future_local(async move {
+            let set =
+                gio::spawn_blocking(move || autostart::set(on)).await.unwrap_or_else(|_| Err(t("Failed").to_string()));
+            if let Err(e) = set {
+                toast(&to, &f("Start at login couldn't be changed: {0}", &[&e]));
+                flip_back(&row, &back);
+            }
+            tell_tray();
+        });
     });
+    follow_menu(&row, &quiet, |menu| menu.autostart);
     row
 }
 

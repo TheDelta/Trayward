@@ -181,6 +181,12 @@ fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: i
     );
 }
 
+/// Shows `text` in a toast: plain text, never markup (it can hold a path or an error with `&` or
+/// `<`, which as markup would show nothing).
+fn toast(overlay: &adw::ToastOverlay, text: &str) {
+    overlay.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+}
+
 /// Asks the running tray to read the settings again; nothing when it doesn't run. Not in the
 /// demo, which saves nothing.
 fn tell_tray() {

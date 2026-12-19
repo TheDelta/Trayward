@@ -401,33 +401,24 @@ impl App {
     fn mqtt_report(&self) -> crate::mqtt::Report {
         let (claude, _) = self.shown_usage();
         let listed: Vec<&Session> = self.sessions.iter().filter(|s| self.listed(s)).collect();
-        // Sessions waiting for the user whose prompt cache runs out soon (as the warning bubble).
-        let at = now_ms();
-        let caches = listed
-            .iter()
-            .filter(|s| (s.status == Status::NeedsInput || self.finished(s, at)) && self.cache_expiring(s))
-            .filter_map(|s| s.stats.cache_expires_at.map(|e| (s.display_name(), e)))
-            .collect();
         // Every provider's sessions, each with whose it is.
-        let mut sessions: Vec<crate::mqtt::Listed> = listed
-            .iter()
-            .map(|s| crate::mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
+        let others = self
+            .other_sessions()
+            .map(|(s, provider)| crate::mqtt::Listed {
+                name: s.project().to_string(),
+                status: s.status,
+                provider: if provider == "Codex" { "codex" } else { "copilot" },
+            })
             .collect();
-        sessions.extend(self.other_sessions().map(|(s, provider)| crate::mqtt::Listed {
-            name: s.project().to_string(),
-            status: s.status,
-            provider: if provider == "Codex" { "codex" } else { "copilot" },
-        }));
-        crate::mqtt::Report {
+        let report = crate::mqtt::Report {
             claude_plan: self.plan.clone(),
             claude,
             codex: self.codex.limits.filter(|_| self.codex_shown()).map(|l| (self.codex.plan.clone(), l)),
             copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
-            // As the widget's dots count them.
-            counts: self.session_counts(),
-            caches,
-            sessions,
-        }
+            ..Default::default()
+        };
+        // The counts as the widget's dots count them; the caches as the warning bubble warns.
+        report.with_sessions(&listed, others, |s| self.cache_expiring(s), now_ms())
     }
 
     /// Sends the state to the broker when it changed.
@@ -460,9 +451,7 @@ impl App {
 
     /// The session's prompt cache runs out within the warning time.
     pub(super) fn cache_expiring(&self, s: &Session) -> bool {
-        let t = now();
-        self.prefs.transcripts
-            && s.stats.cache_expires_at.is_some_and(|e| e > t && e - t <= crate::sessions::CACHE_WARN_SECS)
+        self.prefs.transcripts && s.cache_expiring(now())
     }
 
     /// Warns once when the cache of a session that waits for the user enters

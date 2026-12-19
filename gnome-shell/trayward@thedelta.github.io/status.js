@@ -7,6 +7,8 @@
 export const BAR_WIDTH = 22;
 
 const LEVELS = new Set(["normal", "warning", "critical"]);
+/** At most this many lines of detail atop the menu (the system monitor's, the extensions'). */
+const MAX_DETAILS = 40;
 const TYPES = new Set(["info", "separator", "action", "toggle", "submenu"]);
 
 /** A limit's percentage as sent: a finite number from 0 to 100, else none. */
@@ -46,7 +48,22 @@ export function parseStatus(text) {
     label: typeof raw.label === "string" ? raw.label : "",
     attention: raw.attention === true,
     items: Array.isArray(raw.items) ? raw.items.map((i) => item(i)).filter(Boolean) : [],
+    details: Array.isArray(raw.details)
+      ? raw.details.filter((d) => typeof d === "string").slice(0, MAX_DETAILS)
+      : [],
   };
+}
+
+/**
+ * The menu's items with the status's details atop them, as lines to read and a separator: the
+ * top bar has no tooltip, so what Trayward's tooltip says that its menu doesn't (the system
+ * monitor's detail, the extensions' rows) goes there. Their ids are negative: never one the app
+ * names.
+ */
+export function menuItems(status) {
+  const details = status.details.map((label, i) => ({ id: -1 - i, type: "info", label }));
+  if (details.length === 0) return status.items;
+  return [...details, { id: -1 - details.length, type: "separator" }, ...status.items];
 }
 
 /** How wide each bar's fill is, in pixels at `scale`: none for a limit that isn't known. */

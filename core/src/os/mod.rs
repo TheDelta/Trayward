@@ -320,21 +320,41 @@ pub fn system_program(name: &str) -> Option<PathBuf> {
 /// the folders in PATH: the one Trayward started with, then PATH as it is now
 /// (a tool installed since is found without restarting Trayward). Windows would
 /// look in the folder of Trayward's exe (often Downloads) first, and in the
-/// working folder: not here.
+/// working folder: not here. Elsewhere the exe's folder is searched as PATH says:
+/// a package puts Trayward in `/usr/bin`, next to the tools it runs, and a Unix
+/// shell never looks next to a program by itself.
 pub fn find_program(name: &str) -> Option<PathBuf> {
-    let own = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
+    let exe = std::env::current_exe().ok();
+    let own = exe.as_deref().and_then(std::path::Path::parent).filter(|_| cfg!(windows));
     let started: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-    let find = |dirs: &mut dyn Iterator<Item = PathBuf>| {
-        dirs.filter(|dir| dir.is_absolute() && own.as_deref() != Some(dir.as_path()))
-            .flat_map(|dir| PROGRAM_EXTENSIONS.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
-            .find(|p| p.is_file())
-    };
     // The registry's PATH only when the one Trayward started with has no match,
     // and only its folders that weren't searched already.
-    find(&mut started.iter().cloned()).or_else(|| {
+    find_in(name, &mut started.iter().cloned(), own).or_else(|| {
         let now = current_path()?;
-        find(&mut std::env::split_paths(&now).filter(|dir| !started.contains(dir)))
+        find_in(name, &mut std::env::split_paths(&now).filter(|dir| !started.contains(dir)), own)
     })
+}
+
+/// `name` in the first of `dirs` that has it as a program, passing over relative
+/// folders and `skip` (the exe's own folder, on Windows).
+fn find_in(name: &str, dirs: &mut dyn Iterator<Item = PathBuf>, skip: Option<&std::path::Path>) -> Option<PathBuf> {
+    dirs.filter(|dir| dir.is_absolute() && skip != Some(dir.as_path()))
+        .flat_map(|dir| PROGRAM_EXTENSIONS.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
+        .find(|p| runnable(p))
+}
+
+/// Whether `path` is a file that can be run: on Unix, one with an execute bit
+/// (a shell passes over a plain file of that name too).
+fn runnable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Bytes as lowercase hex digits, two to a byte (a hash, a random name).
@@ -497,5 +517,32 @@ mod tests {
         #[cfg(windows)]
         assert!(system_program("cmd.exe").is_some_and(|p| p.is_absolute()));
         assert!(now_ms() > 1_700_000_000_000);
+    }
+
+    /// The exe's own folder is passed over on Windows only (a package's `/usr/bin` holds the
+    /// tools too); on Unix a file without an execute bit isn't a program.
+    #[test]
+    fn finds_a_program_next_to_its_own_exe_except_on_windows() {
+        let dir = std::env::temp_dir().join(format!("trayward-find-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ext = PROGRAM_EXTENSIONS[0];
+        let tool = dir.join(format!("tw-tool{ext}"));
+        std::fs::write(&tool, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.join("tw-plain"), "").unwrap();
+            assert_eq!(find_in("tw-plain", &mut [dir.clone()].into_iter(), None), None, "not runnable");
+        }
+        let skip = cfg!(windows).then_some(dir.as_path());
+        let found = find_in("tw-tool", &mut [dir.clone()].into_iter(), skip);
+        if cfg!(windows) {
+            assert_eq!(found, None, "Windows never runs a file next to Trayward's exe");
+        } else {
+            assert_eq!(found, Some(tool.clone()), "a package's /usr/bin holds the tools too");
+        }
+        assert_eq!(find_in("tw-tool", &mut [PathBuf::from("relative")].into_iter(), None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

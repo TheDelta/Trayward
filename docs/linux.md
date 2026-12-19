@@ -126,9 +126,11 @@ Turn on **Start at login** in its menu to keep it: that writes
   (Fable's too, on plans that have it). The usage is asked for every two minutes (a
   setting), as on Windows, and less often while the server says it's busy.
 - **Your sessions**: Claude Code's sessions running on this PC, with their state (working,
-  needs you, done, idle) and what they're about. Those that need you come first (KDE also
-  shows the icon while one does, when it's hidden). Opening the menu counts as having seen
-  the ones that are done. Click a session to switch to it:
+  needs you, done, idle), since when (`Done · 3m`) and what they're about, as on Windows: those
+  that need you first, then the working ones, the done ones, the idle ones, the newest first in
+  each (KDE also shows the icon while one needs you, when it's hidden). Opening the menu counts as
+  having seen the ones that are done; a session seen stays among the done ones for an hour, and
+  its cache is still warned about. Click a session to switch to it:
   - one in VS Code's extension opens its window (on GNOME under Wayland, VS Code may only say
     it's ready instead of coming to the front);
   - one in a terminal (or VS Code's terminal) brings that window to the front: on KDE Plasma
@@ -165,7 +167,9 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **The web companion** (experimental, off until you switch it on, in the settings): limits,
   sessions and live views on your phone over your local network, from phones you pair with a QR
   code (Settings → Web companion → Pair, or Pair a phone… in the menu), over HTTPS with a
-  certificate authority Trayward makes and the phone installs, as on Windows. Its keys are kept in
+  certificate authority Trayward makes and the phone installs, as on Windows. The page shows what
+  Windows' flyout shows, a little more than the menu here: the plan, a session's model and what it
+  waits for. Its keys are kept in
   Trayward's data folder, readable only by you. Linux doesn't tell a home network from a café's:
   it listens on the PC's local addresses on Ethernet and Wi-Fi (not on containers' or VPNs'), so
   switch it off on networks you don't trust.
@@ -216,7 +220,8 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **The system monitor** (off until you switch it on, in the settings): your PC's load next to the
   limits, `42% 60% │ CPU 24%  RAM 58%  ↑820 KB/s ↓1.2 MB/s`, where the top bar or tray shows text
   (GNOME, with Trayward's extension or AppIndicator; KDE Plasma shows no text by its icon), and in
-  detail in the tooltip, once a second: CPU, memory, the GPU, the network and the disks, each off
+  detail in the tooltip (with Trayward's GNOME extension, whose top bar has no tooltips: atop the
+  menu), once a second: CPU, memory, the GPU, the network and the disks, each off
   or one of two ways, as on Windows. It reads `/proc` and `/sys` (the hardware network adapters and
   whole disks only); the GPU's numbers come from AMD's driver or NVIDIA's (NVML), and Intel's
   graphics show none. Nothing is read while it's off.
@@ -235,7 +240,8 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
   only reads it.
 - **Your own extensions** (off until you switch them on, in the settings' Extensions page), as on
   Windows ([extensions.md](extensions.md)): programs of yours write a JSON file into
-  `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip, each file
+  `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip (atop the
+  menu with Trayward's GNOME extension), each file
   once you switch it on. Trayward only reads the files: nothing in them is run, opened or sent
   anywhere, and nothing they show can be clicked.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings

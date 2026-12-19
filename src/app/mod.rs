@@ -121,9 +121,6 @@ const MIN_SPIN: Duration = Duration::from_millis(700);
 const URGENT_AFTER_MS: i64 = 10 * 60 * 1000;
 /// The GPG key timer turns amber in its last minutes.
 const GPG_ENDING_SECS: i64 = crate::gpg::ENDING_SECS;
-/// How long a finished session stays with the active ones, seen or not: from when
-/// it finished, or from when it was seen, if that was later.
-const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
 
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;
@@ -1506,9 +1503,10 @@ impl App {
         self.started.elapsed().as_secs_f32()
     }
 
-    /// Listed as done: finished and not seen, or finished (or seen) within `DONE_STAYS_MS`.
+    /// Listed as done: finished and not seen, or finished (or seen) within the core's
+    /// `DONE_STAYS_MS` ([`Session::finished`]).
     fn finished(&self, s: &Session, at_ms: i64) -> bool {
-        self.listed(s) && (s.status == Status::Done || s.recently_done(at_ms, DONE_STAYS_MS))
+        self.listed(s) && s.finished(at_ms)
     }
 
     /// Pulse (0 to 1) for things in the flyout that ask for attention.
