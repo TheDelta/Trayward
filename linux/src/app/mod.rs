@@ -31,6 +31,7 @@ use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
 use trayward_core::usage::{self, FetchError, Usage};
+use trayward_core::web::data::Provider;
 use trayward_core::{
     alerts, codex, collector, copilot, demo, forecast, forge, gpg, os, status, store, timefmt, tracking, vscode,
     vscode_state, web,
@@ -395,34 +396,46 @@ impl App {
 
     /// What the tray shows now.
     fn view(&self) -> View {
-        let sessions = &self.saved.sessions;
-        let mut rows: Vec<Row> = sessions
-            .iter()
-            .filter(|s| sessions.shows(s, self.prefs.hide_archived))
-            .map(|s| Row {
-                id: s.id.clone(),
-                name: s.display_name(),
-                status: s.status,
-                about: s.description().map(str::to_string),
-                can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
-                change: self.branch_line(&s.cwd, &s.display_name()),
-                live: true,
-                mail: self.mail_for(&s.cwd),
+        let at = os::now_ms();
+        // As on Windows: needs you, working, done (also one seen, for a while), idle; the newest
+        // first in each. Opening the menu doesn't move what just finished among the idle ones.
+        let mut placed: Vec<((u8, i64), Row)> = self
+            .shown()
+            .map(|s| {
+                let status = s.shown_status(at);
+                let since = if status == Status::Done { s.done_at.unwrap_or(s.since_ms) } else { s.since_ms };
+                let row = Row {
+                    id: s.id.clone(),
+                    name: s.display_name(),
+                    status,
+                    about: s.description().map(str::to_string),
+                    can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
+                    change: self.branch_line(&s.cwd, &s.display_name()),
+                    live: true,
+                    mail: self.mail_for(&s.cwd),
+                    since: Some(since / 1000),
+                };
+                (s.list_place(at), row)
             })
             .collect();
-        rows.extend(self.other_sessions().map(|(s, provider)| Row {
-            id: s.id.clone(),
-            name: format!("{provider} · {}", s.project()),
-            status: s.status,
-            about: Some(s.title.clone()).filter(|t| !t.is_empty()),
-            can_open: false,
-            change: self.branch_line(&s.cwd, &s.title),
-            live: false,
-            mail: self.mail_for(&s.cwd),
+        placed.extend(self.other_sessions().map(|(s, provider)| {
+            let row = Row {
+                id: s.id.clone(),
+                name: format!("{} · {}", provider.name(), s.project()),
+                status: s.status,
+                about: Some(s.title.clone()).filter(|t| !t.is_empty()),
+                can_open: false,
+                change: self.branch_line(&s.cwd, &s.title),
+                live: false,
+                mail: self.mail_for(&s.cwd),
+                since: Some(s.since),
+            };
+            ((s.status.rank(), s.since * 1000), row)
         }));
+        placed.sort_by_key(|((group, at), _)| (*group, std::cmp::Reverse(*at)));
+        let rows: Vec<Row> = placed.into_iter().map(|(_, row)| row).collect();
         let mine: Vec<view::Change> =
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
-        rows.sort_by_key(|r| r.status.rank());
         let others = self.other_limits();
         let extensions = self.extensions_shown();
         view::build(&view::State {
@@ -508,15 +521,20 @@ impl App {
 
     /// The folders the sessions shown are in, for the reader of merge and pull requests.
     fn forge_folders(&self) -> Vec<String> {
-        let sessions = &self.saved.sessions;
-        let claude = sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived)).map(|s| s.cwd.clone());
+        let claude = self.shown().map(|s| s.cwd.clone());
         claude.chain(self.other_sessions().map(|(s, _)| s.cwd.clone())).collect()
     }
 
     /// Codex's and Copilot's sessions while they're shown, with whose they are.
-    fn other_sessions(&self) -> impl Iterator<Item = (&codex::Session, &'static str)> {
-        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
-        codex.chain(self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot")))
+    fn other_sessions(&self) -> impl Iterator<Item = (&codex::Session, Provider)> {
+        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, Provider::Codex));
+        codex.chain(self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, Provider::Copilot)))
+    }
+
+    /// Claude Code's sessions the menu shows (archived ones in VS Code left out if so set).
+    fn shown(&self) -> impl Iterator<Item = &sessions::Session> {
+        let sessions = &self.saved.sessions;
+        sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived))
     }
 
     /// Codex's limits while they're shown.
@@ -848,12 +866,12 @@ impl App {
             }
             Event::Codex(snap) => {
                 let before = std::mem::take(&mut self.codex.sessions);
-                self.announce_other(conn, "Codex", &before, &snap.sessions);
+                self.announce_other(conn, Provider::Codex.name(), &before, &snap.sessions);
                 self.codex = *snap;
             }
             Event::Copilot(next) => {
                 let before = std::mem::take(&mut self.copilot);
-                self.announce_other(conn, "Copilot", &before, &next);
+                self.announce_other(conn, Provider::Copilot.name(), &before, &next);
                 self.copilot = next;
             }
             Event::CopilotQuota(answer) => {
@@ -1032,10 +1050,9 @@ impl App {
         if self.started.elapsed() < refresh::STARTUP_QUIET {
             return;
         }
-        let sessions = &self.saved.sessions;
-        let waiting = sessions.iter().filter(|s| {
-            matches!(s.status, Status::NeedsInput | Status::Done) && sessions.shows(s, self.prefs.hide_archived)
-        });
+        // Waiting for the user: needing them, or done (also one seen, for a while), as on Windows.
+        let at = os::now_ms();
+        let waiting = self.shown().filter(|s| s.status == Status::NeedsInput || s.finished(at));
         let Some((s, expires)) = sessions::cache_due(waiting, &self.cache_warned, now()) else { return };
         let (id, name, about) = (s.id.clone(), s.display_name(), s.description().unwrap_or_default().to_string());
         self.cache_warned.insert(id.clone(), expires);
@@ -1349,7 +1366,7 @@ impl App {
 
     /// What the page shows: the menu's limits and sessions.
     fn web_status(&self) -> web::data::Status {
-        use web::data::{LimitRow, Limits, Provider, Session};
+        use web::data::{LimitRow, Limits, Session};
         let at = now();
         let row = |label: &str, l: Option<usage::Limit>| LimitRow {
             label: label.to_string(),
@@ -1396,7 +1413,7 @@ impl App {
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {
             id: s.id.clone(),
-            provider: if provider == "Codex" { Provider::Codex } else { Provider::Copilot },
+            provider,
             title: s.title.clone(),
             project: s.project().to_string(),
             state: s.status,
@@ -1433,34 +1450,26 @@ impl App {
     }
 
     /// What MQTT's state tells (the core's `mqtt::state`): the limits, the plan, the sessions
-    /// as the menu shows them, names and states only.
+    /// as the menu shows them, names and states only; counted and with the caches as on Windows
+    /// (the core's [`mqtt::Report::with_sessions`]).
     fn mqtt_report(&self) -> mqtt::Report {
-        let sessions = &self.saved.sessions;
-        let shown: Vec<&sessions::Session> =
-            sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived)).collect();
-        // As on Windows, the other agents' sessions that are done aren't counted.
-        let count = |status: Status| {
-            let others = self.other_sessions().filter(|(s, _)| s.status == status && status != Status::Done);
-            shown.iter().filter(|s| s.status == status).count() + others.count()
-        };
-        let mut listed: Vec<mqtt::Listed> = shown
-            .iter()
-            .map(|s| mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
+        let shown: Vec<&sessions::Session> = self.shown().collect();
+        let others = self
+            .other_sessions()
+            .map(|(s, provider)| mqtt::Listed {
+                name: s.project().to_string(),
+                status: s.status,
+                provider: provider.key(),
+            })
             .collect();
-        listed.extend(self.other_sessions().map(|(s, provider)| mqtt::Listed {
-            name: s.project().to_string(),
-            status: s.status,
-            provider: if provider == "Codex" { "codex" } else { "copilot" },
-        }));
-        mqtt::Report {
+        let report = mqtt::Report {
             claude_plan: self.saved.plan.clone(),
             claude: self.saved.usage.unwrap_or_default(),
             codex: self.codex_limits().map(|l| (self.codex.plan.clone(), l)),
             copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
-            counts: [count(Status::NeedsInput), count(Status::Done), count(Status::Working)],
-            caches: Vec::new(),
-            sessions: listed,
-        }
+            ..mqtt::Report::default()
+        };
+        report.with_sessions(&shown, others, |s| s.cache_expiring(now()), os::now_ms())
     }
 
     /// Sends the state to the broker when it changed (the core's publisher keeps what went).
@@ -1975,8 +1984,42 @@ mod tests {
             &t.conn,
         );
         assert!(t.shown(1).iter().any(|s| s.contains("Not answered: Yes")));
-        t.app.act(Action::Quit, &t.conn);
+        t.app.act(Action::Quit);
         assert!(t.app.quit);
+    }
+
+    /// Opening the menu counts as having seen what's done, and a session seen stays among the
+    /// done ones (`Done · now`), as on Windows; its cache is still warned about and told to MQTT.
+    #[test]
+    fn a_session_seen_stays_among_the_done_ones() {
+        let Some(mut t) = Test::new(Prefs::default()) else { return };
+        t.hook("a", "Stop", None);
+        t.hook("b", "UserPromptSubmit", None);
+        t.app.act(Action::Opened);
+        assert_eq!(t.app.saved.sessions.get("a").map(|s| s.status), Some(Status::Idle), "seen");
+        let menu = format!("{:?}", t.app.view().menu);
+        let (working, done) = (menu.find("b · Working · now"), menu.find("a · Done · now"));
+        assert!(working.is_some() && done.is_some() && working < done, "{menu}");
+        // Its cache runs out soon: it still waits for the user.
+        let expires = now() + 120;
+        let mut stats = t.app.saved.sessions.get("a").unwrap().stats.clone();
+        stats.cache_expires_at = Some(expires);
+        t.app.saved.sessions.set_stats("a", stats);
+        let report = t.app.mqtt_report();
+        assert_eq!(report.caches, [("a".to_string(), expires)]);
+        assert_eq!(report.counts, [0, 1, 1]);
+        t.app.warn_caches(&t.conn);
+        assert!(t.shown(1).iter().any(|s| s.contains("a: cache expires in 2m")), "{:?}", t.shown(1));
+    }
+
+    /// What's done off the loop (a file read or written) comes back to it.
+    #[test]
+    fn work_off_the_loop_comes_back_to_it() {
+        let Some(mut t) = Test::new(Prefs::default()) else { return };
+        t.app.off_loop(|| 41 + 1, |app, n, _| app.autostart = n == 42);
+        let back = t.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        t.app.handle(back, &t.conn);
+        assert!(t.app.autostart);
     }
 
     #[test]
@@ -2005,13 +2048,13 @@ mod tests {
         // The folder found is kept for the next start.
         assert_eq!(t.app.saved.mailbox_found.as_deref(), Some("/m"));
         let menu = format!("{:?}", t.app.view().menu);
-        assert!(menu.contains("Mailbox · 1 unread") && menu.contains("shop · Working · ✉ 1"), "{menu}");
+        assert!(menu.contains("Mailbox · 1 unread") && menu.contains("shop · Working · now · ✉ 1"), "{menu}");
         let state = t.app.window_state().mailbox;
         assert_eq!((state.line.tone, state.line.text.as_str()), (Tone::Good, "✓ Found: /m"));
         assert_eq!((state.inboxes.len(), state.inboxes[0].session), (1, true));
         // Clicking an inbox opens only a folder that's there.
-        t.app.act(Action::Folder(PathBuf::from("/m/shop")), &t.conn);
-        t.app.act(Action::Folder(PathBuf::from("relative")), &t.conn);
+        t.app.act(Action::Folder(PathBuf::from("/m/shop")));
+        t.app.act(Action::Folder(PathBuf::from("relative")));
 
         // Another folder set: looked for again, nothing of the old one shown meanwhile; one set by
         // hand isn't kept as found.

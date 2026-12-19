@@ -2,10 +2,10 @@
 //! settings window.
 
 use super::{
-    App, DEMO_EXE_DIR, DONE_STAYS_MS, GPG_ENDING_SECS, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST,
-    SHAKE_EVERY_SECS, SHAKE_SECS, T_TIP, URGENT_AFTER_MS, now, stats_roots,
+    App, DEMO_EXE_DIR, GPG_ENDING_SECS, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS,
+    T_TIP, URGENT_AFTER_MS, now, stats_roots,
 };
-use crate::sessions::{Session, Status};
+use crate::sessions::{Session, Status, status_line};
 use crate::usage::{self, Usage};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{
@@ -342,19 +342,9 @@ impl App {
     /// while they need the user or work, not when done: nothing says the
     /// user has seen them, so their dot would stay for the hour they count as done.
     pub(super) fn session_counts(&self) -> [usize; 3] {
-        widget::STATES.map(|state| {
-            let claude = self
-                .sessions
-                .iter()
-                .filter(|s| {
-                    self.listed(s)
-                        && (s.status == state
-                            || (state == Status::Done && self.finished(s, now_ms()) && self.cache_expiring(s)))
-                })
-                .count();
-            let others = self.other_sessions().filter(|(s, _)| s.status == state && state != Status::Done).count();
-            claude + others
-        })
+        let listed: Vec<&Session> = self.sessions.iter().filter(|s| self.listed(s)).collect();
+        let others: Vec<Status> = self.other_sessions().map(|(s, _)| s.status).collect();
+        crate::mqtt::counts(&listed, &others, |s| self.cache_expiring(s), now_ms())
     }
 
     /// The needs-you dot glows with a slow pulse and shakes briefly every few seconds.
@@ -627,14 +617,7 @@ impl App {
     /// Rows for the flyout: needs you, working, done (including finished
     /// sessions already seen, for an hour), then idle; newest first in each.
     pub(super) fn session_rows(&self, at: i64) -> Vec<flyout::SessionRow> {
-        let group = |s: &Session| match s.status {
-            Status::NeedsInput => (0, s.since_ms),
-            Status::Working => (1, s.since_ms),
-            _ if s.recently_done(at, DONE_STAYS_MS) || s.shell || !s.watchers(at).is_empty() => {
-                (2, s.done_at.unwrap_or(s.since_ms))
-            }
-            _ => (3, s.since_ms),
-        };
+        let group = |s: &Session| s.list_place(at);
         let mut list: Vec<(u8, i64, flyout::SessionRow)> = self
             .sessions
             .iter()
@@ -871,15 +854,6 @@ impl App {
 }
 
 /// A session's state and a detail, e.g. "Done · 3m" or "Working · 2 agents".
-fn status_line(status: Status, detail: &str) -> String {
-    match status {
-        Status::Working => i18n::f("Working · {0}", &[&detail]),
-        Status::NeedsInput => i18n::f("Needs you · {0}", &[&detail]),
-        Status::Done => i18n::f("Done · {0}", &[&detail]),
-        Status::Idle => detail.to_string(),
-    }
-}
-
 /// How many requests: whole, or with one decimal when there's a fraction.
 /// How an extension's row shows in the tooltip: its colour, and a bar for progress.
 fn extension_look(row: &extensions::Row) -> tip::Look {
@@ -949,9 +923,8 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
     let agents = s.running_agents(at_ms);
     // A finished session that was already seen still shows as done for a while,
     // and as long as something it started runs in the background.
-    let seen_done =
-        s.status == Status::Idle && (s.recently_done(at_ms, DONE_STAYS_MS) || watching.is_some() || agents > 0);
-    let status = if seen_done { Status::Done } else { s.status };
+    let status = s.shown_status(at_ms);
+    let seen_done = s.status == Status::Idle && status == Status::Done;
     let since = if status == Status::Done { s.done_at.unwrap_or(s.since_ms) } else { s.since_ms };
     let status_text = status_line(status, &timefmt::ago((at_ms - since) / 1000));
     let mut details = Vec::new();
