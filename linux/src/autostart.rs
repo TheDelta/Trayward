@@ -122,7 +122,8 @@ mod tests {
 
     #[test]
     fn switched_on_and_off_in_its_folder() {
-        let dir = std::env::temp_dir().join(format!("trayward-autostart-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("autostart");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("autostart").join("trayward.desktop");
         let exe = || Ok(PathBuf::from("/usr/bin/trayward"));
         set_at(&path, true, exe).unwrap();
@@ -137,14 +138,14 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         assert!(set_at(&path, false, exe).is_err());
         assert!(set_at(&path, true, exe).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
         let _ = enabled();
     }
 
     /// An entry that starts an older place is pointed at the program now; the rest of it stays.
     #[test]
     fn an_entry_for_a_program_that_moved_is_renewed() {
-        let dir = std::env::temp_dir().join(format!("trayward-renew-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("renew");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("trayward.desktop");
         assert_eq!(renew_at(&path, Path::new("/usr/bin/trayward")), Ok(false), "no entry: nothing to do");
         set_at(&path, true, || Ok(PathBuf::from("/home/u/.local/bin/trayward"))).unwrap();
@@ -162,6 +163,5 @@ Exec=\"/usr/bin/trayward\"
             "{now}"
         );
         assert_eq!(renew_at(&path, Path::new("/usr/bin/trayward")), Ok(false), "already right");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

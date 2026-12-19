@@ -91,19 +91,19 @@ impl Xlib {
         let lib = Library::load("libX11.so.6")?;
         // SAFETY: each symbol is Xlib's function of that name, given its documented C type.
         unsafe {
-            let set_handler = std::mem::transmute::<*const (), SetErrorHandler>(lib.symbol("XSetErrorHandler")?);
+            let set_handler = lib.function::<SetErrorHandler>("XSetErrorHandler")?;
             // Process-wide, set before any display is opened here; GTK's windows run in their own
             // program (`trayward-gtk`), so nothing else in this one has a handler of its own.
             set_handler(Some(ignore_error));
             Some(Xlib {
-                open: std::mem::transmute::<*const (), OpenDisplay>(lib.symbol("XOpenDisplay")?),
-                close: std::mem::transmute::<*const (), CloseDisplay>(lib.symbol("XCloseDisplay")?),
-                root: std::mem::transmute::<*const (), DefaultRoot>(lib.symbol("XDefaultRootWindow")?),
-                atom: std::mem::transmute::<*const (), InternAtom>(lib.symbol("XInternAtom")?),
-                property: std::mem::transmute::<*const (), GetProperty>(lib.symbol("XGetWindowProperty")?),
-                free: std::mem::transmute::<*const (), Free>(lib.symbol("XFree")?),
-                send: std::mem::transmute::<*const (), SendEvent>(lib.symbol("XSendEvent")?),
-                flush: std::mem::transmute::<*const (), Flush>(lib.symbol("XFlush")?),
+                open: lib.function::<OpenDisplay>("XOpenDisplay")?,
+                close: lib.function::<CloseDisplay>("XCloseDisplay")?,
+                root: lib.function::<DefaultRoot>("XDefaultRootWindow")?,
+                atom: lib.function::<InternAtom>("XInternAtom")?,
+                property: lib.function::<GetProperty>("XGetWindowProperty")?,
+                free: lib.function::<Free>("XFree")?,
+                send: lib.function::<SendEvent>("XSendEvent")?,
+                flush: lib.function::<Flush>("XFlush")?,
                 _lib: lib,
             })
         }

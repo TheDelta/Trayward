@@ -123,6 +123,24 @@ pub mod library {
             let f = unsafe { libc::dlsym(self.0.as_ptr(), name.as_ptr()) };
             (!f.is_null()).then_some(f as *const ())
         }
+
+        /// The function `name` as its type `F` (an `unsafe extern "C" fn(…)`): the one place a
+        /// symbol's address becomes a function. None when it isn't there, or `F` isn't the size
+        /// of a function's address.
+        ///
+        /// # Safety
+        ///
+        /// `F` is the C type the library documents for `name`, and the function isn't called
+        /// after the library is dropped.
+        pub unsafe fn function<F: Copy>(&self, name: &str) -> Option<F> {
+            let f = self.symbol(name)?;
+            if std::mem::size_of::<F>() != std::mem::size_of::<*const ()>() {
+                return None;
+            }
+            // SAFETY: the same size, checked above; that `F` is `name`'s type, and that it isn't
+            // called after the library is gone, is the caller's promise.
+            Some(unsafe { std::mem::transmute_copy::<*const (), F>(&f) })
+        }
     }
 
     impl Drop for Library {
@@ -486,6 +504,15 @@ mod tests {
         assert!(library::Library::load("libc.so.6").is_some());
         assert!(library::Library::load("/usr/lib64/libc.so.6").is_none());
         assert!(library::Library::load("./libc.so.6").is_none());
+        let libc = library::Library::load("libc.so.6").unwrap();
+        // SAFETY: getpid's C type; called while `libc` is loaded.
+        let getpid = unsafe { libc.function::<unsafe extern "C" fn() -> libc::pid_t>("getpid") }.unwrap();
+        // SAFETY: as above.
+        assert_eq!(unsafe { getpid() }, libc::pid_t::try_from(std::process::id()).unwrap());
+        // SAFETY: never called: refused, not the size of a function's address.
+        assert!(unsafe { libc.function::<u8>("getpid") }.is_none());
+        // SAFETY: never called: not there.
+        assert!(unsafe { libc.function::<unsafe extern "C" fn()>("no_such_function_here") }.is_none());
     }
 
     #[test]

@@ -247,6 +247,9 @@ impl App {
             for action in item.clicks() {
                 self.act(action);
             }
+            for request in item.requests() {
+                self.request(request);
+            }
             while let Ok(event) = received.try_recv() {
                 self.handle(event, conn);
             }

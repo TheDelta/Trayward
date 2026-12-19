@@ -288,8 +288,9 @@ impl Sending {
         None
     }
 
-    /// A job's keys are through: the next one may go in its session.
-    pub fn through(&mut self, job: &Job, typed: &Typed) {
+    /// A job's keys are through: the next one may go in its session (the core's names: a job
+    /// is released, the live view's keys are pressed).
+    pub fn release(&mut self, job: &Job, typed: &Typed) {
         self.jobs.release(job, typed, os::now_ms());
     }
 
@@ -304,7 +305,7 @@ impl Sending {
     }
 
     /// The live view's answer is through.
-    pub fn release(&mut self, id: &str) {
+    pub fn pressed(&mut self, id: &str) {
         self.jobs.pressed(id);
     }
 }
@@ -583,7 +584,7 @@ cat "$l.ready""#;
         let job = |text: &str| Job::Send(Sent { id: "s1".into(), text: text.into(), device: Phone::default() });
         let (said, typed) = run(&mut sending, job(text), &s);
         assert_eq!((said, typed), (Ok(Done::Sent), Some(Typed::Sent)), "{:?}", pane.read());
-        sending.through(&job(text), &Typed::Sent);
+        sending.release(&job(text), &Typed::Sent);
         let (reply, answer) = std::sync::mpsc::channel();
         let on = Switches { kept: true, sending: true, answering: true };
         assert!(sending.job(job("more"), reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_| {}).is_some());

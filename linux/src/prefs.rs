@@ -394,7 +394,8 @@ mod tests {
 
     #[test]
     fn saved_and_read_again_from_its_file() {
-        let dir = std::env::temp_dir().join(format!("trayward-prefs-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("prefs");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("trayward").join("settings.json");
         assert_eq!(Prefs::load_from(&path), Prefs::default(), "no file: the defaults");
         let prefs = Prefs { interval_secs: 300, away: true, ..Prefs::default() };
@@ -409,7 +410,6 @@ mod tests {
         assert!(Prefs::read_from(&blocked).is_err());
         assert!(Prefs::save_change_at(&blocked, &Prefs::default(), &prefs).is_err());
         assert!(blocked.is_dir());
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(prefs.levels().weekly, prefs.warn_weekly);
         assert_eq!(Language::German.choice(), Choice::German);
     }
@@ -418,7 +418,8 @@ mod tests {
     /// puts back what the other changed meanwhile.
     #[test]
     fn a_change_keeps_what_the_other_program_saved() {
-        let dir = std::env::temp_dir().join(format!("trayward-change-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("change");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("settings.json");
         // The window opened on the defaults; the menu switched notifications off since.
         let window = Prefs::default();
@@ -430,19 +431,18 @@ mod tests {
         assert_eq!(Prefs::load_from(&path), saved);
         // Nothing changed: nothing written but what's there.
         assert_eq!(Prefs::save_change_at(&path, &saved, &saved).unwrap(), saved);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file that isn't JSON is set aside, not written over; the defaults until it's fixed.
     #[test]
     fn a_damaged_file_is_set_aside() {
-        let dir = std::env::temp_dir().join(format!("trayward-bad-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("bad");
+        let dir = folder.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, b"{\"notifications\": fal").unwrap();
         assert_eq!(Prefs::read_from(&path).unwrap(), Prefs::default());
         assert!(!path.exists());
         assert_eq!(std::fs::read(dir.join("settings.bad.json")).unwrap(), b"{\"notifications\": fal");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

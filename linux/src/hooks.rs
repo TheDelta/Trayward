@@ -150,16 +150,10 @@ mod tests {
         assert_eq!(socket_in(Some(OsStr::new(""))), None);
     }
 
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("trayward-hooks-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
     #[test]
     fn the_hooks_stand_as_they_name_this_program() {
-        let dir = folder("state");
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = crate::test_bus::Dir::new("hooks-state");
+        let dir = folder.path().to_path_buf();
         assert_eq!(state(&dir), tracking::State::Off);
         let me = crate::program::tray().unwrap();
         tracking::set_for(&dir, true, &me).unwrap();
@@ -169,12 +163,12 @@ mod tests {
         assert_eq!(state(&dir), tracking::State::Outdated);
         tracking::set_for(&dir, false, &me).unwrap();
         assert_eq!(state(&dir), tracking::State::Off);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_hook_reaches_the_app_and_nothing_else_does() {
-        let dir = folder("reach");
+        let folder = crate::test_bus::Dir::new("hooks-reach");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("trayward").join("hook.sock");
         let (sent, got) = channel();
         let listener = listen_at(path.clone(), move |m| {
@@ -203,19 +197,17 @@ mod tests {
         drop(listener);
         assert!(!path.exists());
         send_to(&path, b"{}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_socket_left_behind_is_replaced() {
-        let dir = folder("stale");
+        let folder = crate::test_bus::Dir::new("hooks-stale");
+        let dir = folder.path().to_path_buf();
         let path = dir.join("hook.sock");
-        std::fs::create_dir_all(&dir).unwrap();
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
         let listener = listen_at(path.clone(), |_| {});
         assert!(listener.is_ok());
         drop(listener);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
