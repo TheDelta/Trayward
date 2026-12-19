@@ -1827,7 +1827,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                        |
 | `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                          |
 | `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows)  |
-| `idle.rs`      | How long nobody used the PC, for away mode, asked on a thread of its own                 |
+| `idle.rs`      | How long nobody used the PC (and whether the desktop says), for away mode and typing     |
 | `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)    |
 | `send.rs`      | Typing from a phone into a session in tmux, screen, kitty or WezTerm, as the core checks |
 | `state.rs`     | What the tray tells its windows (`App1.State`, `Web1.State`): status lines, live dialogs |

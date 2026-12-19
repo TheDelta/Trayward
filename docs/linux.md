@@ -164,9 +164,11 @@ Turn on **Start at login** in its menu to keep it: that writes
   or any address that takes JSON, as on Windows. Paste the push service's address in the
   settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
   file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
-  Plasma and Xfce answer; where neither does, nobody counts as away. A waiting session's cache that
-  runs out goes too if you switch that on, and for ntfy and Gotify each kind of push can have its
-  priority.
+  Plasma on X11 and Xfce answer. KDE Plasma on Wayland refuses that question (KWin 6 answers "not
+  supported on this platform"), and sway, Hyprland and other Wayland compositors without either
+  don't say at all: there nobody counts as away, and the away settings say so. A waiting
+  session's cache that runs out goes too if you switch that on, and for ntfy and Gotify each kind
+  of push can have its priority.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
   10 minutes, a notification with its own sound, once, as on Windows.
 - **Codex and Copilot**: Codex CLI's limits (as of its last use) and sessions, and the sessions of
@@ -210,9 +212,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   marker, then as it was. What can't be told from outside is whether a screen window is scrolled
   back (copy mode): keys that go then end copy mode and don't reach Claude Code, and the text
   isn't sent. A text never goes on a command line, which other programs could read. How long the
-  PC has been idle comes from GNOME or the
-  screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
-  and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
+  PC has been idle comes from GNOME or the screensaver interface (KDE Plasma on X11, Xfce); where
+  neither says (KDE Plasma on Wayland, sway, Hyprland), phones aren't offered typing at all, and
+  the web companion's settings say why. Each text, answer and stop shows as a notification on the
+  PC. The PIN is kept in your keyring, salted and hashed.
 
 - **Phone activity**, in the web companion's settings: what phones sent, answered and tried
   (wrong PINs, a right to type lost, requests to pair), as on Windows: kept only on this PC, in

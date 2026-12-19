@@ -20,6 +20,14 @@ pub const DE: Table = &[
     ("{0}: {1} % · resets {2}", "{0}: {1} % · Reset {2}"),
     ("{0}: {1} %", "{0}: {1} %"),
     // From app/ (mod.rs, run.rs):
+    (
+        "This desktop doesn't say how long the PC has been idle, so nothing was typed.",
+        "Diese Arbeitsumgebung sagt nicht, wie lange der PC schon ruht, deshalb wurde nichts getippt.",
+    ),
+    (
+        "This desktop doesn't say how long the PC has been idle, so nothing was pressed.",
+        "Diese Arbeitsumgebung sagt nicht, wie lange der PC schon ruht, deshalb wurde nichts gedrückt.",
+    ),
     ("Back to work, Claude is ready.", "Weiter geht's, Claude ist bereit."),
     ("No D-Bus session: {0}", "Keine D-Bus-Sitzung: {0}"),
     ("Trayward is running already.", "Trayward läuft schon."),
@@ -44,6 +52,7 @@ pub const DE: Table = &[
     ("{0} in {1} is done", "{0} in {1} ist fertig"),
     ("Claude Code hooks aren't available: {0}", "Claude-Code-Hooks gehen hier nicht: {0}"),
     // From windows/mod.rs:
+    ("Idle time unknown", "Ruhezeit unbekannt"),
     ("Trayward isn't running: start it to see how things stand here", "Trayward läuft nicht: starte es, um hier zu sehen, wie alles steht"),
     // From windows/settings.rs:
     ("Trayward settings", "Trayward-Einstellungen"),
@@ -64,6 +73,10 @@ pub const DE: Table = &[
     ("When a session needs you or is done, from the desktop's sound theme", "Wenn eine Sitzung dich braucht oder fertig ist, aus dem Klangthema des Desktops"),
     ("Weekly summary", "Wochenrückblick"),
     // From windows/web.rs and format.rs:
+    (
+        "This desktop doesn't say how long the PC has been idle, so phones can't type here: keys go only once nobody used it for a while",
+        "Diese Arbeitsumgebung sagt nicht, wie lange der PC schon ruht, deshalb können Handys hier nicht tippen: Tasten gehen erst, wenn eine Weile niemand ihn benutzt hat",
+    ),
     ("Listening on https://{0}", "Lauscht auf https://{0}"),
     ("Listening", "Lauscht"),
     ("Starting…", "Startet…"),
@@ -229,6 +242,10 @@ pub const DE: Table = &[
     ("Saved in your keyring", "Im Schlüsselbund gespeichert"),
     ("Removed from your keyring", "Aus dem Schlüsselbund entfernt"),
     // From windows/away.rs:
+    (
+        "This desktop doesn't say how long the PC has been idle, so away mode can't tell when you're away",
+        "Diese Arbeitsumgebung sagt nicht, wie lange der PC schon ruht, deshalb merkt der Abwesenheitsmodus nicht, wann du weg bist",
+    ),
     ("Away mode", "Abwesenheitsmodus"),
     ("While you're away, notifications go to your phone too", "Bist du weg, gehen Hinweise auch ans Handy"),
     ("A session that needs you goes to your phone as a push", "Eine Sitzung, die dich braucht, geht als Push ans Handy"),
