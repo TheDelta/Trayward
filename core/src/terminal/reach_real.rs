@@ -212,7 +212,13 @@ fn works_in_a_screen_window() {
     drop(end);
     works(Kind::Screen, BMP_TEXT, |mode, draft, n| start_screen(&fake, &sockets, &dir, mode, draft, n));
     let screen = |name: &str, args: &[&str]| {
-        let ran = Command::new("screen").args(["-S", name]).args(args).env("SCREENDIR", &sockets).status().unwrap();
+        let ran = Command::new("screen")
+            .args(["-S", name])
+            .args(args)
+            .env("SCREENDIR", &sockets)
+            .env("LC_ALL", "C.UTF-8")
+            .status()
+            .unwrap();
         assert!(ran.success(), "{args:?}");
     };
     // The windows renumbered since the fake started (its environment still says window 0): the
@@ -255,9 +261,12 @@ fn works_in_a_screen_window() {
 fn start_screen(fake: &str, sockets: &str, dir: &Dir, mode: &str, draft: &str, n: &str) -> (String, Ends) {
     let log = dir.at(&format!("{n}.log"));
     let name = format!("trayward-test-{n}");
+    // In a UTF-8 locale, as a user's session starts: its window's copy is in the session's own
+    // encoding, whatever the asking program's (under rpmbuild's %check there's no locale at all).
     let started = Command::new("screen")
         .args(["-S", &name, "-d", "-m", "python3", fake, &log, mode, draft])
         .env("SCREENDIR", sockets)
+        .env("LC_ALL", "C.UTF-8")
         .status()
         .unwrap();
     assert!(started.success());
