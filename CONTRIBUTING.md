@@ -92,8 +92,10 @@ before you start.
 - **New dependencies are rare.** Trayward is the `windows` crate, serde,
   `schannel` (TLS for MQTT and the web companion), `pulldown-cmark` (Markdown in the live view)
   and `qrcodegen` (the web companion's pairing QR code); on Linux the core adds `openssl` (the
-  system's OpenSSL, `openssl-devel` or `libssl-dev` to build) and `libc`, and the Linux app `dbus`
-  (the system's libdbus, `dbus-devel` or `libdbus-1-dev` to build). A new
+  system's OpenSSL, `openssl-devel` or `libssl-dev` to build), `libc` and `dbus` (the system's
+  libdbus for the keyring and the desktop, `dbus-devel` or `libdbus-1-dev` to build), and the
+  Linux app's windows `gtk4` and `libadwaita` (`gtk4-devel` and `libadwaita-devel`, or
+  `libgtk-4-dev` and `libadwaita-1-dev`). A new
   crate needs a good reason, and its license must be MIT or Apache-2.0 (cargo-deny
   checks it, `deny.toml`).
 

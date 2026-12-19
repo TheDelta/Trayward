@@ -590,7 +590,7 @@ fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
     if !d.storage.is_empty() {
         let storage = group(t("Space on disk"));
         for u in &d.storage {
-            storage.add(&row(&trayward_core::lists::session_file_label(&u.label), None, &stats::bytes(u.size.bytes)));
+            storage.add(&row(&trayward_core::lists::session_file_label(u), None, &stats::bytes(u.size.bytes)));
         }
         content.append(&storage);
     }

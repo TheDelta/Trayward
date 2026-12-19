@@ -129,7 +129,7 @@ impl App {
         let folder = mailbox::Folder::of(&self.mail.last, self.prefs.mailbox_dir.as_deref(), self.mail.searching);
         let folders = self.forge_folders();
         state::Mailbox {
-            line: line(folder.status()),
+            line: folder.status(),
             inboxes: mailbox::inbox_rows(&self.mail.last, folders.iter().map(String::as_str), now()),
         }
     }

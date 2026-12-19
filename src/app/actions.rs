@@ -670,7 +670,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             }
         }
         Action::Priority(service, kind, priority) => {
-            p.set_priority(service, kind, priority);
+            p.priorities.set(service, kind, priority);
             set(p);
         }
         Action::DayBudgetsAuto => {

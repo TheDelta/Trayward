@@ -1208,7 +1208,7 @@ mod tests {
     use super::weeks::limit_rows;
     use super::*;
     use crate::i18n;
-    use crate::stats::{Activity, DAY, HOUR, Turn};
+    use crate::stats::{Activity, DAY, HOUR, Part, Turn};
     use trayward_core::lists::matches;
 
     #[test]
@@ -1437,11 +1437,12 @@ mod tests {
         summary.agent_output = 54_000;
         summary.agent_cost = 1.25;
         let dir = PathBuf::from(r"C:\nowhere\.claude\projects\C--dev-shop");
-        let usage = |label: &str, path: PathBuf, bytes: u64, is_dir: bool| Usage {
-            label: label.into(),
+        let usage = |part: Part, path: PathBuf, bytes: u64, is_dir: bool| Usage {
+            label: part.english().into(),
             path,
             size: Size { bytes, files: bytes / 4000 + 1 },
             dir: is_dir,
+            part: Some(part),
         };
         SessionData {
             id: id.into(),
@@ -1450,9 +1451,9 @@ mod tests {
             kept: false,
             context: stats.replies.iter().map(|r| (r.at, r.tokens.context())).collect(),
             storage: vec![
-                usage("Transcript", dir.join(format!("{id}.jsonl")), 2_400_000, false),
-                usage("Subagent transcripts", dir.join(id).join("subagents"), 800_000, true),
-                usage("File history", dir.join("file-history"), 40_000, true),
+                usage(Part::Transcript, dir.join(format!("{id}.jsonl")), 2_400_000, false),
+                usage(Part::SubagentTranscripts, dir.join(id).join("subagents"), 800_000, true),
+                usage(Part::FileHistory, dir.join("file-history"), 40_000, true),
             ],
             memory_files: Some(3),
             agents: agent_runs(agents),
@@ -1587,6 +1588,7 @@ mod tests {
             path: root.join(label),
             size: Size { bytes, files: bytes / 1000 + 1 },
             dir,
+            part: None,
         };
         let names = [
             "projects",
@@ -1967,7 +1969,7 @@ mod tests {
         assert_eq!(rows(&Page::Sessions { archived: Some(true) }, &sessions, "", order, &row), 4);
         assert_eq!(rows(&Page::Sessions { archived: Some(false) }, &sessions, "", order, &row), 8);
         assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "UBUNTU", order, &row), 3);
-        for s in SessionSort::ALL {
+        for &s in SessionSort::ORDERS {
             for desc in [true, false] {
                 let order = Order { sessions: s, sessions_desc: desc, ..order };
                 assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "", order, &row), 12);
@@ -1980,7 +1982,7 @@ mod tests {
         let all = rows(&page, &data, "", order, &file);
         assert_eq!(all, 5, "four paths of the transcript (one file written two ways) and one in WSL");
         assert_eq!(rows(&page, &data, "readme", order, &file), 1);
-        for s in FileSort::ALL {
+        for &s in FileSort::ORDERS {
             let order = Order { files: s, files_desc: s != FileSort::Name, ..order };
             assert_eq!(rows(&page, &data, "", order, &file), all);
             exercise(&View { order, ..view(&m, &page, &data) });
@@ -1988,18 +1990,18 @@ mod tests {
         // Projects: every sort.
         let data = Data::Projects(stats::projects(&session_list(12)));
         let project = |a: &Action| matches!(a, Action::Go(Page::Project { .. }));
-        for s in ProjectSort::ALL {
+        for &s in ProjectSort::ORDERS {
             assert_eq!(rows(&Page::Projects, &data, "", Order { projects: s, ..order }, &project), 3);
         }
         // The limit's weeks: every sort, each way.
-        for s in LimitSort::ALL {
+        for &s in LimitSort::ORDERS {
             for desc in [true, false] {
                 let order = Order { weeks_by_reset: true, limits: s, limits_desc: desc, ..order };
                 exercise(&View { order, ..view(&m, &Page::Weeks, &Data::Weeks(weeks())) });
             }
         }
         // Weeks: every sort, each way.
-        for s in WeekSort::ALL {
+        for &s in WeekSort::ORDERS {
             for desc in [true, false] {
                 exercise(&View {
                     order: Order { weeks: s, weeks_desc: desc, ..order },

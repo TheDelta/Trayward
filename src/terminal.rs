@@ -201,7 +201,7 @@ fn vscode_ancestor(table: &std::collections::HashMap<u32, crate::win::ProcEntry>
         }
         at = e.parent;
         match table.get(&at) {
-            Some(p) if VSCODE_EXES.iter().any(|x| p.exe.eq_ignore_ascii_case(x)) => found = Some(at),
+            Some(p) if VSCODE_EXES.iter().any(|x| p.name.eq_ignore_ascii_case(x)) => found = Some(at),
             // Above VS Code's own processes: no need to look further.
             _ if found.is_some() => break,
             _ => {}
@@ -1251,7 +1251,7 @@ fn target_for(place: &Place, until: Instant, keys: bool) -> Result<Target, Typed
     };
     let key = (distro.clone(), pid, started);
     match resolve(distro, pid, Some(started), "claude", keys, until)? {
-        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::new(Wsl(distro.clone()), socket, pane, until))),
+        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::tmux(Wsl(distro.clone()), socket, pane, until))),
         Resolved::VsCode => {
             reach().insert(key, Reach { known: Some(false), again: None, nowhere: false });
             Err(Typed::Unreachable)
@@ -1358,7 +1358,9 @@ fn resolve(
 ) -> Result<Resolved, Typed> {
     let (pid, started) = (pid.to_string(), started.map(|s| s.to_string()).unwrap_or_default());
     let keys = if keys { "keys" } else { "" };
+    // An answer that isn't the script's: said as on Windows' other ways of not finding it.
     resolved(&wsl_sh(distro, TTY_SCRIPT, &[&pid, &started, comm, keys], until)?)
+        .map_err(|e| if e == tmux::not_found() { not_shown() } else { e })
 }
 
 /// Finds the console of the terminal process `pid` (named `comm`, started at `started`) runs
@@ -1379,7 +1381,7 @@ fn find_wsl_console(
         Resolved::VsCode => Err(Typed::Unreachable),
         Resolved::Tty(tty) => console_for_tty(distro, &tty, titles, set_title, until),
         Resolved::Tmux(socket, pane) => {
-            let tmux = Tmux::new(Wsl(distro.to_string()), socket, pane, until);
+            let tmux = Tmux::tmux(Wsl(distro.to_string()), socket, pane, until);
             let found =
                 tmux.clients().iter().find_map(|tty| console_for_tty(distro, tty, titles, set_title, until).ok());
             found.ok_or_else(not_found)
@@ -1451,7 +1453,7 @@ fn find_console(
     }
     // The consoles it may be in: those of the programs WSL starts a terminal's shell through.
     let table = crate::win::process_table();
-    let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.exe, distro)).map(|(p, _)| *p).collect();
+    let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.name, distro)).map(|(p, _)| *p).collect();
     if candidates.is_empty() {
         return Err(NoConsole::Nowhere);
     }
@@ -1610,7 +1612,7 @@ mod tests {
     use windows::core::w;
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
-        rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
+        rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, name: exe.into() })).collect()
     }
 
     /// The text as key presses, each pressed and released; Enter on its own.

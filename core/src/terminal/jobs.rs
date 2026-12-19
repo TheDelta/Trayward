@@ -4,7 +4,7 @@
 //! it and from what the keys did ([`super::Typed`]).
 
 use super::{Press, Typed};
-use crate::i18n::{f, t};
+use crate::i18n::t;
 use crate::sessions::Status;
 use crate::web::page::{Done, Job};
 use crate::web::router::NotNow;
@@ -177,12 +177,14 @@ pub fn refusal(ask: Ask, why: Why) -> String {
 /// What the PC says of a phone's job (a bubble, a notification): who did what, or whose wasn't
 /// done (`done`), with what it sent or picked; none for reading a dialog, which changes nothing.
 pub fn headline(job: &Job, done: bool) -> Option<String> {
-    let device = match job {
+    use crate::web::activity::{self, Kind};
+    let (kind, device) = match job {
         Job::Look(_) => return None,
-        Job::Send(sent) => &sent.device,
-        Job::Answer(_, _, device) | Job::Stop(_, device) => device,
+        Job::Send(sent) => (Kind::Sent, &sent.device),
+        Job::Answer(_, _, device) => (Kind::Answered, device),
+        Job::Stop(_, device) => (Kind::Stopped, device),
     };
-    let device = if device.name.is_empty() { t("A phone").to_string() } else { device.name.clone() };
+    let device = activity::phone(&device.name);
     let quote = match job {
         // As the activity log shows it: line breaks as ⏎, cut at as many characters.
         Job::Send(sent) => crate::web::activity::clean(&sent.text, crate::web::activity::QUOTE),
@@ -193,33 +195,12 @@ pub fn headline(job: &Job, done: bool) -> Option<String> {
         },
         Job::Stop(..) | Job::Look(_) => String::new(),
     };
-    Some(match (job, done) {
-        (Job::Send(_), true) => f("{0} sent: {1}", &[&device, &quote]),
-        (Job::Send(_), false) => f("{0}'s text wasn't sent: {1}", &[&device, &quote]),
-        (Job::Answer(..), true) => f("{0} answered: {1}", &[&device, &quote]),
-        (Job::Answer(..), false) => f("{0}'s answer wasn't given: {1}", &[&device, &quote]),
-        (_, true) => f("{0} stopped the turn", &[&device]),
-        (_, false) => f("{0} couldn't stop the turn", &[&device]),
-    })
+    Some(activity::job_headline(kind, done, &device, &quote))
 }
 
 /// What the phone hears once the helper is through with a job that presses keys.
 pub fn outcome(ask: Ask, typed: &Typed) -> Result<Done, NotNow> {
     if *typed == Typed::Sent { Ok(ask.done()) } else { Err(not_now(typed)) }
-}
-
-/// A job that pressed keys in a session is through (`typed`): the next one may (`pressing`),
-/// and a text that clearly wasn't sent doesn't hold the next text back (`sent_at`): the session
-/// isn't working on it. One that failed along the way ([`Typed::Failed`]: the helper took too
-/// long, say) may have gone in with its Enter: it holds the next one back as a sent one does.
-pub fn release(job: &Job, typed: &Typed, pressing: &mut HashSet<String>, sent_at: &mut HashMap<String, i64>) {
-    let (ask, id) = (Ask::of(job), job.session());
-    if ask.presses() {
-        pressing.remove(id);
-    }
-    if ask == Ask::Text && !matches!(typed, Typed::Sent | Typed::Failed(_)) {
-        sent_at.remove(id);
-    }
 }
 
 /// How an app and a session stand when a phone's job for it comes, besides what [`Jobs`] keeps.
@@ -278,9 +259,23 @@ impl Jobs {
         Ok(ask)
     }
 
-    /// A phone's job's keys are through ([`release`]).
-    pub fn release(&mut self, job: &Job, typed: &Typed) {
-        release(job, typed, &mut self.pressing, &mut self.sent_at);
+    /// A phone's job's keys are through at `now` (`typed`): the next job may go in its session.
+    /// A text that went in holds the next text back from now on, as the session works on it from
+    /// now (typing takes seconds); one that failed along the way ([`Typed::Failed`]: the helper
+    /// took too long, say) may have gone in with its Enter, so the same. One that clearly wasn't
+    /// sent doesn't hold the next one back.
+    pub fn release(&mut self, job: &Job, typed: &Typed, now: i64) {
+        let (ask, id) = (Ask::of(job), job.session());
+        if ask.presses() {
+            self.pressing.remove(id);
+        }
+        if ask == Ask::Text {
+            if matches!(typed, Typed::Sent | Typed::Failed(_)) {
+                self.sent_at.insert(id.to_string(), now);
+            } else {
+                self.sent_at.remove(id);
+            }
+        }
     }
 
     /// Whether keys go into session `id` right now.
@@ -511,29 +506,40 @@ mod tests {
 
     #[test]
     fn a_text_not_sent_lets_the_next_one_through() {
-        let mut pressing = HashSet::from(["s1".to_string(), "s2".to_string()]);
-        let mut sent_at = HashMap::from([("s1".to_string(), 1_000)]);
-        // Sent: the session works on it, the next text waits. Failed along the way: it may
-        // have gone in (the helper timed out after Enter), so the same.
+        let busy =
+            Situation { kept: true, sending: true, status: Some(Status::Idle), terminal: true, ..Situation::default() };
+        let text = sent("hi", "P");
+        // Sent: the session works on it from when its keys went, and the next text waits from
+        // then. Failed along the way: it may have gone in (the helper timed out after Enter),
+        // so the same.
         for typed in [Typed::Sent, Typed::Failed("it took too long".into())] {
-            sent_at.insert("s1".into(), 1_000);
-            pressing.insert("s1".into());
-            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
-            assert!(!pressing.contains("s1") && sent_at.contains_key("s1"), "{typed:?}");
+            let mut jobs = Jobs::default();
+            assert_eq!(jobs.admit(&text, busy, 1_000), Ok(Ask::Text));
+            assert!(jobs.pressing("s1"));
+            jobs.release(&text, &typed, 1_000 + 8_000);
+            assert!(!jobs.pressing("s1"), "{typed:?}");
+            // Typing took 8 s: the gap still runs from when the keys went.
+            let late = 1_000 + 8_000 + SESSION_GAP_MS - 1;
+            assert!(jobs.admit(&text, busy, late).is_err(), "{typed:?}");
+            assert!(jobs.admit(&text, busy, 1_000 + 8_000 + SESSION_GAP_MS).is_ok(), "{typed:?}");
         }
         // Clearly not sent (a draft there, the PC in use): the next may come at once.
         for typed in [Typed::Draft, Typed::InUse, Typed::Unsent, Typed::Gone, Typed::Unseen, Typed::Busy, Typed::Idle] {
-            sent_at.insert("s1".into(), 1_000);
-            pressing.insert("s1".into());
-            release(&sent("hi", "P"), &typed, &mut pressing, &mut sent_at);
-            assert!(!pressing.contains("s1") && !sent_at.contains_key("s1"), "{typed:?}");
+            let mut jobs = Jobs::default();
+            assert_eq!(jobs.admit(&text, busy, 1_000), Ok(Ask::Text));
+            jobs.release(&text, &typed, 1_500);
+            assert!(!jobs.pressing("s1"), "{typed:?}");
+            assert_eq!(jobs.admit(&text, busy, 1_600), Ok(Ask::Text), "{typed:?}");
         }
         // An answer or a stop leaves a text's gap as it is; reading presses nothing to release.
-        sent_at.insert("s1".into(), 1_000);
-        release(&Job::Stop("s1".into(), phone("P")), &Typed::Idle, &mut pressing, &mut sent_at);
-        assert!(sent_at.contains_key("s1"));
-        release(&Job::Look("s2".into()), &Typed::NoDialog, &mut pressing, &mut sent_at);
-        assert!(pressing.contains("s2"));
+        let mut jobs = Jobs::default();
+        assert_eq!(jobs.admit(&text, busy, 1_000), Ok(Ask::Text));
+        jobs.release(&text, &Typed::Sent, 1_000);
+        jobs.press("s2");
+        jobs.release(&Job::Stop("s1".into(), phone("P")), &Typed::Idle, 1_100);
+        assert!(jobs.admit(&text, busy, 1_200).is_err());
+        jobs.release(&Job::Look("s2".into()), &Typed::NoDialog, 1_200);
+        assert!(jobs.pressing("s2"));
     }
 
     #[test]
@@ -559,10 +565,10 @@ mod tests {
         assert_eq!(not, NotNow::Busy);
         assert!(why.is_some());
         // Through, but sent: the next text still waits its gap; later it goes.
-        jobs.release(&sent("hi", "P"), &Typed::Sent);
+        jobs.release(&sent("hi", "P"), &Typed::Sent, 1_200);
         assert!(!jobs.pressing("s1"));
         assert!(jobs.admit(&sent("again", "P"), s, 1_500).is_err());
-        assert_eq!(jobs.admit(&sent("again", "P"), s, 1_000 + SESSION_GAP_MS), Ok(Ask::Text));
+        assert_eq!(jobs.admit(&sent("again", "P"), s, 1_200 + SESSION_GAP_MS), Ok(Ask::Text));
         // Sending off: nothing to say.
         let off = Situation { sending: false, ..s };
         assert_eq!(jobs.admit(&sent("x", "P"), off, 0), Err((NotNow::Elsewhere, None)));

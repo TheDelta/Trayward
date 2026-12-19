@@ -78,14 +78,16 @@ pub fn storage_label(name: &str) -> Option<&'static str> {
 
 /// What a session's own files are (`stats::SessionData::storage`), in the app's language; a
 /// folder of its own that isn't known by its name.
-pub fn session_file_label(label: &str) -> String {
-    match label {
-        "Transcript" => t("Transcript"),
-        "Subagent transcripts" => t("Subagent transcripts"),
-        "Saved tool output" => t("Saved tool output"),
-        "File history" => t("File history"),
-        "Session environment" => t("Session environment"),
-        other => return other.to_string(),
+pub fn session_file_label(u: &crate::stats::Usage) -> String {
+    use crate::stats::Part;
+    match u.part {
+        Some(Part::Transcript) => t("Transcript"),
+        Some(Part::SubagentTranscripts) => t("Subagent transcripts"),
+        Some(Part::ToolOutput) => t("Saved tool output"),
+        Some(Part::FileHistory) => t("File history"),
+        Some(Part::Environment) => t("Session environment"),
+        Some(Part::Kept) => t("Kept statistics"),
+        None => return u.label.clone(),
     }
     .to_string()
 }
@@ -102,9 +104,27 @@ pub trait Order: Copy + PartialEq + 'static {
 }
 
 impl Order for SessionSort {
-    const ORDERS: &'static [SessionSort] = &SessionSort::ALL;
+    const ORDERS: &'static [SessionSort] = &[
+        SessionSort::Recent,
+        SessionSort::Prompts,
+        SessionSort::Tokens,
+        SessionSort::Cost,
+        SessionSort::Size,
+        SessionSort::Length,
+        SessionSort::Failures,
+        SessionSort::Title,
+    ];
     fn label(self) -> &'static str {
-        SessionSort::label(self)
+        t(match self {
+            SessionSort::Recent => "Recent",
+            SessionSort::Prompts => "Prompts",
+            SessionSort::Tokens => "Tokens",
+            SessionSort::Cost => "API value",
+            SessionSort::Size => "Size",
+            SessionSort::Length => "Duration",
+            SessionSort::Failures => "Failures",
+            SessionSort::Title => "Title",
+        })
     }
     fn most_first(self) -> bool {
         self != SessionSort::Title
@@ -112,9 +132,16 @@ impl Order for SessionSort {
 }
 
 impl Order for FileSort {
-    const ORDERS: &'static [FileSort] = &FileSort::ALL;
+    const ORDERS: &'static [FileSort] =
+        &[FileSort::Edits, FileSort::Lines, FileSort::Reads, FileSort::Recent, FileSort::Name];
     fn label(self) -> &'static str {
-        FileSort::label(self)
+        t(match self {
+            FileSort::Edits => "Edits",
+            FileSort::Lines => "Lines",
+            FileSort::Reads => "Reads",
+            FileSort::Recent => "Recent",
+            FileSort::Name => "Name",
+        })
     }
     fn most_first(self) -> bool {
         self != FileSort::Name
@@ -122,9 +149,25 @@ impl Order for FileSort {
 }
 
 impl Order for ProjectSort {
-    const ORDERS: &'static [ProjectSort] = &ProjectSort::ALL;
+    const ORDERS: &'static [ProjectSort] = &[
+        ProjectSort::Recent,
+        ProjectSort::Sessions,
+        ProjectSort::Prompts,
+        ProjectSort::Tokens,
+        ProjectSort::Cost,
+        ProjectSort::Failures,
+        ProjectSort::Name,
+    ];
     fn label(self) -> &'static str {
-        ProjectSort::label(self)
+        t(match self {
+            ProjectSort::Recent => "Recent",
+            ProjectSort::Sessions => "Sessions",
+            ProjectSort::Prompts => "Prompts",
+            ProjectSort::Tokens => "Tokens",
+            ProjectSort::Cost => "API value",
+            ProjectSort::Failures => "Failures",
+            ProjectSort::Name => "Name",
+        })
     }
     fn most_first(self) -> bool {
         self != ProjectSort::Name
@@ -144,32 +187,6 @@ pub enum SessionSort {
     Title,
 }
 
-impl SessionSort {
-    pub const ALL: [SessionSort; 8] = [
-        SessionSort::Recent,
-        SessionSort::Prompts,
-        SessionSort::Tokens,
-        SessionSort::Cost,
-        SessionSort::Size,
-        SessionSort::Length,
-        SessionSort::Failures,
-        SessionSort::Title,
-    ];
-
-    pub fn label(self) -> &'static str {
-        t(match self {
-            SessionSort::Recent => "Recent",
-            SessionSort::Prompts => "Prompts",
-            SessionSort::Tokens => "Tokens",
-            SessionSort::Cost => "API value",
-            SessionSort::Size => "Size",
-            SessionSort::Length => "Duration",
-            SessionSort::Failures => "Failures",
-            SessionSort::Title => "Title",
-        })
-    }
-}
-
 /// What the list of files is sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileSort {
@@ -178,21 +195,6 @@ pub enum FileSort {
     Reads,
     Recent,
     Name,
-}
-
-impl FileSort {
-    pub const ALL: [FileSort; 5] =
-        [FileSort::Edits, FileSort::Lines, FileSort::Reads, FileSort::Recent, FileSort::Name];
-
-    pub fn label(self) -> &'static str {
-        t(match self {
-            FileSort::Edits => "Edits",
-            FileSort::Lines => "Lines",
-            FileSort::Reads => "Reads",
-            FileSort::Recent => "Recent",
-            FileSort::Name => "Name",
-        })
-    }
 }
 
 /// What the list of projects is sorted by.
@@ -207,35 +209,18 @@ pub enum ProjectSort {
     Name,
 }
 
-impl ProjectSort {
-    pub const ALL: [ProjectSort; 7] = [
-        ProjectSort::Recent,
-        ProjectSort::Sessions,
-        ProjectSort::Prompts,
-        ProjectSort::Tokens,
-        ProjectSort::Cost,
-        ProjectSort::Failures,
-        ProjectSort::Name,
-    ];
-
-    pub fn label(self) -> &'static str {
-        t(match self {
-            ProjectSort::Recent => "Recent",
-            ProjectSort::Sessions => "Sessions",
-            ProjectSort::Prompts => "Prompts",
-            ProjectSort::Tokens => "Tokens",
-            ProjectSort::Cost => "API value",
-            ProjectSort::Failures => "Failures",
-            ProjectSort::Name => "Name",
-        })
-    }
-}
-
-/// `o` the way the list goes: the most (or the latest, the last name) first when `desc`.
 impl Order for WeekSort {
-    const ORDERS: &'static [WeekSort] = &WeekSort::ALL;
+    const ORDERS: &'static [WeekSort] =
+        &[WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
     fn label(self) -> &'static str {
-        WeekSort::label(self)
+        t(match self {
+            WeekSort::Recent => "Recent",
+            WeekSort::Sessions => "Sessions",
+            WeekSort::Prompts => "Prompts",
+            WeekSort::Tokens => "Tokens",
+            WeekSort::Cost => "API value",
+            WeekSort::Working => "Claude worked",
+        })
     }
     // Every order of the weeks starts with the most (the latest) first.
     fn most_first(self) -> bool {
@@ -244,9 +229,14 @@ impl Order for WeekSort {
 }
 
 impl Order for LimitSort {
-    const ORDERS: &'static [LimitSort] = &LimitSort::ALL;
+    const ORDERS: &'static [LimitSort] = &[LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
     fn label(self) -> &'static str {
-        LimitSort::label(self)
+        t(match self {
+            LimitSort::Recent => "Recent",
+            LimitSort::Used => "Used",
+            LimitSort::Busiest => "Busiest day",
+            LimitSort::DaysOver => "Days over",
+        })
     }
     fn most_first(self) -> bool {
         true
@@ -264,22 +254,6 @@ pub enum WeekSort {
     Working,
 }
 
-impl WeekSort {
-    pub const ALL: [WeekSort; 6] =
-        [WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
-
-    pub fn label(self) -> &'static str {
-        t(match self {
-            WeekSort::Recent => "Recent",
-            WeekSort::Sessions => "Sessions",
-            WeekSort::Prompts => "Prompts",
-            WeekSort::Tokens => "Tokens",
-            WeekSort::Cost => "API value",
-            WeekSort::Working => "Claude worked",
-        })
-    }
-}
-
 /// What the list of the weekly limit's reset periods is sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitSort {
@@ -287,19 +261,6 @@ pub enum LimitSort {
     Used,
     Busiest,
     DaysOver,
-}
-
-impl LimitSort {
-    pub const ALL: [LimitSort; 4] = [LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
-
-    pub fn label(self) -> &'static str {
-        t(match self {
-            LimitSort::Recent => "Recent",
-            LimitSort::Used => "Used",
-            LimitSort::Busiest => "Busiest day",
-            LimitSort::DaysOver => "Days over",
-        })
-    }
 }
 
 /// Sorts the weeks by `by`, the most first when `desc`; equal ones the latest first, whichever
@@ -377,6 +338,7 @@ pub fn limit_day_tip(d: &crate::forecast::Day, now: i64) -> (String, String) {
     (title, line)
 }
 
+/// `o` the way the list goes: the most (or the latest, the last name) first when `desc`.
 fn way(o: Ordering, desc: bool) -> Ordering {
     if desc { o.reverse() } else { o }
 }
@@ -526,7 +488,7 @@ mod tests {
         assert_eq!(file_name(r"C:\shop\main.rs"), "main.rs");
         i18n::set(Choice::English);
         assert_eq!(SessionSort::Cost.label(), "API value");
-        assert_eq!(FileSort::ALL.len(), 5);
+        assert_eq!(FileSort::ORDERS.len(), 5);
         assert_eq!(ProjectSort::Name.label(), "Name");
     }
 
@@ -569,15 +531,38 @@ mod tests {
 
     #[test]
     fn names_a_sessions_files_in_the_apps_language() {
+        use crate::stats::{Part, Usage};
+        let file = |part: Option<Part>, label: &str| Usage {
+            label: part.map_or_else(|| label.to_string(), |p| p.english().to_string()),
+            path: std::path::PathBuf::new(),
+            size: Default::default(),
+            dir: false,
+            part,
+        };
         i18n::set(Choice::German);
-        assert_eq!(session_file_label("Transcript"), "Transkript");
-        assert_eq!(session_file_label("Subagent transcripts"), "Transkripte der Subagenten");
-        assert_eq!(session_file_label("Session environment"), "Sitzungsumgebung");
-        // A folder it doesn't know: by its own name.
-        assert_eq!(session_file_label("memory"), "memory");
+        assert_eq!(session_file_label(&file(Some(Part::Transcript), "")), "Transkript");
+        assert_eq!(session_file_label(&file(Some(Part::SubagentTranscripts), "")), "Transkripte der Subagenten");
+        assert_eq!(session_file_label(&file(Some(Part::Environment), "")), "Sitzungsumgebung");
+        // A session whose transcript is gone: its kept statistics.
+        assert_eq!(session_file_label(&file(Some(Part::Kept), "")), "Behaltene Statistik");
+        // A folder it doesn't know: by its own name, also one called like a part.
+        assert_eq!(session_file_label(&file(None, "memory")), "memory");
+        assert_eq!(session_file_label(&file(None, "Transcript")), "Transcript");
+        // Every part has its German.
+        let parts = [
+            Part::Transcript,
+            Part::SubagentTranscripts,
+            Part::ToolOutput,
+            Part::FileHistory,
+            Part::Environment,
+            Part::Kept,
+        ];
+        for part in parts {
+            assert_ne!(session_file_label(&file(Some(part), "")), part.english(), "{part:?}");
+        }
         i18n::set(Choice::English);
-        assert_eq!(session_file_label("File history"), "File history");
-        assert_eq!(session_file_label("Saved tool output"), "Saved tool output");
+        assert_eq!(session_file_label(&file(Some(Part::FileHistory), "")), "File history");
+        assert_eq!(session_file_label(&file(Some(Part::ToolOutput), "")), "Saved tool output");
     }
 
     #[test]
@@ -597,8 +582,8 @@ mod tests {
         assert_eq!(starts(WeekSort::Cost, true), [20, 10, 30]);
         assert_eq!(starts(WeekSort::Sessions, true), [30, 20, 10]);
         // Every order of the weeks starts with the most first, and each has a name.
-        assert!(WeekSort::ALL.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
-        assert!(LimitSort::ALL.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
+        assert!(WeekSort::ORDERS.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
+        assert!(LimitSort::ORDERS.iter().all(|o| Order::most_first(*o) && !Order::label(*o).is_empty()));
     }
 
     #[test]

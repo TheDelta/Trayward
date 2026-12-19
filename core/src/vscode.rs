@@ -27,13 +27,10 @@ pub struct IdeLock {
 }
 
 /// VS Code's product folders under [`os::config_home`]: the stable and the Insiders build.
-const PRODUCTS: [&str; 2] = ["Code", "Code - Insiders"];
+pub(crate) const PRODUCTS: [&str; 2] = ["Code", "Code - Insiders"];
 
 /// VS Code's main program, by the name the process list has for it.
-#[cfg(windows)]
-const PROGRAMS: [&str; 2] = ["Code.exe", "Code - Insiders.exe"];
-#[cfg(not(windows))]
-const PROGRAMS: [&str; 2] = ["code", "code-insiders"];
+const PROGRAMS: [&str; 2] = os::system::VSCODE_PROGRAMS;
 
 /// How this system compares paths (case, separators).
 const PATHS: os::PathRules = os::PathRules::HERE;
@@ -257,8 +254,8 @@ pub fn window_name(folder: &Path, user_template: Option<&str>) -> String {
 pub fn main_process(table: &std::collections::HashMap<u32, os::ProcEntry>, program: &str) -> Option<u32> {
     table
         .iter()
-        .filter(|(_, e)| e.exe.eq_ignore_ascii_case(program))
-        .find(|(_, e)| table.get(&e.parent).is_none_or(|p| !p.exe.eq_ignore_ascii_case(program)))
+        .filter(|(_, e)| e.name.eq_ignore_ascii_case(program))
+        .find(|(_, e)| table.get(&e.parent).is_none_or(|p| !p.name.eq_ignore_ascii_case(program)))
         .map(|(pid, _)| *pid)
 }
 
@@ -319,7 +316,18 @@ mod tests {
     use super::*;
 
     fn lock(pid: u32, folders: &[&str]) -> IdeLock {
-        IdeLock { pid, workspace_folders: folders.iter().map(std::string::ToString::to_string).collect() }
+        IdeLock { pid, workspace_folders: folders.iter().map(|f| here(f)).collect() }
+    }
+
+    /// A Windows path as this system writes it: on Linux `c:\dev\app` is `/c/dev/app` (a `\`
+    /// isn't a separator there). Other paths stay as they are.
+    fn here(path: &str) -> String {
+        let drive = path.as_bytes().get(1) == Some(&b':');
+        if cfg!(windows) || !drive {
+            path.to_string()
+        } else {
+            format!("/{}", path.replace(':', "").replace(r"\", "/"))
+        }
     }
 
     #[test]
@@ -348,9 +356,9 @@ mod tests {
     fn picks_deepest_single_folder_window() {
         let locks =
             [lock(1, &["c:\\dev"]), lock(2, &["c:/dev/tools/my-app/"]), lock(3, &["c:\\dev\\tools\\my-app-old"])];
-        let (l, f) = find_folder(&locks, "c:\\dev\\tools\\my-app\\src", true).unwrap();
-        assert_eq!((l.pid, f), (2, "c:/dev/tools/my-app/"));
-        let (l, _) = find_folder(&locks, "c:\\dev\\other", true).unwrap();
+        let (l, f) = find_folder(&locks, &here("c:\\dev\\tools\\my-app\\src"), true).unwrap();
+        assert_eq!((l.pid, f), (2, here("c:/dev/tools/my-app/").as_str()));
+        let (l, _) = find_folder(&locks, &here("c:\\dev\\other"), true).unwrap();
         assert_eq!(l.pid, 1);
         let linux = [lock(4, &["/home/user/dev/infrastructure"])];
         assert!(find_folder(&linux, "/home/user/dev/infrastructure/terraform", true).is_ok());
@@ -359,20 +367,20 @@ mod tests {
     #[test]
     fn rejects_prefix_lookalikes_and_multi_root() {
         let locks = [lock(1, &["c:\\dev\\app"])];
-        assert!(find_folder(&locks, "c:\\dev\\application", true).is_err());
+        assert!(find_folder(&locks, &here("c:\\dev\\application"), true).is_err());
         let multi = [lock(1, &["c:\\a", "c:\\b"])];
-        let err = find_folder(&multi, "c:\\a", true).unwrap_err();
+        let err = find_folder(&multi, &here("c:\\a"), true).unwrap_err();
         assert!(err.contains("multi-root"));
-        assert_eq!(workspace_folder(&multi, "c:\\a\\x").as_deref(), Some("c:\\a"));
+        assert_eq!(workspace_folder(&multi, &here("c:\\a\\x")), Some(here("c:\\a")));
     }
 
     #[test]
     fn tells_whether_a_lock_names_the_folder() {
         let locks = [lock(1, &["c:\\dev\\app"]), lock(2, &["c:\\a", "c:\\b"])];
-        assert!(locked(&locks, "c:\\dev\\app\\src"));
-        assert!(locked(&locks, "c:/b"));
-        assert!(!locked(&locks, "c:\\dev\\application"));
-        assert!(!locked(&[], "c:\\dev\\app"));
+        assert!(locked(&locks, &here("c:\\dev\\app\\src")));
+        assert!(locked(&locks, &here("c:/b")));
+        assert!(!locked(&locks, &here("c:\\dev\\application")));
+        assert!(!locked(&[], &here("c:\\dev\\app")));
     }
 
     /// Windows' paths: on Linux, `c:\dev` is one file name.
@@ -477,7 +485,8 @@ mod tests {
         std::fs::create_dir_all(&ide).unwrap();
         let me = std::process::id();
         let write = |name: &str, text: String| std::fs::write(ide.join(name), text).unwrap();
-        write("1.lock", format!(r#"{{"pid":{me},"workspaceFolders":["c:\\dev\\app"],"ideName":"VS Code"}}"#));
+        let app = serde_json::to_string(&here(r"c:\dev\app")).unwrap();
+        write("1.lock", format!(r#"{{"pid":{me},"workspaceFolders":[{app}],"ideName":"VS Code"}}"#));
         write("2.LOCK", format!(r#"{{"pid":{NO_PROCESS},"workspaceFolders":["c:\\dev\\gone"]}}"#));
         // Without folders, broken, or not a lock file: as far as it can be read.
         write("3.lock", format!(r#"{{"pid":{me}}}"#));
@@ -494,7 +503,7 @@ mod tests {
         assert_eq!(pids(&alive), [me, me]);
         assert!(alive.iter().any(|l| l.workspace_folders.is_empty()));
         // A lock names the folder: its window's folder, from the lock.
-        assert_eq!(local_folder(&alive, r"c:\dev\app\src", None).as_deref(), Some(r"c:\dev\app"));
+        assert_eq!(local_folder(&alive, &here(r"c:\dev\app\src"), None), Some(here(r"c:\dev\app")));
         // No lock folder at all.
         assert!(read_locks(&config.0.join("nowhere"), false).is_empty());
     }
@@ -521,7 +530,7 @@ mod tests {
 
     #[test]
     fn finds_the_main_process_of_vs_code() {
-        let entry = |parent, exe: &str| os::ProcEntry { parent, exe: exe.into() };
+        let entry = |parent, exe: &str| os::ProcEntry { parent, name: exe.into() };
         let table: std::collections::HashMap<u32, os::ProcEntry> = [
             (1, entry(0, "explorer.exe")),
             (7, entry(1, "Code.exe")),

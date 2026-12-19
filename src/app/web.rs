@@ -201,7 +201,7 @@ impl App {
 
     /// What became of a text, an answer or a stop.
     pub(super) fn on_web_typed(&mut self, job: &Job, typed: &Typed) {
-        self.jobs.release(job, typed);
+        self.jobs.release(job, typed, now_ms());
         self.pressed(job.session());
         self.job_ended(job, crate::terminal::typed_why(Ask::of(job).press(), typed));
     }
@@ -249,8 +249,9 @@ impl App {
     pub(super) fn look_live(&mut self) {
         let Some(id) = self.live.session().map(str::to_string) else { return };
         let waits = self.sessions.get(&id).is_some_and(|s| s.status == Status::NeedsInput);
-        // Out of reach: nothing to read (and nothing started).
-        let place = self.session_terminal(&id);
+        // Out of reach: nothing to read (and nothing started). Its terminal is only looked for
+        // while it waits: finding one in WSL starts a helper there.
+        let place = if waits { self.session_terminal(&id) } else { None };
         if waits && place.is_none() {
             return;
         }

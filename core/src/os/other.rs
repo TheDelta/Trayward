@@ -1,6 +1,6 @@
 //! Plain fallbacks: the whole platform on any system but Windows and Linux (CI checks it
-//! for FreeBSD), so the logic builds there; and the few parts Linux takes from here (randomness
-//! and SHA-256, window titles). A real port replaces these with the system's own APIs (see
+//! for FreeBSD), so the logic builds there; and the one part Linux takes from here (window
+//! titles). A real port replaces these with the system's own APIs (see
 //! ROADMAP.md, "Other operating systems").
 //!
 //! - Processes: a `/proc`, where the system has one, tells whether one runs; nothing else is known.
@@ -11,6 +11,45 @@
 use super::ProcEntry;
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// What the core says of this system: its name, where its programs are, how a tool is installed.
+pub mod system {
+    use std::path::PathBuf;
+
+    /// Its name, as the storage page calls this PC's own Claude Code folder: the system's own.
+    pub fn name() -> String {
+        let os = std::env::consts::OS;
+        let mut chars = os.chars();
+        chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+    }
+
+    /// VS Code's main programs, by the name the process list has for them: stable, Insiders.
+    pub const VSCODE_PROGRAMS: [&str; 2] = ["code", "code-insiders"];
+
+    /// Where GnuPG is installed when git doesn't say: the usual Unix folders, and Homebrew's.
+    pub fn gpg_folders() -> Vec<PathBuf> {
+        ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].iter().map(PathBuf::from).collect()
+    }
+
+    /// Whether a missing tool is installed with winget (else: from the system's packages).
+    pub const WINGET: bool = false;
+
+    /// Where a program `name` would be installed (the demo's made-up tools).
+    pub fn program_path(name: &str) -> String {
+        format!("/usr/local/bin/{name}")
+    }
+
+    /// The variable that names the user's home folder.
+    pub const HOME_VAR: &str = "HOME";
+
+    /// What a program's name may end in, in the order they're tried: nothing.
+    pub const PROGRAM_EXTENSIONS: &[&str] = &[""];
+
+    /// The PC's name on the network, as the environment says it.
+    pub fn host_name() -> Option<String> {
+        std::env::var("HOSTNAME").ok()
+    }
+}
 
 /// A process's environment: not read here.
 pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
@@ -35,11 +74,6 @@ pub fn process_alive(pid: u32, _started: Option<u64>) -> bool {
     }
     let proc = std::path::Path::new("/proc");
     !proc.is_dir() || proc.join(pid.to_string()).exists()
-}
-
-/// Whether the process `pid` started no later than `unix_secs`: unknown, so yes.
-pub fn started_by(_pid: u32, _unix_secs: i64) -> bool {
-    true
 }
 
 /// When the process started, in unix seconds: unknown here.

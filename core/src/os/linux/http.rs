@@ -20,7 +20,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `GET https://{host}{path}` with the given extra request headers.
 pub fn get(host: &str, path: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
-    request("GET", (host, 443, true), path, headers, &[], None)
+    request("GET", (host, 443, true), path, headers, &[], &|| Ok(tls::client()?.build()))
 }
 
 /// `POST https://{host}:{port}{path}` with a body; `http://` when `secure` is false (only
@@ -31,7 +31,7 @@ pub fn post(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Response, String> {
-    request("POST", (host, port, secure), path, headers, body, None)
+    request("POST", (host, port, secure), path, headers, body, &|| Ok(tls::client()?.build()))
 }
 
 fn net_err(e: impl std::fmt::Display) -> String {
@@ -44,13 +44,14 @@ fn plain(text: &str) -> bool {
     !text.chars().any(char::is_control)
 }
 
+/// A request; over TLS by the connector `tls` makes (the client's settings: `tls::client`).
 fn request(
     method: &str,
     (host, port, secure): (&str, u16, bool),
     path: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-    trusting: Option<&openssl::x509::X509>,
+    tls: &dyn Fn() -> io::Result<openssl::ssl::SslConnector>,
 ) -> Result<Response, String> {
     let fields = headers.iter().flat_map(|(k, v)| [*k, *v]);
     if host.is_empty() || !path.starts_with('/') || ![host, path].into_iter().chain(fields).all(plain) {
@@ -77,7 +78,7 @@ fn request(
 
     let tcp = connect(host, port)?;
     if secure {
-        let mut stream = tls::connect_trusting(tcp, host, trusting).map_err(net_err)?;
+        let mut stream = tls::connect_with(&tls().map_err(net_err)?, tcp, host).map_err(net_err)?;
         exchange(&mut stream, &message)
     } else {
         exchange(&mut &tcp, &message)
@@ -348,13 +349,14 @@ mod tests {
     #[test]
     fn reads_an_answer_over_tls() {
         let (ca, port, server) = tls::testing::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
-        let r = request("GET", ("localhost", port, true), "/api/oauth/usage", &[], &[], Some(&ca)).unwrap();
+        let trusting = || Ok(tls::testing::trusting(&ca));
+        let r = request("GET", ("localhost", port, true), "/api/oauth/usage", &[], &[], &trusting).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (200, &b"{}"[..]));
         let got = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(got.starts_with("GET /api/oauth/usage HTTP/1.1\r\n"), "{got}");
         // Without trusting its CA: refused.
         let (_, port, server) = tls::testing::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        assert!(request("GET", ("localhost", port, true), "/", &[], &[], None).is_err());
+        assert!(request("GET", ("localhost", port, true), "/", &[], &[], &|| Ok(tls::client()?.build())).is_err());
         server.join().unwrap();
     }
 

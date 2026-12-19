@@ -140,7 +140,7 @@ fn claude_process() -> Option<u32> {
     let mut pid = table.get(&std::process::id())?.parent;
     for _ in 0..8 {
         let entry = table.get(&pid)?;
-        if !SHELLS.iter().any(|s| entry.exe.eq_ignore_ascii_case(s)) {
+        if !SHELLS.iter().any(|s| entry.name.eq_ignore_ascii_case(s)) {
             return Some(pid);
         }
         pid = entry.parent;
