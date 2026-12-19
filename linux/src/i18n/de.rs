@@ -49,6 +49,7 @@ pub const DE: Table = &[
     ("{0} minutes", "{0} Minuten"),
     ("As the system", "Wie das System"),
     ("The settings couldn't be saved: {0}", "Die Einstellungen ließen sich nicht speichern: {0}"),
+    ("The settings couldn't be read: {0}", "Die Einstellungen ließen sich nicht lesen: {0}"),
     ("When a session needs you or is done, and the limit warnings",
      "Wenn eine Sitzung dich braucht oder fertig ist, und die Limit-Warnungen"),
     ("Weekly limit", "Wochenlimit"),

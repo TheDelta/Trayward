@@ -50,6 +50,9 @@ fn now() -> i64 {
     os::now_ms() / 1000
 }
 
+/// What's left to do on the loop with what was done off it.
+type Then = Box<dyn FnOnce(&mut App, &LocalConnection) + Send>;
+
 /// What the readers send the loop.
 enum Event {
     /// The usage, whether the plan's name was asked for, and the name.
@@ -96,6 +99,9 @@ enum Event {
     LiveDialog(String, Option<Box<trayward_core::web::screen::Dialog>>, u64),
     /// An answer picked in the live view is through: the session, the option, what the keys did.
     LiveAnswered(Box<(String, String, trayward_core::terminal::Typed)>),
+    /// Work done off the loop (files read or written, see [`App::off_loop`]): what's left to do
+    /// with its result, on the loop.
+    Then(Then),
 }
 
 impl Event {
@@ -492,6 +498,11 @@ impl App {
             forge: state::Forges { line: line(status::forge_status(self.prefs.forge, tools)), tools: programs, hosts },
             mailbox: self.mailbox_state(),
             extensions: self.extensions_state(),
+            menu: state::Menu {
+                notifications: Some(self.prefs.notifications),
+                autostart: Some(self.autostart),
+                hooks: self.tracking.map(|s| s == tracking::State::On),
+            },
         }
     }
 
@@ -580,7 +591,7 @@ impl App {
         }
     }
 
-    fn act(&mut self, action: Action, conn: &LocalConnection) {
+    fn act(&mut self, action: Action) {
         self.changed = true;
         match action {
             Action::Refresh => {
@@ -592,10 +603,11 @@ impl App {
             }
             Action::Open(id) => self.open(&id),
             Action::Notifications => {
+                let before = self.prefs.clone();
                 self.prefs.notifications = !self.prefs.notifications;
                 // The demo changes nothing of the user's.
                 if !demo::active() {
-                    let _ = self.prefs.save();
+                    self.save_prefs(before);
                 }
             }
             Action::Settings => self.open_window("settings"),
@@ -618,15 +630,22 @@ impl App {
                 }
             }
             Action::Autostart => {
+                let on = !self.autostart;
                 // The demo changes nothing of the user's.
-                let changed = if demo::active() { Ok(()) } else { autostart::set(!self.autostart) };
-                match changed {
-                    Ok(()) => self.autostart = !self.autostart,
-                    // Said even with notifications off: it was asked for just now.
-                    Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e, Sound::Desktop),
+                if demo::active() {
+                    self.autostart = on;
+                } else {
+                    self.off_loop(
+                        move || autostart::set(on),
+                        move |app, done, conn| match done {
+                            Ok(()) => app.autostart = on,
+                            // Said even with notifications off: it was asked for just now.
+                            Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e, Sound::Desktop),
+                        },
+                    );
                 }
             }
-            Action::Hooks => self.set_tracking(conn),
+            Action::Hooks => self.set_tracking(),
             Action::Opened => self.seen(),
             Action::Link(url) => open_link(&url),
             Action::Folder(path) => files::open_folder(&path),
@@ -658,14 +677,66 @@ impl App {
         }
     }
 
+    /// Runs `work` on a thread of its own (it reads or writes files, which can be on a slow or
+    /// network drive) and hands its result to `then` back on the loop: the loop never waits for a
+    /// file.
+    fn off_loop<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T, &LocalConnection) + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let done = work();
+            let _ = events.send(Event::Then(Box::new(move |app, conn| then(app, done, conn))));
+        });
+    }
+
+    /// Saves the change the menu made to the settings (from `before`: Notifications, the one setting
+    /// it changes), off the loop, into the file as it is: what the settings window saved meanwhile
+    /// stays. One that wasn't saved is said and put back.
+    fn save_prefs(&self, before: Prefs) {
+        let after = self.prefs.clone();
+        let undo = before.clone();
+        self.off_loop(
+            move || Prefs::save_change(&before, &after),
+            move |app, saved, conn| {
+                if let Err(e) = saved {
+                    notify::show(conn, &f("The settings couldn't be saved: {0}", &[&e]), "", Sound::Desktop);
+                    app.prefs.notifications = undo.notifications;
+                }
+            },
+        );
+    }
+
     /// The settings window saved: its settings take effect, and what it switched (instant
-    /// updates, start at login) is read again.
+    /// updates, start at login) is read again, off the loop.
     fn reload(&mut self) {
         // The demo's settings window changes nothing: there's nothing to read.
         if demo::active() {
             return;
         }
-        let before = std::mem::replace(&mut self.prefs, Prefs::load());
+        let dir = self.config_dir.clone();
+        let hooks_here = self.tracking.is_some();
+        self.off_loop(
+            move || (Prefs::read(), autostart::enabled(), hooks_here.then(|| hooks::state(&dir))),
+            |app, (prefs, autostart, hooks), _| {
+                app.autostart = autostart;
+                if let (Some(state), Some(_)) = (hooks, app.tracking) {
+                    app.tracking = Some(state);
+                }
+                match prefs {
+                    Ok(prefs) => app.apply_prefs(prefs),
+                    // Kept as they are: a file that can't be read now isn't the defaults.
+                    Err(e) => say(&f("The settings couldn't be read: {0}", &[&e])),
+                }
+            },
+        );
+    }
+
+    /// The settings as read again take effect.
+    fn apply_prefs(&mut self, prefs: Prefs) {
+        let before = std::mem::replace(&mut self.prefs, prefs);
         let gpg_was = before.gpg_timer;
         self.mail.set(&before, &self.prefs);
         self.own.set(&before, &self.prefs);
@@ -674,7 +745,6 @@ impl App {
         if self.prefs.gpg_timer != gpg_was {
             self.request_snapshot(true);
         }
-        self.autostart = autostart::enabled();
         self.read_secrets();
         self.configure_mqtt();
         self.readers.set(&self.prefs);
@@ -685,12 +755,12 @@ impl App {
         }
         self.idle.set(self.prefs.away);
         self.configure_web();
-        if self.tracking.is_some() {
-            self.tracking = Some(hooks::state(&self.config_dir));
+        // A shorter interval: the next refresh comes sooner. Only then: another setting changed
+        // mustn't cut short the wait the server asked for (a rate limit).
+        if self.prefs.interval_secs < before.interval_secs {
+            let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
+            self.next_fetch = self.next_fetch.min(soonest);
         }
-        // A shorter interval: the next refresh comes sooner.
-        let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
-        self.next_fetch = self.next_fetch.min(soonest);
     }
 
     /// The menu was opened: the sessions that are done count as seen.
@@ -736,17 +806,26 @@ impl App {
     /// brings that window to the front.
     fn open_in_vscode(&mut self, id: &str) {
         let (Some(code), Some(s)) = (self.code.clone(), self.saved.sessions.get(id)) else { return };
-        let locks = vscode::read_locks(&self.config_dir, true);
-        let folder = vscode::workspace_folder(&locks, &s.cwd).unwrap_or_else(|| s.cwd.clone());
-        // A whole path, never one that `code` could take for an option.
-        if !Path::new(&folder).is_absolute() {
-            return;
-        }
-        // `code` hands the folder to the running VS Code and ends, or starts VS Code.
-        launch(&code, &[&folder]);
-        if self.saved.sessions.mark_seen(id, os::now_ms()) {
-            self.save();
-        }
+        let (dir, cwd, id) = (self.config_dir.clone(), s.cwd.clone(), id.to_string());
+        // VS Code's lock files are read off the loop.
+        self.off_loop(
+            move || {
+                let locks = vscode::read_locks(&dir, true);
+                let folder = vscode::workspace_folder(&locks, &cwd).unwrap_or(cwd);
+                // A whole path, never one that `code` could take for an option.
+                let whole = Path::new(&folder).is_absolute();
+                if whole {
+                    // `code` hands the folder to the running VS Code and ends, or starts VS Code.
+                    launch(&code, &[&folder]);
+                }
+                whole
+            },
+            move |app, opened, _| {
+                if opened && app.saved.sessions.mark_seen(&id, os::now_ms()) {
+                    app.save();
+                }
+            },
+        );
     }
 
     fn handle(&mut self, event: Event, conn: &LocalConnection) {
@@ -817,6 +896,7 @@ impl App {
                     notify::show(conn, &f("Not answered: {0}", &[&label]), &why, Sound::Silent);
                 }
             }
+            Event::Then(then) => then(self, conn),
             // A sample can still come after it was switched off.
             Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
             Event::Mailbox(snap) => self.on_mailbox(*snap),
@@ -854,14 +934,26 @@ impl App {
     }
 
     /// Claude Code hooks on or off: Trayward's hooks in Claude Code's settings, added or removed.
-    fn set_tracking(&mut self, conn: &LocalConnection) {
+    fn set_tracking(&mut self) {
         let Some(state) = self.tracking else { return };
         let on = state != tracking::State::On;
-        if let Err(e) = crate::program::tray().and_then(|tray| tracking::set_for(&self.config_dir, on, &tray)) {
-            // Said even with notifications off: it was asked for just now.
-            notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
-        }
-        self.tracking = Some(hooks::state(&self.config_dir));
+        let dir = self.config_dir.clone();
+        // Claude Code's settings are read and written (and synced to the disk) off the loop.
+        self.off_loop(
+            move || {
+                let set = crate::program::tray().and_then(|tray| tracking::set_for(&dir, on, &tray));
+                (set, hooks::state(&dir))
+            },
+            |app, (set, now), conn| {
+                if let Err(e) = set {
+                    // Said even with notifications off: it was asked for just now.
+                    notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
+                }
+                if app.tracking.is_some() {
+                    app.tracking = Some(now);
+                }
+            },
+        );
     }
 
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
@@ -1284,10 +1376,8 @@ impl App {
             let rows = vec![row(t("Copilot monthly"), Some(q.limit))];
             limits.push(Limits { provider: Provider::Copilot, plan: q.plan.clone(), at: Some(q.at), rows });
         }
-        let sessions_list = &self.saved.sessions;
-        let mut sessions: Vec<Session> = sessions_list
-            .iter()
-            .filter(|s| sessions_list.shows(s, self.prefs.hide_archived))
+        let mut sessions: Vec<Session> = self
+            .shown()
             .map(|s| Session {
                 id: s.id.clone(),
                 provider: Provider::Claude,
@@ -1467,6 +1557,8 @@ impl App {
         let sound = self.sound(Kind::Done);
         self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound);
         self.save();
+        // Then fresh numbers, as on Windows (unless the server asked to wait: `tick`).
+        self.next_fetch = Instant::now();
     }
 
     /// The weekly summary: from Monday 08:00 (local time), once per week, last week's numbers
@@ -1664,8 +1756,8 @@ mod tests {
         let text = format!("{:?}", view.menu);
         assert!(text.find("Needs you").unwrap_or(usize::MAX) < text.find("Done").unwrap_or(0), "{text}");
         // Opening the menu counts the done one as seen; nothing to open it with here.
-        t.app.act(Action::Opened, &t.conn);
-        t.app.act(Action::Open("a".into()), &t.conn);
+        t.app.act(Action::Opened);
+        t.app.act(Action::Open("a".into()));
         assert!(t.app.saved.sessions.get("b").is_some());
         // With notifications off, nothing shows.
         t.app.prefs.notifications = false;
@@ -1779,8 +1871,10 @@ mod tests {
         let warned = t.shown(1).len();
         let reset = usage::Limit { used: 99.0, resets_at: Some(now() - 1) };
         t.app.saved.usage = Some(Usage { weekly: Some(reset), ..u });
+        t.app.next_fetch = Instant::now() + Duration::from_secs(600);
         t.app.announce_freed(&t.conn);
         assert!(t.shown(warned + 1).len() > warned, "free again");
+        assert!(t.app.next_fetch <= Instant::now(), "then fresh numbers");
         let week = alerts::Week { prompts: 12, sessions: 3, ..alerts::Week::default() };
         t.app.week_pending = Some(0);
         t.app.handle(Event::Week(1_700_000_000, Box::new(week)), &t.conn);
@@ -1841,14 +1935,14 @@ mod tests {
         t.app.forges.set_folders(vec!["/a".into(), "/b".into()]);
         assert_eq!(*t.app.forges.folders.lock().unwrap(), ["/a", "/b"]);
         assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 1);
-        t.app.act(Action::Recheck, &t.conn);
+        t.app.act(Action::Recheck);
         assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 2);
     }
 
     #[test]
     fn the_menus_clicks_do_what_they_say() {
         let Some(mut t) = Test::new(Prefs::default()) else { return };
-        t.app.act(Action::Refresh, &t.conn);
+        t.app.act(Action::Refresh);
         assert!(t.collector.try_recv().is_ok_and(|r| r.force), "read now");
         // No windows' program, no tracking, no web companion: nothing happens, nothing breaks.
         for action in [
@@ -1863,7 +1957,7 @@ mod tests {
             Action::LiveLook("a".into()),
             Action::LiveAnswer("a".into(), 1),
         ] {
-            t.app.act(action, &t.conn);
+            t.app.act(action);
         }
         assert_eq!(t.app.live.following(), Some("a"));
         // The live view's session waits in no tmux: nothing is read or pressed.
@@ -2053,7 +2147,7 @@ mod tests {
         let asking =
             Asking { name: "iPad".into(), from: "192.168.1.31".parse().unwrap(), expires: i64::MAX, check: "1".into() };
         report(&mut t, Report::Asking(Some(asking)));
-        t.app.act(Action::Web(crate::web::Ask::Answer(true)), &t.conn);
+        t.app.act(Action::Web(crate::web::Ask::Answer(true)));
         report(&mut t, Report::Asking(None));
         report(&mut t, Report::Answered { allow: true, counted: true });
         // A dialog read for a phone, then answered: what the answer approved.
@@ -2087,11 +2181,11 @@ mod tests {
         t.app.saved.web_activity.entries.last_mut().unwrap().at = 0;
         t.app.tick(&t.conn);
         assert_eq!(t.app.saved.web_activity.len(), 4, "a month old: gone");
-        t.app.act(Action::Web(crate::web::Ask::ClearLog), &t.conn);
+        t.app.act(Action::Web(crate::web::Ask::ClearLog));
         assert!(t.app.saved.web_activity.is_empty());
         // Forgetting the companion clears it too.
         report(&mut t, Report::WrongPin(Phone::default(), 1));
-        t.app.act(Action::Web(crate::web::Ask::Forget), &t.conn);
+        t.app.act(Action::Web(crate::web::Ask::Forget));
         assert!(t.app.saved.web_activity.is_empty());
         if let Some(web) = t.app.web.take() {
             web.stop();
@@ -2145,7 +2239,7 @@ mod tests {
         t.app.windows = Some(PathBuf::from("/bin/true"));
         t.app.code = Some(PathBuf::from("/bin/true"));
         for action in [Action::Settings, Action::Statistics, Action::Pair, Action::Live("a".into())] {
-            t.app.act(action, &t.conn);
+            t.app.act(action);
         }
         let m = HookMessage {
             event: "UserPromptSubmit".into(),
@@ -2159,7 +2253,7 @@ mod tests {
         let s = t.app.saved.sessions.get("v").unwrap();
         assert!(t.app.opens_in_vscode(s));
         assert!(t.app.view().menu.iter().any(|e| matches!(e, view::Entry::Action(_, Action::Open(id)) if id == "v")));
-        t.app.act(Action::Open("v".into()), &t.conn);
+        t.app.act(Action::Open("v".into()));
         // A folder that isn't a whole path: never handed to `code`, which could take it for an option.
         let m = HookMessage { cwd: "--help".into(), ..m };
         t.app.handle(Event::Hook(Box::new(m)), &t.conn);

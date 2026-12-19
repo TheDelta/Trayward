@@ -2,6 +2,10 @@
 //! settings window (`trayward-gtk`) change. Both programs read and write the file; the tray
 //! reads it again when the window says it changed (`App1.Reload` over D-Bus). A setting
 //! that's missing, or not one of its choices, is its default, which is the Windows app's.
+//!
+//! Each change is made to the file as it is then ([`Prefs::save_change`]): what the other
+//! program saved meanwhile stays. A file that isn't JSON is set aside (`settings.bad.json`)
+//! rather than written over; one that can't be read is left alone, and nothing is saved over it.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -165,18 +169,50 @@ impl Prefs {
 
     /// The saved settings; the defaults for what isn't there, can't be read or isn't a choice.
     pub fn load() -> Prefs {
-        Self::path().map(|p| Self::load_from(&p)).unwrap_or_default()
+        Self::read().unwrap_or_default()
     }
 
-    /// The settings saved at `path`, as [`Prefs::load`] reads them.
+    /// The saved settings, or why the file can't be read (it's left as it is then). No file, or
+    /// one that isn't JSON (set aside), is the defaults.
+    pub fn read() -> Result<Prefs, String> {
+        Self::read_from(&Self::path().ok_or_else(no_folder)?)
+    }
+
+    /// The settings saved at `path`, as [`Prefs::read`] reads them.
+    fn read_from(path: &Path) -> Result<Prefs, String> {
+        let text = match std::fs::read(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Prefs::default()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        match Self::parse(&text) {
+            Some(prefs) => Ok(prefs),
+            None => {
+                // Not JSON (a typo by hand, a cut-off write): kept for the user to look at, not
+                // written over by the next save.
+                let _ = std::fs::rename(path, path.with_extension("bad.json"));
+                Ok(Prefs::default())
+            }
+        }
+    }
+
+    /// [`Prefs::read_from`], the defaults when it can't be read.
+    #[cfg(test)]
     fn load_from(path: &Path) -> Prefs {
-        Self::from_json(std::fs::read(path).as_deref().unwrap_or_default())
+        Self::read_from(path).unwrap_or_default()
+    }
+
+    /// The settings in `text` (the defaults when it isn't JSON), as [`Prefs::parse`] reads them.
+    #[cfg(test)]
+    fn from_json(text: &[u8]) -> Prefs {
+        Self::parse(text).unwrap_or_default()
     }
 
     /// The settings in `text`: each one that can't be read (another version's choice, a typo) is
-    /// its default, and the others are kept: the next save doesn't lose them.
-    fn from_json(text: &[u8]) -> Prefs {
-        let Ok(serde_json::Value::Object(read)) = serde_json::from_slice(text) else { return Prefs::default() };
+    /// its default, and the others are kept: the next save doesn't lose them. `None` when `text`
+    /// isn't a JSON object at all.
+    fn parse(text: &[u8]) -> Option<Prefs> {
+        let Ok(serde_json::Value::Object(read)) = serde_json::from_slice(text) else { return None };
         let mut kept = serde_json::Map::new();
         for (key, value) in read {
             let mut one = kept.clone();
@@ -185,7 +221,7 @@ impl Prefs {
                 kept.insert(key, value);
             }
         }
-        serde_json::from_value::<Prefs>(serde_json::Value::Object(kept)).unwrap_or_default().checked()
+        Some(serde_json::from_value::<Prefs>(serde_json::Value::Object(kept)).unwrap_or_default().checked())
     }
 
     /// Each setting one of its choices: one that isn't is its default.
@@ -224,23 +260,75 @@ impl Prefs {
         Levels { weekly: self.warn_weekly, five_hour: self.warn_five_hour, pace: self.warn_pace }
     }
 
-    /// Best effort: a setting that wasn't saved only comes back as it was. Written beside
-    /// and moved over it, so an interrupted write leaves the old file whole.
-    pub fn save(&self) -> Result<(), String> {
-        self.save_to(&Self::path().ok_or("no folder for settings (HOME isn't set)")?)
+    /// Saves what changed from `before` to `after` into the file as it is now, and gives the
+    /// settings as saved: what the other program (the tray, the settings window) saved meanwhile
+    /// stays. Nothing is saved over a file that can't be read. Reads and writes a file: not on a
+    /// loop that mustn't wait.
+    pub fn save_change(before: &Prefs, after: &Prefs) -> Result<Prefs, String> {
+        Self::save_change_at(&Self::path().ok_or_else(no_folder)?, before, after)
     }
 
-    /// [`Prefs::save`] to `path`.
+    /// [`Prefs::save_change`] with the file at `path`.
+    fn save_change_at(path: &Path, before: &Prefs, after: &Prefs) -> Result<Prefs, String> {
+        // One change at a time in this program: two at once would each read the file before the
+        // other's save.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = Self::read_from(path)?;
+        let merged = after.changes_from(before).apply_to(&saved)?;
+        merged.save_to(path)?;
+        Ok(merged)
+    }
+
+    /// The settings that differ from `before`, by their names in the file.
+    fn changes_from(&self, before: &Prefs) -> Changes {
+        let (Ok(serde_json::Value::Object(now)), Ok(serde_json::Value::Object(then))) =
+            (serde_json::to_value(self), serde_json::to_value(before))
+        else {
+            return Changes(serde_json::Map::new());
+        };
+        Changes(now.into_iter().filter(|(key, value)| then.get(key) != Some(value)).collect())
+    }
+
+    /// Written beside the file and moved over it once on the disk, so an interrupted write (a
+    /// power cut) leaves the old file whole.
     fn save_to(&self, path: &Path) -> Result<(), String> {
-        let dir = path.parent().ok_or("no folder for settings")?;
+        let dir = path.parent().ok_or_else(no_folder)?;
         let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         // A file of this program's own: the tray and the settings window may both save.
         let new = path.with_extension(format!("json.{}.new", std::process::id()));
-        std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, path))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(dir)?;
+            let mut file = std::fs::File::create(&new)?;
+            std::io::Write::write_all(&mut file, &text)?;
+            file.sync_all()?;
+            std::fs::rename(&new, path)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&new);
+            format!("{}: {e}", path.display())
+        })
     }
+}
+
+/// Settings by their names in the file, with their new values.
+struct Changes(serde_json::Map<String, serde_json::Value>);
+
+impl Changes {
+    /// `saved` with these changes made.
+    fn apply_to(self, saved: &Prefs) -> Result<Prefs, String> {
+        let mut all = match serde_json::to_value(saved).map_err(|e| e.to_string())? {
+            serde_json::Value::Object(all) => all,
+            _ => serde_json::Map::new(),
+        };
+        all.extend(self.0);
+        serde_json::from_value::<Prefs>(serde_json::Value::Object(all)).map(Prefs::checked).map_err(|e| e.to_string())
+    }
+}
+
+/// Why there's no settings file to read or write.
+fn no_folder() -> String {
+    trayward_core::i18n::t("There's no folder for settings (HOME isn't set)").to_string()
 }
 
 #[cfg(test)]
@@ -316,8 +404,45 @@ mod tests {
         // Where it can't be written: why, and the old file whole.
         std::fs::create_dir_all(dir.join("blocked").join("settings.json")).unwrap();
         assert!(prefs.save_to(&dir.join("blocked").join("settings.json")).is_err());
+        // A folder where the file should be can't be read: that's said, and nothing is saved over it.
+        let blocked = dir.join("blocked").join("settings.json");
+        assert!(Prefs::read_from(&blocked).is_err());
+        assert!(Prefs::save_change_at(&blocked, &Prefs::default(), &prefs).is_err());
+        assert!(blocked.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(prefs.levels().weekly, prefs.warn_weekly);
         assert_eq!(Language::German.choice(), Choice::German);
+    }
+
+    /// The menu and the settings window both save: each saves only what it changed, so neither
+    /// puts back what the other changed meanwhile.
+    #[test]
+    fn a_change_keeps_what_the_other_program_saved() {
+        let dir = std::env::temp_dir().join(format!("trayward-change-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        // The window opened on the defaults; the menu switched notifications off since.
+        let window = Prefs::default();
+        let menu = Prefs { notifications: false, ..Prefs::default() };
+        menu.save_to(&path).unwrap();
+        let after = Prefs { sounds: false, ..window.clone() };
+        let saved = Prefs::save_change_at(&path, &window, &after).unwrap();
+        assert_eq!(saved, Prefs { notifications: false, sounds: false, ..Prefs::default() });
+        assert_eq!(Prefs::load_from(&path), saved);
+        // Nothing changed: nothing written but what's there.
+        assert_eq!(Prefs::save_change_at(&path, &saved, &saved).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that isn't JSON is set aside, not written over; the defaults until it's fixed.
+    #[test]
+    fn a_damaged_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("trayward-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"{\"notifications\": fal").unwrap();
+        assert_eq!(Prefs::read_from(&path).unwrap(), Prefs::default());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(dir.join("settings.bad.json")).unwrap(), b"{\"notifications\": fal");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

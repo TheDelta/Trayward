@@ -18,6 +18,18 @@ pub struct State {
     pub forge: Forges,
     pub mailbox: Mailbox,
     pub extensions: Extensions,
+    /// The menu's switches as they are, so the window's follow what the menu changed.
+    pub menu: Menu,
+}
+
+/// The switches the menu has too: each as the tray knows it, `None` when it doesn't say (another
+/// version, or the hooks where they can't be).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Menu {
+    pub notifications: Option<bool>,
+    pub autostart: Option<bool>,
+    pub hooks: Option<bool>,
 }
 
 /// How the session mailbox stands, while it's on: its folder, and its inboxes.
@@ -152,6 +164,7 @@ mod tests {
                     ExtensionFile { id: None, label: "b.json".into(), detail: "not JSON".into() },
                 ],
             },
+            menu: Menu { notifications: Some(false), autostart: Some(true), hooks: None },
         };
         let json = serde_json::to_string(&state).unwrap();
         // Tones and forges by name.
