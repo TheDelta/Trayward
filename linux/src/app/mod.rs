@@ -1600,8 +1600,14 @@ mod tests {
         t.app.next_fetch = Instant::now();
         t.app.tick(&t.conn);
         assert!(t.app.fetching);
-        let event = t.events.recv_timeout(Duration::from_secs(5)).unwrap();
-        let Event::Fetched(read, asked, plan) = event else { panic!("not a reading") };
+        // The tick asks other readers too: their answers may come first.
+        let until = Instant::now() + Duration::from_secs(5);
+        let (read, asked, plan) = loop {
+            let event = t.events.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
+            if let Event::Fetched(read, asked, plan) = event {
+                break (read, asked, plan);
+            }
+        };
         assert_eq!((&read, asked, &plan), (&Err(FetchError::NotUsed), false, &None));
         t.app.handle(Event::Fetched(read, asked, plan), &t.conn);
         assert!(!t.app.fetching);
