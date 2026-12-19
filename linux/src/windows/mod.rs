@@ -12,6 +12,7 @@ mod away;
 mod charts;
 mod export;
 mod extensions;
+mod feed;
 mod forge;
 mod format;
 mod lists;

@@ -1,6 +1,7 @@
 //! What the tray tells its windows over `App1.State` (JSON): the settings' status lines (the GPG
 //! key timer's setup, merge and pull requests, `glab` and `gh`, each host's login, the mailbox's
-//! folder and inboxes, the extensions' files) and the live view's dialog. The same types on both ends, so neither names a field or a tone by hand.
+//! folder and inboxes, the extensions' files) and the open live views' dialogs. The same types on
+//! both ends, so neither names a field or a tone by hand.
 
 use serde::{Deserialize, Serialize};
 use trayward_core::forge::Forge;
@@ -11,8 +12,9 @@ use trayward_core::status::Status;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// The followed session's dialog, while its live view is open and it shows one.
-    pub live: Option<Dialog>,
+    /// The dialogs of the sessions whose live views are open, for those that show one.
+    #[serde(deserialize_with = "understood")]
+    pub dialogs: Vec<Dialog>,
     /// The GPG key timer's setup.
     pub gpg: Status,
     pub forge: Forges,
@@ -114,8 +116,9 @@ impl Host {
     }
 }
 
-/// The dialog a session shows in a terminal keys reach, for its live view: what it asks, and the options that
-/// can be picked there (their numbers and labels).
+/// The dialog a session shows in a terminal keys reach, for its live view: what it asks, the
+/// options that can be picked there (their numbers and labels), and its key, which a pick names
+/// so that nothing is pressed under another dialog shown since.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dialog {
@@ -123,6 +126,14 @@ pub struct Dialog {
     pub id: String,
     pub text: Vec<String>,
     pub options: Vec<(u32, String)>,
+    pub key: String,
+}
+
+impl State {
+    /// The dialog session `id`'s live view shows, if its session shows one.
+    pub fn dialog_of(&self, id: &str) -> Option<&Dialog> {
+        self.dialogs.iter().find(|d| d.id == id)
+    }
 }
 
 impl State {
@@ -140,7 +151,12 @@ mod tests {
     #[test]
     fn goes_to_the_window_and_back_as_it_was() {
         let state = State {
-            live: Some(Dialog { id: "s1".into(), text: vec!["Proceed?".into()], options: vec![(1, "Yes".into())] }),
+            dialogs: vec![Dialog {
+                id: "s1".into(),
+                text: vec!["Proceed?".into()],
+                options: vec![(1, "Yes".into())],
+                key: "k".into(),
+            }],
             gpg: Status::new(Tone::Good, "✓ gpg-agent"),
             forge: Forges {
                 line: Status::new(Tone::Warn, "No tool"),
@@ -174,21 +190,23 @@ mod tests {
         // The tray doesn't run, or an older one sent less: what's missing is its default.
         assert_eq!(State::parse(""), State::default());
         assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).gpg, Status::new(Tone::Bad, "x"));
-        assert_eq!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).live, None);
+        assert!(State::parse(r#"{"gpg":{"tone":"bad","text":"x"}}"#).dialogs.is_empty());
+        assert_eq!(state.dialog_of("s1").map(|d| d.key.as_str()), Some("k"));
+        assert_eq!(state.dialog_of("s2"), None);
     }
 
     /// A tray of another version: what this window doesn't know costs only itself.
     #[test]
     fn keeps_what_it_understands_of_another_versions_state() {
         let newer = r#"{"later":1,"gpg":{"tone":"sparkling","text":"x","more":true},
-            "live":{"id":"s1","asked":"new"},
+            "dialogs":[{"id":"s1","asked":"new"},3],
             "forge":{"line":{"text":"on"},
                 "tools":[{"name":"glab"},{"name":"gh","line":{"tone":"good","text":"ok"},"path":"/usr/bin/gh"},7],
                 "hosts":[{"forge":"gitea","name":"git.example.com"},{"forge":"github","name":"github.com"}]}}"#;
         let state = State::parse(newer);
         // A tone it doesn't know is a plain line, not a lost state.
         assert_eq!(state.gpg, Status::new(Tone::Plain, "x"));
-        assert_eq!(state.live, Some(Dialog { id: "s1".into(), ..Dialog::default() }));
+        assert_eq!(state.dialogs, [Dialog { id: "s1".into(), ..Dialog::default() }]);
         assert_eq!(state.forge.line, Status::new(Tone::Plain, "on"));
         let tools: Vec<&str> = state.forge.tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tools, ["glab", "gh"]);
