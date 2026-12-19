@@ -76,3 +76,10 @@ path = "fuzz_targets/web.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "terminal"
+path = "fuzz_targets/terminal.rs"
+test = false
+doc = false
+bench = false

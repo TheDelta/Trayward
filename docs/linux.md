@@ -2,8 +2,8 @@
 
 Trayward on Linux is a tray icon: the two limits as bars (5-hour above, weekly below), their
 numbers next to it where the tray shows text, and a menu with the limits, your sessions and
-a few settings. It's a preview. It reads the same files as on Windows, but many of the
-Windows app's features aren't there yet (see [What's not there yet](#whats-not-there-yet)).
+a few settings. It's a preview. It reads the same files as on Windows and does most of what the
+Windows app does; what it doesn't yet is under [What's not there yet](#whats-not-there-yet).
 
 ## Where it shows
 
@@ -172,12 +172,30 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **Typing from your phone** (experimental, off until you switch it on, with a PIN, in the
   settings): a phone you allow may send a text to a session, answer its dialog (a permission, a
   question) and stop its turn, as on Windows, with the same checks before each key: nobody used
-  the PC for 10 seconds, the input line is empty, the dialog is the one the answer is for. Only a
-  session that runs in **tmux** can be typed into: Linux lets no program type into another
-  terminal's window, and tmux takes keys from outside (`tmux send-keys`). Start Claude Code inside
-  tmux (`tmux new -s work`, then `claude`). How long the PC has been idle comes from GNOME or the
+  the PC for 10 seconds, the input line is empty, the dialog is the one the answer is for. Linux
+  lets no program type into another terminal's window, so only a session in a terminal that takes
+  keys from outside can be typed into:
+  - **tmux** (`tmux new -s work`, then `claude`), shown in any terminal;
+  - **GNU screen** 5 or newer (`screen -S work`, then `claude`), shown in any terminal; a text
+    with emoji isn't typed, since a screen window can't show such characters. Screen 4 (Ubuntu
+    24.04 has 4.9) copies its window's text with each character cut to one byte, so nothing can
+    be read or typed there: Trayward says so once, in a notification;
+  - **kitty**, once its remote control listens on a socket: in `kitty.conf`,
+    `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty`, then restart kitty;
+  - **WezTerm**, as it comes (`wezterm cli`).
+
+  Trayward finds the terminal from the session's environment (`TMUX`, `STY`, `KITTY_WINDOW_ID`,
+  `WEZTERM_PANE`) and types only once that terminal confirms that the session runs in it, on the
+  pane's own terminal: a session started inside another program's terminal there (an editor's,
+  `script`) isn't typed into, as the keys would go to that program. Which screen window it is,
+  screen is asked each time (windows can be renumbered): for a moment the window's title is a
+  marker, then as it was. What can't be told from outside is whether a screen window is scrolled
+  back (copy mode): keys that go then end copy mode and don't reach Claude Code, and the text
+  isn't sent. A text never goes on a command line, which other programs could read. How long the
+  PC has been idle comes from GNOME or the
   screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
   and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
+
 - **Phone activity**, in the web companion's settings: what phones sent, answered and tried
   (wrong PINs, a right to type lost, requests to pair), as on Windows: kept only on this PC, in
   Trayward's state file, for 30 days and 200 entries at most, a text's start only; never sent to a
@@ -257,7 +275,8 @@ keeps each week of the limit once it's over).
 
 A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
 Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session that runs, or
-with `trayward-gtk live <session id>`. While the session waits for you in tmux, the dialog it shows
+with `trayward-gtk live <session id>`. While the session waits for you in one of those terminals
+(tmux, GNU screen, kitty, WezTerm), the dialog it shows
 comes under it with the options you can pick there (one-time Yes and No, a question's own), as on
 Windows: the key is pressed only if the dialog is still the one read.
 
@@ -273,7 +292,13 @@ distribution's packages update it.
 
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
-- **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
-  from outside.
+- **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
+  WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
+  into one pane Trayward can name.
+- **Some of Windows' settings**: the daily budget and each day's own (a week is always split
+  over the days to come), simulating a 5-hour limit, the countdown before a limit resets,
+  snoozing notifications for a while (they're on or off), keeping statistics after transcripts
+  are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
+  for "free again" and Fable's limit, and how often the sessions are checked.
 
 What comes when is in the [roadmap](../ROADMAP.md).

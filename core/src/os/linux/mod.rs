@@ -65,6 +65,32 @@ fn stat(pid: u32) -> Option<super::proc_stat::Stat> {
     super::proc_stat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+/// The environment of process `pid` as `/proc` holds it (`NAME=value`, each ended by a zero
+/// byte): only a process of this user's (its `/proc` folder is theirs; the kernel shows no
+/// other's anyway).
+pub fn process_environ(pid: u32) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = format!("/proc/{pid}");
+    let own = match (std::fs::metadata(&dir), std::fs::metadata("/proc/self")) {
+        (Ok(it), Ok(me)) => it.uid() == me.uid(),
+        _ => false,
+    };
+    own.then(|| std::fs::read(format!("{dir}/environ")).ok()).flatten()
+}
+
+/// Process `pid` and its parents, upwards (64 at most): each one's name and the terminal it's
+/// on.
+pub fn process_ancestors(pid: u32) -> Vec<super::Ancestor> {
+    let mut up = Vec::new();
+    let mut at = pid;
+    while at > 1 && up.len() < 64 {
+        let Some(stat) = stat(at) else { break };
+        up.push(super::Ancestor { pid: at, tty: stat.pty(), name: stat.name });
+        at = stat.parent;
+    }
+    up
+}
+
 /// When the process started (clock ticks since the PC started). Together with the pid
 /// this identifies a process even after Linux reuses the pid.
 pub fn process_start_time(pid: u32) -> Option<u64> {
@@ -338,6 +364,25 @@ fn language_is_german(var: impl Fn(&str) -> Option<String>) -> bool {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
+
+    /// A process's environment and its parents are read for this user's processes only; none
+    /// for one that isn't there.
+    #[test]
+    fn reads_its_own_environment_and_parents() {
+        let me = std::process::id();
+        let environ = process_environ(me).unwrap();
+        assert!(environ.split(|b| *b == 0).any(|var| var.starts_with(b"PATH=") || var.starts_with(b"HOME=")));
+        let up = process_ancestors(me);
+        assert_eq!(up.first().map(|p| p.pid), Some(me));
+        assert!(up.len() >= 2 && up.iter().all(|p| !p.name.is_empty()), "{up:?}");
+        assert!(up.windows(2).all(|pair| pair[0].pid != pair[1].pid));
+        assert_eq!(process_environ(u32::MAX), None);
+        assert_eq!(process_ancestors(u32::MAX), Vec::new());
+        // Another user's process (the first one, root's, unless the tests run as root): not read.
+        if std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(0) != 0 {
+            assert_eq!(process_environ(1), None);
+        }
+    }
 
     #[test]
     fn knows_its_own_process() {
