@@ -1017,7 +1017,7 @@ impl App {
     fn tick(&mut self, conn: &LocalConnection) {
         let at = Instant::now();
         if !self.fetching && at >= self.next_fetch {
-            match self.refresh.held_for(now()) {
+            match self.refresh.held_for() {
                 // The server asked to wait (Retry-After): not before then, whoever asks.
                 Some(wait) => self.next_fetch = at + Duration::from_secs(u64::from(wait)),
                 None => self.fetch(),
