@@ -125,7 +125,7 @@ fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
 /// tray asks GitLab or GitHub again.
 fn paste_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &adw::ToastOverlay) {
     if demo::active() {
-        toasts.add_toast(adw::Toast::new(t("The demo keeps no tokens")));
+        super::toast(toasts, t("The demo keeps no tokens"));
         return;
     }
     let clipboard = button.clipboard();
@@ -134,13 +134,13 @@ fn paste_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &a
     clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
         let text = text.ok().flatten().map(|t| t.trim().to_string()).unwrap_or_default();
         if !forge::looks_like_token(&text) {
-            to.add_toast(adw::Toast::new(t("No token on the clipboard")));
+            super::toast(&to, t("No token on the clipboard"));
             return;
         }
         // The keyring may ask to be unlocked first: on a thread, the window goes on meanwhile.
         glib::spawn_future_local(async move {
             let saved = gio::spawn_blocking(move || forge::save_token(forge, &host, &text)).await;
-            let say = |text: &str| to.add_toast(adw::Toast::new(text));
+            let say = |text: &str| super::toast(&to, text);
             match saved {
                 Ok(Ok(())) => {
                     // Not left lying around for the next paste.
@@ -171,10 +171,10 @@ fn remove_token(button: &gtk::Button, forge: forge::Forge, host: &str, toasts: &
             match gio::spawn_blocking(move || forge::remove_token(forge, &host)).await {
                 Ok(Ok(())) => {
                     super::tray_call(super::TRAY_APP, "Recheck", None);
-                    to.add_toast(adw::Toast::new(t("Token removed, checking…")));
+                    super::toast(&to, t("Token removed, checking…"));
                 }
-                Ok(Err(e)) => to.add_toast(adw::Toast::new(&e)),
-                Err(_) => to.add_toast(adw::Toast::new(t("Failed"))),
+                Ok(Err(e)) => super::toast(&to, &e),
+                Err(_) => super::toast(&to, t("Failed")),
             }
         });
     });

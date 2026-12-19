@@ -179,12 +179,17 @@ fn service(
         show(None);
     } else {
         row.set_subtitle(t("Reading the keyring…"));
-        let show = show.clone();
+        let (show, row) = (show.clone(), row.clone());
         let to = toasts.clone();
         glib::spawn_future_local(async move {
-            match gio::spawn_blocking(|| os::secret::read(PUSH_SECRET)).await {
-                Ok(text) => show(text.and_then(|s| push::Config::load(&s))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+            // A locked keyring isn't unlocked for this: it says so instead.
+            match gio::spawn_blocking(|| (os::secret::read(PUSH_SECRET), os::secret::locked())).await {
+                Ok((None, true)) => {
+                    show(None);
+                    row.set_subtitle(trayward_core::status::keyring_locked());
+                }
+                Ok((text, _)) => show(text.and_then(|s| push::Config::load(&s))),
+                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
             }
         });
     }
@@ -193,7 +198,7 @@ fn service(
     let show_saved = show.clone();
     entry.connect_apply(move |entry| {
         let Some(config) = push::Config::from_address(&entry.text()) else {
-            to.add_toast(adw::Toast::new(t("That isn't an address a push can go to")));
+            super::toast(&to, t("That isn't an address a push can go to"));
             return;
         };
         entry.set_text("");
@@ -206,8 +211,8 @@ fn service(
                     show(Some(config));
                     tell_tray();
                 }
-                Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+                Ok(Err(e)) => super::toast(&to, &f("The keyring didn't keep it: {0}", &[&e])),
+                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
             }
         });
     });
@@ -228,7 +233,7 @@ fn service(
                 Ok(Err(e)) => f("Not sent: {0}", &[&e]),
                 Err(_) => t("Not sent: the test didn't finish").to_string(),
             };
-            to.add_toast(adw::Toast::new(&message));
+            super::toast(&to, &message);
         });
     });
 
@@ -243,8 +248,8 @@ fn service(
                         show(None);
                         tell_tray();
                     }
-                    Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't let it go: {0}", &[&e]))),
-                    Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+                    Ok(Err(e)) => super::toast(&to, &f("The keyring didn't let it go: {0}", &[&e])),
+                    Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
                 }
             });
         };

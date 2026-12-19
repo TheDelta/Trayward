@@ -211,8 +211,10 @@ fn opens(row: adw::ActionRow, open: impl Fn() + 'static) -> adw::ActionRow {
     row
 }
 
+/// A group titled `title`: a group's title is markup, and a title can be a project's or a tool's
+/// name.
 fn group(title: &str) -> adw::PreferencesGroup {
-    adw::PreferencesGroup::builder().title(title).build()
+    adw::PreferencesGroup::builder().title(super::plain(title)).build()
 }
 
 /// A page's content, clamped to a readable width.
@@ -475,7 +477,8 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     content.append(&super::export::bar("storage".to_string(), move || csv::storage(&all)));
     for s in roots {
         let folders = group(&s.label);
-        folders.set_description(Some(&format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display())));
+        let about = format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display());
+        folders.set_description(Some(&super::plain(&about)));
         for u in &s.entries {
             // A known one by what it's for, its name under it.
             let (title, name) = match trayward_core::lists::storage_label(&u.label) {

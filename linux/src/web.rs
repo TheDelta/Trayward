@@ -33,8 +33,9 @@ pub enum Ask {
     Pair,
     /// The window closed: the code is no good any more.
     CancelPair,
-    /// The PC's user allows the phone that asks to pair, or not.
-    Answer(bool),
+    /// The PC's user allows the phone that asks to pair, or not: the one whose number (`check`)
+    /// the window showed.
+    Answer(bool, String),
     /// Removes a paired device (by its id), or all of them.
     Revoke(String),
     RevokeAll,
@@ -119,7 +120,12 @@ impl Web {
                 self.asking = None;
                 Command::CancelPair
             }
-            Ask::Answer(allow) => {
+            Ask::Answer(allow, check) => {
+                // The answer is for the phone the window showed: one that asked since (the window
+                // reads it a second later) gets none, and the user sees it next.
+                if self.asking.as_ref().is_none_or(|a| a.check != check) {
+                    return;
+                }
                 self.asking = None;
                 Command::Answer(allow)
             }
@@ -383,7 +389,7 @@ mod tests {
         for ask in [
             Ask::Pair,
             Ask::CancelPair,
-            Ask::Answer(true),
+            Ask::Answer(true, "1".into()),
             Ask::Revoke("d1".into()),
             Ask::RevokeAll,
             Ask::MaySend("d1".into(), true),
@@ -396,6 +402,7 @@ mod tests {
             Ok(Report::Code(code)) => Some(code),
             _ => None,
         });
+        // (A report came, then: it says how it stands.)
         assert!(matches!(code, Some(Err(_))), "{code:?}");
         // Forgetting removes the certificates and their folder.
         web.ask(Ask::Forget);
@@ -405,11 +412,13 @@ mod tests {
             !store.exists()
         });
         assert!(gone, "Forget leaves no certificate behind");
-        assert!(reported.try_iter().count() > 0, "it reported how it stands");
         let asking =
             Asking { name: "iPhone".into(), from: "192.168.1.30".parse().unwrap(), expires: 9, check: "1".into() };
         assert_eq!(web.report(Report::Asking(Some(asking))), None);
         assert_eq!(web.asking().map(|a| a.name.as_str()), Some("iPhone"));
+        // An answer for another phone's number than the one asking: not given.
+        web.ask(Ask::Answer(true, "2".into()));
+        assert!(web.asking().is_some());
         let listening =
             State { phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]), ..State::default() };
         web.report(Report::State(listening));

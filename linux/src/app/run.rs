@@ -134,6 +134,7 @@ fn run(demo: bool) -> Result<(), String> {
         demo::start();
     }
     signals::watch();
+    crate::notify::learn_markup();
     let (events, received) = channel();
     let mut app = App::new(events.clone());
     trayward_core::i18n::set(app.prefs.language.choice());
@@ -143,7 +144,7 @@ fn run(demo: bool) -> Result<(), String> {
     if !demo {
         let _ = autostart::renew();
     }
-    app.read_secrets();
+    app.read_secrets(false);
     app.configure_web();
     app.idle.set(app.prefs.away);
     let (item, registered) = Item::start(&conn, app.view())?;
@@ -218,6 +219,7 @@ impl App {
             // Not in the demo, whose sessions' processes are made up.
             switch: if demo::active() { None } else { switch::way() },
             archived: vscode_state::archived_sessions,
+            keyring: true,
             saved,
             prefs,
             collector,

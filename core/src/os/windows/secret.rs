@@ -95,6 +95,16 @@ pub fn list(prefix: &str) -> Vec<String> {
     }
 }
 
+/// Credential Manager has no lock of its own: what's kept is readable while the user is logged in.
+pub fn locked() -> bool {
+    false
+}
+
+/// Nothing to unlock (see [`locked`]).
+pub fn unlock() -> Result<bool, String> {
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     /// Kept by Trayward (UTF-8), or edited in Credential Manager (UTF-16).

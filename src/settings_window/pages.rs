@@ -1384,6 +1384,7 @@ mod tests {
             },
             gh: Tool { found: true, path: None, version: None, hosts: vec![host("github.com", false, false, None)] },
             asked: true,
+            locked: false,
         }
     }
 
@@ -1483,6 +1484,7 @@ mod tests {
         let ext = Model {
             forge_tools: crate::forge::Tools {
                 asked: true,
+                locked: false,
                 glab: crate::forge::Tool { found: true, ..Default::default() },
                 gh: crate::forge::Tool {
                     found: true,

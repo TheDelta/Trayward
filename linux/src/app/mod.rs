@@ -248,6 +248,8 @@ struct App {
     /// The sessions archived in VS Code, read for last week's summary (the program reads VS
     /// Code's state; a test reads nothing of the PC's).
     archived: fn() -> Option<HashSet<String>>,
+    /// Secrets are read from the desktop's keyring (the program; a test never touches the user's).
+    keyring: bool,
     /// The session mailbox: its reader and what it read.
     mail: files::Mail,
     /// The user's own extensions: their reader and what it read.
@@ -271,6 +273,7 @@ struct Parts {
     windows: Option<PathBuf>,
     switch: Option<Way>,
     archived: fn() -> Option<HashSet<String>>,
+    keyring: bool,
     mqtt: mqtt::Publisher,
     readers: Readers,
     web: Option<crate::web::Web>,
@@ -280,6 +283,9 @@ struct Parts {
     own: files::Own,
     events: Sender<Event>,
 }
+
+/// The user dismissed the keyring's dialog: it isn't shown again until they ask (Recheck).
+static KEYRING_DECLINED: AtomicBool = AtomicBool::new(false);
 
 /// Sends a push on a thread of its own. The reply only goes into the request: it's never
 /// logged or shown; a push that failed says why to whoever started Trayward from a terminal.
@@ -379,6 +385,7 @@ impl App {
             monitor_on: parts.monitor_on,
             monitor: None,
             archived: parts.archived,
+            keyring: parts.keyring,
             mail: parts.mail,
             own: parts.own,
             events: parts.events,
@@ -630,7 +637,7 @@ impl App {
             Action::Web(ask) => {
                 match ask {
                     // Logged once the companion says whether the answer counted.
-                    crate::web::Ask::Answer(_) => self.web_log.answering(),
+                    crate::web::Ask::Answer(..) => self.web_log.answering(),
                     // Forgetting the companion clears its log too, as on Windows.
                     crate::web::Ask::ClearLog | crate::web::Ask::Forget => self.clear_web_log(),
                     _ => {}
@@ -659,7 +666,11 @@ impl App {
             Action::Opened => self.seen(),
             Action::Link(url) => open_link(&url),
             Action::Folder(path) => files::open_folder(&path),
-            Action::Recheck => self.forges.poke(),
+            Action::Recheck => {
+                // The user asked: a locked keyring may be unlocked now, for the tokens too.
+                self.read_secrets(true);
+                self.forges.poke();
+            }
             Action::Quit => self.quit = true,
         }
     }
@@ -755,7 +766,7 @@ impl App {
         if self.prefs.gpg_timer != gpg_was {
             self.request_snapshot(true);
         }
-        self.read_secrets();
+        self.read_secrets(false);
         self.configure_mqtt();
         self.readers.set(&self.prefs);
         self.forges.on.store(self.prefs.forge, Ordering::Relaxed);
@@ -1198,20 +1209,35 @@ impl App {
         }
     }
 
-    /// Reads away mode's push service and the MQTT broker's password from the Secret
-    /// Service, on a thread of its own: a locked keyring may ask for its password first. Not
-    /// in the demo.
-    fn read_secrets(&self) {
-        if demo::active() {
+    /// Reads the secrets of what's switched on (away mode's push service, the MQTT broker's
+    /// password, the PIN phones type with) from the Secret Service, on a thread of its own. A
+    /// locked keyring is asked to unlock here, once, when something switched on keeps a secret
+    /// there (merge and pull requests a token): when Trayward starts and when the user acts (the
+    /// settings, Recheck), never on a reader's turn. A dialog the user dismissed isn't shown
+    /// again for a settings change, only when `asked` (Recheck says so). What a feature that's
+    /// off keeps isn't read. Not in the demo.
+    fn read_secrets(&self, asked: bool) {
+        if demo::active() || !self.keyring {
             return;
         }
-        let events = self.events.clone();
+        let p = &self.prefs;
+        let (away, mqtt, pin, forge) = (p.away, p.mqtt, p.web_send, p.forge);
+        let (events, poke) = (self.events.clone(), self.forges.poke.clone());
         std::thread::spawn(move || {
-            let config = os::secret::read(crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s));
+            let may_ask = asked || !KEYRING_DECLINED.load(Ordering::Relaxed);
+            if may_ask && (away || mqtt || pin || forge) && os::secret::locked() {
+                let unlocked = os::secret::unlock().is_ok_and(|all| all);
+                KEYRING_DECLINED.store(!unlocked, Ordering::Relaxed);
+                if unlocked {
+                    // Trayward's tokens are readable now: merge and pull requests are asked again.
+                    poke.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let read = |on: bool, target: &str| if on { os::secret::read(target) } else { None };
+            let config = read(away, crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s));
             let _ = events.send(Event::Push(config.map(Box::new)));
-            let password = os::secret::read(crate::prefs::MQTT_SECRET);
-            let _ = events.send(Event::MqttPassword(password));
-            let pin = os::secret::read(crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p));
+            let _ = events.send(Event::MqttPassword(read(mqtt, crate::prefs::MQTT_SECRET)));
+            let pin = read(pin, crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p));
             let _ = events.send(Event::WebPin(pin.map(Box::new)));
         });
     }
@@ -1660,6 +1686,7 @@ mod tests {
                 switch: None,
                 // Nothing of VS Code's on this PC is read.
                 archived: || None,
+                keyring: false,
                 mqtt: mqtt::Publisher::new(mqtt),
                 readers: Readers { codex: flag(), copilot: flag(), quota: flag(), poke: flag() },
                 web: None,
@@ -2182,7 +2209,7 @@ mod tests {
         let asking =
             Asking { name: "iPad".into(), from: "192.168.1.31".parse().unwrap(), expires: i64::MAX, check: "1".into() };
         report(&mut t, Report::Asking(Some(asking)));
-        t.app.act(Action::Web(crate::web::Ask::Answer(true)));
+        t.app.act(Action::Web(crate::web::Ask::Answer(true, "1".into())));
         report(&mut t, Report::Asking(None));
         report(&mut t, Report::Answered { allow: true, counted: true });
         // A dialog read for a phone, then answered: what the answer approved.
