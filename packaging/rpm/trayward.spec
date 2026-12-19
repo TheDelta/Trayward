@@ -69,6 +69,7 @@ rm -r %{buildroot}%{_datadir}/licenses
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.thedelta.Trayward.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.thedelta.Trayward.Windows.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/io.github.thedelta.Trayward.metainfo.xml
 cargo test --release --locked -p trayward-linux --features gtk
 
@@ -78,6 +79,7 @@ cargo test --release --locked -p trayward-linux --features gtk
 %{_bindir}/trayward
 %{_bindir}/trayward-gtk
 %{_datadir}/applications/io.github.thedelta.Trayward.desktop
+%{_datadir}/applications/io.github.thedelta.Trayward.Windows.desktop
 %{_metainfodir}/io.github.thedelta.Trayward.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/io.github.thedelta.Trayward.svg
 
