@@ -243,7 +243,7 @@ impl App {
                 self.changed = true;
             }
             for action in item.clicks() {
-                self.act(action, conn);
+                self.act(action);
             }
             while let Ok(event) = received.try_recv() {
                 self.handle(event, conn);
