@@ -259,7 +259,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   send.rs            typing from a phone into a session in tmux, GNU screen, kitty or WezTerm: the core's
                      decision and checks, whether a session's terminal takes keys (found out on the side); a
                      dialog read or answered
-  live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
+  live.rs            the live views' dialogs on the tray's side, each open one its own: read while its window
+                     asks, answered from it
   state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the mailbox's
                      inboxes, the extensions' files, the live view's dialog; typed the same on both ends
   sysmon.rs          the system monitor's readings: /proc, the network adapters, the disks, AMD's and NVIDIA's GPUs

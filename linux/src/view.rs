@@ -65,8 +65,9 @@ pub enum Action {
     Live(String),
     /// Not a click: the live view of a session is open and asks about its dialog.
     LiveLook(String),
-    /// Not a click: an option of a session's dialog, picked in its live view.
-    LiveAnswer(String, u32),
+    /// Not a click: an option of a session's dialog, picked in its live view under the dialog
+    /// keyed as it says (none: an older window that doesn't say).
+    LiveAnswer(String, u32, Option<String>),
     Quit,
     /// Not a click: the settings window saved, its settings are read again.
     Reload,
