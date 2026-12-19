@@ -156,12 +156,15 @@ test("the window is the nearest process's that has one", () => {
 
 test("only Trayward's own process may ask for a window", () => {
   assert.equal(mayRaise(40, [40], "/usr/bin/trayward"), true);
-  assert.equal(mayRaise(40, [7, 40], "/home/u/dev/target/debug/trayward"), true);
+  // As cargo builds it, run from the build's folder.
+  assert.equal(mayRaise(40, [7, 40], "/home/u/dev/Trayward/target/debug/trayward-linux"), true);
   assert.equal(mayRaise(40, [40], "/usr/bin/trayward (deleted)"), true);
   // Another process, or another program that took the name.
   assert.equal(mayRaise(41, [40], "/usr/bin/trayward"), false);
   assert.equal(mayRaise(40, [40], "/usr/bin/python3"), false);
   assert.equal(mayRaise(40, [40], "/tmp/trayward-evil"), false);
+  assert.equal(mayRaise(40, [40], "/tmp/trayward-linux2"), false);
+  assert.equal(mayRaise(40, [40], "/usr/bin/trayward-gtk"), false);
   // What the bus or /proc didn't say.
   assert.equal(mayRaise(40, [40], null), false);
   assert.equal(mayRaise(undefined, [40], "/usr/bin/trayward"), false);

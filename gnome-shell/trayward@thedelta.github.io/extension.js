@@ -84,13 +84,26 @@ function processOf(name) {
   });
 }
 
-/** The program a process runs (its /proc/<pid>/exe), or null. */
+/**
+ * The program a process runs (its /proc/<pid>/exe), or null: read asynchronously, as nothing on
+ * the Shell's main loop waits for a file.
+ */
 function programOf(pid) {
-  try {
-    return GLib.file_read_link(`/proc/${pid}/exe`);
-  } catch {
-    return null;
-  }
+  return new Promise((resolve) => {
+    Gio.File.new_for_path(`/proc/${pid}/exe`).query_info_async(
+      "standard::symlink-target",
+      Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+      GLib.PRIORITY_DEFAULT,
+      null,
+      (file, result) => {
+        try {
+          resolve(file.query_info_finish(result).get_symlink_target());
+        } catch {
+          resolve(null);
+        }
+      },
+    );
+  });
 }
 
 /**
@@ -282,7 +295,7 @@ export default class TraywardExtension extends Extension {
       try {
         const asker = await processOf(invocation.get_sender());
         const pids = await Promise.all(owners.map(processOf));
-        trayward = mayRaise(asker, pids, programOf(asker));
+        trayward = mayRaise(asker, pids, await programOf(asker));
       } catch {
         trayward = false;
       }
@@ -293,7 +306,15 @@ export default class TraywardExtension extends Extension {
         );
         return;
       }
-      invocation.return_value(new GLib.Variant("(b)", [raise(params[0], time)]));
+      // Answered whatever happens: a window that went away meanwhile is "not raised", and the
+      // asker doesn't wait for its time limit.
+      let raised = false;
+      try {
+        raised = raise(params[0], time);
+      } catch (e) {
+        console.error("Trayward: raising a window", e);
+      }
+      invocation.return_value(new GLib.Variant("(b)", [raised]));
     };
     this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, {
       // The time is taken now: by the time the asker is checked, it's no longer the request's.

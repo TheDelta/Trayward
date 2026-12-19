@@ -116,6 +116,10 @@ jobs:
       - name: Clippy
         run: cargo clippy -p trayward-core -p trayward-linux --features trayward-linux/gtk --all-targets --locked -- -D warnings
 
+      # The tray alone, as it's built without GTK's headers (docs/linux.md, "Build and run")
+      - name: Clippy (the tray without its windows)
+        run: cargo clippy -p trayward-linux --all-targets --locked -- -D warnings
+
       # A prebuilt cargo-llvm-cov, as in the Rust job
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:

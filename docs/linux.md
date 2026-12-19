@@ -28,12 +28,15 @@ It draws what the running Trayward shows (it reads nothing else, and shows nothi
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
-`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
+`trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
 website, install it from the source:
 
 ```sh
-cp -r gnome-shell/trayward@thedelta.github.io ~/.local/share/gnome-shell/extensions/
+packaging/linux/install.sh --prefix ~/.local --only-extension
 ```
+
+(or copy the folder `gnome-shell/trayward@thedelta.github.io` into
+`~/.local/share/gnome-shell/extensions/`, making that folder first if it isn't there).
 
 Log out and in once (GNOME on Wayland finds new extensions only at login), then turn it on, in
 the Extensions app or with:
@@ -62,9 +65,11 @@ before it's released. On other systems, build it yourself (below).
 
 ## Build and run
 
-Build it from source, or build a package of your own ([below](#packages)). You need Rust 1.85 or newer
-([rustup](https://rustup.rs/)) and the headers of OpenSSL, D-Bus, GTK 4 and libadwaita (1.4 or
-newer: Ubuntu 24.04, Debian 13, Fedora 40 and later):
+Build it from source, or build a package of your own ([below](#packages)). You need Rust 1.92 or
+newer for the windows (GTK's crates ask for it; 1.85 for the tray alone): Fedora's and Arch's own
+are newer, Debian 13's and Ubuntu 24.04's older, so there take [rustup](https://rustup.rs/)'s. And
+the headers of OpenSSL, D-Bus, GTK 4 and libadwaita (1.4 or newer: Ubuntu 24.04, Debian 13,
+Fedora 40 and later):
 
 ```sh
 # Fedora
@@ -95,18 +100,23 @@ the GNOME Shell extension): `packaging/linux/install.sh --prefix ~/.local` for y
 The recipes are in `packaging/`, each building the tray, the windows and the GNOME Shell
 extension (as a package of its own) for the system it runs on:
 
-- **Fedora, openSUSE** (`.rpm`): `packaging/rpm/trayward.spec`, from the release's tag; cargo
-  fetches the crates, so turn on the network for a COPR project.
+- **Fedora** (`.rpm`): `packaging/rpm/trayward.spec`, from the release's tag; cargo fetches the
+  crates, so turn on the network for a COPR project. From a checkout, at its version (the spec
+  names the last final release's; a release candidate's `-` is rpm's `~`), as CI builds it:
 
   ```sh
   v=$(python3 scripts/release.py current | sed 's/-/~/')
+  mkdir -p ~/rpmbuild/SOURCES ~/rpmbuild/SPECS
   git archive --prefix=Trayward-$v/ -o ~/rpmbuild/SOURCES/Trayward-$v.tar.gz HEAD
-  rpmbuild -ba packaging/rpm/trayward.spec
+  sed "s/^\(Version:[[:space:]]*\).*/\1$v/" packaging/rpm/trayward.spec > ~/rpmbuild/SPECS/trayward.spec
+  rpmbuild -ba ~/rpmbuild/SPECS/trayward.spec
   ```
 
-- **Arch** (the AUR): `packaging/arch/PKGBUILD`, `makepkg -si` in that folder.
+- **Arch** (the AUR): `packaging/arch/PKGBUILD`, `makepkg -si` in that folder. In a checkout it
+  builds that checkout as committed (its `HEAD`); copied out on its own, as the AUR has it, the
+  release's tarball.
 - **Debian, Ubuntu, Mint** (`.deb`): `packaging/deb/build-deb.sh` builds both packages for the
-  release it runs on into `target/deb/` (Ubuntu 24.04's own Rust is too old: use rustup's), then
+  release it runs on into `target/deb/` (with rustup's Rust: see above), then
   `sudo apt install ./target/deb/*.deb`.
 
 Each was tried on Fedora 45, Arch, Debian 13 and Ubuntu 24.04: built, installed, started. A
