@@ -1,25 +1,46 @@
 # Trayward for Arch Linux (the AUR): the tray and the windows, and the GNOME Shell extension as a
-# package of its own. Built from the release's tag with cargo; the version is the root
-# Cargo.toml's.
+# package of its own. Built with cargo (Rust 1.92 or newer, gtk4's; Arch's is newer); the
+# version is the root Cargo.toml's.
 #
 #   cd packaging/arch && makepkg -si
+#
+# Run in a checkout of the repository (this folder of it), it builds that checkout as committed
+# (its HEAD, at its version), for trying a change; on its own (the AUR) it builds the release's
+# tarball from GitHub.
 
 pkgbase=trayward
 pkgname=(trayward trayward-gnome-shell-extension)
 pkgver=0.4.0
 pkgrel=1
 pkgdesc="Your AI coding agents' usage limits and sessions in the tray"
-arch=(x86_64 aarch64)
+# Only what CI builds and tries (docs/linux.md, "What's not there yet": ARM)
+arch=(x86_64)
 url="https://github.com/TheDelta/Trayward"
 license=(MIT Apache-2.0)
 makedepends=(cargo gcc pkgconf python)
 # sqlite and libx11 are loaded when needed (VS Code's archived sessions, switching on X11).
 depends=(gcc-libs glibc openssl dbus gtk4 libadwaita hicolor-icon-theme sqlite)
-optdepends=("libx11: switching to a session's window on X11")
+optdepends=("libx11: switching to a session's window on X11"
+  "xdg-utils: opening merge requests and folders")
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=(SKIP) # set from the release's tarball when it's published
 
+# The repository this folder is in, if it is in one (two folders up, with the Linux app and git).
+_checkout=$(cd "$startdir/../.." 2>/dev/null && [[ -f linux/Cargo.toml && -e .git ]] && pwd) || true
+if [[ -n $_checkout ]]; then
+  # pacman reads a `-` as the start of pkgrel: a release candidate's 1.0.0-rc.1 is 1.0.0_rc.1.
+  pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$_checkout/Cargo.toml" | head -n 1 | tr - _)
+  source=()
+  sha256sums=()
+  makedepends+=(git)
+fi
+
 prepare() {
+  if [[ -n $_checkout ]]; then
+    rm -rf "Trayward-$pkgver"
+    mkdir "Trayward-$pkgver"
+    git -C "$_checkout" archive HEAD | tar -x -C "Trayward-$pkgver"
+  fi
   cd "Trayward-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
@@ -47,10 +68,8 @@ package_trayward-gnome-shell-extension() {
   pkgdesc="Trayward in GNOME's top bar, and switching to a session's window on GNOME"
   arch=(any)
   depends=(trayward "gnome-shell>=46")
+  optdepends=()
   cd "Trayward-$pkgver"
-  local uuid=trayward@thedelta.github.io
-  for f in metadata.json extension.js status.js stylesheet.css; do
-    install -Dm644 "gnome-shell/$uuid/$f" "$pkgdir/usr/share/gnome-shell/extensions/$uuid/$f"
-  done
+  sh packaging/linux/install.sh --destdir "$pkgdir" --prefix /usr --only-extension
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
