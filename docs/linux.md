@@ -28,8 +28,8 @@ It draws what the running Trayward shows (it reads nothing else, and shows nothi
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
-`trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
-website, install it from the source:
+`trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51).
+Until it's on GNOME's extensions website, install it from the source:
 
 ```sh
 packaging/linux/install.sh --prefix ~/.local --only-extension
@@ -302,10 +302,10 @@ to the next, each with what it used day by day against the day's budget, as on W
 keeps each week of the limit once it's over).
 
 A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
-Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session that runs, or
-with `trayward-gtk live <session id>`. While the session waits for you in one of those terminals
-(tmux, GNU screen, kitty, WezTerm), the dialog it shows
-comes under it with the options you can pick there (one-time Yes and No, a question's own), as on
+Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session
+that runs, or with `trayward-gtk live <session id>`. While the session waits for you in one of
+those terminals (tmux, GNU screen, kitty, WezTerm), the dialog it shows comes under it with the
+options you can pick there (one-time Yes and No, a question's own), as on
 Windows: the key is pressed only if the dialog is still the one read, and the one the window
 showed. Each live view open keeps its own session's dialog. While a session works, what's selected
 in its live view and where it's scrolled to stay as they are.
@@ -321,8 +321,8 @@ settings say the keyring is locked. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
 `~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
-network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike on Windows, there's no update check: your
-distribution's packages update it.
+network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike
+on Windows, there's no update check: your distribution's packages update it.
 
 **Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
 do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service over plain HTTP,
@@ -344,5 +344,8 @@ the authorities' revocation lists by itself.
   snoozing notifications for a while (they're on or off), keeping statistics after transcripts
   are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
   for "free again" and Fable's limit, and how often the sessions are checked.
+- **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,
+  memory) and its starting context, a session's own lists of tool calls and files, the
+  comparison with the period before, and the calls of one tool.
 
 What comes when is in the [roadmap](../ROADMAP.md).
