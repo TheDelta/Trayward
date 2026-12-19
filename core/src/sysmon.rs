@@ -130,7 +130,11 @@ pub fn busy_percent(before: (u64, u64), after: (u64, u64)) -> Option<f32> {
 /// as (name, what it says).
 pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
     let pct = |v: f32| format!("{v:.0} %");
-    let of = |used: f64, size: f64| f("{0} of {1} · {2}", &[&gb(used), &gb(size), &pct((used / size * 100.0) as f32)]);
+    // A size of nothing (a GPU without memory of its own) has no share: what's used alone.
+    let of = |used: f64, size: f64| match size > 0.0 {
+        true => f("{0} of {1} · {2}", &[&gb(used), &gb(size), &pct((used / size * 100.0) as f32)]),
+        false => gb(used),
+    };
     let mut rows = Vec::new();
     if let Some(cpu) = s.cpu.filter(|_| v.cpu) {
         rows.push(("CPU".to_string(), pct(cpu)));
@@ -319,6 +323,10 @@ mod tests {
         );
         // Only what's chosen, and only what was read.
         assert!(rows_of(Values { cpu: true, ..Values::default() }, &Sample::default()).is_empty());
+        // A size of nothing (a GPU without memory of its own, a RAM reading gone wrong): no share.
+        let none = Sample { ram_bytes: Some((GIB, 0.0)), vram: Some((GIB, Some(0.0))), ..Sample::default() };
+        let said = rows_of(Values { ram: true, gpu: true, ..Values::default() }, &none);
+        assert!(said.iter().all(|(_, said)| said == "1.0 GB"), "{said:?}");
     }
 
     fn rows_of(v: Values, s: &Sample) -> Vec<(String, String)> {
