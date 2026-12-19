@@ -1,7 +1,7 @@
-//! The web companion's page on the app's side: its files (`assets/web/`, built into the
-//! exe), its texts in the app's language, and what it shows, made from what the flyout
-//! shows. The JSON and the page as the server serves it are the core's
-//! (`trayward_core::web::data`, `web::page`); `app/web.rs` hands them over.
+//! The web companion's page on the app's side: what it shows, made from what the flyout
+//! shows, and what it says of Windows' terminals. Its files and texts are the core's
+//! (`trayward_core::web::site`), as are the JSON and the page as the server serves it
+//! (`web::data`, `web::page`); `app/web.rs` hands them over.
 //!
 //! The page's rules (docs/how-it-works.md, "The page"): no third-party code and nothing
 //! from elsewhere, no inline script or style (the CSP allows none), every node built with
@@ -13,9 +13,6 @@ use crate::sessions::Status as State;
 use crate::usage::Usage;
 use crate::web::data::{LimitRow, Limits, Provider, Session};
 
-/// Claude Code's limits as the flyout shows them (`flyout::render`'s limits): the weekly
-/// one, Fable's under it with its share, and the 5-hour one (simulated, or left out on
-/// plans without one once the usage was read). `None` when Claude Code isn't used here.
 /// What the page says of the terminals Trayward types into on Windows.
 pub fn terminals() -> crate::web::site::Terminals {
     crate::web::site::Terminals {
@@ -31,6 +28,9 @@ pub fn terminals() -> crate::web::site::Terminals {
     }
 }
 
+/// Claude Code's limits as the flyout shows them (`flyout::render`'s limits): the weekly
+/// one, Fable's under it with its share, and the 5-hour one (simulated, or left out on
+/// plans without one once the usage was read). `None` when Claude Code isn't used here.
 pub fn claude_limits(
     u: &Usage,
     simulated: bool,
@@ -125,67 +125,13 @@ mod tests {
     use crate::web::data;
     use crate::web::page::Page;
     use crate::web::router::Site;
-    use crate::web::site::{FILES, texts};
+    use crate::web::site::texts;
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_800_000_000;
 
     fn root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-    }
-
-    #[test]
-    fn serves_every_file_of_the_page_with_its_type() {
-        let page = Page::new(FILES);
-        let mut on_disk: Vec<String> = std::fs::read_dir(root().join("assets/web"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        on_disk.sort();
-        let mut served: Vec<&str> =
-            FILES.iter().map(|f| if f.path == "/" { "index.html" } else { f.path.trim_start_matches('/') }).collect();
-        served.sort();
-        assert_eq!(on_disk, served, "every file in assets/web is served, and nothing else");
-        for (path, kind) in [
-            ("/", "text/html; charset=utf-8"),
-            ("/app.js", "text/javascript; charset=utf-8"),
-            ("/page.js", "text/javascript; charset=utf-8"),
-            ("/app.css", "text/css; charset=utf-8"),
-            ("/icon.svg", "image/svg+xml"),
-            ("/text.json", "application/json"),
-        ] {
-            let asset = page.asset(path).unwrap_or_else(|| panic!("{path}"));
-            assert_eq!(asset.content_type, kind, "{path}");
-            assert!(!asset.body.is_empty());
-        }
-        assert!(page.asset("/index.html").is_none() && page.asset("/page").is_none());
-    }
-
-    /// The CSP allows no inline script or style, and the page loads nothing from elsewhere.
-    #[test]
-    fn the_page_has_nothing_inline_and_nothing_from_elsewhere() {
-        let html = std::str::from_utf8(FILES[0].body).unwrap();
-        assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains(r#"<script type="module" src="/app.js"></script>"#));
-        assert_eq!(html.matches("<script").count(), 1, "one script, by its address");
-        for inline in ["<style", " style=", "javascript:", "http:", "https:", "//"] {
-            assert!(!html.contains(inline), "{inline} in index.html");
-        }
-        // No event handler attributes (` onclick=`).
-        let handler = html.split(" on").skip(1).find(|rest| {
-            let name: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
-            !name.is_empty() && rest.get(name.len()..).is_some_and(|r| r.starts_with('='))
-        });
-        assert!(handler.is_none(), "an event handler in index.html: on{handler:?}");
-        // The text files (the icons are pictures, drawn from icon.svg).
-        for file in FILES.iter().filter(|f| f.path != "/" && f.content_type != "image/png") {
-            let text = std::str::from_utf8(file.body).unwrap();
-            for remote in ["http:", "https:", "@import", "url("] {
-                let found = text.lines().find(|l| l.contains(remote) && !l.trim_start().starts_with("//"));
-                assert!(found.is_none() || file.path == "/icon.svg", "{remote} in {}: {found:?}", file.path);
-            }
-        }
     }
 
     #[test]
