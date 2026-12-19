@@ -50,6 +50,7 @@ pub mod system {
     }
 }
 pub mod net;
+pub mod proxy;
 pub mod secret;
 pub mod tls;
 
