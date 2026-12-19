@@ -11,6 +11,10 @@ mouse is on it. The settings are kept for your Windows
 account (in the registry, `HKCU\Software\Trayward`). Where a number comes from and what Trayward
 does to get it: [How Trayward works](how-it-works.md).
 
+On Linux (experimental) the settings window is GTK's, with the pages Linux has; their **?** links
+here too. Its settings are kept in `~/.config/trayward/settings.json`, and what it lacks is in
+[Trayward on Linux](linux.md#whats-not-there-yet).
+
 **Keyboard:** Tab moves to the next control and Shift+Tab to the one before, text fields included;
 a ring shows where you are once you use the keyboard (a click hides it). Enter or Space does what a
 click does, Escape closes an open list, a form or the window. In the sidebar, Tab goes on into the

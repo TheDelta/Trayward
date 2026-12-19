@@ -24,7 +24,10 @@ Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT
 
 ## Development setup
 
-Development happens on Windows 11 for now, the one platform so far. You need it,
+Development happens mostly on Windows 11, where the Windows app builds and `npm run check` runs
+every check. The Linux app (experimental) is built and tested on Linux, as
+[docs/linux.md](docs/linux.md) ("Build and run") and AGENTS.md ("Running") say; CI checks it
+there too. On Windows you need Windows 11,
 [Rust](https://rustup.rs/) 1.85 or newer with the MSVC toolchain,
 the Windows SDK (part of the Visual Studio Build Tools; `build.rs` compiles the icon,
 manifest and version information with its `rc.exe`), Node.js 24 with npm 11 or 12 (`devEngines` in
