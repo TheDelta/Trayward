@@ -20,9 +20,12 @@ mod live;
 mod monitor;
 mod mqtt;
 mod pages;
+mod plot;
+mod session;
 mod settings;
 mod statistics;
 mod web;
+mod weeks;
 
 use crate::prefs::Prefs;
 use crate::state::State;
