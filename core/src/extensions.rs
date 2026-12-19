@@ -1,11 +1,11 @@
 //! Your own extensions: information from programs of your own, shown in the
-//! tooltip and the flyout. A program writes a JSON file into
-//! `%LOCALAPPDATA%\Trayward\extensions\`; Trayward only reads it. Nothing in
-//! the file is run, opened or sent anywhere: a file can only say what's shown
-//! (text, a progress bar, a time), and only within limits. The format is in
+//! tooltip and the flyout (on Linux, the tray's menu). A program writes a JSON file into
+//! `%LOCALAPPDATA%\Trayward\extensions\` (`~/.local/share/trayward/extensions/` on Linux);
+//! Trayward only reads it. Nothing in the file is run, opened or sent anywhere: a file can only
+//! say what's shown (text, a progress bar, a time), and only within limits. The format is in
 //! `docs/extensions.md`; it's a contract (version 1).
 //!
-//! The folder is read when Windows tells of a change in it, and once a minute
+//! The folder is read when the system tells of a change in it, and once a minute
 //! besides (a change can go untold); files that didn't change aren't read again.
 
 use crate::os::DirWatch;
@@ -107,6 +107,11 @@ impl Extension {
         let age = now - self.changed;
         self.stale_after.filter(|limit| age > *limit).map(|_| age)
     }
+
+    /// `Not updated for 2h`, when its file is out of date ([`Extension::stale`]).
+    pub fn stale_note(&self, now: i64) -> Option<String> {
+        self.stale(now).map(|age| crate::i18n::f("Not updated for {0}", &[&crate::timefmt::ago(age)]))
+    }
 }
 
 /// A file in the folder: its extension, or why it can't be shown.
@@ -132,10 +137,40 @@ impl Snapshot {
     pub fn extensions(&self) -> impl Iterator<Item = &Extension> {
         self.files.iter().filter_map(|f| f.read.as_ref().ok())
     }
+
+    /// The extensions shown: while they're switched on (`on`), each one switched on by its id
+    /// (`ids`; a new one is off).
+    pub fn shown<'a>(&'a self, on: bool, ids: &'a [String]) -> impl Iterator<Item = &'a Extension> + 'a {
+        self.extensions().filter(move |e| on && ids.contains(&e.id))
+    }
+
+    /// The folder's line in the settings: where it is, or that files were left out.
+    pub fn folder_status(&self) -> crate::status::Status {
+        use crate::status::{Status, Tone};
+        if self.more > 0 {
+            return Status::new(
+                Tone::Warn,
+                crate::i18n::f("Only the first {0} files (by name) are read", &[&MAX_FILES]),
+            );
+        }
+        Status::new(Tone::Plain, self.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default())
+    }
 }
 
-/// The extensions' folder: `extensions` in Trayward's folder (`%LOCALAPPDATA%\Trayward`, see
-/// `os::data_dir`; the demo's own in the demo).
+impl File {
+    /// What its card says: the extension's id, the file and its description; or why it can't be
+    /// shown.
+    pub fn detail(&self) -> String {
+        match &self.read {
+            Ok(e) if e.description.is_empty() => format!("{} · {}", e.id, self.name),
+            Ok(e) => format!("{} · {} · {}", e.id, self.name, e.description),
+            Err(why) => why.clone(),
+        }
+    }
+}
+
+/// The extensions' folder: `extensions` in Trayward's folder (`%LOCALAPPDATA%\Trayward` on
+/// Windows, `~/.local/share/trayward` on Linux, see `os::data_dir`; the demo's own in the demo).
 pub fn dir() -> Option<PathBuf> {
     if crate::demo::active() {
         return crate::demo::extensions_dir();
@@ -327,7 +362,7 @@ fn read_limited(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "not UTF-8 text".into())
 }
 
-/// Reads the folder while `on`: when Windows tells of a change, and every
+/// Reads the folder while `on`: when the system tells of a change, and every
 /// minute; `poke` asks for a look now (it answers even if nothing changed).
 /// Switched off, nothing is read and the folder isn't watched.
 pub fn spawn(send: impl Fn(Snapshot) + Send + 'static, on: Arc<AtomicBool>, poke: Arc<AtomicBool>) {
@@ -452,6 +487,35 @@ mod tests {
         assert_eq!(e.flyout[0].value, Value::Progress { fraction: 0.6, text: "3 of 5".into() });
         assert_eq!((e.flyout[0].state, e.flyout[1].state), (State::Ok, State::Bad));
         assert_eq!((e.stale_after, e.changed), (Some(600), 100));
+    }
+
+    #[test]
+    fn shows_those_switched_on_and_says_what_each_file_is() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let plain = parse("{\"version\":1,\"id\":\"a\",\"label\":\"A\"}", 0).unwrap();
+        let snap = Snapshot {
+            dir: Some(PathBuf::from("/x/extensions")),
+            files: vec![
+                File { name: "backup.json".into(), read: parse(FULL, 0) },
+                File { name: "a.json".into(), read: Ok(plain) },
+                File { name: "bad.json".into(), read: Err("not JSON".into()) },
+            ],
+            more: 0,
+        };
+        let ids = |snap: &Snapshot, on, list: &[String]| snap.shown(on, list).map(|e| e.id.clone()).collect::<Vec<_>>();
+        let chosen = ["a".to_string(), "gone".to_string()];
+        assert_eq!(ids(&snap, true, &chosen), ["a"]);
+        // Switched off as a whole: none, whichever are chosen.
+        assert!(ids(&snap, false, &chosen).is_empty());
+        let details: Vec<String> = snap.files.iter().map(File::detail).collect();
+        assert_eq!(details, ["nas-backup · backup.json · Nightly backup of the NAS", "a · a.json", "not JSON"]);
+        let line = snap.folder_status();
+        assert_eq!((line.tone, line.text.as_str()), (crate::status::Tone::Plain, "/x/extensions"));
+        let line = Snapshot { more: 2, ..snap }.folder_status();
+        assert_eq!(
+            (line.tone, line.text.as_str()),
+            (crate::status::Tone::Warn, "Only the first 5 files (by name) are read")
+        );
     }
 
     #[test]

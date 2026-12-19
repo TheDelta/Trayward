@@ -107,6 +107,14 @@ pub struct Prefs {
     pub forge_notify: bool,
     /// The system monitor: the PC's load next to the limits and in the tooltip.
     pub monitor: Monitor,
+    /// The session mailbox (`docs/mailbox.md`): what's unread in the menu.
+    pub mailbox: bool,
+    /// The mailbox's folder, set by hand; none: looked for above the sessions' folders.
+    pub mailbox_dir: Option<String>,
+    /// The user's own extensions (`docs/extensions.md`): files Trayward only reads.
+    pub own_extensions: bool,
+    /// The extensions switched on, by their id (a new one is off).
+    pub extensions_on: Vec<String>,
     pub language: Language,
 }
 
@@ -141,6 +149,10 @@ impl Default for Prefs {
             forge: false,
             forge_notify: true,
             monitor: Monitor::default(),
+            mailbox: false,
+            mailbox_dir: None,
+            own_extensions: false,
+            extensions_on: Vec::new(),
             language: Language::System,
         }
     }
@@ -249,6 +261,8 @@ mod tests {
         assert!(!p.web && p.web_port == trayward_core::web::server::PORT && !p.web_send && !p.web_answer);
         assert_eq!(Prefs::from_json(br#"{"web_port": 80}"#).web_port, p.web_port);
         assert_eq!(p.language, Language::System);
+        // The mailbox and the user's own extensions are off, as on Windows; none of them chosen.
+        assert!(!p.mailbox && p.mailbox_dir.is_none() && !p.own_extensions && p.extensions_on.is_empty());
         // A file from before the window: only what the menu changed.
         let old = Prefs::from_json(br#"{"notifications": false}"#);
         assert_eq!(old, Prefs { notifications: false, ..Prefs::default() });
@@ -278,7 +292,13 @@ mod tests {
 
     #[test]
     fn written_as_it_is_read() {
-        let p = Prefs { interval_secs: 300, language: Language::English, ..Prefs::default() };
+        let p = Prefs {
+            interval_secs: 300,
+            language: Language::English,
+            mailbox_dir: Some("/home/me/.claude-mailbox".into()),
+            extensions_on: vec!["nas-backup".into()],
+            ..Prefs::default()
+        };
         let text = serde_json::to_vec(&p).unwrap();
         assert_eq!(Prefs::from_json(&text), p);
         assert!(String::from_utf8(text).unwrap().contains("\"language\":\"english\""));

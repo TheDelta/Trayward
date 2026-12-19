@@ -1725,12 +1725,12 @@ fn extension(
     }
     y += 1.0 + 12.0;
     let head = g.text(&e.label, 14.0, SEMIBOLD, Some(inner * 0.6))?;
-    let stale = e.stale(now);
+    let stale = e.stale_note(now);
     if let Some(c) = c {
         c.text(&head, PAD, y, pal.text);
     }
-    if let Some(age) = stale {
-        let note = g.text(&f("Not updated for {0}", &[&timefmt::ago(age)]), 12.0, NORMAL, None)?;
+    if let Some(note) = &stale {
+        let note = g.text(note, 12.0, NORMAL, None)?;
         if let Some(c) = c {
             c.text(&note, WIDTH - PAD - note.width, y + (head.height - note.height) / 2.0, pal.warn);
         }
@@ -1767,9 +1767,6 @@ fn extension(
     Ok(y)
 }
 
-/// Most inboxes with unread messages the mailbox section lists.
-const MAIL_ROWS: usize = 6;
-
 /// The session mailbox: a heading with what's unread, a row per inbox with
 /// unread messages (how many, how long the oldest has waited, the newest's
 /// sender and topic), then the inboxes where everything was handled. A click
@@ -1790,12 +1787,7 @@ fn mailbox(
     y += 1.0 + 12.0;
     let unread = mail.unread();
     let head = g.text(t("Mailbox"), 14.0, SEMIBOLD, None)?;
-    let summary = match unread {
-        0 => t("All handled").to_string(),
-        1 => t("1 unread").to_string(),
-        n => f("{0} unread", &[&n]),
-    };
-    let summary = g.text(&summary, 12.0, NORMAL, None)?;
+    let summary = g.text(&mail.heading(), 12.0, NORMAL, None)?;
     if let Some(c) = hits.canvas {
         c.text(&head, PAD, y, pal.text);
         let color = if unread > 0 { pal.warn } else { pal.text_dim };
@@ -1803,15 +1795,10 @@ fn mailbox(
     }
     y += head.height + 6.0;
     let Some(root) = &mail.root else { return Ok(y) };
-    for (i, inbox) in mail.inboxes.iter().filter(|b| b.unread_count > 0).take(MAIL_ROWS).enumerate() {
+    for (i, inbox) in mail.listed().enumerate() {
         let name = g.text(&inbox.name, 13.0, SEMIBOLD, None)?;
-        let waited = inbox.waiting_since().map(|at| timefmt::ago(now - at)).unwrap_or_default();
-        let state = f("{0} unread · {1}", &[&inbox.unread_count, &waited]);
-        let state = g.text(&state, 12.0, NORMAL, None)?;
-        let newest = inbox.unread.last().map(|m| match &m.from {
-            Some(from) => f("{0}: {1}", &[from, &m.topic]),
-            None => m.topic.clone(),
-        });
+        let state = g.text(&inbox.unread_line(now), 12.0, NORMAL, None)?;
+        let newest = inbox.newest();
         let newest_text = newest.clone();
         let line = newest.map(|l| g.text(&l, 12.0, NORMAL, Some(inner - 14.0))).transpose()?;
         let h = name.height + line.as_ref().map_or(0.0, |l| l.height + 1.0) + 8.0;
@@ -1844,9 +1831,7 @@ fn mailbox(
         y += h;
     }
     // Everything handled: one line for all of them.
-    let done: usize = mail.inboxes.iter().map(|b| b.done).sum();
-    if unread == 0 && !mail.inboxes.is_empty() {
-        let text = f("{0} inboxes · {1} done", &[&mail.inboxes.len(), &done]);
+    if let Some(text) = mail.all_handled() {
         let line = g.text(&text, 12.0, NORMAL, Some(inner - 14.0))?;
         let h = line.height + 8.0;
         let hovered = hits.next_hovered();

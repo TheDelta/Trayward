@@ -4,7 +4,10 @@
 
 use crate::i18n::{f, t};
 use crate::prefs::Monitor;
+use std::path::PathBuf;
+use trayward_core::extensions::{Extension, Row as ExtensionRow};
 use trayward_core::gpg::Countdown;
+use trayward_core::mailbox;
 use trayward_core::sessions::Status;
 use trayward_core::sysmon::{self, Sample};
 use trayward_core::timefmt;
@@ -72,6 +75,8 @@ pub enum Action {
     Link(String),
     /// Not a click: the settings window kept or removed a token, GitLab and GitHub are asked again.
     Recheck,
+    /// Opens a folder of the session mailbox (an inbox, or the mailbox) in the file manager.
+    Folder(PathBuf),
 }
 
 /// A session as the menu lists it.
@@ -88,6 +93,8 @@ pub struct Row {
     pub change: Option<String>,
     /// It has a live view (Claude Code's sessions).
     pub live: bool,
+    /// Unread messages in the inbox of its project, while the mailbox is on.
+    pub mail: usize,
 }
 
 /// One of the user's own merge or pull requests, as the menu lists it.
@@ -137,6 +144,10 @@ pub struct State<'a> {
     pub mine: &'a [Change],
     /// The system monitor's last second, while it's on, and how it shows.
     pub monitor: Option<(Monitor, Sample)>,
+    /// The session mailbox, while it's on and its folder is known.
+    pub mailbox: Option<&'a mailbox::Snapshot>,
+    /// The user's own extensions that are switched on: only ever read, never clicked.
+    pub extensions: &'a [&'a Extension],
 }
 
 /// The view of `s`.
@@ -177,6 +188,17 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Separator);
         menu.push(Entry::Info(t("Your merge and pull requests").to_string()));
         menu.extend(s.mine.iter().map(|c| Entry::Action(c.line.clone(), Action::Link(c.url.clone()))));
+    }
+    if let Some(mail) = s.mailbox {
+        menu.push(Entry::Separator);
+        menu.extend(mailbox_entries(mail, s.now));
+    }
+    // The user's own extensions, each under a line and its label, as in the flyout: text to
+    // read, nothing that opens, runs or sends.
+    for e in s.extensions.iter().filter(|e| !e.flyout.is_empty()) {
+        menu.push(Entry::Separator);
+        menu.push(Entry::Info(extension_heading(e, s.now)));
+        menu.extend(e.flyout.iter().map(|row| Entry::Info(extension_line(row, s.now))));
     }
     if let Some(key) = &s.gpg {
         menu.push(Entry::Separator);
@@ -222,7 +244,18 @@ pub fn build(s: &State) -> View {
     if working > 0 {
         tooltip.push(f("Sessions working: {0}", &[&working]));
     }
+    if let Some(mail) = s.mailbox {
+        tooltip.push(format!("{}: {}", t("Mailbox"), mail.summary()));
+    }
     tooltip.extend(s.gpg.as_ref().filter(|k| k.unlocked).map(gpg_line));
+    // The extensions' tooltip rows, each under its label; out of date, the label says so and the
+    // rows are left out, as on Windows.
+    for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
+        tooltip.push(extension_heading(e, s.now));
+        if e.stale(s.now).is_none() {
+            tooltip.extend(e.tooltip.iter().map(|row| format!("  {}", extension_line(row, s.now))));
+        }
+    }
     if let Some((m, sample)) = &s.monitor {
         tooltip.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
     }
@@ -277,16 +310,50 @@ fn pad(text: &str, width: usize) -> String {
     format!("{}{text}", "\u{2007}".repeat(short))
 }
 
+/// The session mailbox in the menu, as in the flyout (the core's words): a heading with what's
+/// unread, a line per inbox with unread messages (how many, how long the oldest has waited, the
+/// newest's sender and topic), or one line for all once everything was handled. A click opens
+/// the inbox's folder.
+fn mailbox_entries(mail: &mailbox::Snapshot, now: i64) -> Vec<Entry> {
+    let mut entries = vec![Entry::Info(format!("{} · {}", t("Mailbox"), mail.heading()))];
+    for inbox in mail.listed() {
+        let mut line = format!("{} · {}", inbox.name, inbox.unread_line(now));
+        if let Some(newest) = inbox.newest() {
+            line = format!("{line} · {}", short(&newest, 48));
+        }
+        entries.push(Entry::Action(line, Action::Folder(inbox.path.clone())));
+    }
+    if let (Some(line), Some(root)) = (mail.all_handled(), &mail.root) {
+        entries.push(Entry::Action(line, Action::Folder(root.clone())));
+    }
+    entries
+}
+
+/// An extension's label, with how long its file hasn't changed when that's longer than it said
+/// is fine: `Backup · Not updated for 2h`.
+fn extension_heading(e: &Extension, now: i64) -> String {
+    match e.stale_note(now) {
+        Some(note) => format!("{} · {note}", e.label),
+        None => e.label.clone(),
+    }
+}
+
+/// An extension's row: `Photos: 412 of 640 GB`.
+fn extension_line(row: &ExtensionRow, now: i64) -> String {
+    format!("{}: {}", row.label, row.text(now))
+}
+
 /// `GPG key unlocked · locks in about 23m`.
 fn gpg_line(key: &Countdown) -> String {
     format!("{} · {}", key.label(), key.note())
 }
 
-/// `shop · Needs you · !42 Pipeline failed · Fix the login`.
+/// `shop · Needs you · ✉ 2 · !42 Pipeline failed · Fix the login`.
 fn session_line(row: &Row) -> String {
     let state = row.status.label();
     let about = row.about.as_deref().map(|a| short(a, 48));
-    [Some(row.name.as_str()), Some(state), row.change.as_deref(), about.as_deref()]
+    let mail = (row.mail > 0).then(|| mailbox::mark("", row.mail));
+    [Some(row.name.as_str()), Some(state), mail.as_deref(), row.change.as_deref(), about.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -326,6 +393,7 @@ mod tests {
             can_open,
             change: None,
             live: true,
+            mail: 0,
         }
     }
 
@@ -483,7 +551,123 @@ mod tests {
             gpg: None,
             mine: &[],
             monitor: None,
+            mailbox: None,
+            extensions: &[],
         }
+    }
+
+    /// A mailbox with `shop`'s two unread messages (the oldest an hour old) and `api`'s handled ones.
+    fn mail(now: i64) -> mailbox::Snapshot {
+        use trayward_core::mailbox::{Inbox, Message};
+        let message = |at, from: Option<&str>| Message {
+            path: PathBuf::new(),
+            from: from.map(str::to_string),
+            topic: "dns change".into(),
+            at,
+            reply: false,
+        };
+        let inbox = |name: &str| Inbox {
+            name: name.into(),
+            path: PathBuf::from(format!("/m/{name}")),
+            unread: Vec::new(),
+            unread_count: 0,
+            done: 2,
+            last_done: None,
+        };
+        mailbox::Snapshot {
+            root: Some(PathBuf::from("/m")),
+            inboxes: vec![
+                inbox("api"),
+                mailbox::Inbox {
+                    unread: vec![message(now - 3600, None), message(now - 60, Some("ops"))],
+                    unread_count: 2,
+                    ..inbox("shop")
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_mailbox_says_whats_unread_and_opens_its_inboxes() {
+        i18n::set(Choice::English);
+        let now = 1_794_398_400;
+        let m = mail(now);
+        let rows = [Row { mail: 2, ..row("shop", Status::NeedsInput, false) }];
+        let v = build(&State { mailbox: Some(&m), rows: &rows, now, ..empty() });
+        let at = v.menu.iter().position(|e| *e == Entry::Info("Mailbox · 2 unread".into())).unwrap();
+        assert_eq!(v.menu[at - 1], Entry::Separator);
+        assert_eq!(
+            v.menu[at + 1],
+            Entry::Action("shop · 2 unread · 1h · ops: dns change".into(), Action::Folder(PathBuf::from("/m/shop")))
+        );
+        // Handled inboxes aren't listed while something waits.
+        assert_eq!(v.menu[at + 2], Entry::Separator);
+        // The session whose inbox it is says so.
+        assert!(v.menu.contains(&Entry::Info("shop · Needs you · ✉ 2 · Fix the login".into())), "{:?}", v.menu);
+        assert!(v.tooltip.contains(&"Mailbox: 2 unread · shop".to_string()), "{:?}", v.tooltip);
+
+        // All handled: one line for all of them, opening the mailbox.
+        let handled = mailbox::Snapshot { inboxes: vec![m.inboxes[0].clone()], ..m.clone() };
+        let v = build(&State { mailbox: Some(&handled), now, ..empty() });
+        let at = v.menu.iter().position(|e| *e == Entry::Info("Mailbox · All handled".into())).unwrap();
+        assert_eq!(v.menu[at + 1], Entry::Action("1 inboxes · 2 done".into(), Action::Folder(PathBuf::from("/m"))));
+        assert!(v.tooltip.contains(&"Mailbox: All handled".to_string()));
+        // One unread message, and a mailbox without inboxes: its heading alone.
+        let one = mailbox::Snapshot {
+            inboxes: vec![mailbox::Inbox {
+                unread: m.inboxes[1].unread[..1].to_vec(),
+                unread_count: 1,
+                ..m.inboxes[1].clone()
+            }],
+            ..m.clone()
+        };
+        let v = build(&State { mailbox: Some(&one), now, ..empty() });
+        assert!(v.menu.contains(&Entry::Info("Mailbox · 1 unread".into())));
+        assert!(
+            v.menu
+                .contains(&Entry::Action("shop · 1 unread · 1h · dns change".into(), Action::Folder("/m/shop".into())))
+        );
+        let none = mailbox::Snapshot { inboxes: Vec::new(), ..m };
+        let v = build(&State { mailbox: Some(&none), now, ..empty() });
+        let at = v.menu.iter().position(|e| *e == Entry::Info("Mailbox · All handled".into())).unwrap();
+        assert_eq!(v.menu[at + 1], Entry::Separator);
+        // Off (or its folder not known): nothing of it.
+        let v = build(&State { now, ..empty() });
+        assert!(!v.menu.iter().any(|e| matches!(e, Entry::Action(_, Action::Folder(_)))));
+        assert!(!v.tooltip.iter().any(|l| l.starts_with("Mailbox")));
+    }
+
+    #[test]
+    fn extensions_show_their_rows_with_nothing_to_click() {
+        i18n::set(Choice::English);
+        let now = 1_794_398_400;
+        // Everything a file can say, a link and a command too: only text comes of it.
+        let file = r#"{"version": 1, "id": "nas-backup", "label": "Backup", "stale_after": 600,
+            "tooltip": [{"label": "Backup", "type": "progress", "value": 64}],
+            "flyout": [
+                {"label": "Photos", "type": "progress", "value": 64, "text": "412 of 640 GB", "link": "https://x"},
+                {"label": "Documents", "type": "text", "value": "Done", "state": "ok", "command": "rm -rf ~"}
+            ]}"#;
+        let fresh = trayward_core::extensions::parse(file, now - 60).unwrap();
+        let old = Extension { changed: now - 7200, ..fresh.clone() };
+        let quiet = Extension { flyout: Vec::new(), tooltip: Vec::new(), ..fresh.clone() };
+        let shown = [&fresh, &old, &quiet];
+        let v = build(&State { extensions: &shown, now, windows: true, ..empty() });
+        let at = v.menu.iter().position(|e| *e == Entry::Info("Backup".into())).unwrap();
+        assert_eq!(v.menu[at - 1], Entry::Separator);
+        assert_eq!(v.menu[at + 1], Entry::Info("Photos: 412 of 640 GB".into()));
+        assert_eq!(v.menu[at + 2], Entry::Info("Documents: Done".into()));
+        assert_eq!(v.menu[at + 3], Entry::Separator);
+        assert_eq!(v.menu[at + 4], Entry::Info("Backup · Not updated for 2h".into()));
+        // Nothing of theirs can be clicked: the actions are the menu's own.
+        let actions: Vec<&Action> =
+            v.menu.iter().filter_map(|e| if let Entry::Action(_, a) = e { Some(a) } else { None }).collect();
+        assert_eq!(actions, [&Action::Refresh, &Action::Statistics, &Action::Settings, &Action::Quit]);
+        // The tooltip: each under its label; out of date, without its rows.
+        assert_eq!(
+            v.tooltip[1..],
+            ["Backup".to_string(), "  Backup: 64 %".into(), "Backup · Not updated for 2h".into()]
+        );
     }
 
     #[test]
