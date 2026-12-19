@@ -261,19 +261,22 @@ pub mod testing {
         assert!(missing.is_empty(), "no German translation for:\n{}", missing.join("\n"));
     }
 
-    /// The string literals passed to `t(…)` / `f(…)` in `src` (escapes resolved).
+    /// The string literals passed to `t(…)` / `f(…)` in `src` (escapes resolved), also where
+    /// the formatter put the literal on a line of its own after the `(`.
     pub fn translated_literals(src: &str) -> Vec<String> {
         let mut found = Vec::new();
         let bytes = src.as_bytes();
-        for (i, _) in src.match_indices("(\"") {
+        for (i, _) in src.match_indices('(') {
             // `t(` or `f(`, alone or after `::`, not the end of a longer name.
             let name_at = i.checked_sub(1).filter(|&j| matches!(bytes[j], b't' | b'f'));
             let Some(j) = name_at else { continue };
             if j > 0 && (bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_') {
                 continue;
             }
+            let rest = src.get(i + 1..).unwrap_or_default().trim_start();
+            let Some(literal) = rest.strip_prefix('"') else { continue };
             let mut text = String::new();
-            let mut chars = src.get(i + 2..).unwrap_or_default().chars();
+            let mut chars = literal.chars();
             while let Some(c) = chars.next() {
                 match c {
                     '"' => break,
@@ -314,8 +317,11 @@ mod tests {
 
     #[test]
     fn finds_translated_literals() {
-        let src = r#"t("A") i18n::f("B {0}", &[&x]) gift("no") crate::i18n::t("C\n\"q\"")"#;
-        assert_eq!(translated_literals(src), ["A", "B {0}", "C\n\"q\""]);
+        let src = r#"t("A") i18n::f("B {0}", &[&x]) gift("no") crate::i18n::t("C\n\"q\"") t(x) f(
+            "D {0}",
+            &[&y],
+        )"#;
+        assert_eq!(translated_literals(src), ["A", "B {0}", "C\n\"q\"", "D {0}"]);
     }
 
     #[test]
