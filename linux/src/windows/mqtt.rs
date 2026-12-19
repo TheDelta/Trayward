@@ -25,11 +25,11 @@ fn keep_password(password: Option<String>, toasts: &adw::ToastOverlay) {
         .await;
         match kept {
             Ok(Ok(())) => {
-                to.add_toast(adw::Toast::new(done));
+                super::toast(&to, done);
                 tell_tray();
             }
-            Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
-            Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+            Ok(Err(e)) => super::toast(&to, &f("The keyring didn't keep it: {0}", &[&e])),
+            Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
         }
     });
 }
@@ -62,7 +62,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
             return;
         }
         match mqtt::parse(&text) {
-            Err(e) => to.add_toast(adw::Toast::new(e.text())),
+            Err(e) => super::toast(&to, e.text()),
             Ok(b) => {
                 // The password goes to the keyring, the rest to the settings.
                 row.set_text(&b.shown());
@@ -103,5 +103,7 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
         broker.set_sensitive(false);
         password.set_sensitive(false);
     }
+    // Its password is kept in the keyring: said when that's locked.
+    super::say_if_keyring_locked(&group);
     group
 }

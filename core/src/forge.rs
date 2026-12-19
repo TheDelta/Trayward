@@ -150,6 +150,9 @@ pub struct Tools {
     pub gh: Tool,
     /// They were asked for their logins (merge and pull requests are on).
     pub asked: bool,
+    /// Trayward's tokens are in a locked keyring (Linux): not used, nor asked to unlock it, until
+    /// the user does.
+    pub locked: bool,
 }
 
 impl Tools {
@@ -159,7 +162,7 @@ impl Tools {
             let path = crate::os::find_program(program);
             Tool { found: path.is_some(), path: path.map(|p| p.display().to_string()), ..Default::default() }
         };
-        Tools { glab: found("glab"), gh: found("gh"), asked: false }
+        Tools { glab: found("glab"), gh: found("gh"), asked: false, locked: false }
     }
 }
 
@@ -697,7 +700,8 @@ impl Logins {
     /// keeps a token for, and github.com for `gh` (Copilot's monthly limit is
     /// asked there) when it's installed or has a token.
     fn tools(&mut self, hosts: &[(Forge, String)]) -> Tools {
-        let mut tools = Tools { asked: true, ..Tools::found() };
+        let locked = !crate::demo::active() && crate::os::secret::locked();
+        let mut tools = Tools { asked: true, locked, ..Tools::found() };
         let mut all: Vec<(Forge, String)> = hosts.to_vec();
         all.extend(token_hosts());
         if tools.gh.found {

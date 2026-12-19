@@ -166,6 +166,8 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
             pairing_window(&app, parent.as_ref()).present();
         }
     });
+    // Its password (the PIN) is kept in the keyring: said when that's locked.
+    super::say_if_keyring_locked(&group);
     group
 }
 
@@ -197,11 +199,11 @@ fn sending(
         let kept = match Pin::new(&entry.text()) {
             Ok(pin) => pin.to_text(),
             Err(BadPin::Failed) => {
-                to.add_toast(adw::Toast::new(t("No PIN could be made: the system gave no random numbers")));
+                super::toast(&to, t("No PIN could be made: the system gave no random numbers"));
                 return;
             }
             Err(_) => {
-                to.add_toast(adw::Toast::new(&f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX])));
+                super::toast(&to, &f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX]));
                 return;
             }
         };
@@ -210,11 +212,11 @@ fn sending(
         glib::spawn_future_local(async move {
             match gio::spawn_blocking(move || os::secret::write(PIN_SECRET, "", &kept)).await {
                 Ok(Ok(())) => {
-                    to.add_toast(adw::Toast::new(t("PIN saved: phones type with it from now on")));
+                    super::toast(&to, t("PIN saved: phones type with it from now on"));
                     super::tell_tray();
                 }
-                Ok(Err(e)) => to.add_toast(adw::Toast::new(&f("The keyring didn't keep it: {0}", &[&e]))),
-                Err(_) => to.add_toast(adw::Toast::new(t("The keyring couldn't be reached"))),
+                Ok(Err(e)) => super::toast(&to, &f("The keyring didn't keep it: {0}", &[&e])),
+                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
             }
         });
     });
@@ -362,12 +364,20 @@ impl Log {
 /// The pairing window: a code from the tray as a QR code, the address, the certificate to
 /// compare, how long the code lasts, and the question when a phone that sent it asks.
 pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> adw::Window {
+    // One at a time: a second would ask for a code of its own, and closing either would end the
+    // other's.
+    if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == super::PAIR) {
+        if let Ok(open) = open.downcast::<adw::Window>() {
+            return open;
+        }
+    }
     let window = adw::Window::builder()
         .application(app)
         .title(t("Pair a phone"))
         .default_width(420)
         .modal(parent.is_some())
         .build();
+    window.set_widget_name(super::PAIR);
     if let Some(p) = parent {
         window.set_transient_for(Some(p));
     }
@@ -417,8 +427,12 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
     asking.append(&buttons);
     asking.set_visible(false);
     content.append(&asking);
-    allow.connect_clicked(|_| call("Answer", Some(&(true,).to_variant())));
-    deny.connect_clicked(|_| call("Answer", Some(&(false,).to_variant())));
+    // The number shown with the question: the answer is for that phone only.
+    let shown_check: Rc<RefCell<String>> = Rc::default();
+    for (button, allows) in [(&allow, true), (&deny, false)] {
+        let shown = shown_check.clone();
+        button.connect_clicked(move |_| call("Answer", Some(&(allows, shown.borrow().clone()).to_variant())));
+    }
     let again = gtk::Button::with_label(t("New code"));
     again.set_halign(gtk::Align::Center);
     again.connect_clicked(|_| call("Pair", None));
@@ -429,7 +443,7 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
     let weak = window.downgrade();
     glib::timeout_add_seconds_local(1, move || {
         let Some(window) = weak.upgrade() else { return glib::ControlFlow::Break };
-        let (qr, url, address, fingerprint, left, asking, question, before) = (
+        let (qr, url, address, fingerprint, left, asking, question, before, shown) = (
             qr.clone(),
             url.clone(),
             address.clone(),
@@ -438,6 +452,7 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
             asking.clone(),
             question.clone(),
             devices_before.clone(),
+            shown_check.clone(),
         );
         state(move |s| {
             let count = s["devices"].as_array().map_or(0, Vec::len);
@@ -465,6 +480,7 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
             if ask.is_object() {
                 let (name, check) = (ask["name"].as_str().unwrap_or("?"), ask["check"].as_str().unwrap_or("?"));
                 question.set_label(&f("{0} asks to pair. Does it show {1}?", &[&name, &check]));
+                *shown.borrow_mut() = check.to_string();
             }
         });
         glib::ControlFlow::Continue

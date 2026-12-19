@@ -236,7 +236,7 @@ fn paste_folder(button: &gtk::Button, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::
             if folder {
                 changed(&pr, &to, |p| p.mailbox_dir = Some(path));
             } else {
-                to.add_toast(adw::Toast::new(t("No folder's path on the clipboard")));
+                super::toast(&to, t("No folder's path on the clipboard"));
             }
         });
     });
@@ -256,7 +256,7 @@ fn open_folder(button: &gtk::Button, dir: Option<String>, toasts: &adw::ToastOve
             gio::Cancellable::NONE,
             move |done| {
                 if let Err(e) = done {
-                    to.add_toast(adw::Toast::new(&f("Couldn't open it: {0}", &[&e])));
+                    super::toast(&to, &f("Couldn't open it: {0}", &[&e]));
                 }
             },
         );

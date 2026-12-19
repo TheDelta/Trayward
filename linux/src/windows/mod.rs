@@ -108,9 +108,7 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
         return;
     }
     if name == PAIR {
-        let window = web::pairing_window(app, None);
-        window.set_widget_name(name);
-        window.present();
+        web::pairing_window(app, None).present();
         return;
     }
     if name == STATISTICS {
@@ -183,8 +181,38 @@ fn tray_state<T: serde::de::DeserializeOwned + Default>(interface: &str, then: i
 
 /// Shows `text` in a toast: plain text, never markup (it can hold a path or an error with `&` or
 /// `<`, which as markup would show nothing).
-fn toast(overlay: &adw::ToastOverlay, text: &str) {
+pub(super) fn toast(overlay: &adw::ToastOverlay, text: &str) {
     overlay.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+}
+
+/// `text` for a widget that reads markup and has no switch to read plain text (a preferences
+/// group's title and description): `&`, `<`, `>` and quotes as entities, so a path, a project's
+/// or a session's name shows as it is.
+pub(super) fn plain(text: &str) -> String {
+    glib::markup_escape_text(text).to_string()
+}
+
+/// Adds to `group`'s description that the keyring is locked, when it is (asked off the GTK
+/// thread, once): what the group keeps there isn't used until it's unlocked. Not in the demo.
+pub(super) fn say_if_keyring_locked(group: &adw::PreferencesGroup) {
+    if demo::active() {
+        return;
+    }
+    let group = group.clone();
+    glib::spawn_future_local(async move {
+        if gio::spawn_blocking(trayward_core::os::secret::locked).await.unwrap_or(false) {
+            let before = group.description().map(|d| d.to_string()).unwrap_or_default();
+            let locked = plain(trayward_core::status::keyring_locked());
+            group.set_description(Some(&if before.is_empty() {
+                locked
+            } else {
+                format!(
+                    "{before}
+{locked}"
+                )
+            }));
+        }
+    });
 }
 
 /// Asks the running tray to read the settings again; nothing when it doesn't run. Not in the
@@ -315,6 +343,12 @@ fn frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_for_markup_shows_as_it_is() {
+        assert_eq!(plain("R&D <old> \"x\""), "R&amp;D &lt;old&gt; &quot;x&quot;");
+        assert_eq!(plain("~/.claude"), "~/.claude");
+    }
 
     #[test]
     fn opens_the_window_asked_for() {
