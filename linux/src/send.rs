@@ -284,7 +284,7 @@ impl Sending {
 
     /// A job's keys are through: the next one may go in its session.
     pub fn through(&mut self, job: &Job, typed: &Typed) {
-        self.jobs.release(job, typed);
+        self.jobs.release(job, typed, os::now_ms());
     }
 
     /// Whether keys go into session `id` right now.

@@ -135,7 +135,12 @@ pub fn resolved(said: &str) -> Result<Resolved, Typed> {
         return Ok(Resolved::Tty(said.to_string()));
     }
     // Not an answer of the script's: found out again later.
-    Err(Typed::Failed(t("its terminal wasn't found").to_string()))
+    Err(not_found())
+}
+
+/// What [`resolved`] says to an answer that isn't the script's (an app may say it its own way).
+pub fn not_found() -> Typed {
+    Typed::Failed(t("its terminal wasn't found").to_string())
 }
 
 /// Where the terminal of process `pid` (named `comm`, started at `started` in clock ticks) is,
