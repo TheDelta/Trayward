@@ -16,9 +16,8 @@ use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 use trayward_core::live::{self, Entry, Snapshot, What};
-use trayward_core::registry::Source;
 use trayward_core::rich::{self, Kind, Marker, Span};
-use trayward_core::{os, stats, usage};
+use trayward_core::{os, stats};
 
 /// How often what the reading thread sent is shown.
 const SHOW_EVERY: Duration = Duration::from_millis(250);
@@ -79,7 +78,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
 
     // Read on a thread while the window is open; what it sends is shown a few times a second.
     let (sent, received) = channel();
-    let roots = [Source { distro: None, config_dir: usage::config_dir() }];
+    let roots = super::statistics::roots();
     let session = id.to_string();
     let find = move || stats::locate(&roots, &session).map(|(_, path)| path);
     // The title's subtitle is found here too, off the window's thread: once it says something.
@@ -197,7 +196,7 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
 
 /// What the window's title says under "Live view": the session's project and title.
 fn subtitle(id: &str) -> String {
-    let roots = [Source { distro: None, config_dir: usage::config_dir() }];
+    let roots = super::statistics::roots();
     let Some(s) = stats::locate(&roots, id).and_then(|(_, path)| stats::of_file(&path)) else { return String::new() };
     let project = s.cwd.as_deref().map(stats::project_name).unwrap_or_default();
     match s.title.as_deref().or(s.first_prompt.as_deref()) {

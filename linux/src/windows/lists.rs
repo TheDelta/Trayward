@@ -8,12 +8,11 @@ use crate::i18n::{f, t};
 use adw::prelude::*;
 use std::rc::Rc;
 use trayward_core::lists::Order;
-use trayward_core::os;
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use trayward_core::transcripts::tokens;
 
 /// How many rows a list shows at most.
-pub const SHOWN: usize = 200;
+pub use super::format::SHOWN;
 
 /// How a list is sorted: by the core's orders ([`Order`]), starting with `first`, its rows sorted
 /// by `sort` (the most first or not).
@@ -146,7 +145,7 @@ pub fn page<T: 'static, O: Order>(
                     rows.append(&row(item));
                 }
                 if all > 0 {
-                    note.set_text(&shown_note(found.len(), all));
+                    note.set_text(&super::format::shown_note(found.len(), all));
                 }
             });
         })
@@ -205,23 +204,6 @@ fn way_icon(most_first: bool) -> &'static str {
     if most_first { "view-sort-descending-symbolic" } else { "view-sort-ascending-symbolic" }
 }
 
-/// What the note over a list says: how many there are, and how many of them show.
-pub fn shown_note(found: usize, all: usize) -> String {
-    match (found == all, found > SHOWN) {
-        (true, false) => f("{0} in all", &[&count(all as u64)]),
-        (true, true) => f("{0} in all; the first {1} shown, search for the rest", &[&count(all as u64), &SHOWN]),
-        (false, false) => f("{0} of {1} found", &[&count(found as u64), &count(all as u64)]),
-        (false, true) => {
-            f("{0} of {1} found; the first {2} shown", &[&count(found as u64), &count(all as u64), &SHOWN])
-        }
-    }
-}
-
-/// When something was, short: the local day and time.
-fn when(unix: i64) -> String {
-    format!("{} {}", os::local_date(unix), os::local_time(unix, false))
-}
-
 /// A row of text only (names come from the user's projects: never markup), with `value` at its end.
 pub fn row(title: &str, subtitle: &str, value: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
@@ -240,7 +222,7 @@ pub fn row(title: &str, subtitle: &str, value: &str) -> adw::ActionRow {
 pub fn call_row(c: &CallRow) -> adw::ActionRow {
     let title =
         if c.call.detail.is_empty() { c.call.tool.clone() } else { format!("{}: {}", c.call.tool, c.call.detail) };
-    let mut about = vec![when(c.call.at)];
+    let mut about = vec![super::format::when(c.call.at)];
     about.extend(c.session.as_ref().map(|(_, title)| title.clone()));
     let row = row(&title, &about.join(" · "), "");
     if let Some(error) = &c.call.error {
@@ -264,7 +246,7 @@ pub fn file_row(file: &FileRow) -> adw::ActionRow {
     if file.reads > 0 {
         about.push(if file.reads == 1 { t("read once").to_string() } else { f("read {0} times", &[&file.reads]) });
     }
-    about.push(when(file.last_at));
+    about.push(super::format::when(file.last_at));
     let lines = if file.added + file.removed > 0 {
         format!("+{} −{}", count(file.added), count(file.removed))
     } else {
@@ -280,7 +262,7 @@ pub fn file_row(file: &FileRow) -> adw::ActionRow {
 /// A session: its title, its project and when it last ran, what Claude wrote in it.
 pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
     let mut about = vec![s.project.clone()];
-    about.extend(s.last_at.map(when));
+    about.extend(s.last_at.map(super::format::when));
     if s.archived {
         about.push(t("archived").to_string());
     }
@@ -292,10 +274,9 @@ pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
 
 /// A project: its name, its sessions and prompts, when it was last worked in.
 pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
-    let sessions = if p.sessions == 1 { f("{0} session", &[&p.sessions]) } else { f("{0} sessions", &[&p.sessions]) };
-    let prompts = if p.prompts == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&p.prompts]) };
+    let (sessions, prompts) = (super::format::sessions(p.sessions), super::format::prompts(p.prompts));
     let mut about = vec![sessions, prompts];
-    about.extend(p.last_at.map(when));
+    about.extend(p.last_at.map(super::format::when));
     row(&p.name, &about.join(" · "), &tokens(p.output))
 }
 
@@ -304,7 +285,7 @@ pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
 /// A turn: its prompt, its session and when, how long it took.
 pub fn turn_row(r: &TurnRow) -> adw::ActionRow {
     let prompt = r.turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    row(&prompt, &format!("{} · {}", r.title, when(r.turn.at)), &duration(r.turn.secs))
+    row(&prompt, &format!("{} · {}", r.title, super::format::when(r.turn.at)), &duration(r.turn.secs))
 }
 
 /// Failures that look alike: what they have in common, the latest one's error, how many.
@@ -314,19 +295,4 @@ pub fn failure_row(f: &Failure) -> adw::ActionRow {
     let row = row(&f.signature, first.trim(), &count(u64::from(f.count)));
     row.set_subtitle_lines(2);
     row
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use trayward_core::i18n::{self, Choice};
-
-    #[test]
-    fn says_how_much_of_a_list_shows() {
-        i18n::set(Choice::English);
-        assert_eq!(shown_note(12, 12), "12 in all");
-        assert_eq!(shown_note(3, 12), "3 of 12 found");
-        assert_eq!(shown_note(900, 900), "900 in all; the first 200 shown, search for the rest");
-        assert_eq!(shown_note(300, 900), "300 of 900 found; the first 200 shown");
-    }
 }

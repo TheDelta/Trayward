@@ -3,6 +3,7 @@
 //! context as it grew), and a limit's week's days against their budgets. Their text is in labels
 //! around them, never drawn.
 
+use super::plot::{bar_height, scale, shade, slot_at};
 use crate::i18n::t;
 use adw::prelude::*;
 use gtk::cairo;
@@ -19,14 +20,6 @@ const HEAT_ROW: i32 = 16;
 fn ink(area: &gtk::DrawingArea) -> (f64, f64, f64) {
     let c = area.color();
     (f64::from(c.red()), f64::from(c.green()), f64::from(c.blue()))
-}
-
-/// The height of `value` against `max` in `height` pixels: at least a pixel for any value.
-pub fn bar_height(value: f64, max: f64, height: f64) -> f64 {
-    if value <= 0.0 || max <= 0.0 {
-        return 0.0;
-    }
-    (value / max * height).clamp(1.0, height)
 }
 
 /// Bars of `values`, each with its tooltip (`tips`), and the first and last bar's names under it.
@@ -61,14 +54,6 @@ pub fn bars(values: Vec<f64>, tips: Vec<String>, first: &str, last: &str) -> gtk
     under(&area, first, last)
 }
 
-/// Which of `count` slots across `width` pixels `x` is in.
-pub fn slot_at(x: f64, width: f64, count: usize) -> Option<usize> {
-    if count == 0 || width <= 0.0 || x < 0.0 || x >= width {
-        return None;
-    }
-    Some(((x / width * count as f64) as usize).min(count - 1))
-}
-
 /// A line through `points` (x and y as they come, both scaled to the area), and the first and
 /// last point's names under it.
 pub fn line(points: Vec<(f64, f64)>, first: &str, last: &str) -> gtk::Widget {
@@ -89,19 +74,6 @@ pub fn line(points: Vec<(f64, f64)>, first: &str, last: &str) -> gtk::Widget {
         let _ = cr.stroke();
     });
     under(&area, first, last)
-}
-
-/// `points` scaled into `width` × `height` pixels (y down, from 0 at the bottom); none for
-/// fewer than two.
-pub fn scale(points: &[(f64, f64)], width: f64, height: f64) -> Option<Vec<(f64, f64)>> {
-    if points.len() < 2 {
-        return None;
-    }
-    let (x0, x1) = points.iter().fold((f64::MAX, f64::MIN), |(a, b), (x, _)| (a.min(*x), b.max(*x)));
-    let top = points.iter().map(|(_, y)| *y).fold(0.0, f64::max);
-    let span = (x1 - x0).max(1.0);
-    let top = top.max(1.0);
-    Some(points.iter().map(|(x, y)| ((x - x0) / span * width, height - y / top * height + 1.0)).collect())
 }
 
 /// When in the week Claude was busy: a row per weekday (Monday first), a cell per hour, darker
@@ -140,14 +112,6 @@ pub fn heat(rows: &[[u32; 24]]) -> gtk::Widget {
     chart.append(&names);
     chart.append(&area);
     under(&chart, "0:00", "23:00")
-}
-
-/// How dark a heat cell of `n` is against the busiest `max`: from 0.25 for one, 1 for the busiest.
-pub fn shade(n: u32, max: u32) -> f64 {
-    if n == 0 || max == 0 {
-        return 0.0;
-    }
-    0.25 + 0.75 * f64::from(n) / f64::from(max)
 }
 
 /// Within a day's budget: GNOME's green.
@@ -229,40 +193,4 @@ fn under(chart: &impl IsA<gtk::Widget>, first: &str, last: &str) -> gtk::Widget 
     all.append(chart);
     all.append(&names);
     all.upcast()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bars_and_cells_are_sized_against_the_largest() {
-        assert_eq!(bar_height(50.0, 100.0, 120.0), 60.0);
-        // Anything is seen, nothing isn't drawn.
-        assert_eq!(bar_height(0.001, 100.0, 120.0), 1.0);
-        assert_eq!(bar_height(0.0, 100.0, 120.0), 0.0);
-        assert_eq!(bar_height(5.0, 0.0, 120.0), 0.0);
-        assert_eq!(shade(0, 9), 0.0);
-        assert_eq!(shade(9, 9), 1.0);
-        assert!(shade(1, 9) > 0.25 && shade(1, 9) < 0.4);
-        assert_eq!(shade(3, 0), 0.0);
-    }
-
-    #[test]
-    fn finds_the_bar_under_the_pointer() {
-        assert_eq!(slot_at(0.0, 100.0, 4), Some(0));
-        assert_eq!(slot_at(99.9, 100.0, 4), Some(3));
-        assert_eq!(slot_at(50.0, 100.0, 4), Some(2));
-        assert_eq!(slot_at(100.0, 100.0, 4), None);
-        assert_eq!(slot_at(-1.0, 100.0, 4), None);
-        assert_eq!(slot_at(10.0, 100.0, 0), None);
-    }
-
-    #[test]
-    fn scales_a_line_into_the_area() {
-        let points = [(1000.0, 0.0), (1500.0, 50.0), (2000.0, 100.0)];
-        let scaled = scale(&points, 200.0, 100.0).unwrap();
-        assert_eq!(scaled, [(0.0, 101.0), (100.0, 51.0), (200.0, 1.0)]);
-        assert_eq!(scale(&points[..1], 200.0, 100.0), None);
-    }
 }

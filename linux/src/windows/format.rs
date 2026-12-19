@@ -5,6 +5,7 @@ use crate::i18n::{f, t};
 use crate::state::{Web, WebPhase};
 use trayward_core::i18n::{self, Lang};
 use trayward_core::mailbox::InboxRow;
+use trayward_core::os;
 
 /// A count with its thousands grouped: `12,345` (German `12.345`).
 pub fn count(n: u64) -> String {
@@ -28,6 +29,42 @@ pub fn duration(secs: i64) -> String {
         (0, h, m) => format!("{h}h {m:02}m"),
         (d, h, _) => f("{0}d {1}h", &[&d, &h]),
     }
+}
+
+/// How many of a list are shown at most (the rest: search for it).
+pub const SHOWN: usize = 200;
+
+/// What the note over a list says: how many there are, and how many of them show.
+pub fn shown_note(found: usize, all: usize) -> String {
+    match (found == all, found > SHOWN) {
+        (true, false) => f("{0} in all", &[&count(all as u64)]),
+        (true, true) => f("{0} in all; the first {1} shown, search for the rest", &[&count(all as u64), &SHOWN]),
+        (false, false) => f("{0} of {1} found", &[&count(found as u64), &count(all as u64)]),
+        (false, true) => {
+            f("{0} of {1} found; the first {2} shown", &[&count(found as u64), &count(all as u64), &SHOWN])
+        }
+    }
+}
+
+/// When something was, short: the local day and time.
+pub fn when(unix: i64) -> String {
+    format!("{} {}", os::local_date(unix), os::local_time(unix, false))
+}
+
+/// A count of prompts: `1 prompt`, `12 prompts`.
+pub fn prompts(n: u32) -> String {
+    if n == 1 { t("1 prompt").to_string() } else { f("{0} prompts", &[&n]) }
+}
+
+/// A count of sessions: `1 session`, `3 sessions`.
+pub fn sessions(n: u32) -> String {
+    if n == 1 { f("{0} session", &[&n]) } else { f("{0} sessions", &[&n]) }
+}
+
+/// What a chart's bucket starting at `at` (`bucket` seconds long) is called: its time within a
+/// day, else its day.
+pub fn bucket_name(at: i64, bucket: i64) -> String {
+    if bucket < 86_400 { os::local_time(at, false) } else { os::local_date(at) }
 }
 
 /// What the web companion's status row says: where it is (`web`, none while the tray doesn't
@@ -78,6 +115,26 @@ pub fn inbox_line(inbox: &InboxRow) -> String {
 mod tests {
     use super::*;
     use trayward_core::i18n::Choice;
+
+    #[test]
+    fn says_how_much_of_a_list_shows() {
+        i18n::set(Choice::English);
+        assert_eq!(shown_note(12, 12), "12 in all");
+        assert_eq!(shown_note(3, 12), "3 of 12 found");
+        assert_eq!(shown_note(900, 900), "900 in all; the first 200 shown, search for the rest");
+        assert_eq!(shown_note(300, 900), "300 of 900 found; the first 200 shown");
+    }
+
+    #[test]
+    fn counts_prompts_and_sessions() {
+        i18n::set(Choice::English);
+        assert_eq!((prompts(1).as_str(), prompts(12).as_str()), ("1 prompt", "12 prompts"));
+        assert_eq!((sessions(1).as_str(), sessions(3).as_str()), ("1 session", "3 sessions"));
+        // A day's buckets by their time, longer ones by their day.
+        assert_eq!(bucket_name(0, 3_600), os::local_time(0, false));
+        assert_eq!(bucket_name(0, 86_400), os::local_date(0));
+        assert_eq!(when(0), format!("{} {}", os::local_date(0), os::local_time(0, false)));
+    }
 
     #[test]
     fn says_how_the_web_companion_stands() {
