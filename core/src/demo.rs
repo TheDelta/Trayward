@@ -778,11 +778,7 @@ pub fn tools(asked: bool) -> crate::forge::Tools {
     let tool = |name: &str, version: &str, host: &str, token: bool| Tool {
         found: true,
         // Where it's installed on this system.
-        path: Some(if cfg!(windows) {
-            format!(r"C:\Program Files\{name}\{name}.exe")
-        } else {
-            format!("/usr/bin/{name}")
-        }),
+        path: Some(crate::os::system::program_path(name)),
         version: asked.then(|| version.to_string()),
         hosts: if asked {
             vec![Host { name: host.to_string(), ok: true, token, expires: token.then_some(expires) }]

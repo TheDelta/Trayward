@@ -201,7 +201,7 @@ fn vscode_ancestor(table: &std::collections::HashMap<u32, crate::win::ProcEntry>
         }
         at = e.parent;
         match table.get(&at) {
-            Some(p) if VSCODE_EXES.iter().any(|x| p.exe.eq_ignore_ascii_case(x)) => found = Some(at),
+            Some(p) if VSCODE_EXES.iter().any(|x| p.name.eq_ignore_ascii_case(x)) => found = Some(at),
             // Above VS Code's own processes: no need to look further.
             _ if found.is_some() => break,
             _ => {}
@@ -1453,7 +1453,7 @@ fn find_console(
     }
     // The consoles it may be in: those of the programs WSL starts a terminal's shell through.
     let table = crate::win::process_table();
-    let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.exe, distro)).map(|(p, _)| *p).collect();
+    let candidates: Vec<u32> = table.iter().filter(|(_, e)| wsl_host(&e.name, distro)).map(|(p, _)| *p).collect();
     if candidates.is_empty() {
         return Err(NoConsole::Nowhere);
     }
@@ -1612,7 +1612,7 @@ mod tests {
     use windows::core::w;
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, ProcEntry> {
-        rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, exe: exe.into() })).collect()
+        rows.iter().map(|&(pid, parent, exe)| (pid, ProcEntry { parent, name: exe.into() })).collect()
     }
 
     /// The text as key presses, each pressed and released; Enter on its own.

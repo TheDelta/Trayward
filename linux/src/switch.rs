@@ -178,14 +178,16 @@ mod tests {
     fn walks_up_from_the_session() {
         let table: HashMap<u32, ProcEntry> = [(900, 800), (800, 40), (40, 1), (1, 0)]
             .into_iter()
-            .map(|(pid, parent)| (pid, ProcEntry { parent, exe: String::new() }))
+            .map(|(pid, parent)| (pid, ProcEntry { parent, name: String::new() }))
             .collect();
         assert_eq!(ancestors(&table, 900), [900, 800, 40]);
         // Gone meanwhile: only itself, which has no window then.
         assert_eq!(ancestors(&table, 5000), [5000]);
         // A loop (pids reused while read) ends.
-        let looped: HashMap<u32, ProcEntry> =
-            [(7, 8), (8, 7)].into_iter().map(|(pid, parent)| (pid, ProcEntry { parent, exe: String::new() })).collect();
+        let looped: HashMap<u32, ProcEntry> = [(7, 8), (8, 7)]
+            .into_iter()
+            .map(|(pid, parent)| (pid, ProcEntry { parent, name: String::new() }))
+            .collect();
         assert_eq!(ancestors(&looped, 7), [7, 8]);
     }
 

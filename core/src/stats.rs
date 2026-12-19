@@ -2337,7 +2337,7 @@ pub struct Storage {
 
 /// What this PC's own Claude Code folder is called next to WSL's: the system's name.
 fn this_system() -> String {
-    if cfg!(windows) { "Windows" } else { "Linux" }.to_string()
+    crate::os::system::name()
 }
 
 /// How much space Claude Code's files take in each of `roots`.

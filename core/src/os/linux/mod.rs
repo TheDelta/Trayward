@@ -2,7 +2,8 @@
 //! language (`LANGUAGE`, `LC_*`, `LANG`), changes in a folder (inotify), HTTPS and TLS
 //! over the system's OpenSSL (as a client and, for the web companion, as a server with the
 //! certificates and keys Trayward makes, `cert.rs`), secrets in the desktop's Secret Service,
-//! the PC's addresses (`net.rs`). Randomness, SHA-256 and window titles come from `other.rs`.
+//! the PC's addresses (`net.rs`), randomness and SHA-256 (OpenSSL's too). Window titles come from
+//! `other.rs` (none: only the GNOME extension and the desktop see them).
 
 use super::ProcEntry;
 use std::collections::HashMap;
@@ -10,15 +11,87 @@ use std::path::{Path, PathBuf};
 
 pub mod cert;
 pub mod http;
+
+/// What the core says of this system: its name, where its programs are, how a tool is installed.
+pub mod system {
+    use std::path::PathBuf;
+
+    /// Its name, as the storage page calls this PC's own Claude Code folder.
+    pub fn name() -> String {
+        "Linux".to_string()
+    }
+
+    /// VS Code's main programs, by the name the process list has for them: stable, Insiders.
+    pub const VSCODE_PROGRAMS: [&str; 2] = ["code", "code-insiders"];
+
+    /// Where GnuPG is installed when git doesn't say: the system's folders.
+    pub fn gpg_folders() -> Vec<PathBuf> {
+        ["/usr/bin", "/usr/local/bin"].iter().map(PathBuf::from).collect()
+    }
+
+    /// Whether a missing tool is installed with winget (else: from the system's packages).
+    pub const WINGET: bool = false;
+
+    /// Where a program `name` would be installed (the demo's made-up tools).
+    pub fn program_path(name: &str) -> String {
+        format!("/usr/bin/{name}")
+    }
+
+    /// The variable that names the user's home folder.
+    pub const HOME_VAR: &str = "HOME";
+
+    /// What a program's name may end in, in the order they're tried: nothing.
+    pub const PROGRAM_EXTENSIONS: &[&str] = &[""];
+
+    /// The PC's name on the network: the kernel's (a program started from the desktop rarely
+    /// has `HOSTNAME` set).
+    pub fn host_name() -> Option<String> {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::env::var("HOSTNAME")).ok()
+    }
+}
 pub mod net;
 pub mod secret;
 pub mod tls;
 
-#[allow(dead_code, reason = "Linux takes only the parts it has no own version of yet")]
+#[allow(dead_code, reason = "Linux takes only the parts it has no own version of (window titles)")]
 #[path = "../other.rs"]
 mod fallback;
 
-pub use fallback::{crypto, window_titles};
+pub use fallback::window_titles;
+
+/// Randomness and SHA-256 from the system's OpenSSL, which TLS links anyway.
+pub mod crypto {
+    /// Fills `out` with random bytes from OpenSSL's generator (seeded by the kernel).
+    pub fn random(out: &mut [u8]) -> Result<(), String> {
+        openssl::rand::rand_bytes(out).map_err(|e| format!("no random bytes: {e}"))
+    }
+
+    /// The SHA-256 hash of `data`.
+    pub fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
+        Ok(openssl::sha::sha256(data))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn hashes_and_draws_random_bytes() {
+            let hex = crate::os::hex;
+            assert_eq!(
+                hex(&super::sha256(b"abc").unwrap()),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+            // The same as the plain fallback's, for every length a block boundary touches.
+            for len in [0, 1, 55, 56, 63, 64, 65, 1000] {
+                let data: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
+                assert_eq!(super::sha256(&data), super::super::fallback::crypto::sha256(&data), "{len}");
+            }
+            let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+            super::random(&mut a).unwrap();
+            super::random(&mut b).unwrap();
+            assert_ne!(a, b);
+        }
+    }
+}
 
 /// A system library loaded at run time (see `os::sqlite`), by its versioned name
 /// (`libsqlite3.so.0`) from the system's library folders.
@@ -27,7 +100,12 @@ pub mod library {
     pub struct Library(std::ptr::NonNull<std::ffi::c_void>);
 
     impl Library {
+        /// The system library `name`, by its name alone: one with a `/` (a file's path) isn't
+        /// loaded, so only what the system's library folders hold can run its initialisers.
         pub fn load(name: &str) -> Option<Library> {
+            if name.contains('/') {
+                return None;
+            }
             let name = std::ffi::CString::new(name).ok()?;
             // SAFETY: `name` ends in a nul. Loading runs the library's initialisers, so only
             // a system library is loaded, by a name without a slash: the dynamic linker looks
@@ -62,7 +140,10 @@ pub fn current_path() -> Option<std::ffi::OsString> {
 
 /// What `/proc/<pid>/stat` says of a process (the reader WSL's sessions use too).
 fn stat(pid: u32) -> Option<super::proc_stat::Stat> {
-    super::proc_stat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    // Bytes, not text: the kernel cuts a name at 15 bytes, maybe inside a character, and a
+    // process whose name isn't UTF-8 is there all the same.
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    super::proc_stat::parse(&String::from_utf8_lossy(&bytes))
 }
 
 /// The environment of process `pid` as `/proc` holds it (`NAME=value`, each ended by a zero
@@ -127,13 +208,6 @@ fn ticks_per_second() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
-/// Whether the process `pid` started no later than `unix_secs` (a few seconds of
-/// slack). A file that names a pid (a lock) was written by that process only if so:
-/// Linux reuses pids. Unknown counts as yes.
-pub fn started_by(pid: u32, unix_secs: i64) -> bool {
-    process_started(pid).is_none_or(|s| s <= unix_secs.saturating_add(5))
-}
-
 /// When the process `pid` started, in unix seconds.
 pub fn process_started(pid: u32) -> Option<i64> {
     let (ticks, boot) = process_start_time(pid).zip(boot_time())?;
@@ -157,7 +231,7 @@ pub fn process_table() -> HashMap<u32, ProcEntry> {
     entries
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-        .filter_map(|pid| stat(pid).map(|s| (pid, ProcEntry { parent: s.parent, exe: s.name })))
+        .filter_map(|pid| stat(pid).map(|s| (pid, ProcEntry { parent: s.parent, name: s.name })))
         .collect()
 }
 
@@ -364,6 +438,7 @@ fn language_is_german(var: impl Fn(&str) -> Option<String>) -> bool {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
+    use crate::os::started_by;
 
     /// A process's environment and its parents are read for this user's processes only; none
     /// for one that isn't there.
@@ -398,10 +473,18 @@ mod tests {
         let table = process_table();
         let own = table.get(&me).unwrap();
         let name = exe.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(&own.exe), "{} {name}", own.exe);
+        assert!(name.starts_with(&own.name), "{} {name}", own.name);
         assert!(table.contains_key(&own.parent));
         trim_heap();
         std::thread::spawn(background_thread).join().unwrap();
+    }
+
+    /// A system library by its name loads; a file by its path never does.
+    #[test]
+    fn loads_system_libraries_by_name_only() {
+        assert!(library::Library::load("libc.so.6").is_some());
+        assert!(library::Library::load("/usr/lib64/libc.so.6").is_none());
+        assert!(library::Library::load("./libc.so.6").is_none());
     }
 
     #[test]

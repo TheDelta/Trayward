@@ -289,7 +289,9 @@ Windows: the key is pressed only if the dialog is still the one read.
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
 `~/.local/share/trayward/state.json`; the secrets (away mode's push service, the MQTT broker's
-password, the tokens for GitLab and GitHub) in your keyring. Out of the box only Anthropic's usage API is asked; what goes elsewhere
+password, the tokens for GitLab and GitHub) in your keyring. Where `XDG_CONFIG_HOME` or
+`XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
+`~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
 network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike on Windows, there's no update check: your
 distribution's packages update it.

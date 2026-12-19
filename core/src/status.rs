@@ -208,7 +208,7 @@ fn install_hint(forge: crate::forge::Forge, windows: bool) -> String {
 pub fn tool_status(forge: crate::forge::Forge, tool: &crate::forge::Tool) -> Status {
     if !tool.found {
         let tone = if tool.hosts.is_empty() { Tone::Plain } else { Tone::Warn };
-        return Status::new(tone, install_hint(forge, cfg!(windows)));
+        return Status::new(tone, install_hint(forge, crate::os::system::WINGET));
     }
     let parts: Vec<&str> = [tool.version.as_deref(), tool.path.as_deref()].into_iter().flatten().collect();
     Status::new(Tone::Good, format!("✓ {}", parts.join(" · ")))
@@ -370,7 +370,10 @@ mod tests {
         // A tool a host needs but that isn't there: in yellow.
         let needed = crate::forge::Tool { hosts: vec![host], ..Default::default() };
         let s = tool_status(crate::forge::Forge::GitLab, &needed);
-        assert_eq!((s.tone, s.text), (Tone::Warn, install_hint(crate::forge::Forge::GitLab, cfg!(windows))));
+        assert_eq!(
+            (s.tone, s.text),
+            (Tone::Warn, install_hint(crate::forge::Forge::GitLab, crate::os::system::WINGET))
+        );
         // A day with its year.
         assert!(day_with_year(1_800_000_000).ends_with(" 2027"), "{}", day_with_year(1_800_000_000));
     }

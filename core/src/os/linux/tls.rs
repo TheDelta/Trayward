@@ -73,23 +73,21 @@ pub struct TlsStream(SslStream<TcpStream>);
 impl TlsStream {
     /// Makes the TLS handshake with `host` over `tcp` and checks its certificate.
     pub fn connect(tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
-        connect_trusting(tcp, host, None)
+        connect_with(&client()?.build(), tcp, host)
     }
 }
 
-/// [`TlsStream::connect`], trusting `extra` too: a test's own certificate authority.
-pub(super) fn connect_trusting(
-    tcp: TcpStream,
-    host: &str,
-    extra: Option<&openssl::x509::X509>,
-) -> io::Result<TlsStream> {
+/// A client's TLS settings: TLS 1.2 or newer, the system's certificate authorities.
+pub(super) fn client() -> io::Result<openssl::ssl::SslConnectorBuilder> {
     let mut builder = SslConnector::builder(SslMethod::tls_client()).map_err(io::Error::other)?;
     builder.set_min_proto_version(Some(SslVersion::TLS1_2)).map_err(io::Error::other)?;
-    if let Some(ca) = extra {
-        builder.cert_store_mut().add_cert(ca.clone()).map_err(io::Error::other)?;
-    }
+    Ok(builder)
+}
+
+/// The TLS handshake with `host` over `tcp` by `connector`, its certificate checked.
+pub(super) fn connect_with(connector: &SslConnector, tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
     // The name is checked by the connector (and sent for SNI).
-    builder.build().connect(host, tcp).map(TlsStream).map_err(|e| match e {
+    connector.connect(host, tcp).map(TlsStream).map_err(|e| match e {
         HandshakeError::SetupFailure(e) => io::Error::other(e),
         HandshakeError::Failure(m) => io::Error::other(m.into_error()),
         // Only a socket that doesn't wait stops in the middle; this one waits, up to its time limit.
@@ -128,6 +126,13 @@ pub(super) mod testing {
     use openssl::x509::{X509, X509NameBuilder};
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// The client's settings, trusting the test's own certificate authority `ca` too.
+    pub fn trusting(ca: &X509) -> openssl::ssl::SslConnector {
+        let mut builder = super::client().unwrap();
+        builder.cert_store_mut().add_cert(ca.clone()).unwrap();
+        builder.build()
+    }
 
     fn key() -> PKey<Private> {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
@@ -194,6 +199,11 @@ pub(super) mod testing {
 mod tests {
     use super::*;
 
+    /// [`connect_with`] the client's settings, trusting a test's own certificate authority too.
+    fn connect_trusting(tcp: TcpStream, host: &str, ca: &openssl::x509::X509) -> io::Result<TlsStream> {
+        connect_with(&testing::trusting(ca), tcp, host)
+    }
+
     fn tcp(port: u16) -> TcpStream {
         let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
         tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
@@ -203,7 +213,7 @@ mod tests {
     #[test]
     fn talks_to_a_server_it_trusts() {
         let (ca, port, server) = testing::serve(b"hello back");
-        let mut tls = connect_trusting(tcp(port), "localhost", Some(&ca)).unwrap();
+        let mut tls = connect_trusting(tcp(port), "localhost", &ca).unwrap();
         tls.write_all(b"hello\r\n\r\n").unwrap();
         tls.flush().unwrap();
         let mut got = Vec::new();
@@ -220,7 +230,7 @@ mod tests {
         server.join().unwrap();
         // Trusted, but for another name.
         let (ca, port, server) = testing::serve(b"");
-        assert!(connect_trusting(tcp(port), "example.org", Some(&ca)).is_err());
+        assert!(connect_trusting(tcp(port), "example.org", &ca).is_err());
         server.join().unwrap();
     }
 
@@ -256,7 +266,7 @@ mod tests {
             got
         });
         let ca = openssl::x509::X509::from_der(certificate.ca_der()).unwrap();
-        let mut tls = connect_trusting(tcp(port), "192.168.1.20", Some(&ca)).unwrap();
+        let mut tls = connect_trusting(tcp(port), "192.168.1.20", &ca).unwrap();
         assert_eq!(tls.0.ssl().version_str(), "TLSv1.3");
         tls.write_all(b"hello").unwrap();
         let mut back = Vec::new();
