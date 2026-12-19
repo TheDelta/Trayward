@@ -35,7 +35,7 @@ const steps = [
           ["cargo", "doc", "--no-deps", "--document-private-items", "--workspace", "--locked"],
         ],
         // Known vulnerabilities, licenses, sources of the crates (deny.toml)
-        ["cargo-deny (dependencies)", ["cargo-deny", "--locked", "check"]],
+        ["cargo-deny (dependencies)", ["cargo-deny", "--locked", "--workspace", "check"]],
         // Every crate in the exe ships its license text (the release's THIRD-PARTY-LICENSES.txt)
         ["Third-party licenses", [python, "scripts/licenses.py"]],
       ]

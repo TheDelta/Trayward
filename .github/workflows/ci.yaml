@@ -173,7 +173,7 @@ jobs:
           tool: cargo-deny@0.21.0
 
       - name: cargo-deny
-        run: cargo-deny --locked check
+        run: cargo-deny --locked --workspace check
 
       # The release attaches the crates' license texts: each crate must ship one
       - name: Third-party licenses

@@ -259,8 +259,10 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   (`rustfmt.toml`): 120 columns, `use_small_heuristics = "Max"`.
 - **Dependencies** (`deny.toml`, cargo-deny 0.21.0): RustSec advisories (vulnerable,
   unmaintained, yanked), licenses MIT or Apache-2.0 (exceptions by crate name: `foldhash`
-  Zlib, `unicode-ident` Unicode-3.0), crates.io only, no wildcard versions; two versions
-  of a crate only warn. CI's "Rust dependencies" job installs it prebuilt
+  Zlib, `unicode-ident` Unicode-3.0, `target-lexicon` Apache-2.0 with LLVM's exception, build
+  time only), crates.io only, no wildcard versions; two versions of a crate only warn. It checks
+  every crate of the workspace (`--workspace`: the Linux app isn't a default member) with every
+  feature (`all-features`: the GTK windows' crates ship in the Linux packages). CI's "Rust dependencies" job installs it prebuilt
   (taiki-e/install-action, checksums); locally `cargo install --locked`. Its version
   follows the 3-day rule like everything else.
 - **Third-party licenses** (`scripts/licenses.py`): MIT and Apache-2.0 want their text
