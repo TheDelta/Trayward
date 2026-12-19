@@ -78,14 +78,16 @@ pub fn storage_label(name: &str) -> Option<&'static str> {
 
 /// What a session's own files are (`stats::SessionData::storage`), in the app's language; a
 /// folder of its own that isn't known by its name.
-pub fn session_file_label(label: &str) -> String {
-    match label {
-        "Transcript" => t("Transcript"),
-        "Subagent transcripts" => t("Subagent transcripts"),
-        "Saved tool output" => t("Saved tool output"),
-        "File history" => t("File history"),
-        "Session environment" => t("Session environment"),
-        other => return other.to_string(),
+pub fn session_file_label(u: &crate::stats::Usage) -> String {
+    use crate::stats::Part;
+    match u.part {
+        Some(Part::Transcript) => t("Transcript"),
+        Some(Part::SubagentTranscripts) => t("Subagent transcripts"),
+        Some(Part::ToolOutput) => t("Saved tool output"),
+        Some(Part::FileHistory) => t("File history"),
+        Some(Part::Environment) => t("Session environment"),
+        Some(Part::Kept) => t("Kept statistics"),
+        None => return u.label.clone(),
     }
     .to_string()
 }
@@ -569,15 +571,38 @@ mod tests {
 
     #[test]
     fn names_a_sessions_files_in_the_apps_language() {
+        use crate::stats::{Part, Usage};
+        let file = |part: Option<Part>, label: &str| Usage {
+            label: part.map_or_else(|| label.to_string(), |p| p.english().to_string()),
+            path: std::path::PathBuf::new(),
+            size: Default::default(),
+            dir: false,
+            part,
+        };
         i18n::set(Choice::German);
-        assert_eq!(session_file_label("Transcript"), "Transkript");
-        assert_eq!(session_file_label("Subagent transcripts"), "Transkripte der Subagenten");
-        assert_eq!(session_file_label("Session environment"), "Sitzungsumgebung");
-        // A folder it doesn't know: by its own name.
-        assert_eq!(session_file_label("memory"), "memory");
+        assert_eq!(session_file_label(&file(Some(Part::Transcript), "")), "Transkript");
+        assert_eq!(session_file_label(&file(Some(Part::SubagentTranscripts), "")), "Transkripte der Subagenten");
+        assert_eq!(session_file_label(&file(Some(Part::Environment), "")), "Sitzungsumgebung");
+        // A session whose transcript is gone: its kept statistics.
+        assert_eq!(session_file_label(&file(Some(Part::Kept), "")), "Behaltene Statistik");
+        // A folder it doesn't know: by its own name, also one called like a part.
+        assert_eq!(session_file_label(&file(None, "memory")), "memory");
+        assert_eq!(session_file_label(&file(None, "Transcript")), "Transcript");
+        // Every part has its German.
+        let parts = [
+            Part::Transcript,
+            Part::SubagentTranscripts,
+            Part::ToolOutput,
+            Part::FileHistory,
+            Part::Environment,
+            Part::Kept,
+        ];
+        for part in parts {
+            assert_ne!(session_file_label(&file(Some(part), "")), part.english(), "{part:?}");
+        }
         i18n::set(Choice::English);
-        assert_eq!(session_file_label("File history"), "File history");
-        assert_eq!(session_file_label("Saved tool output"), "Saved tool output");
+        assert_eq!(session_file_label(&file(Some(Part::FileHistory), "")), "File history");
+        assert_eq!(session_file_label(&file(Some(Part::ToolOutput), "")), "Saved tool output");
     }
 
     #[test]

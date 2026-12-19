@@ -421,4 +421,7 @@ pub const DE: Table = &[
     ("Nothing yet: what phones send, answer or try shows here.", "Noch nichts: Was Handys senden, beantworten oder versuchen, steht hier."),
     ("What phones sent, answered and tried here: wrong PINs, requests to pair. Only on this PC, for 30 days, a text's start only.", "Was Handys hier gesendet, beantwortet und versucht haben: falsche PINs, Kopplungsanfragen. Nur auf diesem PC, 30 Tage lang, von einem Text nur der Anfang."),
     ("Allow it again in the web companion's settings, if it was you.", "Erlaube es in den Einstellungen des Web-Begleiters wieder, wenn du es warst."),
+    ("Kept statistics", "Behaltene Statistik"),
+    ("{0} API value · Claude worked {1}", "{0} API-Wert · Claude hat {1} gearbeitet"),
+    ("At this pace, around {0} (resets {1})", "Bei diesem Tempo etwa {0} (Reset {1})"),
 ];

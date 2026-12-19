@@ -1208,7 +1208,7 @@ mod tests {
     use super::weeks::limit_rows;
     use super::*;
     use crate::i18n;
-    use crate::stats::{Activity, DAY, HOUR, Turn};
+    use crate::stats::{Activity, DAY, HOUR, Part, Turn};
     use trayward_core::lists::matches;
 
     #[test]
@@ -1437,11 +1437,12 @@ mod tests {
         summary.agent_output = 54_000;
         summary.agent_cost = 1.25;
         let dir = PathBuf::from(r"C:\nowhere\.claude\projects\C--dev-shop");
-        let usage = |label: &str, path: PathBuf, bytes: u64, is_dir: bool| Usage {
-            label: label.into(),
+        let usage = |part: Part, path: PathBuf, bytes: u64, is_dir: bool| Usage {
+            label: part.english().into(),
             path,
             size: Size { bytes, files: bytes / 4000 + 1 },
             dir: is_dir,
+            part: Some(part),
         };
         SessionData {
             id: id.into(),
@@ -1450,9 +1451,9 @@ mod tests {
             kept: false,
             context: stats.replies.iter().map(|r| (r.at, r.tokens.context())).collect(),
             storage: vec![
-                usage("Transcript", dir.join(format!("{id}.jsonl")), 2_400_000, false),
-                usage("Subagent transcripts", dir.join(id).join("subagents"), 800_000, true),
-                usage("File history", dir.join("file-history"), 40_000, true),
+                usage(Part::Transcript, dir.join(format!("{id}.jsonl")), 2_400_000, false),
+                usage(Part::SubagentTranscripts, dir.join(id).join("subagents"), 800_000, true),
+                usage(Part::FileHistory, dir.join("file-history"), 40_000, true),
             ],
             memory_files: Some(3),
             agents: agent_runs(agents),
@@ -1587,6 +1588,7 @@ mod tests {
             path: root.join(label),
             size: Size { bytes, files: bytes / 1000 + 1 },
             dir,
+            part: None,
         };
         let names = [
             "projects",
