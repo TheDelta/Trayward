@@ -116,10 +116,10 @@ pub fn main() -> i32 {
     }
 }
 
-/// `trayward-gtk`: next to this program (as installed, or built), else on PATH.
+/// `trayward-gtk` next to this program (as installed, or built): the one the tray trusts
+/// (`tray.rs`), so never one found elsewhere on PATH.
 fn windows_program() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.with_file_name("trayward-gtk");
-    if beside.is_file() { Some(beside) } else { os::find_program("trayward-gtk") }
+    crate::program::windows().filter(|p| p.is_file())
 }
 
 fn run(demo: bool) -> Result<(), String> {
@@ -139,6 +139,10 @@ fn run(demo: bool) -> Result<(), String> {
     trayward_core::i18n::set(app.prefs.language.choice());
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
+    // Start at login names the program as it is now (moved, or installed from a package since).
+    if !demo {
+        let _ = autostart::renew();
+    }
     app.read_secrets();
     app.configure_web();
     app.idle.set(app.prefs.away);

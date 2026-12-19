@@ -3,7 +3,8 @@
 //! show) with its menu as `com.canonical.dbusmenu`. It answers what the tray asks (the
 //! icon, the tooltip, the menu) from the current [`View`], says when something changed,
 //! and hands the menu's clicks to the app as [`Action`]s. Any program on the session's
-//! bus can call it: what it's sent is checked, and nothing it's sent can end the app.
+//! bus can call it: what it's sent is checked, so nothing it's sent can crash the app, but a
+//! menu click it sends (Quit, a switch) does what the click does, as the tray's own would.
 //!
 //! Trayward's GNOME Shell extension (`gnome-shell/`) reads the same view as JSON
 //! (`io.github.thedelta.Trayward.Panel1`) and draws it in the top bar; while it runs, the item
@@ -283,8 +284,9 @@ impl ItemState {
         Ok(msg.method_return())
     }
 
-    /// The view for the extension: the bars with their levels, the label, the tooltip and the
-    /// menu's entries with the ids a click names.
+    /// The view for the extension: the bars with their levels, the label, the tooltip, its lines
+    /// the menu doesn't have (the top bar has no tooltip: the extension shows them atop the menu)
+    /// and the menu's entries with the ids a click names.
     fn panel_json(&self) -> serde_json::Value {
         let level = |used: Option<f64>| {
             used.map(|u| match Level::of(u) {
@@ -564,13 +566,18 @@ fn introspect(path: &str) -> String {
 /// Whether `msg` comes from Trayward's settings window (`trayward-gtk` next to this program):
 /// the bus says which process sent it, `/proc` which program that process runs. Kept per sender in
 /// `known`: the bus never gives a connection's unique name to another, so asking once is enough
-/// (and the loop waits for the bus only on a sender's first call).
+/// (and the loop waits for the bus only on a sender's first call). A bus that didn't answer in
+/// time is asked again on the next call, not taken as a no for good.
+///
+/// A hurdle, not a boundary: a program of the user's can still run its code inside
+/// `trayward-gtk` (`LD_PRELOAD`, a GTK module) or hand its connection to one. What it keeps out is
+/// any program on the bus asking for the pairing code or a dialog's keys by just calling.
 fn settings_window_calls(conn: &LocalConnection, msg: &Message, known: &RefCell<HashMap<String, bool>>) -> bool {
     let Some(sender) = msg.sender() else { return false };
     if let Some(&ok) = known.borrow().get(&*sender) {
         return ok;
     }
-    let ok = asks_from_settings_window(conn, &sender);
+    let Some(ok) = asks_from_settings_window(conn, &sender) else { return false };
     let mut known = known.borrow_mut();
     // Old windows' names: a few are enough, they never come back.
     if known.len() >= 32 {
@@ -580,13 +587,15 @@ fn settings_window_calls(conn: &LocalConnection, msg: &Message, known: &RefCell<
     ok
 }
 
-fn asks_from_settings_window(conn: &LocalConnection, sender: &str) -> bool {
+/// Whether `sender` runs the settings window next to this program; `None` when the bus didn't say
+/// which process it is.
+fn asks_from_settings_window(conn: &LocalConnection, sender: &str) -> Option<bool> {
     let bus = conn.with_proxy(BUS, "/org/freedesktop/DBus", std::time::Duration::from_millis(500));
     let pid: Result<(u32,), _> = bus.method_call(BUS, "GetConnectionUnixProcessID", (sender,));
-    let Ok((pid,)) = pid else { return false };
-    let Some(theirs) = trayward_core::os::process_image(pid) else { return false };
-    let ours = std::env::current_exe().ok().map(|me| me.with_file_name("trayward-gtk"));
-    ours.is_some_and(|ours| std::fs::canonicalize(&ours).is_ok_and(|ours| ours == theirs))
+    let (pid,) = pid.ok()?;
+    let Some(theirs) = trayward_core::os::process_image(pid) else { return Some(false) };
+    let ours = crate::program::windows();
+    Some(ours.is_some_and(|ours| std::fs::canonicalize(&ours).is_ok_and(|ours| ours == theirs)))
 }
 
 /// The tray item on a connection: its name, its objects, and the tray it registered with.
@@ -616,9 +625,10 @@ impl Item {
         conn.start_receive(
             MatchRule::new_method_call(),
             Box::new(move |msg, conn| {
-                // The web companion's pairing only for Trayward's own settings window: another
-                // program of the user's could otherwise read the code and allow its own phone. The
-                // settings' state (logins to GitLab and GitHub, the GPG key) only for it too.
+                // The web companion's pairing only for Trayward's own settings window, so a
+                // program on the bus can't just ask for the code and allow its own phone (see
+                // `settings_window_calls`: a hurdle, not a boundary). The settings' state (logins
+                // to GitLab and GitHub, the GPG key) and the live view's dialog only for it too.
                 let interface = msg.interface();
                 let member = msg.member();
                 let theirs = interface.as_deref() == Some(WEB)
