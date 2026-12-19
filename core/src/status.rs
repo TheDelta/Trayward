@@ -51,8 +51,7 @@ impl Status {
 /// what's missing. Yellow when a tool that's needed isn't there or isn't logged in.
 pub fn forge_status(on: bool, tools: &crate::forge::Tools) -> Status {
     if on && !tools.asked {
-        // (In English: the card translates what it's given.)
-        return Status::new(Tone::Busy, "Checking glab and gh…");
+        return Status::new(Tone::Busy, t("Checking glab and gh…"));
     }
     // What to say of a tool, whether something is wrong with it, whether a login works.
     let of = |name: &str, tool: &crate::forge::Tool| {
@@ -84,38 +83,37 @@ pub fn forge_status(on: bool, tools: &crate::forge::Tools) -> Status {
 /// How the GPG key timer's setup stands, for its card. Switched off, nothing is
 /// run: whether GnuPG (and git) are installed. Switched on: what's missing in
 /// yellow (git, its signing with GPG, GnuPG, the key, an answer from gpg-agent), or
-/// in green that it watches the key, and whether the key is unlocked. Whole texts
-/// are given in English: the card translates them.
+/// in green that it watches the key, and whether the key is unlocked.
 pub fn gpg_status(on: bool, check: Option<crate::gpg::Check>) -> Status {
     use crate::gpg::{Check, Missing};
-    const ABOUT: &str = "How long your key stays unlocked";
+    let about = || t("How long your key stays unlocked");
     match (on, check) {
         (false, Some(Check::Found { git, gpg })) => {
-            let mut parts = vec![t(ABOUT), if gpg { t("GnuPG found") } else { t("GnuPG not found") }];
+            let mut parts = vec![about(), if gpg { t("GnuPG found") } else { t("GnuPG not found") }];
             if !git {
                 parts.push(t("git not found"));
             }
             Status::new(Tone::Plain, parts.join(" · "))
         }
-        (false, _) => Status::new(Tone::Plain, ABOUT),
-        (true, None | Some(Check::Found { .. })) => Status::new(Tone::Busy, "Checking git and GnuPG…"),
+        (false, _) => Status::new(Tone::Plain, about()),
+        (true, None | Some(Check::Found { .. })) => Status::new(Tone::Busy, t("Checking git and GnuPG…")),
         (true, Some(Check::Missing(why))) => Status::new(
             Tone::Warn,
             match why {
-                Missing::Git => "git not found",
-                Missing::NotSigning => "git doesn't sign commits (commit.gpgsign is off)",
-                Missing::OtherFormat => "git signs with SSH or X.509, not GnuPG (gpg.format)",
-                Missing::GnuPg => "GnuPG not found",
-                Missing::Key => "GnuPG has no key that git signs with",
-                Missing::Agent => "gpg-agent didn't answer about the key",
+                Missing::Git => t("git not found"),
+                Missing::NotSigning => t("git doesn't sign commits (commit.gpgsign is off)"),
+                Missing::OtherFormat => t("git signs with SSH or X.509, not GnuPG (gpg.format)"),
+                Missing::GnuPg => t("GnuPG not found"),
+                Missing::Key => t("GnuPG has no key that git signs with"),
+                Missing::Agent => t("gpg-agent didn't answer about the key"),
             },
         ),
         (true, Some(Check::Ready { running, cached })) => Status::new(
             Tone::Good,
             match (running, cached) {
-                (false, _) => "✓ git signs with GnuPG · gpg-agent not running",
-                (true, true) => "✓ git signs with GnuPG · key unlocked",
-                (true, false) => "✓ git signs with GnuPG · key locked",
+                (false, _) => t("✓ git signs with GnuPG · gpg-agent not running"),
+                (true, true) => t("✓ git signs with GnuPG · key unlocked"),
+                (true, false) => t("✓ git signs with GnuPG · key locked"),
             },
         ),
     }

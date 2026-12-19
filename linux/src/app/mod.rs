@@ -326,12 +326,6 @@ fn launch(program: &Path, args: &[&str]) {
         .map(|mut child| std::thread::spawn(move || child.wait()));
 }
 
-/// A status line as the settings window shows it: its text translated (whole ones come in
-/// English, `status`).
-fn line(s: status::Status) -> status::Status {
-    status::Status { text: trayward_core::i18n::tr(&s.text), ..s }
-}
-
 /// A line for whoever started it from a terminal (at login, nobody reads it).
 #[allow(clippy::print_stderr, reason = "the one way to say why it can't run, when started from a terminal")]
 fn say(text: &str) {
@@ -473,7 +467,7 @@ impl App {
     fn on_forge(&mut self, next: forge::Snapshot) {
         let news = forge::news(&self.forges.last, &next);
         self.forges.last = next;
-        if !self.prefs.forge || !self.prefs.forge_notify || self.started.elapsed() < refresh::STARTUP_QUIET {
+        if !self.prefs.forge || !self.prefs.forge_notify || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let Some(news) = forge::Announcement::of(news) else { return };
@@ -492,24 +486,21 @@ impl App {
         let tools = &self.forges.last.tools;
         let programs = [(forge::Forge::GitLab, &tools.glab), (forge::Forge::GitHub, &tools.gh)]
             .into_iter()
-            .map(|(f, tool)| state::Tool {
-                name: forge::program(f).to_string(),
-                line: line(status::tool_status(f, tool)),
-            })
+            .map(|(f, tool)| state::Tool { name: forge::program(f).to_string(), line: status::tool_status(f, tool) })
             .collect();
         // The page scrolls: every host, so each can get a token.
         let hosts = status::host_rows(tools, usize::MAX)
             .into_iter()
             .map(|(f, host)| {
-                let line = line(status::host_status(f, &host, tools, now()));
+                let line = status::host_status(f, &host, tools, now());
                 state::Host { forge: f, name: host.name, token: host.token, line }
             })
             .collect();
         let waits = |id: &str| self.saved.sessions.get(id).is_some_and(|s| s.status == Status::NeedsInput);
         state::State {
             live: self.live.dialog(self.live.following().is_some_and(waits)),
-            gpg: line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
-            forge: state::Forges { line: line(status::forge_status(self.prefs.forge, tools)), tools: programs, hosts },
+            gpg: status::gpg_status(self.prefs.gpg_timer, self.gpg_check),
+            forge: state::Forges { line: status::forge_status(self.prefs.forge, tools), tools: programs, hosts },
             mailbox: self.mailbox_state(),
             extensions: self.extensions_state(),
             menu: state::Menu {
@@ -569,7 +560,7 @@ impl App {
         before: &[codex::Session],
         next: &[codex::Session],
     ) {
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let prev = |id: &str| before.iter().find(|s| s.id == id).map(|s| s.status);
@@ -596,7 +587,7 @@ impl App {
     /// Copilot's monthly limit at the weekly limit's warning level, and at 95 %: once per
     /// month each (the core's rules), remembered across restarts.
     fn warn_copilot(&mut self, conn: &LocalConnection) {
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let Some((limit, reset)) = self.copilot_shown().and_then(|q| Some((q.limit, q.limit.resets_at?))) else {
@@ -1048,7 +1039,7 @@ impl App {
     /// minutes (the core's rule): a notification with the cache's sound, and to the phone in away
     /// mode when that's switched on.
     fn warn_caches(&mut self, conn: &LocalConnection) {
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         // Waiting for the user: needing them, or done (also one seen, for a while), as on Windows.
@@ -1181,7 +1172,7 @@ impl App {
     /// the start, when what's found isn't news.
     /// One sound goes with them, as on Windows: "needs you" if one does, else "done".
     fn announce(&mut self, before: &HashMap<String, Status>, conn: &LocalConnection) {
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let sessions = &self.saved.sessions;
@@ -1540,7 +1531,7 @@ impl App {
     /// waits for the next reading rather than be lost before the desktop shows notifications.
     fn warn_limits(&mut self, conn: &LocalConnection) {
         let Some(u) = self.saved.usage else { return };
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let t = now();
@@ -1555,7 +1546,7 @@ impl App {
     /// Limits that were nearly used up and have just reset.
     fn announce_freed(&mut self, conn: &LocalConnection) {
         let Some(u) = self.saved.usage else { return };
-        if self.started.elapsed() < refresh::STARTUP_QUIET {
+        if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let free = alerts::freed(&u, &self.saved.warned, now());
@@ -1580,7 +1571,7 @@ impl App {
     /// [`App::summarize_week`] at `t` (unix seconds).
     fn summarize_week_at(&mut self, t: i64) {
         let on = self.prefs.week_summary && self.prefs.notifications;
-        if !on || self.week_pending.is_some() || self.started.elapsed() < refresh::STARTUP_QUIET {
+        if !on || self.week_pending.is_some() || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let given = self.saved.summary_week;
@@ -1684,7 +1675,7 @@ mod tests {
                 events,
             });
             // Long enough ago that what comes is news.
-            app.started = Instant::now().checked_sub(refresh::STARTUP_QUIET * 2).unwrap();
+            app.started = Instant::now().checked_sub(alerts::STARTUP_QUIET * 2).unwrap();
             app.changed = false;
             Some(Test {
                 app,

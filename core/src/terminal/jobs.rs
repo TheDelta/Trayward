@@ -4,7 +4,7 @@
 //! it and from what the keys did ([`super::Typed`]).
 
 use super::{Press, Typed};
-use crate::i18n::{f, t};
+use crate::i18n::t;
 use crate::sessions::Status;
 use crate::web::page::{Done, Job};
 use crate::web::router::NotNow;
@@ -177,12 +177,14 @@ pub fn refusal(ask: Ask, why: Why) -> String {
 /// What the PC says of a phone's job (a bubble, a notification): who did what, or whose wasn't
 /// done (`done`), with what it sent or picked; none for reading a dialog, which changes nothing.
 pub fn headline(job: &Job, done: bool) -> Option<String> {
-    let device = match job {
+    use crate::web::activity::{self, Kind};
+    let (kind, device) = match job {
         Job::Look(_) => return None,
-        Job::Send(sent) => &sent.device,
-        Job::Answer(_, _, device) | Job::Stop(_, device) => device,
+        Job::Send(sent) => (Kind::Sent, &sent.device),
+        Job::Answer(_, _, device) => (Kind::Answered, device),
+        Job::Stop(_, device) => (Kind::Stopped, device),
     };
-    let device = if device.name.is_empty() { t("A phone").to_string() } else { device.name.clone() };
+    let device = activity::phone(&device.name);
     let quote = match job {
         // As the activity log shows it: line breaks as ⏎, cut at as many characters.
         Job::Send(sent) => crate::web::activity::clean(&sent.text, crate::web::activity::QUOTE),
@@ -193,14 +195,7 @@ pub fn headline(job: &Job, done: bool) -> Option<String> {
         },
         Job::Stop(..) | Job::Look(_) => String::new(),
     };
-    Some(match (job, done) {
-        (Job::Send(_), true) => f("{0} sent: {1}", &[&device, &quote]),
-        (Job::Send(_), false) => f("{0}'s text wasn't sent: {1}", &[&device, &quote]),
-        (Job::Answer(..), true) => f("{0} answered: {1}", &[&device, &quote]),
-        (Job::Answer(..), false) => f("{0}'s answer wasn't given: {1}", &[&device, &quote]),
-        (_, true) => f("{0} stopped the turn", &[&device]),
-        (_, false) => f("{0} couldn't stop the turn", &[&device]),
-    })
+    Some(activity::job_headline(kind, done, &device, &quote))
 }
 
 /// What the phone hears once the helper is through with a job that presses keys.

@@ -365,7 +365,7 @@ sleep 0.2
 tmux -L "$n" display-message -p -t "$n" '#{socket_path} #{pane_id}'"#;
         let said = sh(start, &[&name, &log, fake, &log, mode, draft]);
         let (socket, pane) = said.trim().rsplit_once(' ').map(|(s, p)| (s.to_string(), p.to_string())).unwrap();
-        let tmux = Tmux::new(TestShell, socket, pane, Instant::now() + Duration::from_secs(60));
+        let tmux = Tmux::tmux(TestShell, socket, pane, Instant::now() + Duration::from_secs(60));
         let said = work(&tmux);
         std::thread::sleep(Duration::from_millis(500));
         let read = sh(r#"cat "$2"; tmux -L "$1" kill-server; rm -f "$2" "$2.ready""#, &[&name, &log]);

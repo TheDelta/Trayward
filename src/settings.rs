@@ -476,12 +476,6 @@ impl Prefs {
         }
     }
 
-    /// A push service's priority for a kind of push; `None`: Default (none sent),
-    /// and always for a service that takes none.
-    pub fn priority(&self, service: Service, kind: Away) -> Option<u8> {
-        self.priorities(service).and_then(|p| p.get(kind as usize).copied().flatten())
-    }
-
     /// Away mode's settings, for the core's decisions.
     pub fn away_settings(&self) -> crate::away::Settings {
         crate::away::Settings {
@@ -494,29 +488,7 @@ impl Prefs {
 
     /// The priority for a kind of push to the saved push service.
     pub fn push_priority(&self, kind: Away) -> Option<u8> {
-        self.push.as_ref().and_then(|c| self.priority(c.service(), kind))
-    }
-
-    /// Sets a service's priority for a kind; one it doesn't take is Default.
-    pub fn set_priority(&mut self, service: Service, kind: Away, priority: Option<u8>) {
-        let priority = priority.filter(|p| service.priorities().is_some_and(|r| r.contains(p)));
-        let kept = match service {
-            Service::Ntfy => &mut self.ntfy_priorities,
-            Service::Gotify => &mut self.gotify_priorities,
-            Service::Discord | Service::Slack | Service::Webhook => return,
-        };
-        if let Some(p) = kept.get_mut(kind as usize) {
-            *p = priority;
-        }
-    }
-
-    /// A service's priorities, one for each kind of push (none: it takes none).
-    fn priorities(&self, service: Service) -> Option<&[Option<u8>; 3]> {
-        match service {
-            Service::Ntfy => Some(&self.ntfy_priorities),
-            Service::Gotify => Some(&self.gotify_priorities),
-            Service::Discord | Service::Slack | Service::Webhook => None,
-        }
+        self.push.as_ref().and_then(|c| self.priorities.get(c.service(), kind))
     }
 }
 
@@ -634,13 +606,11 @@ pub struct Prefs {
     pub away_cache: bool,
     /// Send the agent's last reply along with each push (Claude Code's sessions).
     pub away_reply: bool,
-    /// Gotify's priority for each kind of push (0 to 10), in [`Away::ALL`]'s order;
-    /// `None` ("Default") sends none, and Gotify uses the one set for the app there.
-    pub gotify_priorities: [Option<u8>; 3],
-    /// ntfy's priority for each kind of push (1 min to 5 urgent), the same way;
-    /// `None` sends none, and ntfy uses its default (3). Its own, so that switching
-    /// services never carries over a value the other doesn't take.
-    pub ntfy_priorities: [Option<u8>; 3],
+    /// The priority of each kind of push for ntfy (1 min to 5 urgent) and Gotify (0 to 10),
+    /// each its own, so that switching services never carries over a value the other doesn't
+    /// take; `None` ("Default") sends none: ntfy uses its default (3), Gotify the one set for
+    /// the app there.
+    pub priorities: crate::away::Priorities,
     /// Where pushes go: the service and what it needs (see `push`).
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
@@ -839,8 +809,7 @@ impl Prefs {
             away_done: true,
             away_cache: false,
             away_reply: false,
-            gotify_priorities: [None; 3],
-            ntfy_priorities: [None; 3],
+            priorities: crate::away::Priorities::default(),
             push: None,
             update_check: true,
             hooks_tip: true,
@@ -931,8 +900,10 @@ pub fn prefs() -> Prefs {
         away_cache: read_dword("AwayCache") == Some(1),
         away_reply: read_dword("AwayReply") == Some(1),
         // Default (none sent) unless one is chosen.
-        gotify_priorities: priorities_read(Service::Gotify),
-        ntfy_priorities: priorities_read(Service::Ntfy),
+        priorities: crate::away::Priorities {
+            ntfy: priorities_read(Service::Ntfy),
+            gotify: priorities_read(Service::Gotify),
+        },
         push: push_config(),
         update_check: on("UpdateCheck"),
         hooks_tip: on("HooksTip"),
@@ -1036,7 +1007,7 @@ pub fn set_prefs(p: &Prefs) {
     for service in PRIORITY_SERVICES {
         for kind in Away::ALL {
             if let Some(name) = priority_value(service, kind) {
-                write_dword(name, priority_stored(service, p.priority(service, kind)));
+                write_dword(name, priority_stored(service, p.priorities.get(service, kind)));
             }
         }
     }
@@ -1183,8 +1154,8 @@ mod tests {
         // Pushes carry no reply until that's switched on.
         assert!(!p.away_reply);
         // Gotify gets no priority: the app's own in Gotify; ntfy none either: its default, 3.
-        assert!(Away::ALL.iter().all(|k| p.priority(Service::Gotify, *k).is_none()));
-        assert!(Away::ALL.iter().all(|k| p.priority(Service::Ntfy, *k).is_none()));
+        assert!(Away::ALL.iter().all(|k| p.priorities.get(Service::Gotify, *k).is_none()));
+        assert!(Away::ALL.iter().all(|k| p.priorities.get(Service::Ntfy, *k).is_none()));
         // Merge requests show somewhere when they're switched on.
         assert!(p.forge_flyout || p.forge_bubbles);
         assert!(WARN_WEEKLY.contains(&p.warn_weekly) && WARN_FIVE_HOUR.contains(&p.warn_five_hour));
@@ -1209,9 +1180,9 @@ mod tests {
             assert_eq!(priority_read(gotify, odd), None);
         }
         let mut prefs = Prefs::defaults();
-        prefs.set_priority(gotify, Away::Done, Some(8));
-        prefs.set_priority(gotify, Away::Cache, Some(42));
-        assert_eq!(Away::ALL.map(|k| prefs.priority(gotify, k)), [None, Some(8), None]);
+        prefs.priorities.set(gotify, Away::Done, Some(8));
+        prefs.priorities.set(gotify, Away::Cache, Some(42));
+        assert_eq!(Away::ALL.map(|k| prefs.priorities.get(gotify, k)), [None, Some(8), None]);
         // Each kind of each service has its own value.
         let names: Vec<_> =
             PRIORITY_SERVICES.iter().flat_map(|s| Away::ALL.map(|k| priority_value(*s, k).unwrap())).collect();
@@ -1235,12 +1206,12 @@ mod tests {
             assert_eq!(priority_read(ntfy, odd), None);
         }
         let mut prefs = Prefs::defaults();
-        prefs.set_priority(ntfy, Away::NeedsYou, Some(5));
-        prefs.set_priority(ntfy, Away::Done, Some(2));
-        prefs.set_priority(ntfy, Away::Cache, Some(8));
-        assert_eq!(Away::ALL.map(|k| prefs.priority(ntfy, k)), [Some(5), Some(2), None]);
-        prefs.set_priority(Service::Gotify, Away::NeedsYou, Some(9));
-        assert_eq!(prefs.priority(ntfy, Away::NeedsYou), Some(5));
+        prefs.priorities.set(ntfy, Away::NeedsYou, Some(5));
+        prefs.priorities.set(ntfy, Away::Done, Some(2));
+        prefs.priorities.set(ntfy, Away::Cache, Some(8));
+        assert_eq!(Away::ALL.map(|k| prefs.priorities.get(ntfy, k)), [Some(5), Some(2), None]);
+        prefs.priorities.set(Service::Gotify, Away::NeedsYou, Some(9));
+        assert_eq!(prefs.priorities.get(ntfy, Away::NeedsYou), Some(5));
         // A push goes with the saved service's priority for its kind; the others take none.
         prefs.push = crate::push::Config::from_address("https://ntfy.sh/my-phone");
         assert_eq!(Away::ALL.map(|k| prefs.push_priority(k)), [Some(5), Some(2), None]);
@@ -1248,8 +1219,8 @@ mod tests {
         assert_eq!(prefs.push_priority(Away::NeedsYou), Some(9));
         prefs.push = Some(crate::push::Config::Slack { address: "https://hooks.slack.com/services/a".into() });
         assert_eq!(prefs.push_priority(Away::NeedsYou), None);
-        prefs.set_priority(Service::Slack, Away::NeedsYou, Some(3));
-        assert_eq!(prefs.priority(Service::Slack, Away::NeedsYou), None);
+        prefs.priorities.set(Service::Slack, Away::NeedsYou, Some(3));
+        assert_eq!(prefs.priorities.get(Service::Slack, Away::NeedsYou), None);
         assert_eq!(priority_value(Service::Discord, Away::Done), None);
     }
 

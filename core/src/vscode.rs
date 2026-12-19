@@ -27,7 +27,7 @@ pub struct IdeLock {
 }
 
 /// VS Code's product folders under [`os::config_home`]: the stable and the Insiders build.
-const PRODUCTS: [&str; 2] = ["Code", "Code - Insiders"];
+pub(crate) const PRODUCTS: [&str; 2] = ["Code", "Code - Insiders"];
 
 /// VS Code's main program, by the name the process list has for it.
 const PROGRAMS: [&str; 2] = os::system::VSCODE_PROGRAMS;

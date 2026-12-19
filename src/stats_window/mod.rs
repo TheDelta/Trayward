@@ -1969,7 +1969,7 @@ mod tests {
         assert_eq!(rows(&Page::Sessions { archived: Some(true) }, &sessions, "", order, &row), 4);
         assert_eq!(rows(&Page::Sessions { archived: Some(false) }, &sessions, "", order, &row), 8);
         assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "UBUNTU", order, &row), 3);
-        for s in SessionSort::ALL {
+        for &s in SessionSort::ORDERS {
             for desc in [true, false] {
                 let order = Order { sessions: s, sessions_desc: desc, ..order };
                 assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "", order, &row), 12);
@@ -1982,7 +1982,7 @@ mod tests {
         let all = rows(&page, &data, "", order, &file);
         assert_eq!(all, 5, "four paths of the transcript (one file written two ways) and one in WSL");
         assert_eq!(rows(&page, &data, "readme", order, &file), 1);
-        for s in FileSort::ALL {
+        for &s in FileSort::ORDERS {
             let order = Order { files: s, files_desc: s != FileSort::Name, ..order };
             assert_eq!(rows(&page, &data, "", order, &file), all);
             exercise(&View { order, ..view(&m, &page, &data) });
@@ -1990,18 +1990,18 @@ mod tests {
         // Projects: every sort.
         let data = Data::Projects(stats::projects(&session_list(12)));
         let project = |a: &Action| matches!(a, Action::Go(Page::Project { .. }));
-        for s in ProjectSort::ALL {
+        for &s in ProjectSort::ORDERS {
             assert_eq!(rows(&Page::Projects, &data, "", Order { projects: s, ..order }, &project), 3);
         }
         // The limit's weeks: every sort, each way.
-        for s in LimitSort::ALL {
+        for &s in LimitSort::ORDERS {
             for desc in [true, false] {
                 let order = Order { weeks_by_reset: true, limits: s, limits_desc: desc, ..order };
                 exercise(&View { order, ..view(&m, &Page::Weeks, &Data::Weeks(weeks())) });
             }
         }
         // Weeks: every sort, each way.
-        for s in WeekSort::ALL {
+        for &s in WeekSort::ORDERS {
             for desc in [true, false] {
                 exercise(&View {
                     order: Order { weeks: s, weeks_desc: desc, ..order },

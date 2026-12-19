@@ -1251,7 +1251,7 @@ fn target_for(place: &Place, until: Instant, keys: bool) -> Result<Target, Typed
     };
     let key = (distro.clone(), pid, started);
     match resolve(distro, pid, Some(started), "claude", keys, until)? {
-        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::new(Wsl(distro.clone()), socket, pane, until))),
+        Resolved::Tmux(socket, pane) => Ok(Target::Tmux(Tmux::tmux(Wsl(distro.clone()), socket, pane, until))),
         Resolved::VsCode => {
             reach().insert(key, Reach { known: Some(false), again: None, nowhere: false });
             Err(Typed::Unreachable)
@@ -1381,7 +1381,7 @@ fn find_wsl_console(
         Resolved::VsCode => Err(Typed::Unreachable),
         Resolved::Tty(tty) => console_for_tty(distro, &tty, titles, set_title, until),
         Resolved::Tmux(socket, pane) => {
-            let tmux = Tmux::new(Wsl(distro.to_string()), socket, pane, until);
+            let tmux = Tmux::tmux(Wsl(distro.to_string()), socket, pane, until);
             let found =
                 tmux.clients().iter().find_map(|tty| console_for_tty(distro, tty, titles, set_title, until).ok());
             found.ok_or_else(not_found)

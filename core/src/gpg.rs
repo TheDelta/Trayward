@@ -4,7 +4,7 @@
 //! `default-cache-ttl` seconds, and after `max-cache-ttl` seconds from
 //! unlocking it is forgotten regardless. The agent tells whether the key is
 //! cached, but not how long is left, so the app estimates it from when it saw
-//! the key get unlocked and when commits were last signed (see `app/mod.rs`).
+//! the key get unlocked and when commits were last signed (see [`Timer`]).
 //!
 //! Everything runs GnuPG's own tools (the ones git is set up to use) with
 //! no window, on the collector thread, each with a time limit. Trayward

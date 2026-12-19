@@ -11,6 +11,7 @@ use crate::web::cert::fingerprint_text;
 use crate::web::companion::{CertInfo, Code, Phase, Report, State, base_url, pair_url};
 use crate::web::pairing::{Asking, Device};
 use std::net::{IpAddr, SocketAddr};
+use trayward_core::web::activity::phone;
 
 /// How the web companion stands, for its page's Address card: where it listens, or why
 /// it doesn't, in its tone.
@@ -49,8 +50,6 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
         })
         .collect()
 }
-
-use trayward_core::web::activity::phone;
 
 /// When a device was last seen, `secs` ago: "seen just now", "seen 4m ago".
 fn seen(secs: i64) -> String {
@@ -263,7 +262,7 @@ fn demo_cert() -> CertInfo {
 /// The demo's two made-up phones.
 pub fn demo_devices(now_ms: i64) -> Vec<Device> {
     let day = 86_400_000;
-    let phone = |id: &str, name: &str, paired: i64, seen: i64| Device {
+    let device = |id: &str, name: &str, paired: i64, seen: i64| Device {
         id: id.into(),
         name: name.into(),
         key_hash: String::new(),
@@ -271,7 +270,7 @@ pub fn demo_devices(now_ms: i64) -> Vec<Device> {
         last_seen: now_ms - seen,
         ..Device::default()
     };
-    vec![phone("d1", "Pixel 9", 12 * day, 4 * 60_000), phone("d2", "iPad", 40 * day, 3 * day)]
+    vec![device("d1", "Pixel 9", 12 * day, 4 * 60_000), device("d2", "iPad", 40 * day, 3 * day)]
 }
 
 /// A made-up pairing code for the demo's QR code: it pairs nothing.

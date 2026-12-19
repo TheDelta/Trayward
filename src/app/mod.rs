@@ -119,8 +119,6 @@ const REFRESH_REST: Duration = refresh::REST;
 const MIN_SPIN: Duration = Duration::from_millis(700);
 /// A session that has needed the user this long turns the dot red.
 const URGENT_AFTER_MS: i64 = 10 * 60 * 1000;
-/// The GPG key timer turns amber in its last minutes.
-const GPG_ENDING_SECS: i64 = crate::gpg::ENDING_SECS;
 
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;
@@ -135,7 +133,7 @@ const BUBBLE_MS: u32 = 6_000;
 /// Right after start-up, sessions settle from the saved state: no sounds or bubbles yet.
 /// How long statistics stay cached after their window is closed.
 const STATS_KEEP_MS: i64 = 10 * 60 * 1000;
-const STARTUP_QUIET: Duration = refresh::STARTUP_QUIET;
+const STARTUP_QUIET: Duration = crate::alerts::STARTUP_QUIET;
 /// How long a VS Code window must be in front to count as looking at a finished session.
 const FOCUS_SEEN: Duration = Duration::from_secs(2);
 /// Numbers older than this, with failing refreshes, are shown dimmed.
