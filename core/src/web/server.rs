@@ -177,15 +177,22 @@ impl Server {
         let mut listeners = Vec::new();
         let mut port = config.port;
         for &address in &config.addresses {
-            let listener = crate::os::net::listen(SocketAddr::new(address, port)).map_err(|e| match e.kind() {
-                std::io::ErrorKind::AddrInUse => StartError::PortTaken(port),
-                _ => StartError::Listen(e.to_string()),
-            })?;
+            let listener = match crate::os::net::listen(SocketAddr::new(address, port)) {
+                Ok(listener) => listener,
+                // An address that went away since it was listed, or isn't usable yet (an IPv6 one
+                // still being checked): the others are listened on all the same.
+                Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(StartError::PortTaken(port)),
+                Err(e) => return Err(StartError::Listen(e.to_string())),
+            };
             listener.set_nonblocking(true).map_err(|e| StartError::Listen(e.to_string()))?;
             if port == 0 {
                 port = listener.local_addr().map_err(|e| StartError::Listen(e.to_string()))?.port();
             }
             listeners.push(listener);
+        }
+        if listeners.is_empty() {
+            return Err(StartError::NoAddress);
         }
         let bound = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
         // No stream is open yet: nothing to end.

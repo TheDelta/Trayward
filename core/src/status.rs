@@ -45,6 +45,12 @@ impl Status {
     }
 }
 
+/// What a status line says while Trayward's secrets are in a locked keyring (Linux): they're read
+/// once it's unlocked, and Trayward doesn't ask for its password on its own.
+pub fn keyring_locked() -> &'static str {
+    t("Your keyring is locked: what Trayward keeps there is used once it's unlocked")
+}
+
 /// How `glab` and `gh` stand, for the card of merge and pull requests. Switched off,
 /// neither is run: only whether each is found. Switched on: for each, the hosts
 /// it's logged in to (the ones the sessions' projects are on, and github.com), or
@@ -72,6 +78,9 @@ pub fn forge_status(on: bool, tools: &crate::forge::Tools) -> Status {
     };
     let (glab, gh) = (of("glab", &tools.glab), of("gh", &tools.gh));
     let text = format!("{} · {}", glab.0, gh.0);
+    if on && tools.locked {
+        return Status::new(Tone::Warn, format!("{text} · {}", keyring_locked()));
+    }
     match (on, glab.1 || gh.1, glab.2 || gh.2) {
         (false, _, _) => Status::new(Tone::Plain, format!("{} · {text}", t("GitLab and GitHub"))),
         (true, true, _) => Status::new(Tone::Warn, text),
@@ -247,7 +256,8 @@ mod tests {
         use crate::forge::{Forge, Host, Tool, Tools};
         i18n::set(Choice::English);
         let now = 1_800_000_000;
-        let tools = Tools { glab: Tool { found: true, ..Default::default() }, gh: Tool::default(), asked: true };
+        let tools =
+            Tools { glab: Tool { found: true, ..Default::default() }, gh: Tool::default(), asked: true, locked: false };
         let host = |token, ok, expires| Host { name: "gitlab.example.com".into(), ok, token, expires };
         let say = |h: &Host| {
             let s = host_status(Forge::GitLab, h, &tools, now);
@@ -315,7 +325,7 @@ mod tests {
             ..Default::default()
         };
         // Switched off, neither is run: only whether they're there.
-        let off = Tools { glab: tool(true, &[]), gh: tool(false, &[]), asked: false };
+        let off = Tools { glab: tool(true, &[]), gh: tool(false, &[]), asked: false, locked: false };
         let s = forge_status(false, &off);
         assert_eq!((s.tone, s.text.as_str()), (Tone::Plain, "GitLab and GitHub · glab found · gh not found"));
         // Just switched on: not asked yet.
@@ -325,6 +335,7 @@ mod tests {
             glab: tool(true, &[("gitlab.example.com", true)]),
             gh: tool(true, &[("github.com", true)]),
             asked: true,
+            locked: false,
         };
         let s = forge_status(true, &fine);
         assert_eq!((s.tone, s.text.as_str()), (Tone::Good, "✓ glab: gitlab.example.com · ✓ gh: github.com"));
@@ -334,9 +345,15 @@ mod tests {
         let needed = Tools { gh: tool(false, &[("github.com", false)]), ..fine.clone() };
         let s = forge_status(true, &needed);
         assert_eq!((s.tone, s.text.as_str()), (Tone::Warn, "✓ glab: gitlab.example.com · gh not found"));
-        let locked = Tools { glab: tool(true, &[("a.example", true), ("b.example", false)]), ..fine };
-        let s = forge_status(true, &locked);
+        let missing = Tools { glab: tool(true, &[("a.example", true), ("b.example", false)]), ..fine.clone() };
+        let s = forge_status(true, &missing);
         assert_eq!((s.tone, s.text.as_str()), (Tone::Warn, "glab: not logged in to b.example · ✓ gh: github.com"));
+        // Trayward's tokens in a locked keyring: said, in yellow, while switched on.
+        let locked = Tools { locked: true, ..fine };
+        let s = forge_status(true, &locked);
+        assert_eq!(s.tone, Tone::Warn);
+        assert!(s.text.ends_with(keyring_locked()), "{}", s.text);
+        assert_eq!(forge_status(false, &locked).tone, Tone::Plain);
     }
 
     #[test]
@@ -357,7 +374,7 @@ mod tests {
         }
         // The two tools found, without a host to log in to: nothing to say but that.
         let found = crate::forge::Tool { found: true, ..Default::default() };
-        let tools = crate::forge::Tools { glab: found.clone(), gh: found, asked: true };
+        let tools = crate::forge::Tools { glab: found.clone(), gh: found, asked: true, locked: false };
         let s = forge_status(true, &tools);
         assert_eq!((s.tone, s.text.as_str()), (Tone::Plain, "glab found · gh found"));
         // Not asked yet: a host says so.

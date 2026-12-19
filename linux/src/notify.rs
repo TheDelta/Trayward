@@ -8,6 +8,7 @@ use dbus::arg::{PropMap, Variant};
 use dbus::blocking::{Connection, LocalConnection};
 use dbus::channel::Sender;
 use dbus::message::MatchRule;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use trayward_core::sounds::Kind;
 
@@ -18,6 +19,58 @@ const CLICK_WAIT: Duration = Duration::from_secs(3600);
 
 /// The installed desktop file's name: the desktop groups the notifications under it.
 const DESKTOP_ENTRY: &str = "io.github.thedelta.Trayward";
+
+/// Whether the desktop reads a notification's body as markup (its `body-markup` capability):
+/// not asked yet, yes or no.
+static MARKUP: AtomicU8 = AtomicU8::new(NOT_ASKED);
+const NOT_ASKED: u8 = 0;
+const READS_MARKUP: u8 = 1;
+const PLAIN: u8 = 2;
+
+/// Asks the desktop, once and on a thread of its own, whether it reads a body as markup (GNOME
+/// Shell and KDE Plasma do): what a session or a merge request is called goes into bodies, and as
+/// markup a `<` would cut it off, and a tag in it could become a link the desktop opens.
+pub fn learn_markup() {
+    std::thread::spawn(|| {
+        if let Some(markup) = Connection::new_session().ok().and_then(|conn| reads_markup(&conn)) {
+            MARKUP.store(if markup { READS_MARKUP } else { PLAIN }, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Whether the desktop on `conn` reads a body as markup; `None` if it didn't say.
+fn reads_markup(conn: &Connection) -> Option<bool> {
+    let desktop = conn.with_proxy(NOTIFICATIONS, NOTIFICATIONS_PATH, Duration::from_secs(5));
+    let (capabilities,): (Vec<String>,) = desktop.method_call(NOTIFICATIONS, "GetCapabilities", ()).ok()?;
+    Some(capabilities.iter().any(|c| c == "body-markup"))
+}
+
+/// A body as it's sent: escaped for a desktop that reads markup, and while that isn't known yet
+/// (one that doesn't would show `&lt;` for `<` until it said so: the safe side).
+fn body(text: &str) -> String {
+    body_for(text, MARKUP.load(Ordering::Relaxed) != PLAIN)
+}
+
+/// [`body`] for a desktop that reads markup or not.
+fn body_for(text: &str, markup: bool) -> String {
+    let text = crate::tray::clean(text);
+    if markup { escape(&text) } else { text }
+}
+
+/// `text` as markup that shows it as it is: `&`, `<` and `>` as entities (the notification
+/// specification's markup and KDE's rich text read these).
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 /// What a notification sounds like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,17 +111,12 @@ fn hints(sound: Sound) -> PropMap {
 /// Shows a notification. Sent without waiting for the desktop's answer: the loop that
 /// sends it also answers the tray.
 pub fn show(conn: &LocalConnection, summary: &str, body: &str, sound: Sound) {
-    let call = Message::new_method_call(
-        "org.freedesktop.Notifications",
-        "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications",
-        "Notify",
-    );
+    let call = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify");
     let Ok(call) = call else { return };
-    let clean = crate::tray::clean;
+    // The summary is plain text for every desktop; the body is markup for most.
     let mut call = call
         .append3("Trayward", 0u32, "")
-        .append3(clean(summary), clean(body), Vec::<String>::new())
+        .append3(crate::tray::clean(summary), self::body(body), Vec::<String>::new())
         // The desktop's own time.
         .append2(hints(sound), -1i32);
     call.set_no_reply(true);
@@ -94,11 +142,10 @@ pub fn show_link(
 
 /// [`show_link`] on `conn`: shows it and waits for its click or its end (an hour at most).
 fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link: String, open: impl FnOnce(String)) {
-    let clean = crate::tray::clean;
     let actions = vec!["default".to_string(), crate::i18n::t("Open").to_string()];
     let Ok(call) = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify") else { return };
-    let call =
-        call.append3("Trayward", 0u32, "").append3(clean(summary), clean(body), actions).append2(hints(sound), -1i32);
+    let text = (crate::tray::clean(summary), self::body(body), actions);
+    let call = call.append3("Trayward", 0u32, "").append3(text.0, text.1, text.2).append2(hints(sound), -1i32);
     let Ok(reply) = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5)) else { return };
     // Only the desktop's word counts, as the connection that answered: another program on the bus
     // could send the same signals, to have a link opened.
@@ -182,6 +229,36 @@ mod tests {
         let mut nobody = signal("ActionInvoked").append2(7u32, "default");
         nobody.set_sender(None);
         assert_eq!(click(nobody), None);
+    }
+
+    #[test]
+    fn a_body_shows_as_it_is_where_the_desktop_reads_markup() {
+        // A prompt, a merge request's title: shown whole, no tag of theirs taken as markup.
+        let title = "fix Vec<String> & <a href=\"file:///etc\">this</a>\0";
+        assert_eq!(body_for(title, true), "fix Vec&lt;String&gt; &amp; &lt;a href=\"file:///etc\"&gt;this&lt;/a&gt;");
+        assert_eq!(body_for(title, false), "fix Vec<String> & <a href=\"file:///etc\">this</a>");
+        assert_eq!(escape("a < b && c > d"), "a &lt; b &amp;&amp; c &gt; d");
+        assert_eq!(escape("plain"), "plain");
+    }
+
+    #[test]
+    fn learns_whether_the_desktop_reads_markup() {
+        use crate::test_bus::Bus;
+        let Some(bus) = Bus::start() else { return };
+        let conn = bus.connection();
+        // No desktop: nothing learnt.
+        assert_eq!(reads_markup(&conn), None);
+        for (capabilities, markup) in [(vec!["body", "body-markup", "actions"], true), (vec!["body", "actions"], false)]
+        {
+            let caps: Vec<String> = capabilities.into_iter().map(str::to_string).collect();
+            let desktop = bus.serve(NOTIFICATIONS, move |msg, _| match msg.member().as_deref() {
+                Some("GetCapabilities") => Some(msg.method_return().append1(caps.clone())),
+                _ => None,
+            });
+            assert_eq!(reads_markup(&conn), Some(markup));
+            drop(desktop);
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     #[test]

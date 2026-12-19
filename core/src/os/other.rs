@@ -294,6 +294,15 @@ pub mod secret {
     pub fn list(_prefix: &str) -> Vec<String> {
         Vec::new()
     }
+
+    /// Nothing is locked away here.
+    pub fn locked() -> bool {
+        false
+    }
+
+    pub fn unlock() -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// Certificates: none can be made or kept here yet.

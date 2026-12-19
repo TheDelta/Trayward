@@ -190,6 +190,10 @@ pub const DE: Table = &[
     // From sessions.rs:
     ("{0} is done", "{0} ist fertig"),
     // From status.rs:
+    (
+        "Your keyring is locked: what Trayward keeps there is used once it's unlocked",
+        "Dein Schlüsselbund ist gesperrt: Was Trayward dort aufbewahrt, wird genutzt, sobald er entsperrt ist",
+    ),
     ("{0}: not logged in to {1}", "{0}: nicht angemeldet bei {1}"),
     ("✓ {0}: {1}", "✓ {0}: {1}"),
     ("{0} found", "{0} gefunden"),

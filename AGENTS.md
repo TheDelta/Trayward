@@ -177,9 +177,10 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      certificates, keys and signatures over CNG, an exclusive listening port,
                      randomness and SHA-256),
                      linux/ (processes from /proc, local time, language, folder changes over
-                     inotify, HTTPS and TLS as client and server over OpenSSL, certificates and
-                     ECDSA keys kept in Trayward's data folder (0600), secrets in the Secret
-                     Service over D-Bus, the PC's addresses; the rest from other.rs),
+                     inotify, HTTPS and TLS as client and server over OpenSSL, through the proxy the
+                     environment names (proxy.rs), certificates and ECDSA keys kept in Trayward's
+                     data folder (0600), secrets in the Secret Service over D-Bus (never unlocked
+                     by a read), the PC's addresses on its real interfaces; the rest from other.rs),
                      other.rs (fallbacks elsewhere, so the core builds there; checked for FreeBSD)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
@@ -482,9 +483,9 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   `strip_prefix` instead), and lists read from outside aren't cut or indexed that way
   either, because the release build ends the app on any panic; every `#[allow(…)]` gives a
   `reason`. Doc comments have no broken links
-  (`cargo doc` fails on them). cargo-deny (`deny.toml`) checks the crates: RustSec
-  advisories, MIT or Apache-2.0 (two crates other crates bring in are allowed by name),
-  crates.io only.
+  (`cargo doc` fails on them). cargo-deny (`deny.toml`) checks the crates of the whole workspace
+  with every feature (the Linux app's GTK windows too): RustSec advisories, MIT or Apache-2.0
+  (three crates other crates bring in are allowed by name), crates.io only.
 - **YAML files end in `.yaml`**, all of them.
 - **Commits and pull request titles:** Conventional Commits (`feat:`,
   `fix(flyout):`, `docs:`, `chore(deps):`, `feat!:` for breaking changes);
