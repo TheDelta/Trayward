@@ -95,6 +95,8 @@ pub struct Row {
     pub live: bool,
     /// Unread messages in the inbox of its project, while the mailbox is on.
     pub mail: usize,
+    /// Since when it's in the state shown (unix seconds): `Done · 3m`.
+    pub since: Option<i64>,
 }
 
 /// One of the user's own merge or pull requests, as the menu lists it.
@@ -181,7 +183,7 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Info(t("No sessions right now").to_string()));
     }
     for row in s.rows {
-        let line = session_line(row);
+        let line = session_line(row, s.now);
         menu.push(if row.can_open { Entry::Action(line, Action::Open(row.id.clone())) } else { Entry::Info(line) });
     }
     if !s.mine.is_empty() {
@@ -348,9 +350,14 @@ fn gpg_line(key: &Countdown) -> String {
     format!("{} · {}", key.label(), key.note())
 }
 
-/// `shop · Needs you · ✉ 2 · !42 Pipeline failed · Fix the login`.
-fn session_line(row: &Row) -> String {
-    let state = row.status.label();
+/// `shop · Needs you · 3m · ✉ 2 · !42 Pipeline failed · Fix the login` (at `now`, unix seconds).
+fn session_line(row: &Row, now: i64) -> String {
+    let label = row.status.label();
+    let state = match row.since {
+        Some(since) => format!("{label} · {}", trayward_core::timefmt::ago(now - since)),
+        None => label.to_string(),
+    };
+    let state = state.as_str();
     let about = row.about.as_deref().map(|a| short(a, 48));
     let mail = (row.mail > 0).then(|| mailbox::mark("", row.mail));
     [Some(row.name.as_str()), Some(state), mail.as_deref(), row.change.as_deref(), about.as_deref()]
@@ -394,7 +401,17 @@ mod tests {
             change: None,
             live: true,
             mail: 0,
+            since: None,
         }
+    }
+
+    /// A session's state with how long it's been in it, as on Windows: `Done · 3m`.
+    #[test]
+    fn a_session_says_since_when() {
+        let now = 1_794_398_400;
+        let rows = [Row { since: Some(now - 180), ..row("shop", Status::Done, false) }];
+        let v = build(&State { rows: &rows, now, ..empty() });
+        assert!(v.menu.contains(&Entry::Info("shop · Done · 3m · Fix the login".into())), "{:?}", v.menu);
     }
 
     #[test]

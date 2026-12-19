@@ -16,7 +16,7 @@
 //! - `homeassistant/<component>/trayward_<node>/<key>/config`: discovery
 
 use crate::i18n;
-use crate::sessions::Status as State;
+use crate::sessions::{Session, Status as State};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -445,6 +445,46 @@ pub struct Report {
     /// Sessions waiting for the user whose prompt cache runs out soon: name, when (unix s).
     pub caches: Vec<(String, i64)>,
     pub sessions: Vec<Listed>,
+}
+
+/// The states [`Report::counts`] counts, in its order: need the user, done, working (as the
+/// taskbar's dots on Windows).
+pub const COUNTED: [State; 3] = [State::NeedsInput, State::Done, State::Working];
+
+/// How many sessions are in each of [`COUNTED`] at `at_ms`: `claude`, the Claude Code sessions
+/// listed, and `others`, the other agents' states. A Claude Code session done and seen still counts
+/// as done while its cache runs out (`expiring`); the other agents' done ones don't count, as
+/// nothing says when one was seen.
+pub fn counts(claude: &[&Session], others: &[State], expiring: impl Fn(&Session) -> bool, at_ms: i64) -> [usize; 3] {
+    COUNTED.map(|state| {
+        let finished = |s: &Session| state == State::Done && s.finished(at_ms) && expiring(s);
+        let mine = claude.iter().filter(|s| s.status == state || finished(s)).count();
+        mine + others.iter().filter(|o| **o == state && state != State::Done).count()
+    })
+}
+
+impl Report {
+    /// This report with its sessions, as both apps tell them: `claude`, the Claude Code sessions
+    /// listed, then `others`, the other agents'; how many are in each state ([`counts`]); the
+    /// caches of those waiting for the user (needing them, or done) that run out soon (`expiring`).
+    pub fn with_sessions(
+        mut self,
+        claude: &[&Session],
+        others: Vec<Listed>,
+        expiring: impl Fn(&Session) -> bool,
+        at_ms: i64,
+    ) -> Report {
+        let states: Vec<State> = others.iter().map(|o| o.status).collect();
+        self.counts = counts(claude, &states, &expiring, at_ms);
+        self.caches = claude
+            .iter()
+            .filter(|s| (s.status == State::NeedsInput || s.finished(at_ms)) && expiring(s))
+            .filter_map(|s| s.stats.cache_expires_at.map(|e| (s.display_name(), e)))
+            .collect();
+        let claude = claude.iter().map(|s| Listed { name: s.display_name(), status: s.status, provider: "claude" });
+        self.sessions = claude.chain(others).collect();
+        self
+    }
 }
 
 /// The state's JSON at `t` (unix seconds): the keys Home Assistant's entities read
@@ -1227,5 +1267,41 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel::<Command>();
         drop(tx);
         run(rx, |_| {});
+    }
+
+    /// Both apps tell the same: the sessions listed, how many are in each state, and the caches of
+    /// those waiting for the user that run out soon (a done one that was seen too).
+    #[test]
+    fn the_sessions_are_told_as_both_apps_list_them() {
+        let at = 10_000_000;
+        let session = |id: &str, status: State, expires: Option<i64>| {
+            let mut s = Session::new(id, status, at);
+            s.cwd = format!("/home/me/{id}");
+            s.stats.cache_expires_at = expires;
+            s
+        };
+        let needs = session("needs", State::NeedsInput, Some(at / 1000 + 60));
+        // Done, then seen: idle, but still listed as done, and its cache counts.
+        let mut seen = session("seen", State::Idle, Some(at / 1000 + 120));
+        (seen.done_at, seen.seen_at) = (Some(at - 1_000), Some(at - 500));
+        let working = session("working", State::Working, None);
+        let claude = [&needs, &seen, &working];
+        let others = vec![
+            Listed { name: "api".into(), status: State::Done, provider: "codex" },
+            Listed { name: "web".into(), status: State::NeedsInput, provider: "copilot" },
+        ];
+        let expiring = |s: &Session| s.cache_expiring(at / 1000);
+        let r = Report::default().with_sessions(&claude, others, expiring, at);
+        // Needs you: one of Claude Code's and Copilot's; done: the seen one, while its cache runs
+        // out (Codex's done one isn't counted); working: one.
+        assert_eq!(r.counts, [2, 1, 1]);
+        assert_eq!(r.caches, [("needs".to_string(), at / 1000 + 60), ("seen".to_string(), at / 1000 + 120)]);
+        let names: Vec<(&str, &str)> = r.sessions.iter().map(|l| (l.name.as_str(), l.provider)).collect();
+        assert_eq!(
+            names,
+            [("needs", "claude"), ("seen", "claude"), ("working", "claude"), ("api", "codex"), ("web", "copilot")]
+        );
+        // Without the cache running out, the seen one isn't counted as done.
+        assert_eq!(counts(&claude, &[], |_| false, at), [1, 0, 1]);
     }
 }

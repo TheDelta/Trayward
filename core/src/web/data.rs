@@ -33,6 +33,15 @@ impl Provider {
             Provider::Copilot => "copilot",
         }
     }
+
+    /// The agent's name, as a menu or a notification says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex",
+            Provider::Copilot => "Copilot",
+        }
+    }
 }
 
 /// One limit as the flyout shows it.
@@ -319,6 +328,13 @@ pub fn live_json(head: &Value, feed: Option<&Value>, now: i64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_each_agent() {
+        let named: Vec<(&str, &str)> =
+            [Provider::Claude, Provider::Codex, Provider::Copilot].map(|p| (p.key(), p.name())).to_vec();
+        assert_eq!(named, [("claude", "Claude Code"), ("codex", "Codex"), ("copilot", "Copilot")]);
+    }
     use crate::live::Entry;
 
     fn session(id: &str, provider: Provider, state: State) -> Session {
