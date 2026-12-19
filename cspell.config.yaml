@@ -352,6 +352,7 @@ words:
   - splitlines
   - Sqlite
   - sqlite
+  - startdir
   - startswith
   - statsig
   - stdcall
