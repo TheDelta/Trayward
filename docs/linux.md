@@ -220,7 +220,8 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **The system monitor** (off until you switch it on, in the settings): your PC's load next to the
   limits, `42% 60% │ CPU 24%  RAM 58%  ↑820 KB/s ↓1.2 MB/s`, where the top bar or tray shows text
   (GNOME, with Trayward's extension or AppIndicator; KDE Plasma shows no text by its icon), and in
-  detail in the tooltip, once a second: CPU, memory, the GPU, the network and the disks, each off
+  detail in the tooltip (with Trayward's GNOME extension, whose top bar has no tooltips: atop the
+  menu), once a second: CPU, memory, the GPU, the network and the disks, each off
   or one of two ways, as on Windows. It reads `/proc` and `/sys` (the hardware network adapters and
   whole disks only); the GPU's numbers come from AMD's driver or NVIDIA's (NVML), and Intel's
   graphics show none. Nothing is read while it's off.
@@ -239,7 +240,8 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
   only reads it.
 - **Your own extensions** (off until you switch them on, in the settings' Extensions page), as on
   Windows ([extensions.md](extensions.md)): programs of yours write a JSON file into
-  `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip, each file
+  `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip (atop the
+  menu with Trayward's GNOME extension), each file
   once you switch it on. Trayward only reads the files: nothing in them is run, opened or sent
   anywhere, and nothing they show can be clicked.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
