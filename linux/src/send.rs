@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use trayward_core::os;
 use trayward_core::sessions::Session;
 use trayward_core::terminal::jobs::{self, Jobs, Situation};
-use trayward_core::terminal::pane::Pane;
-use trayward_core::terminal::reach;
-use trayward_core::terminal::tmux::{self, Resolved, Sh};
+use trayward_core::terminal::pane::{Pane, Sh};
+use trayward_core::terminal::reach::{self, Missing};
+use trayward_core::terminal::tmux::{self, Resolved};
 use trayward_core::terminal::{self as keys, Typed};
 use trayward_core::web::page::{Done, Job};
 use trayward_core::web::router::{Answer, NotNow};
@@ -44,6 +44,14 @@ pub struct Place {
     started: u64,
 }
 
+impl Place {
+    /// A place of a test's own making.
+    #[cfg(test)]
+    pub(crate) fn of(pid: u32, started: u64) -> Place {
+        Place { pid, started }
+    }
+}
+
 /// Where session `s`'s Claude Code runs, if keys may go to it: an interactive one (`cli`; not
 /// VS Code's extension, nor one run for a script, `claude -p`) on this PC, its start known.
 pub fn place(s: &Session) -> Option<Place> {
@@ -60,69 +68,124 @@ const RETRY: Duration = Duration::from_secs(60);
 const KEPT: usize = 256;
 
 /// What's known of a place's terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Known {
     /// Being found out.
     Asking,
-    /// A pane keys reach, or not; after a failure, until when that holds.
-    Reached(bool, Option<Instant>),
+    /// A pane keys reach.
+    Reached,
+    /// None that keys reach, for as long as the process runs.
+    Unreachable,
+    /// A terminal that can't be used, and why (GNU screen 4, a program that isn't installed):
+    /// that stays so too.
+    Refused(String),
+    /// Finding out failed: not reached until then, when it's asked again.
+    Failed(Instant),
 }
 
 /// Whether sessions' terminals take keys from outside, found out on a thread of its own (a run
 /// of the core's script, and of the terminal's program, each) and kept by place: a process's
 /// terminal doesn't change.
 #[derive(Clone, Default)]
-pub struct Reach(Arc<Mutex<HashMap<Place, Known>>>);
+pub struct Reach(Arc<Mutex<Places>>);
+
+/// The places known, and why the ones refused since it was last asked were ([`Reach::refused`]).
+#[derive(Default)]
+struct Places {
+    known: HashMap<Place, Known>,
+    refused: Vec<(Place, String)>,
+}
 
 impl Reach {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Place, Known>> {
+    fn lock(&self) -> MutexGuard<'_, Places> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The places found to run in a terminal that can't be used since this was last asked,
+    /// and why: for the PC to say once.
+    pub fn refused(&self) -> Vec<(Place, String)> {
+        std::mem::take(&mut self.lock().refused)
     }
 
     /// Whether `place`'s terminal takes keys from outside; until that's known, not (it's found
     /// out on the side, and the page offers sending once it is).
     pub fn reachable(&self, place: Place) -> bool {
-        let mut known = self.lock();
-        match known.get(&place) {
-            Some(Known::Asking) => return false,
-            Some(Known::Reached(reached, again)) if again.is_none_or(|at| Instant::now() < at) => return *reached,
-            _ => {}
+        let mut places = self.lock();
+        match places.known.get(&place) {
+            Some(Known::Reached) => return true,
+            Some(Known::Asking | Known::Unreachable | Known::Refused(_)) => return false,
+            Some(Known::Failed(again)) if Instant::now() < *again => return false,
+            Some(Known::Failed(_)) | None => {}
         }
-        if known.len() >= KEPT {
-            known.clear();
+        if places.known.len() >= KEPT {
+            places.known.clear();
         }
-        known.insert(place, Known::Asking);
-        drop(known);
+        places.known.insert(place, Known::Asking);
+        drop(places);
         let me = self.clone();
-        std::thread::spawn(move || {
-            let found = target(place, Instant::now() + LOOK_TIME, false);
-            me.lock().insert(place, known_of(&found));
-        });
+        std::thread::spawn(move || me.keep(place, known_of(&located(place, Instant::now() + LOOK_TIME, false))));
         false
+    }
+
+    /// Keeps what was found out of `place`; a refusal also for the PC to say ([`Reach::refused`]).
+    fn keep(&self, place: Place, known: Known) {
+        let mut places = self.lock();
+        if let Known::Refused(why) = &known {
+            places.refused.push((place, why.clone()));
+        }
+        places.known.insert(place, known);
+    }
+
+    /// A test's stand-in for a lookup that found `place` in a terminal that can't be used.
+    #[cfg(test)]
+    pub(crate) fn refuse(&self, place: Place, why: &str) {
+        self.keep(place, Known::Refused(why.to_string()));
     }
 }
 
 /// What finding a place's pane says for good, or for a while ([`RETRY`]) after a failure.
-fn known_of(found: &Result<Pane<Sh>, Typed>) -> Known {
+fn known_of(found: &Result<Pane<Sh>, Lost>) -> Known {
     match found {
-        Ok(_) => Known::Reached(true, None),
-        Err(Typed::Unreachable | Typed::Gone) => Known::Reached(false, None),
-        Err(_) => Known::Reached(false, Some(Instant::now() + RETRY)),
+        Ok(_) => Known::Reached,
+        Err(Lost { refused: Some(why), .. }) => Known::Refused(why.clone()),
+        Err(Lost { typed: Typed::Unreachable | Typed::Gone, .. }) => Known::Unreachable,
+        Err(_) => Known::Failed(Instant::now() + RETRY),
     }
+}
+
+/// Why a place has no pane: what typing says of it, and, for a terminal that can't be used, why
+/// (which stays so).
+#[derive(Debug, PartialEq, Eq)]
+struct Lost {
+    typed: Typed,
+    refused: Option<String>,
 }
 
 /// The pane `place`'s Claude Code runs in, if it's still that process (and, with `keys`, the
 /// program in front in its terminal), found by `until`: a tmux pane, else a screen, kitty or
 /// WezTerm pane its environment names and that terminal confirms ([`reach::find`]); another
 /// terminal can't be reached.
-fn target(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Typed> {
+fn located(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Lost> {
+    let plain = |typed: Typed| Lost { typed, refused: None };
     // Its name as it is now: the start time says whether it's the same process.
-    let comm = std::fs::read_to_string(format!("/proc/{}/comm", place.pid)).map_err(|_| Typed::Gone)?;
-    match tmux::resolve(&Sh, place.pid, Some(place.started), comm.trim(), keys, until)? {
-        Resolved::Tmux(socket, pane) => Ok(Pane::new(Sh, socket, pane, until)),
-        Resolved::Tty(tty) => reach::find(&Sh, place.pid, &tty, until),
-        Resolved::VsCode => Err(Typed::Unreachable),
+    let comm = std::fs::read_to_string(format!("/proc/{}/comm", place.pid)).map_err(|_| plain(Typed::Gone))?;
+    match tmux::resolve(&Sh, place.pid, Some(place.started), comm.trim(), keys, until).map_err(plain)? {
+        Resolved::Tmux(socket, pane) => {
+            // tmux by its whole path, as the other terminals' programs.
+            let tmux = os::find_program("tmux").map(|path| path.to_string_lossy().into_owned());
+            Ok(Pane::new(Sh, socket, pane, until).by(tmux))
+        }
+        Resolved::Tty(tty) => reach::find(&Sh, place.pid, &tty, until).map_err(|missing| {
+            let refused = if let Missing::Refused(why) = &missing { Some(why.clone()) } else { None };
+            Lost { typed: missing.into(), refused }
+        }),
+        Resolved::VsCode => Err(plain(Typed::Unreachable)),
     }
+}
+
+/// [`located`], for keys and reads: what typing says when there's no pane.
+fn target(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Typed> {
+    located(place, until, keys).map_err(|lost| lost.typed)
 }
 
 /// How the tray stands when a job comes: the switches, and the session (none: not known).
@@ -288,10 +351,26 @@ mod tests {
     /// A terminal keys can't reach, or a process gone: not for good; a failure: for a while.
     #[test]
     fn keeps_what_it_found_out() {
-        assert_eq!(known_of(&Err(Typed::Unreachable)), Known::Reached(false, None));
-        assert_eq!(known_of(&Err(Typed::Gone)), Known::Reached(false, None));
-        let failed = known_of(&Err(Typed::Failed("it took too long".into())));
-        assert!(matches!(failed, Known::Reached(false, Some(at)) if at > Instant::now()));
+        let lost = |typed: Typed, refused: Option<&str>| Err(Lost { typed, refused: refused.map(str::to_string) });
+        assert_eq!(known_of(&lost(Typed::Unreachable, None)), Known::Unreachable);
+        assert_eq!(known_of(&lost(Typed::Gone, None)), Known::Unreachable);
+        let failed = known_of(&lost(Typed::Failed("it took too long".into()), None));
+        assert!(matches!(failed, Known::Failed(at) if at > Instant::now()));
+        // A terminal that can't be used stays so, with why.
+        let old = known_of(&lost(Typed::Failed("needs version 5".into()), Some("needs version 5")));
+        assert_eq!(old, Known::Refused("needs version 5".into()));
+        // What was found out is kept: a refusal is told once, and not looked up again.
+        let (reach, place) = (Reach::default(), Place { pid: u32::MAX, started: 1 });
+        reach.refuse(place, "needs version 5");
+        assert_eq!(reach.refused(), [(place, "needs version 5".to_string())]);
+        assert_eq!(reach.refused(), []);
+        assert!(!reach.reachable(place));
+        assert_eq!(reach.lock().known.get(&place), Some(&Known::Refused("needs version 5".into())));
+        reach.keep(place, Known::Reached);
+        assert!(reach.reachable(place) && reach.refused().is_empty());
+        reach.keep(place, Known::Failed(Instant::now() + RETRY));
+        assert!(!reach.reachable(place), "not asked again before then");
+        assert_eq!(reach.lock().known.get(&place).map(|k| matches!(k, Known::Failed(_))), Some(true));
         // A process that isn't there: not reached, without a script run.
         assert!(matches!(
             target(Place { pid: u32::MAX, started: 1 }, Instant::now() + LOOK_TIME, false),
@@ -373,8 +452,7 @@ while True:
     impl Pane {
         /// None where tmux or Python isn't installed (CI has both): the test then checks nothing.
         fn start(mode: &str) -> Option<Pane> {
-            if os::find_program("tmux").is_none() || os::find_program("python3").is_none() {
-                eprintln!("no tmux or python3: this test checks nothing here");
+            if !keys::real_terminal("tmux", &["tmux", "python3"]) {
                 return None;
             }
             let n = SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -391,8 +469,7 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
 
         /// The stand-in in a GNU screen window; none where screen or Python isn't installed.
         fn start_in_screen(mode: &str) -> Option<Pane> {
-            if os::find_program("screen").is_none() || os::find_program("python3").is_none() {
-                eprintln!("no screen or python3: this test checks nothing here");
+            if !keys::real_terminal("screen", &["screen", "python3"]) {
                 return None;
             }
             // Screen 4 (Ubuntu 24.04's) is refused before any key: the core's test checks that.

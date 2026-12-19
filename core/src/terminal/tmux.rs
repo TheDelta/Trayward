@@ -1,65 +1,47 @@
 //! A tmux pane that a session runs in: read and typed into through tmux itself, whatever
 //! terminal shows it (or none does). Its scripts run in a [`Shell`]: in WSL from Windows, in
-//! the system's own shell on Linux ([`Sh`]). A text goes in an environment variable, never on a
-//! command line, which other programs can read.
+//! the system's own shell on Linux ([`Sh`]). A text reaches the script in an environment
+//! variable and tmux through standard input (a buffer of its own, pasted and dropped), never
+//! on a command line, which other programs can read.
 
 use super::Typed;
-pub use super::pane::Pane;
+pub use super::pane::{Pane, RUN_TIMEOUT, Sh, Shell, left};
 use crate::i18n::t;
 use crate::os::Output;
-use std::time::{Duration, Instant};
-
-/// Where a tmux pane's scripts run: `sh -c <script> sh <args>`, with `env` (whose values
-/// never go on a command line), ending within `time`.
-pub trait Shell: Send + Sync {
-    fn run(&self, script: &str, args: &[&str], env: &[(&str, &str)], time: Duration) -> Result<Output, String>;
-}
-
-/// The system's own shell (`/bin/sh`), on Linux and other Unix systems.
-#[derive(Clone, Copy, Debug)]
-pub struct Sh;
-
-impl Shell for Sh {
-    fn run(&self, script: &str, args: &[&str], env: &[(&str, &str)], time: Duration) -> Result<Output, String> {
-        let mut all = vec!["-c", script, "sh"];
-        all.extend_from_slice(args);
-        crate::os::run_env(std::ffi::OsStr::new("/bin/sh"), &all, env, time)
-    }
-}
-
-/// How long one script gets, at most.
-pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a script gets, to end by `until`: [`RUN_TIMEOUT`] at most, none when it's past.
-pub fn left(until: Instant) -> Option<Duration> {
-    Some(until.saturating_duration_since(Instant::now()).min(RUN_TIMEOUT)).filter(|d| !d.is_zero())
-}
+use std::time::Instant;
 
 /// A tmux pane a session runs in: the tmux server's socket and the pane's id (`%3`), read and
 /// typed into through tmux ([`PRELUDE`]).
 pub type Tmux<S> = Pane<S>;
 
-/// What a tmux pane's script reads and types with ([`super::pane`]): `$s` is the server's
-/// socket, `$t` the pane. Keys go only while the pane isn't in a mode (copy mode, scrolled back,
+/// What a tmux pane's script reads and types with ([`super::pane`]): `$b` is tmux's program
+/// where the app found it (else `tmux`, as the shell finds it: in WSL from Windows, whose paths
+/// aren't known here), `$s` the server's socket, `$t` the pane. A text is loaded into a buffer
+/// named for this run and pasted as it is (no line ends changed, not as a bracketed paste),
+/// which drops the buffer. Keys go only while the pane isn't in a mode (copy mode, scrolled back,
 /// where keys are tmux's commands), its window's panes aren't synchronized (keys would go to all
 /// of them) and its input isn't off. A semicolon goes as its key code: tmux takes an argument
 /// that ends in one as the end of its command.
-pub const PRELUDE: &str = r#"cap() { tmux -S "$s" capture-pane -p -t "$t"; }
-lit() { tmux -S "$s" send-keys -t "$t" -l -- "$1"; }
+pub const PRELUDE: &str = r#"[ -n "$b" ] || b=tmux
+cap() { "$b" -S "$s" capture-pane -p -t "$t"; }
+lit() {
+  printf '%s' "$1" | "$b" -S "$s" load-buffer -b "trayward-$$" - || return 1
+  "$b" -S "$s" paste-buffer -d -r -b "trayward-$$" -t "$t"
+}
 key() {
   case $1 in
-    semi) tmux -S "$s" send-keys -t "$t" -H 3b;;
-    enter) tmux -S "$s" send-keys -t "$t" Enter;;
-    escape) tmux -S "$s" send-keys -t "$t" Escape;;
-    up) tmux -S "$s" send-keys -t "$t" Up;;
-    down) tmux -S "$s" send-keys -t "$t" Down;;
-    left) tmux -S "$s" send-keys -t "$t" Left;;
-    right) tmux -S "$s" send-keys -t "$t" Right;;
-    bspace) tmux -S "$s" send-keys -t "$t" BSpace;;
+    semi) "$b" -S "$s" send-keys -t "$t" -H 3b;;
+    enter) "$b" -S "$s" send-keys -t "$t" Enter;;
+    escape) "$b" -S "$s" send-keys -t "$t" Escape;;
+    up) "$b" -S "$s" send-keys -t "$t" Up;;
+    down) "$b" -S "$s" send-keys -t "$t" Down;;
+    left) "$b" -S "$s" send-keys -t "$t" Left;;
+    right) "$b" -S "$s" send-keys -t "$t" Right;;
+    bspace) "$b" -S "$s" send-keys -t "$t" BSpace;;
   esac
 }
 ready() {
-  o=$(tmux -S "$s" display-message -p -t "$t" '#{pane_in_mode}#{synchronize-panes}#{pane_input_off}') || return 1
+  o=$("$b" -S "$s" display-message -p -t "$t" '#{pane_in_mode}#{synchronize-panes}#{pane_input_off}') || return 1
   if [ "$o" = 000 ]; then echo ok; else echo no; fi
 }
 "#;
@@ -197,6 +179,7 @@ mod tests {
     use super::*;
     use crate::terminal::{Key, PART, Term, answer_checked, dialog_of, stop_checked, type_checked};
     use crate::web::router::Answer;
+    use std::time::Duration;
 
     #[test]
     fn takes_only_a_plain_tmux_pane() {
@@ -258,8 +241,7 @@ mod tests {
     #[cfg_attr(windows, ignore = "starts tmux in a running Ubuntu in WSL; needs tmux and Python there")]
     fn works_in_a_tmux_pane() {
         #[cfg(not(windows))]
-        if crate::os::find_program("tmux").is_none() || crate::os::find_program("python3").is_none() {
-            eprintln!("no tmux or python3: this test checks nothing here");
+        if !crate::terminal::real_terminal("tmux", &["tmux", "python3"]) {
             return;
         }
         let text = "it's \"$HOME\" 🎉 `x`; a long line goes in parts;\nand a second line;";

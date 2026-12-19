@@ -1,0 +1,1 @@
+[{"id": 1, "tabs": [{"windows": [{"id": 2, "pid": 9, "foreground_processes": [{"pid": 250, "cmdline": ["claude"]}]}]}]}]

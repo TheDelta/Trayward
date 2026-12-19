@@ -2,8 +2,8 @@
 
 Trayward on Linux is a tray icon: the two limits as bars (5-hour above, weekly below), their
 numbers next to it where the tray shows text, and a menu with the limits, your sessions and
-a few settings. It's a preview. It reads the same files as on Windows, but many of the
-Windows app's features aren't there yet (see [What's not there yet](#whats-not-there-yet)).
+a few settings. It's a preview. It reads the same files as on Windows and does most of what the
+Windows app does; what it doesn't yet is under [What's not there yet](#whats-not-there-yet).
 
 ## Where it shows
 
@@ -177,16 +177,22 @@ Turn on **Start at login** in its menu to keep it: that writes
   keys from outside can be typed into:
   - **tmux** (`tmux new -s work`, then `claude`), shown in any terminal;
   - **GNU screen** 5 or newer (`screen -S work`, then `claude`), shown in any terminal; a text
-    with emoji isn't typed, since screen can't type such characters. Screen 4 (Ubuntu 24.04 has
-    4.9) copies its window's text with each character cut to one byte, so nothing can be read or
-    typed there;
+    with emoji isn't typed, since a screen window can't show such characters. Screen 4 (Ubuntu
+    24.04 has 4.9) copies its window's text with each character cut to one byte, so nothing can
+    be read or typed there: Trayward says so once, in a notification;
   - **kitty**, once its remote control listens on a socket: in `kitty.conf`,
     `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty`, then restart kitty;
   - **WezTerm**, as it comes (`wezterm cli`).
 
   Trayward finds the terminal from the session's environment (`TMUX`, `STY`, `KITTY_WINDOW_ID`,
-  `WEZTERM_PANE`) and types only once that terminal says the session runs in it. How long the PC
-  has been idle comes from GNOME or the
+  `WEZTERM_PANE`) and types only once that terminal confirms that the session runs in it, on the
+  pane's own terminal: a session started inside another program's terminal there (an editor's,
+  `script`) isn't typed into, as the keys would go to that program. Which screen window it is,
+  screen is asked each time (windows can be renumbered): for a moment the window's title is a
+  marker, then as it was. What can't be told from outside is whether a screen window is scrolled
+  back (copy mode): keys that go then end copy mode and don't reach Claude Code, and the text
+  isn't sent. A text never goes on a command line, which other programs could read. How long the
+  PC has been idle comes from GNOME or the
   screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
   and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
 
@@ -289,5 +295,10 @@ distribution's packages update it.
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
+- **Some of Windows' settings**: the daily budget and each day's own (a week is always split
+  over the days to come), simulating a 5-hour limit, the countdown before a limit resets,
+  snoozing notifications for a while (they're on or off), keeping statistics after transcripts
+  are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
+  for "free again" and Fable's limit, and how often the sessions are checked.
 
 What comes when is in the [roadmap](../ROADMAP.md).

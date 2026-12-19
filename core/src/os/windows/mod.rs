@@ -75,6 +75,16 @@ fn creation_time(h: &OwnedHandle) -> Option<u64> {
     Some(filetime_u64(created))
 }
 
+/// A process's environment: not read on Windows (only Linux's terminals are found by it).
+pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
+    None
+}
+
+/// A process and its parents with their terminals: Linux's only.
+pub fn process_ancestors(_pid: u32) -> Vec<super::Ancestor> {
+    Vec::new()
+}
+
 /// When the process started (FILETIME ticks). Together with the pid this
 /// identifies a process even after Windows reuses the pid.
 pub fn process_start_time(pid: u32) -> Option<u64> {

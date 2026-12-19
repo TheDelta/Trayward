@@ -101,8 +101,9 @@ pub const DE: Table = &[
     ("{0}: cache expires in {1}m", "{0}: Cache läuft in {1} Min. ab"),
     // From web.rs:
     ("Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed.", "Die Eingabezeile von Claude Code ist im Terminal der Sitzung nicht zu sehen (eine Frage oder ein Menü an ihrer Stelle?): Nichts wurde getippt."),
-    ("Sending and answering from here work only for Claude Code running on the PC in tmux, GNU screen, kitty or WezTerm. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.", "Senden und Antworten von hier aus gehen nur für Claude Code, das auf dem PC in tmux, GNU screen, kitty oder WezTerm läuft. Nicht für eines in einem anderen Terminal, die Claude-Code-Erweiterung von VS Code, Codex oder Copilot."),
-    ("Its terminal can't be reached from here: Trayward types only into tmux, GNU screen, kitty (with remote control on) and WezTerm. Started in one of them, it can.", "Sein Terminal ist von hier aus nicht erreichbar: Trayward tippt nur in tmux, GNU screen, kitty (mit eingeschalteter Fernsteuerung) und WezTerm. In einem davon gestartet geht es."),
+    ("Sending and answering from here work only for Claude Code running on the PC in tmux, GNU screen (version 5 or newer), kitty (with remote control on) or WezTerm. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.", "Senden und Antworten von hier aus gehen nur für Claude Code, das auf dem PC in tmux, GNU screen (Version 5 oder neuer), kitty (mit eingeschalteter Fernsteuerung) oder WezTerm läuft. Nicht für eines in einem anderen Terminal, die Claude-Code-Erweiterung von VS Code, Codex oder Copilot."),
+    ("Phones can't type into {0}", "Handys können nicht in {0} tippen"),
+    ("Its terminal can't be reached from here: Trayward types only into tmux, GNU screen (version 5 or newer), kitty (with remote control on) and WezTerm. Started in one of them, it can.", "Sein Terminal ist von hier aus nicht erreichbar: Trayward tippt nur in tmux, GNU screen (Version 5 oder neuer), kitty (mit eingeschalteter Fernsteuerung) und WezTerm. In einem davon gestartet geht es."),
     ("PIN for typing", "PIN zum Tippen"),
     ("PIN for typing: set", "PIN zum Tippen: festgelegt"),
     ("PIN for typing: none yet", "PIN zum Tippen: noch keine"),

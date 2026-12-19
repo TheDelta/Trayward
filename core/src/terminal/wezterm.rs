@@ -5,10 +5,10 @@
 
 use super::pane::plain;
 
-/// What a WezTerm pane's script reads and types with ([`super::pane`]): `$s` is WezTerm's
-/// socket, `$t` the pane's id. A text goes through standard input, not as a paste (which
+/// What a WezTerm pane's script reads and types with ([`super::pane`]): `$b` is WezTerm's
+/// program, `$s` its socket, `$t` the pane's id. A text goes through standard input, not as a paste (which
 /// Claude Code would show folded away); keys as the bytes a terminal sends for them.
-pub const PRELUDE: &str = r#"wz() { WEZTERM_UNIX_SOCKET=$s wezterm cli --no-auto-start "$@"; }
+pub const PRELUDE: &str = r#"wz() { WEZTERM_UNIX_SOCKET=$s "$b" cli --no-auto-start "$@"; }
 cap() { wz get-text --pane-id "$t"; }
 lit() { printf '%s' "$1" | wz send-text --no-paste --pane-id "$t"; }
 key() {
@@ -26,8 +26,8 @@ key() {
 ready() { echo ok; }
 "#;
 
-/// In the shell: WezTerm's panes (WezTerm socket `$1`), as JSON.
-pub const LIST_SCRIPT: &str = r#"WEZTERM_UNIX_SOCKET=$1 wezterm cli --no-auto-start list --format json"#;
+/// In the shell: WezTerm's panes (its program `$1`, its socket `$2`), as JSON.
+pub const LIST_SCRIPT: &str = r#"WEZTERM_UNIX_SOCKET=$2 "$1" cli --no-auto-start list --format json"#;
 
 /// The WezTerm pane an environment names: WezTerm's socket and the pane's id, each plain, as
 /// they go to `wezterm` as arguments.
