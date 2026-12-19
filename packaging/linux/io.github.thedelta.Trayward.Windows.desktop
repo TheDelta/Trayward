@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Trayward
+Comment=Trayward's settings, statistics and live views
+Comment[de]=Einstellungen, Statistik und Live-Ansichten von Trayward
+Exec=trayward-gtk
+Icon=io.github.thedelta.Trayward
+Terminal=false
+NoDisplay=true
+StartupNotify=true

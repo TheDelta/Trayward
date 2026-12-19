@@ -54,6 +54,9 @@ pub fn main() -> i32 {
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    // Trayward's icon on every window, once GTK runs (its desktop entry,
+    // io.github.thedelta.Trayward.Windows, says the same to the desktop).
+    app.connect_startup(|_| gtk::Window::set_default_icon_name("io.github.thedelta.Trayward"));
     app.connect_command_line(|app, line| {
         let args: Vec<String> = line.arguments().iter().filter_map(|a| a.to_str().map(str::to_string)).collect();
         show(app, which(&args), live_id(&args));

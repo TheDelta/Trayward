@@ -41,6 +41,8 @@ fi
 install -Dm755 "$built/trayward-linux" "$to/bin/trayward"
 if [ -x "$built/trayward-gtk" ]; then
   install -Dm755 "$built/trayward-gtk" "$to/bin/trayward-gtk"
+  # The windows' own entry, not in the app menu: their icon and name in the dash and Alt+Tab
+  install -Dm644 "$root/packaging/linux/$id.Windows.desktop" "$to/share/applications/$id.Windows.desktop"
 fi
 install -Dm644 "$root/packaging/linux/$id.desktop" "$to/share/applications/$id.desktop"
 install -Dm644 "$root/packaging/linux/$id.metainfo.xml" "$to/share/metainfo/$id.metainfo.xml"
