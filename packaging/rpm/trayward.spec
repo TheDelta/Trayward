@@ -6,7 +6,7 @@
 #   rpmbuild -ba packaging/rpm/trayward.spec --define "_sourcedir $PWD/packaging/rpm"
 
 Name:           trayward
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Your AI coding agents' usage limits and sessions in the tray
 License:        MIT AND Apache-2.0
