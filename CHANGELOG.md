@@ -32,6 +32,75 @@ release's notes on GitHub are its section here.
     🔒 Security, 📚 Documentation, 📦 Dependencies, 🧰 Maintenance.
 -->
 
+## [0.4.0] - 2026-12-20
+
+### 🚀 Features
+
+- **web:** The web companion, experimental: limits, sessions and live views on your phone; it may type, answer and stop by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The core can serve the web companion over HTTPS to paired devices only by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's certificate comes from a local CA, its port is exclusive, idle devices go by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion can be switched on, listens on private networks, pairs phones by QR code by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's page shows limits, sessions and live views to paired phones by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's CA only vouches for addresses on local networks by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion stays on local networks, cuts off slow clients and speaks only TLS 1.3 by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web page makes no links of agent text, and device names can't fake their look by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- A phone pairs with the web companion only once the PC's user allows it by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's live views need the Live view extension, as on the PC by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's live view has a bar at the bottom: the state, Top and End by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's server lets a phone send a session text, when switched on by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- A phone the PC allows can type text into a session in a terminal, after a PIN by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- A phone the PC allows can answer a session's dialog: allow or refuse once, or pick an option by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- A phone can stop a session's turn, and send a text of several lines by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's page buzzes and beeps when a session starts needing you by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The live view answers a session's dialog from its window, one-time options only by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's page turns off browser features it never uses and keeps to itself by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion's page installs as an app and notifies while in the background by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- Phones send to and answer Claude Code sessions in WSL, and Go to session reaches them by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The phone's live view keeps Back at the top and shows only what fits the session's state by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The live view shows what the agent wrote in full, and a tool call's whole command by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- Phones send to and answer Claude Code sessions in tmux in WSL, VS Code's WSL window too by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The web companion keeps a log of what phones did and tried, for the PC's user only by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- A phone answers a question in full: an answer of its own, options to tick, several parts by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The live view as a chat, and a cover while the connection is down by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- **flyout:** A newer release shows in the flyout, on the widget and on About, and can be skipped by [@TheDelta](https://github.com/TheDelta) in [#161](https://github.com/TheDelta/Trayward/pull/161) (fixes [#144](https://github.com/TheDelta/Trayward/issues/144))
+- **settings:** A Welcome page on the first start and after an update; Instant updates is now Claude Code hooks by [@TheDelta](https://github.com/TheDelta) in [#162](https://github.com/TheDelta/Trayward/pull/162) (fixes [#138](https://github.com/TheDelta/Trayward/issues/138))
+
+### 🐛 Fixes
+
+- **notifications:** Every session that changes in one pass is pushed and published, not only one by [@TheDelta](https://github.com/TheDelta) in [#151](https://github.com/TheDelta/Trayward/pull/151)
+- **notifications:** A limit warning due together with another limit's comes next, not never by [@TheDelta](https://github.com/TheDelta) in [#152](https://github.com/TheDelta/Trayward/pull/152)
+- Kept statistics are saved even while Windows holds their file for a moment by [@TheDelta](https://github.com/TheDelta) in [#153](https://github.com/TheDelta/Trayward/pull/153)
+- **sessions:** Background work (a shell, a subagent) no longer keeps a session working by [@TheDelta](https://github.com/TheDelta) in [#154](https://github.com/TheDelta/Trayward/pull/154)
+- **settings:** The settings window reacts again after it was closed with a list open by [@TheDelta](https://github.com/TheDelta) in [#155](https://github.com/TheDelta/Trayward/pull/155)
+- **web:** The page's calls it doesn't wait for say so (void) by [@TheDelta](https://github.com/TheDelta) in [#157](https://github.com/TheDelta/Trayward/pull/157)
+
+### 🔒 Security
+
+- Pushes to Gotify load nothing from a reply, wherever Markdown is read differently by [@TheDelta](https://github.com/TheDelta) in [#149](https://github.com/TheDelta/Trayward/pull/149)
+- A saved password or token stays with its server and never goes to another by [@TheDelta](https://github.com/TheDelta) in [#148](https://github.com/TheDelta/Trayward/pull/148)
+
+### 📚 Documentation
+
+- The README shows the web companion on a phone, light and dark by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+
+### 📦 Dependencies
+
+- Bump the dev-tools group with 4 updates by [@dependabot](https://github.com/apps/dependabot) in [#136](https://github.com/TheDelta/Trayward/pull/136)
+- Bump the actions group across 1 directory with 2 updates by [@dependabot](https://github.com/apps/dependabot) in [#137](https://github.com/TheDelta/Trayward/pull/137)
+- Bump coverage from 7.17.5 to 7.18.0 in the dev-tools group across 1 directory by [@dependabot](https://github.com/apps/dependabot) in [#135](https://github.com/TheDelta/Trayward/pull/135)
+- Serde\_json 1.0.157 fixes three advisories; serde back to 1.0.228, as 1.0.229 was yanked by [@TheDelta](https://github.com/TheDelta) in [#140](https://github.com/TheDelta/Trayward/pull/140)
+- Windows, windows-core and windows-numerics 0.101.0, together by [@TheDelta](https://github.com/TheDelta) in [#141](https://github.com/TheDelta/Trayward/pull/141)
+- Bump the actions group with 2 updates by [@dependabot](https://github.com/apps/dependabot) in [#147](https://github.com/TheDelta/Trayward/pull/147)
+- Bump the dev-tools group across 1 directory with 2 updates by [@dependabot](https://github.com/apps/dependabot) in [#146](https://github.com/TheDelta/Trayward/pull/146)
+- Bump serde from 1.0.228 to 1.0.230 in /fuzz in the fuzz-crates group across 1 directory by [@dependabot](https://github.com/apps/dependabot) in [#145](https://github.com/TheDelta/Trayward/pull/145)
+
+### 🧰 Maintenance
+
+- **release:** The changelog's tests stay out of the repository whose git hook runs them by [@TheDelta](https://github.com/TheDelta) in [#139](https://github.com/TheDelta/Trayward/pull/139)
+- Pull request titles may be 120 characters long, as Dependabot's grouped ones are by [@TheDelta](https://github.com/TheDelta) in [#150](https://github.com/TheDelta/Trayward/pull/150)
+- The app decides on a phone's jobs in functions of its own, tested by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+- The checks before a key goes to a terminal run against a fake Claude Code, and in CI by [@TheDelta](https://github.com/TheDelta) in [#156](https://github.com/TheDelta/Trayward/pull/156)
+
 ## [0.3.0] - 2026-12-06
 
 ### 🚀 Features
@@ -286,7 +355,8 @@ and OpenSSF Scorecard, and the exe built by GitHub Actions with a provenance att
 - **Demo mode** (`--demo`): made-up sessions, usage and statistics, for screenshots
   and trying it out, as a Max or an Ultra plan.
 
-[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/TheDelta/Trayward/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/TheDelta/Trayward/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/TheDelta/Trayward/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/TheDelta/Trayward/compare/v0.1.0...v0.2.0
