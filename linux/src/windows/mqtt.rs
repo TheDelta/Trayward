@@ -48,8 +48,34 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
     let me = s.clone();
     broker.connect_apply(move |row| {
         let text = row.text().to_string();
+        let was = me.get().mqtt_broker.unwrap_or_default();
+        // What's saved shows again when the change couldn't be.
+        let (back, before) = (row.downgrade(), was.clone());
+        let undo = move || {
+            if let Some(row) = back.upgrade() {
+                row.set_text(&before);
+            }
+        };
         if text.trim().is_empty() {
-            me.change(|p| p.mqtt_broker = None, || {});
+            if was.is_empty() {
+                return;
+            }
+            // Empty: the saved one goes with its password, once that's what's meant.
+            row.set_text(&was);
+            let (me, shown) = (me.clone(), row.downgrade());
+            super::confirm(
+                row,
+                t("Remove the MQTT broker?"),
+                t("Its address and password are forgotten; Trayward disconnects."),
+                t("Remove"),
+                move || {
+                    if let Some(row) = shown.upgrade() {
+                        row.set_text("");
+                    }
+                    me.change(|p| p.mqtt_broker = None, undo.clone());
+                    keep_password(None, &me);
+                },
+            );
             return;
         }
         match mqtt::parse(&text) {
@@ -60,7 +86,7 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
                 if let Some(password) = b.password.clone().filter(|_| !demo::active()) {
                     keep_password(Some(password), &me);
                 }
-                me.change(|p| p.mqtt_broker = Some(b.shown()), || {});
+                me.change(|p| p.mqtt_broker = Some(b.shown()), undo);
             }
         }
     });

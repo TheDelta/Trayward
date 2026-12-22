@@ -18,17 +18,22 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::{demo, tracking, usage};
 
+/// Puts a switch as the settings say.
+type ShowSwitch = Box<dyn Fn(&Prefs)>;
+
 /// What the settings' pages change, and where they say what went wrong (held weakly: a page's
 /// rows hold this, and the window holds them).
 #[derive(Clone)]
 pub struct Settings {
     prefs: Rc<RefCell<Prefs>>,
+    /// Puts each switch as the settings say (its row held weakly), for a change another control made.
+    switches: Rc<RefCell<Vec<ShowSwitch>>>,
     toasts: glib::WeakRef<adw::ToastOverlay>,
 }
 
 impl Settings {
     fn new(toasts: &adw::ToastOverlay) -> Settings {
-        Settings { prefs: Rc::new(RefCell::new(Prefs::load())), toasts: toasts.downgrade() }
+        Settings { prefs: Rc::new(RefCell::new(Prefs::load())), switches: Rc::default(), toasts: toasts.downgrade() }
     }
 
     /// The settings as they are.
@@ -56,7 +61,9 @@ impl Settings {
             return;
         }
         let me = self.clone();
+        let hold = hold();
         glib::spawn_future_local(async move {
+            let _hold = hold;
             let kept = before.clone();
             let saved = gio::spawn_blocking(move || Prefs::save_change(&kept, &after))
                 .await
@@ -75,6 +82,21 @@ impl Settings {
         });
     }
 
+    /// [`Settings::change`] for a control that changes what other switches show: they follow, also
+    /// back when it couldn't be saved.
+    pub fn change_all(&self, change: impl FnOnce(&mut Prefs)) {
+        let me = self.clone();
+        self.change(change, move || me.show_switches());
+        self.show_switches();
+    }
+
+    fn show_switches(&self) {
+        let p = self.get();
+        for show in self.switches.borrow().iter() {
+            show(&p);
+        }
+    }
+
     /// A switch for the setting `get` reads and `set` changes; put back when its change couldn't
     /// be saved.
     pub fn switch(
@@ -84,9 +106,43 @@ impl Settings {
         get: fn(&Prefs) -> bool,
         set: impl Fn(&mut Prefs, bool) + 'static,
     ) -> adw::SwitchRow {
+        self.switch_asking(title, subtitle, get, set, |_, agreed| agreed())
+    }
+
+    /// A [`Settings::switch`] for something with a risk: switched on by the user, it goes back and
+    /// `ask` asks over it; it's on once `ask` runs what it's given (the user agreed). Switching it
+    /// off isn't asked.
+    pub fn switch_asking(
+        &self,
+        title: &str,
+        subtitle: &str,
+        get: fn(&Prefs) -> bool,
+        set: impl Fn(&mut Prefs, bool) + 'static,
+        ask: impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static,
+    ) -> adw::SwitchRow {
         let row = switch(title, subtitle, get(&self.prefs.borrow()));
-        let (me, set) = (self.clone(), Rc::new(set));
+        let shown = row.downgrade();
+        self.switches.borrow_mut().push(Box::new(move |p| {
+            if let Some(row) = shown.upgrade() {
+                row.set_active(get(p));
+            }
+        }));
+        let (me, set, agreed) = (self.clone(), Rc::new(set), Rc::new(Cell::new(false)));
         row.connect_active_notify(move |row| {
+            // On already in the settings: put back after a failed save, not the user's.
+            let asked = !row.is_active() || get(&me.prefs.borrow());
+            if !asked && !agreed.take() {
+                row.set_active(false);
+                let (agreed, again) = (agreed.clone(), row.downgrade());
+                let on = move || {
+                    if let Some(row) = again.upgrade() {
+                        agreed.set(true);
+                        row.set_active(true);
+                    }
+                };
+                ask(row, Box::new(on));
+                return;
+            }
             let (on, set, back) = (row.is_active(), set.clone(), row.downgrade());
             me.change(
                 move |p| set(p, on),
@@ -147,7 +203,9 @@ impl Settings {
         done: impl FnOnce() + 'static,
     ) {
         let me = self.clone();
+        let hold = hold();
         glib::spawn_future_local(async move {
+            let _hold = hold;
             match gio::spawn_blocking(op).await {
                 Ok(Ok(())) => done(),
                 Ok(Err(e)) => me.toast(&failed(&e)),
@@ -155,6 +213,12 @@ impl Settings {
             }
         });
     }
+}
+
+/// Keeps the program running while it's held, also once its last window closed: a change under way
+/// is saved first.
+pub fn hold() -> Option<gio::ApplicationHoldGuard> {
+    gio::Application::default().map(|app| app.hold())
 }
 
 /// The settings window's pages (its stack), to show another.
@@ -249,18 +313,20 @@ fn extensions_page(settings: &Settings, pages: &gtk::Stack) -> adw::PreferencesP
         .title(t("Extensions"))
         .description(t("Switched on, an extension adds its page to the list on the left, or its part of the menu."))
         .build();
-    // A feature's switch, and the page it shows.
+    // A feature's switch, added, with the page it shows.
+    let add = |row: adw::SwitchRow, name: &'static str| {
+        let pages = pages.downgrade();
+        row.connect_active_notify(move |row| {
+            if let Some(page) = pages.upgrade().and_then(|p| p.child_by_name(name).map(|c| p.page(&c))) {
+                page.set_visible(row.is_active());
+            }
+        });
+        group.add(&row);
+        row
+    };
     let feature =
         |title: &str, subtitle: &str, name: &'static str, get: fn(&Prefs) -> bool, set: fn(&mut Prefs, bool)| {
-            let row = settings.switch(title, subtitle, get, set);
-            let pages = pages.downgrade();
-            row.connect_active_notify(move |row| {
-                if let Some(page) = pages.upgrade().and_then(|p| p.child_by_name(name).map(|c| p.page(&c))) {
-                    page.set_visible(row.is_active());
-                }
-            });
-            group.add(&row);
-            row
+            add(settings.switch(title, subtitle, get, set), name)
         };
     feature(
         t("System monitor"),
@@ -297,7 +363,24 @@ fn extensions_page(settings: &Settings, pages: &gtk::Stack) -> adw::PreferencesP
             p.mailbox = v;
         },
     );
-    let web = feature(t("Web companion (experimental)"), "", "web", |p| p.web, |p, v| p.web = v);
+    // Switching it on opens a page on the network: asked first, with what it shows.
+    let web = settings.switch_asking(
+        t("Web companion (experimental)"),
+        "",
+        |p| p.web,
+        |p, v| p.web = v,
+        |row, on| {
+            super::agree(
+                row,
+                t("Switch on the web companion?"),
+                t(
+                    "Paired phones see your limits, your sessions' names and states, and their live views: what the agents write, which can hold your code, file paths and secrets an agent printed.\n\nIt's an early, experimental feature: it may have security flaws or other bugs. On Linux it can't tell a home network from a café's: use it only on a network you trust and that's secured, and only with your own phones.",
+                ),
+                on,
+            );
+        },
+    );
+    let web = add(web, "web");
     // Off: what it is. On: what the phones see.
     let says = |on: bool| {
         if on {

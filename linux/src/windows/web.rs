@@ -13,7 +13,7 @@ use crate::prefs::PIN_SECRET;
 use crate::state::{Device, Web, WebPhase};
 use adw::prelude::*;
 use gtk::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::status::Status;
 use trayward_core::web::activity::Row;
@@ -56,7 +56,10 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
             earlier.remove();
         }
         let (me, done, back) = (me.clone(), pending.clone(), row.downgrade());
+        // Saved also when the window closes before that.
+        let hold = super::settings::hold();
         let id = glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            let _hold = hold;
             done.borrow_mut().take();
             let was = me.get().web_port;
             me.change(
@@ -73,6 +76,8 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
     group.add(&port);
 
     let status = adw::ActionRow::builder().title(t("Status")).use_markup(false).build();
+    let icon = gtk::Image::new();
+    status.add_suffix(&icon);
     group.add(&status);
     let ca = adw::ActionRow::builder().title(t("Certificate (compare it on the phone)")).use_markup(false).build();
     ca.set_subtitle_selectable(true);
@@ -92,8 +97,10 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
 
     let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
     group.add(&devices);
-    let device_rows: super::Rows<Vec<Device>, adw::ActionRow> = super::Rows::default();
+    let device_rows: super::Rows<(Vec<Device>, bool), adw::ActionRow> = super::Rows::default();
     let log = Log::new(&group);
+    group.add(&renew_row());
+    group.add(&forget_row(s));
 
     // How it stands, again whenever the tray says it changed.
     let (status_shown, ca_shown, pair_shown, devices_shown, pin_shown, send_shown) = (
@@ -117,16 +124,23 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
         };
         let none = Web::default();
         let shown = web.unwrap_or(&none);
-        pin.set_title(if shown.pin { t("PIN for typing: set") } else { t("PIN for typing: none yet") });
-        status.set_subtitle(&format::web_phase(web, demo::active()));
+        // The tray reads the PIN only while phones may type: whether there's one isn't known else.
+        pin.set_title(match (send.is_active(), shown.pin) {
+            (false, _) => t("PIN for typing"),
+            (true, true) => t("PIN for typing: set"),
+            (true, false) => t("PIN for typing: none yet"),
+        });
+        super::show_status(&status, &icon, &format::web_phase(web, demo::active()));
         let fingerprint = shown.cert.as_ref().map(|c| c.ca.clone()).unwrap_or_default();
         ca.set_subtitle(&fingerprint);
         ca.set_visible(!fingerprint.is_empty());
         pair_row.set_sensitive(shown.phase == Some(WebPhase::Listening));
+        // A phone gets the right to type only from a companion that listens and has a PIN.
+        let ready = shown.pin && shown.phase == Some(WebPhase::Listening);
         device_rows.renew(
-            &shown.devices,
+            &(shown.devices.clone(), ready),
             |old| devices.remove(old),
-            || device_rows_of(&devices, &shown.devices, &send),
+            || device_rows_of(&devices, &shown.devices, &send, ready),
         );
         log.show(&shown.activity);
     });
@@ -145,13 +159,15 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
 /// Typing from phones: on or off, the PIN they send (kept in the keyring, salted and hashed),
 /// answering dialogs; the PIN's row, whose title the state says, and the switch.
 fn sending(group: &adw::PreferencesGroup, s: &Settings) -> (adw::PasswordEntryRow, adw::SwitchRow) {
-    let send = s.switch(
+    let me = s.clone();
+    let send = s.switch_asking(
         t("Phones may type"),
         t(
             "Into a session that runs in tmux, GNU screen, kitty or WezTerm, after the PIN; each text shows here as a notification",
         ),
         |p| p.web_send,
         |p, v| p.web_send = v,
+        move |row, on| ask_to_type(&me, row, on),
     );
     group.add(&send);
     group.add(&super::unknown_idle_row(t(
@@ -174,34 +190,130 @@ fn sending(group: &adw::PreferencesGroup, s: &Settings) -> (adw::PasswordEntryRo
             }
         };
         entry.set_text("");
-        let said = me.clone();
+        let (said, on) = (me.clone(), me.get().web_send);
         let failed = |e: &str| f("The keyring didn't keep it: {0}", &[&e]);
         me.keyring(
             move || os::secret::write(PIN_SECRET, "", &kept),
             failed,
             move || {
-                said.toast(t("PIN saved: phones type with it from now on"));
+                said.toast(if on {
+                    t("PIN saved: phones type with it from now on")
+                } else {
+                    t("PIN saved: now phones can be allowed to type")
+                });
                 super::tell_tray();
             },
         );
     });
-    send.bind_property("active", &pin, "visible").sync_create().build();
     group.add(&pin);
 
-    let answer = s.switch(
+    let answer = s.switch_asking(
         t("Phones may answer dialogs"),
         t("A permission or a question the session asks, with its one-time options only"),
         |p| p.web_answer,
         |p, v| p.web_answer = v,
+        |row, on| {
+            super::agree(
+                row,
+                t("Let phones answer dialogs?"),
+                t(
+                    "The phones that may type then also answer the dialog a session shows while it waits for you: they allow or refuse a command or an edit once, pick an option of its question, or write an answer of their own. An allowed command runs with your permissions on this PC.\n\nLike typing, it's early and experimental, with the same risks: use it only on a network you trust and that's secured.",
+                ),
+                on,
+            );
+        },
     );
     send.bind_property("active", &answer, "visible").sync_create().build();
     group.add(&answer);
     (pin, send)
 }
 
+/// Asks before phones may type (`row` was switched on): a PIN first, as on Windows, then whether
+/// they may, with what that lets happen. The keyring is looked at on a thread; whether a locked
+/// one holds a PIN isn't known, so it isn't asked for one then.
+fn ask_to_type(s: &Settings, row: &adw::SwitchRow, on: Box<dyn Fn()>) {
+    let (s, row) = (s.clone(), row.downgrade());
+    glib::spawn_future_local(async move {
+        let look = || demo::active() || os::secret::read(PIN_SECRET).is_some() || os::secret::locked();
+        let pin = gtk::gio::spawn_blocking(look).await.unwrap_or(false);
+        let Some(row) = row.upgrade() else { return };
+        if !pin {
+            s.toast(t("Set a PIN first, then switch it on"));
+            return;
+        }
+        super::agree(
+            &row,
+            t("Let phones type?"),
+            t(
+                "The phones you allow can type a line of text into your Claude Code sessions on this PC and press Enter. It's an early, experimental feature and may have security flaws or other bugs: anyone who got around them could run commands on this PC through a session. Use it only with your own phone, on a network you trust and that's secured.\n\nWhat a session does with a text, it does with its permissions on this PC: in auto mode, or with permissions skipped, without asking you.\n\nA phone needs your OK for each device below and the PIN; five wrong PINs take its right away.",
+            ),
+            on,
+        );
+    });
+}
+
+/// Makes a new certificate, once that's what's meant.
+fn renew_row() -> adw::ActionRow {
+    let row = red_row(t("New certificate"), t("Every phone has to install the new one"));
+    row.connect_activated(|row| {
+        super::confirm(
+            row,
+            t("Make a new certificate?"),
+            t(
+                "Every phone has to trust the new one: open the page, install its certificate again and remove the old one. Paired phones stay paired.",
+            ),
+            t("New certificate"),
+            || call("Renew", None),
+        );
+    });
+    row
+}
+
+/// Forgets the companion, once that's what's meant: the phones, the certificates and their keys and
+/// the activity log (the tray's part), its switches and the PIN, as on Windows.
+fn forget_row(s: &Settings) -> adw::ActionRow {
+    let row = red_row(t("Forget everything"), t("Phones, certificate and keys, PIN and activity"));
+    let me = s.clone();
+    row.connect_activated(move |row| {
+        let me = me.clone();
+        super::confirm(
+            row,
+            t("Forget the web companion?"),
+            t(
+                "Every paired phone is removed, the certificate and its keys are deleted, the PIN and the activity log are forgotten, and the web companion is switched off. Remove the certificate from phones that installed it.",
+            ),
+            t("Forget everything"),
+            move || {
+                call("Forget", None);
+                me.change_all(|p| {
+                    p.web = false;
+                    p.web_send = false;
+                    p.web_answer = false;
+                });
+                let failed = |e: &str| f("The keyring didn't let it go: {0}", &[&e]);
+                me.keyring(|| os::secret::delete(PIN_SECRET), failed, super::tell_tray);
+            },
+        );
+    });
+    row
+}
+
+/// A red row that does something that can't be taken back; not in the demo, which has nothing.
+fn red_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(title).subtitle(subtitle).activatable(true).build();
+    row.add_css_class("error");
+    row.set_sensitive(!demo::active());
+    row
+}
+
 /// The paired devices' rows, added to `expander`: each with Remove, and its right to type while
-/// typing from phones is on (`send`).
-fn device_rows_of(expander: &adw::ExpanderRow, list: &[Device], send: &adw::SwitchRow) -> Vec<adw::ActionRow> {
+/// typing from phones is on (`send`), to give only while the companion can take it (`ready`).
+fn device_rows_of(
+    expander: &adw::ExpanderRow,
+    list: &[Device],
+    send: &adw::SwitchRow,
+    ready: bool,
+) -> Vec<adw::ActionRow> {
     let mut rows = Vec::new();
     expander.set_subtitle(&format::phones(list.len()));
     for d in list {
@@ -214,8 +326,27 @@ fn device_rows_of(expander: &adw::ExpanderRow, list: &[Device], send: &adw::Swit
             .tooltip_text(t("May type into sessions"))
             .build();
         send.bind_property("active", &may, "visible").sync_create().build();
-        let who = id.clone();
-        may.connect_active_notify(move |may| call("MaySend", Some(&(who.as_str(), may.is_active()).to_variant())));
+        may.set_sensitive(ready || d.may_send);
+        let (who, called, has) = (id.clone(), name.clone(), d.may_send);
+        may.connect_active_notify(move |may| {
+            // As the tray has it: put back below.
+            if may.is_active() == has {
+                return;
+            }
+            let who = who.clone();
+            if has {
+                call("MaySend", Some(&(who.as_str(), false).to_variant()));
+                return;
+            }
+            // Given once the user agreed: the row is made again when the tray says it has it.
+            may.set_active(false);
+            super::agree(
+                may,
+                &f("Let {0} type?", &[&called]),
+                t("It types into a session that waits for a prompt, after the PIN."),
+                move || call("MaySend", Some(&(who.as_str(), true).to_variant())),
+            );
+        });
         row.add_suffix(&may);
         let remove = super::remove_button(
             &f("Remove {0}?", &[&name]),
@@ -375,13 +506,22 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
     content.append(&asking);
     // The number shown with the question: the answer is for that phone only.
     let shown_check: Rc<RefCell<String>> = Rc::default();
+    // Refused: the code is used up, a new one pairs again.
+    let refused = Rc::new(Cell::new(false));
     for (button, allows) in [(&allow, true), (&deny, false)] {
-        let shown = shown_check.clone();
-        button.connect_clicked(move |_| call("Answer", Some(&(allows, shown.borrow().clone()).to_variant())));
+        let (shown, refused) = (shown_check.clone(), refused.clone());
+        button.connect_clicked(move |_| {
+            refused.set(!allows);
+            call("Answer", Some(&(allows, shown.borrow().clone()).to_variant()));
+        });
     }
     let again = gtk::Button::with_label(t("New code"));
     again.set_halign(gtk::Align::Center);
-    again.connect_clicked(|_| call("Pair", None));
+    let anew = refused.clone();
+    again.connect_clicked(move |_| {
+        anew.set(false);
+        call("Pair", None);
+    });
     content.append(&again);
 
     call("Pair", None);
@@ -411,8 +551,20 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
         address.set_label(if code.address.is_empty() { error } else { &code.address });
         let ca = web.cert.as_ref().map(|c| c.ca.as_str()).unwrap_or_default();
         fingerprint.set_label(&f("Certificate: {0}", &[&ca]));
+        // A code that's no good any more isn't left to scan.
         let secs = code.seconds_left;
-        left.set_label(&if secs > 0 { f("The code runs out in {0} s", &[&secs]) } else { String::new() });
+        let ended = !code.url.is_empty() && web.asking.is_none() && (secs <= 0 || refused.get());
+        qr.set_visible(!ended);
+        address.set_visible(!ended);
+        left.set_label(&if ended && refused.get() {
+            t("Not paired. Make a new code to pair a phone.").to_string()
+        } else if ended {
+            t("The code ran out. Make a new one to pair a phone.").to_string()
+        } else if secs > 0 {
+            f("The code runs out in {0} s", &[&secs])
+        } else {
+            String::new()
+        });
         asking.set_visible(web.asking.is_some());
         if let Some(ask) = &web.asking {
             question.set_label(&f("{0} asks to pair. Does it show {1}?", &[&ask.name, &ask.check]));

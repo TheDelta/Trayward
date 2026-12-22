@@ -697,8 +697,19 @@ impl App {
                     crate::web::Ask::ClearLog | crate::web::Ask::Forget => self.clear_web_log(),
                     _ => {}
                 }
+                let forget = ask == crate::web::Ask::Forget;
                 if let Some(web) = &mut self.web {
                     web.ask(ask);
+                }
+                if forget {
+                    // Off at once, so nothing starts it again before the window saved that too
+                    // (it also forgets the PIN).
+                    self.prefs.web = false;
+                    self.prefs.web_send = false;
+                    self.prefs.web_answer = false;
+                    self.web_pin = None;
+                    self.idle.set(self.idle_wanted());
+                    self.configure_web();
                 }
             }
             Request::Recheck => {
@@ -2346,8 +2357,12 @@ mod tests {
         assert!(t.app.saved.web_activity.is_empty());
         // Forgetting the companion clears it too.
         report(&mut t, Report::WrongPin(Phone::default(), 1));
+        t.app.prefs.web = true;
+        t.app.prefs.web_send = true;
+        t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
         t.app.request(Request::Web(crate::web::Ask::Forget));
         assert!(t.app.saved.web_activity.is_empty());
+        assert!(!t.app.prefs.web && !t.app.prefs.web_send && t.app.web_pin.is_none(), "off, and it stays off");
         if let Some(web) = t.app.web.take() {
             web.stop();
         }
