@@ -7,7 +7,7 @@ use crate::usage::Usage;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Saved {
     pub usage: Option<Usage>,
     /// When `usage` was fetched (unix seconds).

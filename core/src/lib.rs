@@ -27,6 +27,7 @@ pub mod markdown;
 pub mod mqtt;
 pub mod os;
 pub mod push;
+pub mod refresh;
 pub mod registry;
 pub mod rich;
 pub mod sessions;

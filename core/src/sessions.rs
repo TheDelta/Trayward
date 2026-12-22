@@ -12,7 +12,7 @@
 
 use crate::hook::HookMessage;
 use crate::transcripts::{Stats, WatchKind, Watcher};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Background tasks older than this are assumed gone.
 const WATCH_MAX_SECS: i64 = 24 * 3600;
@@ -633,11 +633,166 @@ impl Sessions {
         self.list.retain(|s| alive(s));
         self.list.len() != n
     }
+
+    /// Drops the sessions on this PC whose process ended (`at`: unix ms). WSL's are left to
+    /// the collector, which checks them inside the distribution (`retain_wsl`); one without a
+    /// pid goes after a day without events.
+    pub fn drop_ended(&mut self, at: i64) -> bool {
+        self.retain_alive(|s| match (&s.distro, s.claude_pid) {
+            (Some(_), _) => true,
+            (None, Some(pid)) => crate::os::process_alive(pid, s.claude_started),
+            (None, None) => at - s.updated_ms < 24 * 3600 * 1000,
+        })
+    }
+
+    /// Whether lists show `s`: not one the user hid, nor (with `hide_archived`) one archived
+    /// in VS Code, unless it needs the user.
+    pub fn shows(&self, s: &Session, hide_archived: bool) -> bool {
+        let archived = hide_archived && s.archived && s.status != Status::NeedsInput;
+        !(self.is_hidden(&s.id) || archived)
+    }
+
+    /// The sessions to announce after a change, from each one's state `before` it: those
+    /// shown that just started to need the user or just finished ([`news`]). One given back
+    /// after a tool event of parallel work was announced already.
+    pub fn announced(&self, before: &HashMap<String, Status>, hide_archived: bool) -> Vec<(&Session, Status)> {
+        news(self.list.iter().filter(|s| self.shows(s, hide_archived)).filter_map(|s| {
+            let restored = s.restored && s.status == Status::NeedsInput;
+            before.get(&s.id).filter(|_| !restored).map(|prev| (s, *prev, s.status))
+        }))
+    }
+
+    /// Each session's state now, to compare with after a change ([`Sessions::announced`]).
+    pub fn states(&self) -> HashMap<String, Status> {
+        self.list.iter().map(|s| (s.id.clone(), s.status)).collect()
+    }
+}
+
+impl Status {
+    /// Its place in lists: what needs the user first, then what works, what's done, what's idle.
+    pub fn rank(self) -> u8 {
+        match self {
+            Status::NeedsInput => 0,
+            Status::Working => 1,
+            Status::Done => 2,
+            Status::Idle => 3,
+        }
+    }
+
+    /// What it's called, in the user's language.
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Working => crate::i18n::t("Working"),
+            Status::NeedsInput => crate::i18n::t("Needs you"),
+            Status::Done => crate::i18n::t("Done"),
+            Status::Idle => crate::i18n::t("Idle"),
+        }
+    }
+}
+
+/// A notification's headline for `s`, which just started to need the user or finished.
+pub fn headline(s: &Session, status: Status) -> String {
+    let name = s.display_name();
+    match status {
+        Status::NeedsInput => crate::i18n::f("{0} needs you", &[&name]),
+        _ => crate::i18n::f("{0} is done", &[&name]),
+    }
+}
+
+/// The sessions that just started to need the user or just finished, from each one's
+/// state before and now (sessions seen for the first time aren't in it): every one of
+/// them, those that need the user first, each in the order given.
+pub fn news<T>(sessions: impl IntoIterator<Item = (T, Status, Status)>) -> Vec<(T, Status)> {
+    let (mut needs, mut done) = (Vec::new(), Vec::new());
+    for (s, prev, status) in sessions {
+        match (prev, status) {
+            (Status::NeedsInput, Status::NeedsInput) => {}
+            (_, Status::NeedsInput) => needs.push((s, status)),
+            (Status::Working | Status::NeedsInput, Status::Done) => done.push((s, status)),
+            _ => {}
+        }
+    }
+    needs.extend(done);
+    needs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_sessions_whose_process_ended() {
+        let at = 10 * 86_400 * 1000;
+        let mut alive = Session::new("alive", Status::Working, at);
+        alive.claude_pid = Some(std::process::id());
+        let mut ended = Session::new("ended", Status::Working, at);
+        ended.claude_pid = Some(u32::MAX - 7);
+        let mut wsl = Session::new("wsl", Status::Working, at);
+        wsl.distro = Some("Ubuntu".into());
+        wsl.claude_pid = Some(u32::MAX - 7);
+        let fresh = Session::new("fresh", Status::Idle, at - 3600 * 1000);
+        let old = Session::new("old", Status::Idle, at - 2 * 86_400 * 1000);
+        let mut sessions = Sessions { list: vec![alive, ended, wsl, fresh, old], ..Default::default() };
+        assert!(sessions.drop_ended(at));
+        let left: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(left, ["alive", "wsl", "fresh"]);
+        assert!(!sessions.drop_ended(at));
+    }
+
+    #[test]
+    fn announces_what_lists_show_and_ranks_states() {
+        let mut archived = Session::new("archived", Status::Done, 0);
+        archived.archived = true;
+        let mut restored = Session::new("restored", Status::NeedsInput, 0);
+        restored.restored = true;
+        let mut sessions = Sessions {
+            list: vec![
+                Session::new("a", Status::NeedsInput, 0),
+                archived,
+                restored,
+                Session::new("new", Status::Done, 0),
+            ],
+            ..Default::default()
+        };
+        let before: HashMap<String, Status> =
+            [("a", Status::Working), ("archived", Status::Working), ("restored", Status::Working)]
+                .into_iter()
+                .map(|(id, st)| (id.to_string(), st))
+                .collect();
+        let ids = |v: Vec<(&Session, Status)>| v.into_iter().map(|(s, _)| s.id.clone()).collect::<Vec<_>>();
+        // Hidden in VS Code's archive; given back; seen for the first time: not announced.
+        assert_eq!(ids(sessions.announced(&before, true)), ["a"]);
+        assert_eq!(ids(sessions.announced(&before, false)), ["a", "archived"]);
+        assert!(sessions.hide("a", 1));
+        assert!(!sessions.shows(sessions.get("a").unwrap(), true));
+        assert_eq!(sessions.states().len(), 4);
+        let mut ranks = [Status::Idle, Status::Done, Status::NeedsInput, Status::Working];
+        ranks.sort_by_key(|s| s.rank());
+        assert_eq!(ranks, [Status::NeedsInput, Status::Working, Status::Done, Status::Idle]);
+        let mut named = Session::new("x", Status::Done, 0);
+        named.cwd = "/home/u/shop".into();
+        assert_eq!(headline(&named, Status::Done), "shop is done");
+        assert_eq!(headline(&named, Status::NeedsInput), "shop needs you");
+        assert_eq!(Status::NeedsInput.label(), "Needs you");
+    }
+
+    /// Every session that changed in one pass is announced (pushed, published), the ones
+    /// that need the user first; not only the last one seen.
+    #[test]
+    fn announces_every_change_of_a_pass() {
+        use Status::{Done, Idle, NeedsInput, Working};
+        let changed = news([
+            ("a", Working, Done),
+            ("b", Working, NeedsInput),
+            ("c", NeedsInput, Done),
+            ("d", Done, NeedsInput),
+            ("e", NeedsInput, NeedsInput),
+            ("f", Idle, Done),
+            ("g", Done, Working),
+        ]);
+        assert_eq!(changed, [("b", NeedsInput), ("d", NeedsInput), ("a", Done), ("c", Done)]);
+        assert!(news(Vec::<(&str, Status, Status)>::new()).is_empty());
+    }
 
     fn msg(event: &str, at: i64) -> HookMessage {
         HookMessage {

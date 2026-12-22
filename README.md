@@ -58,7 +58,8 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
 >   something is wrong, a note in
 >   [Discussions](https://github.com/TheDelta/Trayward/discussions) when it works. Other
 >   Claude plans (Max, Team, Enterprise) haven't been tried either.
-> - **On the roadmap:** Linux and macOS, and a signed exe (today Windows warns about the
+> - **Linux:** a preview, a tray icon with the limits and sessions ([docs/linux.md](docs/linux.md)).
+> - **On the roadmap:** the rest of Linux, macOS, and a signed exe (today Windows warns about the
 >   unsigned one). They are coming, sooner or later: there are no dates. More AI coding
 >   agents can follow too. See [ROADMAP.md](ROADMAP.md), and say what you'd like in
 >   [Ideas](https://github.com/TheDelta/Trayward/discussions/categories/ideas).
@@ -416,8 +417,8 @@ edges, and please report them.
 
 ## 📋 Requirements
 
-- **Windows 11** (the one system so far; Linux and macOS are on the
-  [roadmap](ROADMAP.md)), with the taskbar at any edge: at the left or
+- **Windows 11** (Linux has a preview, a tray icon: [docs/linux.md](docs/linux.md); macOS is
+  on the [roadmap](ROADMAP.md)), with the taskbar at any edge: at the left or
   right the widget sits above the tray: two lines on a taskbar with labels, a narrow
   column on one without.
 - **An AI coding agent.** Claude Code, signed in with your Claude subscription, gets

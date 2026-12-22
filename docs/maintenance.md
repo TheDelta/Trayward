@@ -136,7 +136,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     relative to the repository before upload: llvm-cov writes absolute Windows paths,
     which the scanner on Linux couldn't match to the sources. Rust runs on Windows because the app only
     builds there (`build.rs` needs the Windows SDK's `rc.exe`). "Core on Linux" runs Clippy and the tests of the core
-    crate (`core/`) on Linux, so the logic keeps building and working on other systems (its Linux module
+    crate (`core/`) and of the Linux app (`linux/`, with libdbus's headers installed) on Linux, so the logic keeps building and working on other systems (its Linux module
     `os/linux/` and the fallbacks it takes from `os/other.rs` are tested only there; the runner has
     OpenSSL's headers), and Clippy for FreeBSD, where the core runs on `os/other.rs` alone, so no
     fallback goes missing; it isn't a required check.
