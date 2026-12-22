@@ -7,7 +7,7 @@ use super::{
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt, usage};
+use crate::{bubble, codex, flyout, forge, i18n, settings, settings_window, sound, timefmt};
 use std::collections::HashMap;
 use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -406,80 +406,48 @@ impl App {
             .then(|| self.prefs.mqtt_broker.as_deref().and_then(|b| crate::mqtt::parse(b).ok()))
             .flatten()
             .map(|b| crate::mqtt::Broker { password: settings::mqtt_password(), ..b });
-        if broker != self.mqtt_broker {
+        if self.mqtt.configure(broker) {
             self.mqtt_status = None;
-            self.mqtt_sent.clear();
-            self.mqtt_broker = broker.clone();
-            let _ = self.mqtt.send(crate::mqtt::Command::Config(broker));
             self.publish_mqtt_state();
         }
     }
 
-    /// The state for MQTT: limits, plan and sessions (names and states only).
-    fn mqtt_state(&self) -> serde_json::Value {
-        let t = now();
-        let (u, _) = self.shown_usage();
-        let used = |l: Option<usage::Limit>| l.map(|l| l.used_at(t).round());
-        let resets = |l: Option<usage::Limit>| l.and_then(|l| l.resets_at).map(timefmt::rfc3339);
-        let state = |s: Status| match s {
-            Status::NeedsInput => "needs_you",
-            Status::Working => "working",
-            Status::Done => "done",
-            Status::Idle => "idle",
-        };
+    /// What MQTT's state tells (the core's `mqtt::state`): limits, plan and sessions, names and
+    /// states only.
+    fn mqtt_report(&self) -> crate::mqtt::Report {
+        let (claude, _) = self.shown_usage();
         let listed: Vec<&Session> = self.sessions.iter().filter(|s| self.listed(s)).collect();
-        // As the widget's dots count them.
-        let [needs_you, done, working] = self.session_counts();
         // Sessions waiting for the user whose prompt cache runs out soon (as the warning bubble).
         let at = now_ms();
-        let caches: Vec<serde_json::Value> = listed
+        let caches = listed
             .iter()
             .filter(|s| (s.status == Status::NeedsInput || self.finished(s, at)) && self.cache_expiring(s))
-            .filter_map(|s| s.stats.cache_expires_at.map(|e| (s, e)))
-            .map(|(s, e)| serde_json::json!({ "name": s.display_name(), "expires": timefmt::rfc3339(e) }))
+            .filter_map(|s| s.stats.cache_expires_at.map(|e| (s.display_name(), e)))
             .collect();
         // Every provider's sessions, each with whose it is.
-        let mut sessions: Vec<serde_json::Value> = listed
+        let mut sessions: Vec<crate::mqtt::Listed> = listed
             .iter()
-            .map(|s| serde_json::json!({ "name": s.display_name(), "state": state(s.status), "provider": "claude" }))
+            .map(|s| crate::mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
             .collect();
-        sessions.extend(self.other_sessions().map(|(s, provider)| {
-            serde_json::json!({ "name": s.project(), "state": state(s.status), "provider": provider.to_ascii_lowercase() })
+        sessions.extend(self.other_sessions().map(|(s, provider)| crate::mqtt::Listed {
+            name: s.project().to_string(),
+            status: s.status,
+            provider: if provider == "Codex" { "codex" } else { "copilot" },
         }));
-        let fable = u.fable.map(|f| f.limit);
-        let codex = self.codex.limits.filter(|_| self.codex_shown());
-        let copilot = self.copilot_shown();
-        serde_json::json!({
-            "claude_plan": self.plan,
-            "claude_weekly": used(u.weekly),
-            "claude_weekly_resets": resets(u.weekly),
-            "claude_five_hour": used(u.five_hour),
-            "claude_five_hour_resets": resets(u.five_hour),
-            "claude_fable": used(fable),
-            "claude_fable_resets": resets(fable),
-            "codex_plan": codex.and(self.codex.plan.clone()),
-            "codex_weekly": codex.and_then(|c| used(c.weekly)),
-            "codex_weekly_resets": codex.and_then(|c| resets(c.weekly)),
-            "codex_five_hour": codex.and_then(|c| used(c.five_hour)),
-            "codex_five_hour_resets": codex.and_then(|c| resets(c.five_hour)),
-            "copilot_plan": copilot.and_then(|q| q.plan.clone()),
-            "copilot_monthly": copilot.and_then(|q| used(Some(q.limit))),
-            "copilot_monthly_resets": copilot.and_then(|q| resets(Some(q.limit))),
-            "needs_you": needs_you,
-            "working": working,
-            "done": done,
-            "caches_expiring": caches.len(),
-            "caches_expiring_sessions": caches,
-            "sessions": sessions,
-        })
+        crate::mqtt::Report {
+            claude_plan: self.plan.clone(),
+            claude,
+            codex: self.codex.limits.filter(|_| self.codex_shown()).map(|l| (self.codex.plan.clone(), l)),
+            copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
+            // As the widget's dots count them.
+            counts: self.session_counts(),
+            caches,
+            sessions,
+        }
     }
 
     /// Sends the state to the broker when it changed.
     pub(super) fn publish_mqtt_state(&mut self) {
-        if self.mqtt_broker.is_none() {
-            self.mqtt_providers = None;
-            return;
-        }
         // Home Assistant's entities follow whose limits are shown.
         // Before the first reading, a limit counts as there: its entity doesn't come and go.
         let (u, _) = self.shown_usage();
@@ -493,24 +461,17 @@ impl App {
             claude_fable: !read || u.fable.is_some(),
             codex_five_hour: codex.is_some_and(|c| c.five_hour.is_some()),
         };
-        if self.mqtt_providers != Some(providers) {
-            let configs = crate::mqtt::discovery(&crate::mqtt::node(), providers, VERSION);
-            let _ = self.mqtt.send(crate::mqtt::Command::Discovery(configs));
-            self.mqtt_providers = Some(providers);
-        }
-        let state = self.mqtt_state().to_string();
-        if state != self.mqtt_sent {
-            let _ = self.mqtt.send(crate::mqtt::Command::State(state.clone()));
-            self.mqtt_sent = state;
-        }
+        // Made only for a broker.
+        let state = match self.mqtt.broker() {
+            Some(_) => crate::mqtt::state(&self.mqtt_report(), now()),
+            None => serde_json::Value::Null,
+        };
+        self.mqtt.publish(providers, &state, VERSION);
     }
 
     /// Sends an event to the broker (for automations), whether or not a bubble shows.
     fn mqtt_event(&self, kind: &str, session: Option<String>, text: &str) {
-        if self.mqtt_broker.is_some() {
-            let e = serde_json::json!({ "event_type": kind, "session": session, "text": text });
-            let _ = self.mqtt.send(crate::mqtt::Command::Event(e.to_string()));
-        }
+        self.mqtt.event(kind, session.as_deref(), text);
     }
 
     /// The session's prompt cache runs out within the warning time.

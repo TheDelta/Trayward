@@ -20,6 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use trayward_core::away;
 use trayward_core::hook::HookMessage;
+use trayward_core::mqtt;
 use trayward_core::push;
 use trayward_core::refresh::{self, Refresh};
 use trayward_core::registry::Source;
@@ -55,7 +56,14 @@ enum Event {
     Week(i64, Box<alerts::Week>),
     /// Away mode's push service, as read from the Secret Service.
     Push(Option<Box<push::Config>>),
+    /// The MQTT broker's password, as read from the Secret Service.
+    MqttPassword(Option<String>),
+    /// How the connection to the MQTT broker goes.
+    Mqtt(mqtt::Status),
 }
+
+/// The app's version (the root Cargo.toml's, see `build.rs`).
+const VERSION: &str = env!("TRAYWARD_VERSION");
 
 struct App {
     config_dir: PathBuf,
@@ -94,6 +102,12 @@ struct App {
     away: away::Waiting,
     /// While a snapshot's changes are announced: when its reading started (unix ms).
     read_at: Option<i64>,
+    /// The MQTT thread and what it was sent (the core's).
+    mqtt: mqtt::Publisher,
+    /// The broker's password, once read from the Secret Service.
+    mqtt_password: Option<String>,
+    /// Why the broker couldn't be reached, as last said.
+    mqtt_error: Option<String>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -152,7 +166,7 @@ fn run(demo: bool) -> Result<(), String> {
     trayward_core::i18n::set(app.prefs.language.choice());
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
-    app.read_push();
+    app.read_secrets();
     let (item, registered) = Item::start(&conn, app.view())?;
     // Trayward's GNOME Shell extension shows it without a tray.
     if !registered && !item.shell() {
@@ -164,6 +178,11 @@ fn run(demo: bool) -> Result<(), String> {
     // However it ended (Quit, a signal, the session's bus gone at logout): saved now.
     app.save();
     app.writer.flush();
+    // Say offline and disconnect (the broker's last will covers it otherwise).
+    if app.mqtt.broker().is_some() {
+        app.mqtt.send(mqtt::Command::Stop);
+        std::thread::sleep(Duration::from_millis(300));
+    }
     ended
 }
 
@@ -175,6 +194,10 @@ impl App {
             let _ = sent.send(Event::Snapshot(Box::new(snap)));
         });
         let now = Instant::now();
+        let to_loop = events.clone();
+        let mqtt = mqtt::Publisher::new(mqtt::spawn(move |status| {
+            let _ = to_loop.send(Event::Mqtt(status));
+        }));
         App {
             config_dir,
             saved: store::load(),
@@ -199,6 +222,9 @@ impl App {
             push: None,
             away: away::Waiting::default(),
             read_at: None,
+            mqtt,
+            mqtt_password: None,
+            mqtt_error: None,
             events,
             changed: true,
             view_at: now,
@@ -225,6 +251,7 @@ impl App {
             self.tick(conn);
             if self.changed || self.view_at.elapsed() >= VIEW_EVERY {
                 item.show(conn, self.view());
+                self.publish_mqtt();
                 self.changed = false;
                 self.view_at = Instant::now();
             }
@@ -323,7 +350,8 @@ impl App {
         self.prefs = Prefs::load();
         trayward_core::i18n::set(self.prefs.language.choice());
         self.autostart = autostart::enabled();
-        self.read_push();
+        self.read_secrets();
+        self.configure_mqtt();
         if self.tracking.is_some() {
             self.tracking = Some(tracking::current(&self.config_dir));
         }
@@ -402,6 +430,18 @@ impl App {
             }
             Event::Week(monday, week) => self.on_week(monday, &week, conn),
             Event::Push(config) => self.push = config.map(|c| *c),
+            Event::MqttPassword(password) => {
+                self.mqtt_password = password;
+                self.configure_mqtt();
+            }
+            Event::Mqtt(status) => {
+                // Said once each time it fails anew, for whoever started it from a terminal.
+                let error = status.err();
+                if let Some(e) = error.as_ref().filter(|e| self.mqtt_error.as_ref() != Some(*e)) {
+                    say(&f("MQTT: {0}", &[e]));
+                }
+                self.mqtt_error = error;
+            }
         }
     }
 
@@ -565,14 +605,18 @@ impl App {
         for (headline, body, status, id) in lines {
             let s = if sound_of(status) == kind { sound.take() } else { None };
             self.notify(conn, &headline, &body, s.unwrap_or(Sound::Silent));
+            let name = self.saved.sessions.get(&id).map(sessions::Session::display_name);
+            let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
+            self.mqtt.event(kind, name.as_deref(), &headline);
             // Each one goes to the phone too, while the user is away.
             self.push_away(conn, &headline, away::Kind::of(status), Some(&id));
         }
     }
 
-    /// Reads away mode's push service from the Secret Service, on a thread of its own: a
-    /// locked keyring may ask for its password first. Not in the demo.
-    fn read_push(&self) {
+    /// Reads away mode's push service and the MQTT broker's password from the Secret
+    /// Service, on a thread of its own: a locked keyring may ask for its password first. Not
+    /// in the demo.
+    fn read_secrets(&self) {
         if demo::active() {
             return;
         }
@@ -580,7 +624,59 @@ impl App {
         std::thread::spawn(move || {
             let config = os::secret::read(crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s));
             let _ = events.send(Event::Push(config.map(Box::new)));
+            let password = os::secret::read(crate::prefs::MQTT_SECRET);
+            let _ = events.send(Event::MqttPassword(password));
         });
+    }
+
+    /// Hands the MQTT thread the broker to use: the one in the settings while MQTT is on
+    /// (never in the demo), else none.
+    fn configure_mqtt(&mut self) {
+        let broker = (self.prefs.mqtt && !demo::active())
+            .then(|| self.prefs.mqtt_broker.as_deref().and_then(|b| mqtt::parse(b).ok()))
+            .flatten()
+            .map(|b| mqtt::Broker { password: self.mqtt_password.clone().filter(|_| b.user.is_some()), ..b });
+        if self.mqtt.configure(broker) {
+            self.mqtt_error = None;
+            self.publish_mqtt();
+        }
+    }
+
+    /// What MQTT's state tells (the core's `mqtt::state`): the limits, the plan, the sessions
+    /// as the menu shows them, names and states only.
+    fn mqtt_report(&self) -> mqtt::Report {
+        let sessions = &self.saved.sessions;
+        let shown: Vec<&sessions::Session> =
+            sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived)).collect();
+        let count = |status: Status| shown.iter().filter(|s| s.status == status).count();
+        mqtt::Report {
+            claude_plan: self.saved.plan.clone(),
+            claude: self.saved.usage.unwrap_or_default(),
+            counts: [count(Status::NeedsInput), count(Status::Done), count(Status::Working)],
+            sessions: shown
+                .iter()
+                .map(|s| mqtt::Listed { name: s.display_name(), status: s.status, provider: "claude" })
+                .collect(),
+            ..mqtt::Report::default()
+        }
+    }
+
+    /// Sends the state to the broker when it changed (the core's publisher keeps what went).
+    fn publish_mqtt(&mut self) {
+        let read = self.saved.usage.is_some();
+        let u = self.saved.usage.unwrap_or_default();
+        // Before the first reading, a limit counts as there: its entity doesn't come and go.
+        let providers = mqtt::Providers {
+            claude: !matches!(self.problem, Some(FetchError::NotUsed)),
+            claude_five_hour: !read || u.five_hour.is_some(),
+            claude_fable: !read || u.fable.is_some(),
+            ..mqtt::Providers::default()
+        };
+        let state = match self.mqtt.broker() {
+            Some(_) => mqtt::state(&self.mqtt_report(), now()),
+            None => serde_json::Value::Null,
+        };
+        self.mqtt.publish(providers, &state, VERSION);
     }
 
     /// Away mode: while nobody has used the PC for the chosen time, a session that needs
@@ -636,6 +732,7 @@ impl App {
         alerts::forget_reset(&mut self.saved.warned, t);
         let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
+            self.mqtt.event("limit_warning", None, &w.headline);
             self.notify(conn, &w.headline, &w.detail, Sound::Desktop);
         }
     }
@@ -651,6 +748,7 @@ impl App {
             return;
         }
         alerts::mark_freed(&mut self.saved.warned, &free);
+        self.mqtt.event("free_again", None, alerts::freed_headline(&free));
         let sound = self.sound(Kind::Done);
         self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound);
         self.save();

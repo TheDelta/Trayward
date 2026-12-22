@@ -396,15 +396,11 @@ struct App {
     read_at: Option<i64>,
     /// A newer release of Trayward.
     update: Option<crate::update::Release>,
-    /// The MQTT thread, the broker it was last given, how that went, and the
-    /// state it was last sent.
-    mqtt: std::sync::mpsc::Sender<crate::mqtt::Command>,
-    mqtt_broker: Option<crate::mqtt::Broker>,
-    /// Whose entities Home Assistant was last told about.
-    mqtt_providers: Option<crate::mqtt::Providers>,
+    /// The MQTT thread, the broker it was last given and what it was sent (the core's), and
+    /// how that went.
+    mqtt: crate::mqtt::Publisher,
     mqtt_status: Option<crate::mqtt::Status>,
     mqtt_note: Option<String>,
-    mqtt_sent: String,
     /// When kept statistics were last saved, and whether that's running now.
     kept_at: Option<Instant>,
     keeping: Arc<AtomicBool>,
@@ -773,7 +769,7 @@ impl App {
             Event::MqttTest => {
                 self.mqtt_note = None;
                 self.mqtt_status = None;
-                let _ = self.mqtt.send(crate::mqtt::Command::Test);
+                self.mqtt.send(crate::mqtt::Command::Test);
                 self.refresh_settings();
             }
             Event::Update(r) => {
@@ -1219,8 +1215,8 @@ impl App {
                 // The web companion stops listening (its thread waits for the server's).
                 self.send_web(crate::web::companion::Command::Stop);
                 // Say offline and disconnect (the broker's last will covers it otherwise).
-                if self.mqtt_broker.is_some() {
-                    let _ = self.mqtt.send(crate::mqtt::Command::Stop);
+                if self.mqtt.broker().is_some() {
+                    self.mqtt.send(crate::mqtt::Command::Stop);
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 // SAFETY: destroying our own windows; WM_DESTROY handlers don't touch app state.

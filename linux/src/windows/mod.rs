@@ -9,6 +9,7 @@
 
 mod away;
 mod format;
+mod mqtt;
 mod settings;
 mod statistics;
 

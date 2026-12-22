@@ -11,11 +11,12 @@
 //!
 //! Topics, with `<node>` this PC's name:
 //! - `trayward/<node>/availability`: `online` / `offline`
-//! - `trayward/<node>/state`: JSON (see `App::mqtt_state`)
+//! - `trayward/<node>/state`: JSON (see [`state`])
 //! - `trayward/<node>/event`: JSON `{"event_type": …, "session": …, "text": …}`
 //! - `homeassistant/<component>/trayward_<node>/<key>/config`: discovery
 
 use crate::i18n;
+use crate::sessions::Status as State;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -183,12 +184,8 @@ fn decode(s: &str) -> String {
 
 /// This PC's name as it appears in topics: lowercase letters, digits, `-` and `_`.
 pub fn node() -> String {
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "pc".into());
-    let node: String = name
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
+    let name = crate::os::host_name().unwrap_or_else(|| "pc".into());
+    let node: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     if node.is_empty() { "pc".into() } else { node }
 }
 
@@ -419,6 +416,150 @@ pub fn discovery(node: &str, providers: Providers, version: &str) -> Vec<(String
     ]);
     out.extend(RETIRED.iter().map(|key| (topic("sensor", key), String::new())));
     out
+}
+
+// ---------- what's published ----------
+
+/// A session as the state lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub status: State,
+    /// Whose it is, as the state names it: `claude`, `codex`, `copilot`.
+    pub provider: &'static str,
+}
+
+/// What the state tells: the limits shown, the sessions, how many are in each state. Only
+/// names and states: no prompts, replies or paths.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub claude_plan: Option<String>,
+    /// Claude's limits as shown.
+    pub claude: crate::usage::Usage,
+    /// Codex's plan and limits, while they're shown.
+    pub codex: Option<(Option<String>, crate::codex::Limits)>,
+    /// Copilot's plan and monthly limit, while it's shown.
+    pub copilot: Option<(Option<String>, crate::usage::Limit)>,
+    /// How many sessions need the user, are done, are working (as the taskbar counts them).
+    pub counts: [usize; 3],
+    /// Sessions waiting for the user whose prompt cache runs out soon: name, when (unix s).
+    pub caches: Vec<(String, i64)>,
+    pub sessions: Vec<Listed>,
+}
+
+/// The state's JSON at `t` (unix seconds): the keys Home Assistant's entities read
+/// (`discovery`), each provider's starting with its name.
+pub fn state(r: &Report, t: i64) -> Value {
+    use crate::timefmt::rfc3339;
+    use crate::usage::Limit;
+    let used = |l: Option<Limit>| l.map(|l| l.used_at(t).round());
+    let resets = |l: Option<Limit>| l.and_then(|l| l.resets_at).map(rfc3339);
+    let state = |s: State| match s {
+        State::NeedsInput => "needs_you",
+        State::Working => "working",
+        State::Done => "done",
+        State::Idle => "idle",
+    };
+    let caches: Vec<Value> =
+        r.caches.iter().map(|(name, expires)| json!({ "name": name, "expires": rfc3339(*expires) })).collect();
+    let sessions: Vec<Value> = r
+        .sessions
+        .iter()
+        .map(|s| json!({ "name": s.name, "state": state(s.status), "provider": s.provider }))
+        .collect();
+    let u = &r.claude;
+    let fable = u.fable.map(|f| f.limit);
+    let codex = r.codex.as_ref().map(|(_, l)| l);
+    let copilot = r.copilot.as_ref().map(|(_, l)| *l);
+    let [needs_you, done, working] = r.counts;
+    json!({
+        "claude_plan": r.claude_plan,
+        "claude_weekly": used(u.weekly),
+        "claude_weekly_resets": resets(u.weekly),
+        "claude_five_hour": used(u.five_hour),
+        "claude_five_hour_resets": resets(u.five_hour),
+        "claude_fable": used(fable),
+        "claude_fable_resets": resets(fable),
+        "codex_plan": r.codex.as_ref().and_then(|(plan, _)| plan.clone()),
+        "codex_weekly": codex.and_then(|c| used(c.weekly)),
+        "codex_weekly_resets": codex.and_then(|c| resets(c.weekly)),
+        "codex_five_hour": codex.and_then(|c| used(c.five_hour)),
+        "codex_five_hour_resets": codex.and_then(|c| resets(c.five_hour)),
+        "copilot_plan": r.copilot.as_ref().and_then(|(plan, _)| plan.clone()),
+        "copilot_monthly": used(copilot),
+        "copilot_monthly_resets": resets(copilot),
+        "needs_you": needs_you,
+        "working": working,
+        "done": done,
+        "caches_expiring": caches.len(),
+        "caches_expiring_sessions": caches,
+        "sessions": sessions,
+    })
+}
+
+/// What the app keeps of MQTT: the thread it talks to, the broker it uses, and what it sent
+/// last, so that only changes go out.
+pub struct Publisher {
+    tx: Sender<Command>,
+    broker: Option<Broker>,
+    providers: Option<Providers>,
+    sent: String,
+}
+
+impl Publisher {
+    /// Talks to the MQTT thread `tx` (see [`spawn`]).
+    pub fn new(tx: Sender<Command>) -> Publisher {
+        Publisher { tx, broker: None, providers: None, sent: String::new() }
+    }
+
+    /// The broker in use, if any.
+    pub fn broker(&self) -> Option<&Broker> {
+        self.broker.as_ref()
+    }
+
+    /// Hands the thread the broker to use (None: none); whether it's another than before.
+    /// The state goes out again to a new one.
+    pub fn configure(&mut self, broker: Option<Broker>) -> bool {
+        if broker == self.broker {
+            return false;
+        }
+        self.sent.clear();
+        self.broker.clone_from(&broker);
+        self.send(Command::Config(broker));
+        true
+    }
+
+    /// Publishes the state when it changed, and Home Assistant's entities when whose
+    /// limits are shown changed (`version`: the app's). Nothing without a broker: then the
+    /// app needn't make the state ([`Publisher::broker`]).
+    pub fn publish(&mut self, providers: Providers, state: &Value, version: &str) {
+        if self.broker.is_none() {
+            self.providers = None;
+            return;
+        }
+        if self.providers != Some(providers) {
+            self.send(Command::Discovery(discovery(&node(), providers, version)));
+            self.providers = Some(providers);
+        }
+        let state = state.to_string();
+        if state != self.sent {
+            self.send(Command::State(state.clone()));
+            self.sent = state;
+        }
+    }
+
+    /// Sends an event (for automations): `kind` one of [`EVENT_TYPES`].
+    pub fn event(&self, kind: &str, session: Option<&str>, text: &str) {
+        if self.broker.is_some() {
+            let e = json!({ "event_type": kind, "session": session, "text": text });
+            self.send(Command::Event(e.to_string()));
+        }
+    }
+
+    /// Any other command (Test, Stop).
+    pub fn send(&self, command: Command) {
+        let _ = self.tx.send(command);
+    }
 }
 
 // ---------- the connection ----------
@@ -699,6 +840,61 @@ pub fn spawn(report: impl Fn(Status) + Send + 'static) -> Sender<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::Limit;
+
+    #[test]
+    fn the_state_has_each_providers_limits_and_the_sessions() {
+        let t = 1_800_000_000;
+        let weekly = Limit { used: 41.6, resets_at: Some(t + 3600) };
+        let report = Report {
+            claude_plan: Some("Max".into()),
+            claude: crate::usage::Usage { weekly: Some(weekly), ..Default::default() },
+            copilot: Some((Some("Pro".into()), Limit { used: 12.0, resets_at: None })),
+            counts: [1, 2, 0],
+            caches: vec![("shop".into(), t + 240)],
+            sessions: vec![Listed { name: "shop".into(), status: State::NeedsInput, provider: "claude" }],
+            ..Report::default()
+        };
+        let s = state(&report, t);
+        assert_eq!(s["claude_plan"], "Max");
+        assert_eq!(s["claude_weekly"], 42.0);
+        assert_eq!(s["claude_weekly_resets"], crate::timefmt::rfc3339(t + 3600));
+        // A limit the plan doesn't have, a provider that isn't shown: null.
+        assert!(s["claude_five_hour"].is_null() && s["codex_weekly"].is_null() && s["codex_plan"].is_null());
+        assert_eq!((s["copilot_plan"].as_str(), s["copilot_monthly"].as_f64()), (Some("Pro"), Some(12.0)));
+        assert_eq!((s["needs_you"].as_u64(), s["done"].as_u64(), s["working"].as_u64()), (Some(1), Some(2), Some(0)));
+        assert_eq!(s["caches_expiring"], 1);
+        assert_eq!(s["sessions"], json!([{ "name": "shop", "state": "needs_you", "provider": "claude" }]));
+    }
+
+    #[test]
+    fn the_publisher_sends_only_changes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = Publisher::new(tx);
+        let sent = || rx.try_iter().collect::<Vec<Command>>();
+        let providers = Providers { claude: true, ..Providers::default() };
+        // No broker: nothing goes out.
+        p.publish(providers, &json!({"a": 1}), "1.0.0");
+        p.event("done", None, "shop is done");
+        assert!(sent().is_empty());
+        let broker = parse("mqtt://ha.local").unwrap();
+        assert!(p.configure(Some(broker.clone())));
+        assert!(!p.configure(Some(broker)));
+        assert!(matches!(sent().as_slice(), [Command::Config(Some(_))]));
+        // The entities and the state, then only what changed.
+        p.publish(providers, &json!({"a": 1}), "1.0.0");
+        assert!(matches!(sent().as_slice(), [Command::Discovery(_), Command::State(s)] if s == r#"{"a":1}"#));
+        p.publish(providers, &json!({"a": 1}), "1.0.0");
+        assert!(sent().is_empty());
+        p.publish(providers, &json!({"a": 2}), "1.0.0");
+        assert!(matches!(sent().as_slice(), [Command::State(_)]));
+        p.event("done", Some("shop"), "shop is done");
+        assert!(matches!(sent().as_slice(), [Command::Event(e)] if e.contains(r#""session":"shop""#)));
+        // Another broker gets the state again.
+        assert!(p.configure(Some(parse("mqtt://other.local").unwrap())));
+        p.publish(providers, &json!({"a": 2}), "1.0.0");
+        assert!(matches!(sent().as_slice(), [Command::Config(_), Command::State(_)]));
+    }
 
     #[test]
     fn a_broker_from_its_parts() {

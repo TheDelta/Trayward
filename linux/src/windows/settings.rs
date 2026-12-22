@@ -1,5 +1,5 @@
 //! The settings window: the Linux app's settings (`prefs.rs`), Claude Code hooks (Trayward's
-//! hooks in Claude Code's settings), away mode (`away.rs`) and starting at login, in GNOME's
+//! hooks in Claude Code's settings), away mode (`away.rs`), MQTT (`mqtt.rs`) and starting at login, in GNOME's
 //! preference rows. Each change is saved at once and the tray told; the demo changes nothing
 //! of the user's.
 
@@ -149,6 +149,7 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     page.add(&sessions);
 
     page.add(&super::away::group(prefs, toasts));
+    page.add(&super::mqtt::group(prefs, toasts));
 
     let general = adw::PreferencesGroup::builder().title(t("General")).build();
     let (pr, to) = (prefs.clone(), toasts.clone());

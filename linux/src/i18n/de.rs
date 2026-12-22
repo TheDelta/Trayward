@@ -29,6 +29,7 @@ pub const DE: Table = &[
     ("Start at login couldn't be changed", "„Beim Anmelden starten“ ließ sich nicht ändern"),
     ("Couldn't change the Claude Code hooks", "Die Claude-Code-Hooks ließen sich nicht ändern"),
     ("Away mode's push wasn't sent: {0}", "Der Push des Abwesenheitsmodus ging nicht raus: {0}"),
+    ("MQTT: {0}", "MQTT: {0}"),
     ("Claude Code hooks aren't available: {0}", "Claude-Code-Hooks gehen hier nicht: {0}"),
     // From windows/settings.rs:
     ("Trayward settings", "Trayward-Einstellungen"),
@@ -46,6 +47,13 @@ pub const DE: Table = &[
     ("Sounds", "Töne"),
     ("When a session needs you or is done, from the desktop's sound theme", "Wenn eine Sitzung dich braucht oder fertig ist, aus dem Klangthema des Desktops"),
     ("Weekly summary", "Wochenrückblick"),
+    // From windows/mqtt.rs:
+    ("Limits and sessions to your broker, for Home Assistant: it finds the entities by itself. Only names and states go out, no prompts.", "Limits und Sitzungen an deinen Broker, für Home Assistant: Es findet die Entitäten von selbst. Es gehen nur Namen und Zustände raus, keine Prompts."),
+    ("Publish to the broker below", "An den Broker unten senden"),
+    ("Broker: mqtt://user@host:1883, mqtts:// for TLS", "Broker: mqtt://user@host:1883, mqtts:// für TLS"),
+    ("Password (kept in your keyring; empty removes it)", "Passwort (im Schlüsselbund; leer entfernt es)"),
+    ("Saved in your keyring", "Im Schlüsselbund gespeichert"),
+    ("Removed from your keyring", "Aus dem Schlüsselbund entfernt"),
     // From windows/away.rs:
     ("Away mode", "Abwesenheitsmodus"),
     ("While you're away, notifications go to your phone too", "Bist du weg, gehen Hinweise auch ans Handy"),
