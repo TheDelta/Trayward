@@ -9,6 +9,7 @@
 //! is pressed, and it says why ([`Typed`]).
 
 pub mod jobs;
+pub mod live;
 pub mod tmux;
 
 use crate::web::router::Answer;

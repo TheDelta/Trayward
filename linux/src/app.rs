@@ -86,6 +86,10 @@ enum Event {
     Forge(Box<forge::Snapshot>),
     /// The system monitor's second.
     Monitor(Box<trayward_core::sysmon::Sample>),
+    /// The live view's session's dialog as read (none found), by the read with that number.
+    LiveDialog(String, Option<Box<trayward_core::web::screen::Dialog>>, u64),
+    /// An answer picked in the live view is through: the session, the option, what the keys did.
+    LiveAnswered(Box<(String, String, trayward_core::terminal::Typed)>),
 }
 
 /// The reader of merge and pull requests (the core's), and what it's told.
@@ -260,6 +264,8 @@ struct App {
     gpg_check: Option<gpg::Check>,
     /// Merge and pull requests: the reader and what it said.
     forges: Forges,
+    /// The live view's dialog: read in its session's pane, answered from the window.
+    live: crate::live::Live,
     /// The values the system monitor samples (its bits), and its last second.
     monitor_on: Arc<std::sync::atomic::AtomicU8>,
     monitor: Option<trayward_core::sysmon::Sample>,
@@ -468,6 +474,7 @@ impl App {
             forges,
             monitor_on,
             monitor: None,
+            live: crate::live::Live::default(),
             events,
             changed: true,
             view_at: now,
@@ -517,6 +524,7 @@ impl App {
                 about: s.description().map(str::to_string),
                 can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
                 change: self.branch_line(&s.cwd, &s.display_name()),
+                live: true,
             })
             .collect();
         rows.extend(self.other_sessions().map(|(s, provider)| Row {
@@ -526,6 +534,7 @@ impl App {
             about: Some(s.title.clone()).filter(|t| !t.is_empty()),
             can_open: false,
             change: self.branch_line(&s.cwd, &s.title),
+            live: false,
         }));
         let mine: Vec<view::Change> =
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
@@ -592,7 +601,9 @@ impl App {
                 serde_json::json!({ "forge": forge_name(f), "name": host.name, "token": host.token, "line": line })
             })
             .collect();
+        let waits = |id: &str| self.saved.sessions.get(id).is_some_and(|s| s.status == Status::NeedsInput);
         serde_json::json!({
+            "live": self.live.json(self.live.following().is_some_and(waits)),
             "gpg": line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)),
             "forge": { "line": line(status::forge_status(self.prefs.forge, tools)), "tools": programs, "hosts": hosts },
         })
@@ -704,6 +715,9 @@ impl App {
             Action::Settings => self.open_window("settings"),
             Action::Statistics => self.open_window("statistics"),
             Action::Pair => self.open_window("pair"),
+            Action::Live(id) => self.open_live(&id),
+            Action::LiveLook(id) => self.live.asked(id),
+            Action::LiveAnswer(id, number) => self.answer_live(&id, number),
             Action::Reload => self.reload(),
             Action::Web(ask) => {
                 if let Some(web) = &mut self.web {
@@ -730,9 +744,24 @@ impl App {
     /// Opens one of the windows (`settings`, `statistics`): `trayward-gtk` shows it, or brings
     /// it to the front when it's open.
     fn open_window(&self, which: &str) {
+        self.run_windows(vec![which.to_string()]);
+    }
+
+    /// Starts the windows' program with `args` (and `--demo` in the demo).
+    fn run_windows(&self, mut args: Vec<String>) {
         let Some(program) = self.windows.clone() else { return };
-        let demo = if demo::active() { Some("--demo") } else { None };
-        launch(&program, &[Some(which), demo].into_iter().flatten().collect::<Vec<_>>());
+        if demo::active() {
+            args.push("--demo".to_string());
+        }
+        launch(&program, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    /// Opens session `id`'s live view (`trayward-gtk live <id>`), or brings it to the front.
+    fn open_live(&self, id: &str) {
+        // An id names a file: only one that is one.
+        if trayward_core::hook::valid_session_id(id) {
+            self.run_windows(vec!["live".to_string(), id.to_string()]);
+        }
     }
 
     /// The settings window saved: its settings take effect, and what it switched (instant
@@ -875,9 +904,22 @@ impl App {
             Event::WebTyped(done) => {
                 let (job, typed) = *done;
                 self.sending.through(&job, &typed);
+                self.live.pressed(jobs::Ask::of(&job).1);
                 self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).0.press(), &typed), conn);
             }
             Event::Forge(snap) => self.on_forge(*snap),
+            Event::LiveDialog(id, dialog, started) => {
+                let pressing = self.sending.pressing(&id);
+                self.live.read(id, dialog.map(|d| *d), started, pressing);
+            }
+            Event::LiveAnswered(answered) => {
+                let (id, label, typed) = *answered;
+                self.sending.release(&id);
+                self.live.pressed(&id);
+                if let Some(why) = trayward_core::terminal::typed_why(trayward_core::terminal::Press::Answer, &typed) {
+                    notify::show(conn, &f("Not answered: {0}", &[&label]), &why, Sound::Silent);
+                }
+            }
             // A sample can still come after it was switched off.
             Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
             Event::Mqtt(status) => {
@@ -940,6 +982,38 @@ impl App {
         self.summarize_week();
         self.warn_caches(conn);
         self.send_away(None);
+        self.look_live();
+    }
+
+    /// While a live view is open and its session waits for the user in tmux: the dialog there,
+    /// read on a thread of its own now and then (the core's rules).
+    fn look_live(&mut self) {
+        let Some(id) = self.live.following().map(str::to_string) else { return };
+        let Some(s) = self.saved.sessions.get(&id) else { return };
+        let waits = s.status == Status::NeedsInput;
+        let place = crate::send::place(s).filter(|p| self.sending.reach.tmux(*p));
+        let pressing = self.sending.pressing(&id);
+        let Some(started) = self.live.start_look(&id, waits && place.is_some(), pressing) else { return };
+        let Some(place) = place else { return };
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let dialog = crate::send::look(place).map(Box::new);
+            let _ = events.send(Event::LiveDialog(id, dialog, started));
+        });
+    }
+
+    /// Option `number` of session `id`'s dialog, picked in its live view: its key is pressed if
+    /// the dialog is still the one read; a notification says when it couldn't be.
+    fn answer_live(&mut self, id: &str, number: u32) {
+        let place = self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.tmux(*p));
+        let pick = self.live.pick(id, number, place.is_some(), self.sending.pressing(id));
+        let (trayward_core::terminal::live::Pick::Press(answer), Some(place)) = (pick, place) else { return };
+        self.sending.press(id);
+        let (events, id) = (self.events.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let typed = crate::send::answer(place, &answer);
+            let _ = events.send(Event::LiveAnswered(Box::new((id, answer.label, typed))));
+        });
     }
 
     /// Warns once when the prompt cache of a session that waits for the user enters its last

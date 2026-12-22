@@ -481,12 +481,9 @@ struct App {
     web_state: crate::web::companion::State,
     web_devices: Vec<crate::web::pairing::Device>,
     web_note: Option<String>,
-    /// The dialog the live view's session showed in its terminal when last read: its id, the
-    /// dialog (none found), when (unix ms); and whether a read is under way.
-    live_dialog: Option<(String, Option<crate::web::screen::Dialog>, i64)>,
-    live_looking: bool,
-    /// Counts the times keys were pressed in a session: a dialog read started before is dropped.
-    live_reads: u64,
+    /// The dialog the live view's session showed in its terminal when last read, and whether a
+    /// read is under way.
+    live_dialogs: trayward_core::terminal::live::Dialogs,
     /// The sessions a helper presses keys in now (a text, an answer, a stop): one at a time; and
     /// when a phone's text was last typed into each, for the gap to the next.
     jobs: trayward_core::terminal::jobs::Jobs,

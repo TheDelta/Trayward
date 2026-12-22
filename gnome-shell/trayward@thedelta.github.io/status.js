@@ -7,7 +7,7 @@
 export const BAR_WIDTH = 22;
 
 const LEVELS = new Set(["normal", "warning", "critical"]);
-const TYPES = new Set(["info", "separator", "action", "toggle"]);
+const TYPES = new Set(["info", "separator", "action", "toggle", "submenu"]);
 
 /** A limit's percentage as sent: a finite number from 0 to 100, else none. */
 function percent(value) {
@@ -16,13 +16,17 @@ function percent(value) {
     : null;
 }
 
-/** A menu item as sent, or null when it isn't one. */
-function item(value) {
+/** A menu item as sent, or null when it isn't one; a submenu with its items, one level deep. */
+function item(value, depth = 0) {
   if (value === null || typeof value !== "object") return null;
-  const { id, type, label, on } = value;
+  const { id, type, label, on, items } = value;
   if (!Number.isInteger(id) || !TYPES.has(type)) return null;
   if (type === "separator") return { id, type };
   if (typeof label !== "string") return null;
+  if (type === "submenu") {
+    if (depth > 0 || !Array.isArray(items)) return null;
+    return { id, type, label, items: items.map((i) => item(i, depth + 1)).filter(Boolean) };
+  }
   return type === "toggle" ? { id, type, label, on: on === true } : { id, type, label };
 }
 
@@ -41,7 +45,7 @@ export function parseStatus(text) {
     levels: pair(raw.levels, (l) => (LEVELS.has(l) ? l : null)),
     label: typeof raw.label === "string" ? raw.label : "",
     attention: raw.attention === true,
-    items: Array.isArray(raw.items) ? raw.items.map(item).filter(Boolean) : [],
+    items: Array.isArray(raw.items) ? raw.items.map((i) => item(i)).filter(Boolean) : [],
   };
 }
 

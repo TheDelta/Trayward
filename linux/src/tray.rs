@@ -59,7 +59,9 @@ pub struct ItemState {
     /// The menu's entries with their ids. An entry keeps its id while it's there, and an id
     /// is never given to another: a click the tray sends for a layout that changed since
     /// lands on what it was meant for, or on nothing.
-    items: Vec<(i32, Entry)>,
+    /// Each with the id of the submenu it's in (0: the menu itself); a submenu's entries come
+    /// after it.
+    items: Vec<(i32, i32, Entry)>,
     ids: HashMap<String, i32>,
     next_id: i32,
     clicks: Vec<Action>,
@@ -96,7 +98,24 @@ impl ItemState {
         }
         let mut ids = HashMap::with_capacity(view.menu.len());
         let mut items = Vec::with_capacity(view.menu.len());
-        for (key, entry) in keys(&view.menu).into_iter().zip(&view.menu) {
+        self.add(&view.menu, 0, "", &mut items, &mut ids);
+        self.items = items;
+        self.ids = ids;
+        self.view = view;
+    }
+
+    /// Gives `menu`'s entries (in the submenu `parent`, whose key is `under`) their ids: the
+    /// ones they had, or new ones; a submenu's entries follow it.
+    fn add(
+        &mut self,
+        menu: &[Entry],
+        parent: i32,
+        under: &str,
+        items: &mut Vec<(i32, i32, Entry)>,
+        ids: &mut HashMap<String, i32>,
+    ) {
+        for (key, entry) in keys(menu).into_iter().zip(menu) {
+            let key = format!("{under}/{key}");
             let id = match self.ids.get(&key) {
                 Some(&id) => id,
                 None => {
@@ -105,16 +124,21 @@ impl ItemState {
                     id
                 }
             };
-            items.push((id, entry.clone()));
-            ids.insert(key, id);
+            items.push((id, parent, entry.clone()));
+            ids.insert(key.clone(), id);
+            if let Entry::Submenu(_, children) = entry {
+                self.add(children, id, &key, items, ids);
+            }
         }
-        self.items = items;
-        self.ids = ids;
-        self.view = view;
     }
 
     fn entry(&self, id: i32) -> Option<&Entry> {
-        self.items.iter().find(|(i, _)| *i == id).map(|(_, e)| e)
+        self.items.iter().find(|(i, ..)| *i == id).map(|(.., e)| e)
+    }
+
+    /// The entries of `parent` (0: the menu itself), as (id, entry).
+    fn children(&self, parent: i32) -> impl Iterator<Item = (i32, &Entry)> {
+        self.items.iter().filter(move |(_, p, _)| *p == parent).map(|(id, _, e)| (*id, e))
     }
 
     /// The answer to a method call.
@@ -150,6 +174,15 @@ impl ItemState {
                 Ok(msg.method_return())
             }
             (APP, "State") if path == PANEL_PATH => Ok(msg.method_return().append1(clean(&self.state))),
+            // The live view of a session is open: its dialog is read while it waits.
+            (APP, "Look") if path == PANEL_PATH => msg.read1::<&str>().map_err(bad).map(|id| {
+                self.clicks.push(Action::LiveLook(id.to_string()));
+                msg.method_return()
+            }),
+            (APP, "Answer") if path == PANEL_PATH => msg.read2::<&str, u32>().map_err(bad).map(|(id, number)| {
+                self.clicks.push(Action::LiveAnswer(id.to_string(), number));
+                msg.method_return()
+            }),
             // A token was kept or removed: GitLab and GitHub are asked again.
             (APP, "Recheck") if path == PANEL_PATH => {
                 self.clicks.push(Action::Recheck);
@@ -259,16 +292,7 @@ impl ItemState {
                 Level::Critical => "critical",
             })
         };
-        let items: Vec<serde_json::Value> = self
-            .items
-            .iter()
-            .map(|(id, entry)| match entry {
-                Entry::Separator => json!({ "id": id, "type": "separator" }),
-                Entry::Info(text) => json!({ "id": id, "type": "info", "label": text }),
-                Entry::Action(text, _) => json!({ "id": id, "type": "action", "label": text }),
-                Entry::Toggle(text, _, on) => json!({ "id": id, "type": "toggle", "label": text, "on": on }),
-            })
-            .collect();
+        let items = self.panel_items(0);
         json!({
             "bars": self.view.bars,
             "levels": self.view.bars.map(level),
@@ -277,6 +301,21 @@ impl ItemState {
             "attention": self.view.attention,
             "items": items,
         })
+    }
+
+    /// The entries of `parent` for the extension, a submenu's with its own.
+    fn panel_items(&self, parent: i32) -> Vec<serde_json::Value> {
+        self.children(parent)
+            .map(|(id, entry)| match entry {
+                Entry::Separator => json!({ "id": id, "type": "separator" }),
+                Entry::Info(text) => json!({ "id": id, "type": "info", "label": text }),
+                Entry::Action(text, _) => json!({ "id": id, "type": "action", "label": text }),
+                Entry::Toggle(text, _, on) => json!({ "id": id, "type": "toggle", "label": text, "on": on }),
+                Entry::Submenu(text, _) => {
+                    json!({ "id": id, "type": "submenu", "label": text, "items": self.panel_items(id) })
+                }
+            })
+            .collect()
     }
 
     /// `(icon name, icon pixmaps, title, text)`.
@@ -295,7 +334,7 @@ impl ItemState {
             }
             "GetGroupProperties" => {
                 let (ids, names) = msg.read2::<Vec<i32>, Vec<String>>().map_err(bad)?;
-                let ids = if ids.is_empty() { self.items.iter().map(|(id, _)| *id).collect() } else { ids };
+                let ids = if ids.is_empty() { self.items.iter().map(|(id, ..)| *id).collect() } else { ids };
                 let found: Vec<(i32, PropMap)> =
                     ids.into_iter().filter_map(|id| Some((id, self.item_properties(id, &names)?))).collect();
                 Ok(msg.method_return().append1(found))
@@ -338,22 +377,17 @@ impl ItemState {
         }
     }
 
-    /// The menu from item `parent` down (0: the whole menu).
+    /// The menu from item `parent` down (0: the whole menu), submenus with their entries.
     fn layout(&self, parent: i32, names: &[String]) -> Option<Layout> {
-        if parent != 0 {
-            let props = self.item_properties(parent, names)?;
-            return Some(Layout { id: parent, props, children: Vec::new() });
-        }
-        let children = self
-            .items
-            .iter()
-            .filter_map(|(id, _)| {
-                Some(Layout { id: *id, props: self.item_properties(*id, names)?, children: Vec::new() })
-            })
-            .collect();
-        let mut props = PropMap::new();
-        props.insert("children-display".into(), Variant(Box::new("submenu".to_string())));
-        Some(Layout { id: 0, props, children })
+        let props = if parent == 0 {
+            let mut props = PropMap::new();
+            props.insert("children-display".into(), Variant(Box::new("submenu".to_string())));
+            props
+        } else {
+            self.item_properties(parent, names)?
+        };
+        let children = self.children(parent).filter_map(|(id, _)| self.layout(id, names)).collect();
+        Some(Layout { id: parent, props, children })
     }
 
     /// The properties of menu item `id` (all of them, or only `names`).
@@ -377,6 +411,10 @@ impl ItemState {
                 put("toggle-type", Box::new("checkmark".to_string()));
                 put("toggle-state", Box::new(i32::from(*on)));
             }
+            Entry::Submenu(text, _) => {
+                put("label", Box::new(label(text)));
+                put("children-display", Box::new("submenu".to_string()));
+            }
         }
         Some(p)
     }
@@ -391,6 +429,7 @@ fn keys(menu: &[Entry]) -> Vec<String> {
             let base = match e {
                 Entry::Action(_, a) | Entry::Toggle(_, a, _) => format!("{a:?}"),
                 Entry::Info(text) => format!("info {text}"),
+                Entry::Submenu(text, _) => format!("submenu {text}"),
                 Entry::Separator => "separator".to_string(),
             };
             let n = seen.entry(base.clone()).or_default();
@@ -497,6 +536,8 @@ fn introspect(path: &str) -> String {
 <interface name="io.github.thedelta.Trayward.App1">
 <method name="Reload"/>
 <method name="Recheck"/>
+<method name="Look"><arg type="s" name="session" direction="in"/></method>
+<method name="Answer"><arg type="s" name="session" direction="in"/><arg type="u" name="option" direction="in"/></method>
 <method name="State"><arg type="s" name="state" direction="out"/></method>
 <signal name="Changed"/>
 </interface>
@@ -578,8 +619,10 @@ impl Item {
                 // program of the user's could otherwise read the code and allow its own phone. The
                 // settings' state (logins to GitLab and GitHub, the GPG key) only for it too.
                 let interface = msg.interface();
+                let member = msg.member();
                 let theirs = interface.as_deref() == Some(WEB)
-                    || (interface.as_deref() == Some(APP) && msg.member().as_deref() == Some("State"));
+                    || (interface.as_deref() == Some(APP)
+                        && matches!(member.as_deref(), Some("State" | "Look" | "Answer")));
                 if theirs && !settings_window_calls(conn, &msg, &known) {
                     let denied =
                         MethodErr::from(("org.freedesktop.DBus.Error.AccessDenied", "Not Trayward's settings window"));
@@ -747,7 +790,7 @@ mod tests {
     }
 
     fn id_of(state: &ItemState, wanted: &Entry) -> i32 {
-        state.items.iter().find(|(_, e)| e == wanted).unwrap().0
+        state.items.iter().find(|(.., e)| e == wanted).unwrap().0
     }
 
     #[test]
@@ -795,6 +838,39 @@ mod tests {
         let found: Vec<(i32, PropMap)> = group.read1().unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1["label"].0.as_str(), Some("5-hour: 40 %"));
+    }
+
+    #[test]
+    fn a_submenu_has_its_entries_in_the_menu_and_for_the_extension() {
+        let live = Entry::Action("shop · Fix the login".into(), Action::Live("s1".into()));
+        let mut v = view();
+        v.menu.insert(3, Entry::Submenu("Live view".into(), vec![live.clone()]));
+        let mut state = ItemState::new(v.clone());
+        let submenu = id_of(&state, &v.menu[3]);
+        let child = id_of(&state, &live);
+        // The menu's layout has the entry under its submenu, which says it has some.
+        let layout = state.layout(0, &[]).unwrap();
+        let sub = layout.children.iter().find(|c| c.id == submenu).unwrap();
+        assert_eq!(sub.children.iter().map(|c| c.id).collect::<Vec<_>>(), [child]);
+        assert_eq!(sub.props["children-display"].0.as_str(), Some("submenu"));
+        assert!(!layout.children.iter().any(|c| c.id == child), "only under its submenu");
+        // Asked for the submenu alone: it and its entry.
+        let alone = state.layout(submenu, &[]).unwrap();
+        assert_eq!((alone.id, alone.children.len()), (submenu, 1));
+        let reply =
+            state.answer(&call(MENU_PATH, MENU, "GetLayout").append3(submenu, -1i32, Vec::<String>::new())).unwrap();
+        assert_eq!(reply.msg_type(), MessageType::MethodReturn);
+        click(&mut state, child);
+        assert_eq!(state.clicks, [Action::Live("s1".into())]);
+        // The extension gets it nested.
+        let json = state.panel_json();
+        let item = json["items"].as_array().unwrap().iter().find(|i| i["type"] == "submenu").unwrap().clone();
+        assert_eq!(item["label"], "Live view");
+        assert_eq!(item["items"][0]["label"], "shop · Fix the login");
+        assert_eq!(json["items"].as_array().unwrap().len(), v.menu.len());
+        // The same entries keep their ids when the menu is made again.
+        state.set(v.clone());
+        assert_eq!((id_of(&state, &v.menu[3]), id_of(&state, &live)), (submenu, child));
     }
 
     #[test]

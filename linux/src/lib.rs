@@ -23,6 +23,8 @@ pub mod icon;
 #[cfg(target_os = "linux")]
 pub mod idle;
 #[cfg(target_os = "linux")]
+pub mod live;
+#[cfg(target_os = "linux")]
 pub mod notify;
 #[cfg(target_os = "linux")]
 pub mod prefs;
