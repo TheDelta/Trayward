@@ -203,7 +203,7 @@ pub fn run() {
             week_bubble: None,
             week_pending: None,
             push_status: None,
-            away_pending: Vec::new(),
+            away_pending: crate::away::Waiting::default(),
             read_at: None,
             // A release found before the restart, unless this is it (or newer) now.
             // The demo never asks: it makes one up, to show where it appears.

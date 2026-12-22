@@ -7,6 +7,7 @@
 //! (`prefs.rs`); after a change they save the file and ask the tray to read it again
 //! (`App1.Reload` over D-Bus).
 
+mod away;
 mod format;
 mod settings;
 mod statistics;

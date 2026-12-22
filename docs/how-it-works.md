@@ -820,7 +820,9 @@ doesn't talk to them itself: it runs their command-line tools, `glab` and `gh`.
 ## Away mode
 
 Off until switched on (Settings → Extensions → Away mode, which adds the Away page), because it sends
-to an address outside the PC.
+to an address outside the PC. Whether a push goes and how one waits for its reply are the core's
+(`core/src/away.rs`); the Linux app follows the same rules, with the idle time from GNOME's idle
+monitor or the desktop's screensaver interface and the push service in the Secret Service.
 
 - **Away** means no mouse or keyboard input for the chosen time (5 to 30 minutes,
   `GetLastInputInfo`). A locked PC gets there the same way.
@@ -831,7 +833,7 @@ to an address outside the PC.
   Snoozing stops pushes; presenting and Do not disturb don't (they're about this PC).
 - **The last reply** (off by default; switching it on asks first, and while it's on its card warns: a
   reply can hold code, paths and secrets): only on "needs you" and "done" pushes, never on the
-  cache warning (`Away::with_reply`). For a Claude Code session, the text blocks of the agent's
+  cache warning (`away::Kind::with_reply`). For a Claude Code session, the text blocks of the agent's
   latest message in the transcript, joined (`transcripts::Parser::reply_text`): not tool calls,
   thinking, a subagent's lines (`isSidechain`), Claude Code's own `<synthetic>` notes, or an earlier
   message written again. A message with tool calls only keeps the text before it (it says what the

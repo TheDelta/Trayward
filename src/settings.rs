@@ -482,6 +482,16 @@ impl Prefs {
         self.priorities(service).and_then(|p| p.get(kind as usize).copied().flatten())
     }
 
+    /// Away mode's settings, for the core's decisions.
+    pub fn away_settings(&self) -> crate::away::Settings {
+        crate::away::Settings {
+            on: self.away,
+            minutes: self.away_minutes,
+            done: self.away_done,
+            cache: self.away_cache,
+        }
+    }
+
     /// The priority for a kind of push to the saved push service.
     pub fn push_priority(&self, kind: Away) -> Option<u8> {
         self.push.as_ref().and_then(|c| self.priority(c.service(), kind))
@@ -711,18 +721,9 @@ pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
 /// The most minutes a custom time for away can be: 10 hours.
 pub const AWAY_MAX: u32 = 600;
 
-/// What away mode pushes: "needs you" always, the others when the Away page says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Away {
-    NeedsYou,
-    Done,
-    /// A waiting session's cache runs out.
-    Cache,
-}
-
-impl Away {
-    pub const ALL: [Away; 3] = [Away::NeedsYou, Away::Done, Away::Cache];
-}
+/// What away mode pushes: "needs you" always, the others when the Away page says so (the
+/// core's).
+pub use crate::away::Kind as Away;
 
 /// The push services with a priority for each kind of push.
 const PRIORITY_SERVICES: [Service; 2] = [Service::Ntfy, Service::Gotify];

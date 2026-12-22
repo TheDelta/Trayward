@@ -1,6 +1,7 @@
 //! The settings window: the Linux app's settings (`prefs.rs`), Claude Code hooks (Trayward's
-//! hooks in Claude Code's settings) and starting at login, in GNOME's preference rows. Each
-//! change is saved at once and the tray told; the demo changes nothing of the user's.
+//! hooks in Claude Code's settings), away mode (`away.rs`) and starting at login, in GNOME's
+//! preference rows. Each change is saved at once and the tray told; the demo changes nothing
+//! of the user's.
 
 use super::{frame, tell_tray};
 use crate::i18n::{f, t};
@@ -47,7 +48,7 @@ fn language(l: Language) -> &'static str {
 
 /// A row that picks one of `choices`, shown by `name`, the current one `now`; `pick` takes
 /// the new one.
-fn choice<T: Copy + PartialEq + 'static>(
+pub(super) fn choice<T: Copy + PartialEq + 'static>(
     title: &str,
     subtitle: &str,
     choices: &'static [T],
@@ -71,13 +72,13 @@ fn choice<T: Copy + PartialEq + 'static>(
     row
 }
 
-fn switch(title: &str, subtitle: &str, on: bool) -> adw::SwitchRow {
+pub(super) fn switch(title: &str, subtitle: &str, on: bool) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
 }
 
 /// Changes the settings with `change`, saves them and tells the tray; a toast says when they
 /// couldn't be saved.
-fn changed(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, change: impl FnOnce(&mut Prefs)) {
+pub(super) fn changed(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, change: impl FnOnce(&mut Prefs)) {
     change(&mut prefs.borrow_mut());
     if demo::active() {
         return;
@@ -146,6 +147,8 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     hide.connect_active_notify(move |row| changed(&pr, &to, |p| p.hide_archived = row.is_active()));
     sessions.add(&hide);
     page.add(&sessions);
+
+    page.add(&super::away::group(prefs, toasts));
 
     let general = adw::PreferencesGroup::builder().title(t("General")).build();
     let (pr, to) = (prefs.clone(), toasts.clone());
