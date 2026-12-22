@@ -182,6 +182,15 @@ Turn on **Start at login** in its menu to keep it: that writes
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
   password is kept in your desktop's keyring.
+- **Merge and pull requests** (off until you switch it on, in the settings: GitLab and GitHub):
+  your open merge requests (GitLab) and pull requests (GitHub) in the projects your sessions work
+  in, in the menu with how their pipelines or checks stand (a click opens one in your browser),
+  and next to each session what its branch has (`!42 Fix the login… · Pipeline failed`), asked
+  every minute through `glab` and `gh` with their own logins, or a token you paste for Trayward
+  alone (kept in your keyring and given to the tool only while it runs), as on Windows. A
+  notification when a pipeline of yours ends or a request is merged (the most urgent, and how many
+  more; a click opens it); a switch turns those off. Install `glab` and `gh` from your
+  system's packages.
 - **The GPG key timer** (off until you switch it on, in the settings): when git signs your commits
   with GnuPG (`commit.gpgsign`), how long the key stays unlocked, in the menu: `GPG key unlocked ·
 locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent doesn't say how
@@ -202,8 +211,9 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
 on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
 Claude Code hooks, hiding the sessions archived in VS Code, the GPG key timer, Codex and Copilot, how often the usage
-is asked for, starting at login and the language; on pages of their own away mode and its push
-service, MQTT and the web companion. A change applies at once.
+is asked for, starting at login and the language; on pages of their own GitLab and GitHub (merge
+and pull requests, the tools' logins, Trayward's tokens), away mode and its push service, MQTT and
+the web companion. A change applies at once.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
@@ -218,16 +228,16 @@ it too).
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
 `~/.local/share/trayward/state.json`; the secrets (away mode's push service, the MQTT broker's
-password) in your keyring. Out of the box only Anthropic's usage API is asked; what goes elsewhere
+password, the tokens for GitLab and GitHub) in your keyring. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
-network), Copilot's limit through `gh`. Unlike on Windows, there's no update check: your
+network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike on Windows, there's no update check: your
 distribution's packages update it.
 
 ## What's not there yet
 
 - **More of the Windows app's windows**: the statistics' lists of tool calls, files and
   sessions, its charts; answering a dialog from the live view.
-- Merge requests, the system monitor.
+- The system monitor.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
 

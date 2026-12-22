@@ -201,20 +201,8 @@ impl ChangeTip {
     }
 }
 
-/// The words for a pipeline's (or GitHub's checks') state.
-pub fn checks_text(f: forge::Forge, c: forge::Checks) -> &'static str {
-    use forge::{Checks, Forge};
-    match (f, c) {
-        (Forge::GitLab, Checks::Running) => t("Pipeline running"),
-        (Forge::GitLab, Checks::Passed) => t("Pipeline passed"),
-        (Forge::GitLab, Checks::Failed) => t("Pipeline failed"),
-        (Forge::GitLab, Checks::Canceled) => t("Pipeline canceled"),
-        (Forge::GitHub, Checks::Running) => t("Checks running"),
-        (Forge::GitHub, Checks::Passed) => t("Checks passed"),
-        (Forge::GitHub, Checks::Failed) => t("Checks failed"),
-        (Forge::GitHub, Checks::Canceled) => t("Checks canceled"),
-    }
-}
+/// The words for a pipeline's (or GitHub's checks') state (the core's).
+pub use crate::forge::checks_text;
 
 /// The colour for a pipeline's state, or a merged request.
 fn checks_color(pal: &Palette, checks: Option<forge::Checks>, merged: bool) -> crate::theme::Color {
