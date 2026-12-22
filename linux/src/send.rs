@@ -118,12 +118,22 @@ pub struct Switches {
     pub answering: bool,
 }
 
+/// Where a job's checks ask how long nobody used the PC: the desktop ([`idle::Pc`]); a test's own.
+pub type PcSource = fn() -> Box<dyn keys::Pc>;
+
 /// The jobs phones hand over, as the tray keeps them.
-#[derive(Default)]
 pub struct Sending {
     /// Sessions keys go into right now, and when a text last went to each.
     jobs: Jobs,
     pub reach: Reach,
+    /// The PC as a job's thread asks it.
+    pc: PcSource,
+}
+
+impl Default for Sending {
+    fn default() -> Sending {
+        Sending { jobs: Jobs::default(), reach: Reach::default(), pc: || Box::new(idle::Pc::default()) }
+    }
 }
 
 impl Sending {
@@ -160,6 +170,7 @@ impl Sending {
         };
         // Keys go nowhere once the server has told the phone it failed.
         let until = jobs::keys_until(deadline);
+        let at_pc = self.pc;
         std::thread::spawn(move || {
             let pane = match target(place, until, true) {
                 Ok(pane) => pane,
@@ -171,10 +182,10 @@ impl Sending {
                     return;
                 }
             };
-            let pc = idle::Pc::default();
+            let pc = at_pc();
             let typed = match &job {
-                Job::Send(sent) => keys::type_checked(&pane, &sent.text, Some(&pc)),
-                Job::Answer(_, answer, _) => keys::answer_checked(&pane, answer, Some(&pc)),
+                Job::Send(sent) => keys::type_checked(&pane, &sent.text, Some(pc.as_ref())),
+                Job::Answer(_, answer, _) => keys::answer_checked(&pane, answer, Some(pc.as_ref())),
                 Job::Stop(..) => keys::stop_checked(&pane),
                 Job::Look(_) => {
                     let read = keys::dialog_of(&pane).and_then(|d| d.ok_or(Typed::NoDialog));
@@ -287,69 +298,182 @@ mod tests {
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Elsewhere));
     }
 
-    /// A phone's text typed into a session that runs in a real tmux pane, as the tray does it:
-    /// its pane found from the process, the PC's idle time asked on D-Bus, the keys pressed,
-    /// Enter once the line shows the text. A Python program draws Claude Code's input line and
-    /// logs what it reads. Needs tmux, Python and a session bus whose screensaver says nobody
-    /// used the PC for a while; run by hand.
-    #[test]
-    #[ignore = "starts tmux; needs tmux, Python and a session bus with an idle time"]
-    fn types_into_a_session_in_tmux() {
-        let name = format!("trayward-send-{}", std::process::id());
-        let log = format!("/tmp/{name}.log");
-        let fake = r#"import os, sys, tty
-log = sys.argv[1]
+    /// A PC nobody has used for a minute.
+    struct Away;
+
+    impl keys::Pc for Away {
+        fn idle(&self) -> Option<Duration> {
+            Some(Duration::from_secs(60))
+        }
+    }
+
+    /// The tmux servers the tests started, for each a socket of its own.
+    static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A stand-in for Claude Code in a real tmux pane, on a tmux server of the test's own (never
+    /// the user's): a Python program that draws its input line (`line`), a permission dialog
+    /// (`dialog`) or a turn running (`working`), and logs each read. Stopped when dropped.
+    struct Pane {
+        server: String,
+        log: String,
+        pid: u32,
+    }
+
+    const FAKE: &str = r#"import json, os, sys, tty
+log, mode = sys.argv[1], sys.argv[2]
+rule = "─" * 60
 typed = ""
 def draw():
-    rule = "─" * 60
-    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n❯ {typed}\r\n{rule}\r\n  ? for shortcuts")
+    footer = "  esc to interrupt" if mode == "working" else "  ? for shortcuts"
+    sys.stdout.write(f"\x1b[2J\x1b[H● Done.\r\n{rule}\r\n❯ {typed}\r\n{rule}\r\n{footer}")
     sys.stdout.flush()
-draw()
+if mode == "dialog":
+    sys.stdout.write(f"● Done.\r\n{rule}\r\n Bash command\r\n rm -f probe.txt\r\n Do you want to proceed?\r\n")
+    sys.stdout.write(" ❯ 1. Yes\r\n   2. Yes, and don't ask again for rm commands\r\n   3. No\r\n Esc to cancel · Tab to amend")
+    sys.stdout.flush()
+else:
+    draw()
 tty.setraw(0)
+open(log + ".ready", "w").close()
 while True:
     data = os.read(0, 4096).decode("utf-8", "replace")
     with open(log, "a") as f:
-        f.write(data)
+        f.write(json.dumps(data) + "\n")
+    if mode in ("dialog", "working"):
+        mode = "line"
     for c in data:
-        typed = "" if c == "\r" else typed + c
+        typed = "" if c in "\r\x1b" else typed + c
     draw()
 "#;
-        let sh = |script: &str, args: &[&str]| {
-            let mut all = vec!["-c", script, "sh"];
-            all.extend_from_slice(args);
-            os::run(std::ffi::OsStr::new("/bin/sh"), &all, Duration::from_secs(20)).unwrap().stdout_text()
-        };
-        let start = r#"tmux new-session -d -s "$1" -x 100 -y 30 python3 -c "$3" "$2" && sleep 0.5 && tmux display-message -p -t "$1" '#{pane_pid}'"#;
-        let pid: u32 = sh(start, &[&name, &log, fake]).trim().parse().unwrap();
-        let mut s = session("cli", Some(pid), os::process_start_time(pid));
-        s.status = Status::Idle;
-        let at = place(&s).unwrap();
-        let mut sending = Sending::default();
-        // Found out on the side first, as the page's status does.
+
+    impl Pane {
+        /// None where tmux or Python isn't installed (CI has both): the test then checks nothing.
+        fn start(mode: &str) -> Option<Pane> {
+            if os::find_program("tmux").is_none() || os::find_program("python3").is_none() {
+                eprintln!("no tmux or python3: this test checks nothing here");
+                return None;
+            }
+            let n = SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let server = format!("trayward-send-{}-{n}", std::process::id());
+            let log = format!("{}/{server}.log", std::env::temp_dir().display());
+            let start = r#"s=$1; l=$2; m=$3; f=$4
+tmux -L "$s" -f /dev/null new-session -d -x 100 -y 30 python3 -c "$f" "$l" "$m" || exit 1
+i=0; while [ ! -e "$l.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+sleep 0.2
+tmux -L "$s" display-message -p '#{pane_pid}'"#;
+            let pid = sh(start, &[&server, &log, mode, FAKE]).trim().parse().unwrap();
+            Some(Pane { server, log, pid })
+        }
+
+        /// The session as the tray knows it: Claude Code's process is the pane's.
+        fn session(&self, status: Status) -> Session {
+            let mut s = session("cli", Some(self.pid), os::process_start_time(self.pid));
+            s.status = status;
+            s
+        }
+
+        /// What the stand-in read, one read each.
+        fn read(&self) -> Vec<String> {
+            std::thread::sleep(Duration::from_millis(300));
+            let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        }
+    }
+
+    impl Drop for Pane {
+        fn drop(&mut self) {
+            sh(r#"tmux -L "$1" kill-server; rm -f "$2" "$2.ready""#, &[&self.server, &self.log]);
+        }
+    }
+
+    fn sh(script: &str, args: &[&str]) -> String {
+        let mut all = vec!["-c", script, "sh"];
+        all.extend_from_slice(args);
+        os::run(std::ffi::OsStr::new("/bin/sh"), &all, Duration::from_secs(20)).unwrap().stdout_text()
+    }
+
+    /// A job for `s` with every switch on, and nobody at the PC: what the phone is told, and what
+    /// the keys did (none for a read).
+    fn run(sending: &mut Sending, job: Job, s: &Session) -> (Result<Done, NotNow>, Option<Typed>) {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let (done, typed) = std::sync::mpsc::channel();
+        let on = Switches { kept: true, sending: true, answering: true };
+        let deadline = Instant::now() + jobs::START_BY;
+        let refused = sending.job(job, reply, deadline, Some(s), &on, move |_, t| {
+            let _ = done.send(t);
+        });
+        assert_eq!(refused, None);
+        let said = answer.recv_timeout(jobs::SEND_WAIT).unwrap();
+        (said, typed.recv_timeout(Duration::from_secs(1)).ok())
+    }
+
+    /// A Sending that asks the test's PC, once it knows the pane is tmux (found out on the side,
+    /// as the page's status does).
+    fn sending_for(s: &Session) -> Sending {
+        let sending = Sending { pc: || Box::new(Away), ..Sending::default() };
+        let at = place(s).unwrap();
         let found = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
             sending.reach.tmux(at)
         });
         assert!(found, "its pane wasn't found");
+        sending
+    }
+
+    /// A phone's text typed into a real tmux pane, as the tray does it: its pane found from the
+    /// process, the keys pressed, Enter once the line shows the text; another right after is held
+    /// back while the session works on the first.
+    #[test]
+    fn types_a_phones_text_into_tmux() {
+        let Some(pane) = Pane::start("line") else { return };
+        let s = pane.session(Status::Idle);
+        let mut sending = sending_for(&s);
         let text = "it's \"$HOME\" 🎉; done";
-        let job = Job::Send(Sent { id: "s1".into(), text: text.into(), device: Phone::default() });
+        let job = |text: &str| Job::Send(Sent { id: "s1".into(), text: text.into(), device: Phone::default() });
+        let (said, typed) = run(&mut sending, job(text), &s);
+        assert_eq!((said, typed), (Ok(Done::Sent), Some(Typed::Sent)), "{:?}", pane.read());
+        sending.through(&job(text), &Typed::Sent);
         let (reply, answer) = std::sync::mpsc::channel();
-        let (done, typed) = std::sync::mpsc::channel();
         let on = Switches { kept: true, sending: true, answering: true };
-        let refused = sending.job(job, reply, Instant::now() + jobs::START_BY, Some(&s), &on, move |_, t| {
-            let _ = done.send(t);
-        });
-        assert_eq!(refused, None);
-        let said = answer.recv_timeout(jobs::SEND_WAIT).unwrap();
-        let keys = typed.recv_timeout(Duration::from_secs(1)).unwrap();
-        // Another text right after: held back, the session works on the first.
-        let (reply, answer) = std::sync::mpsc::channel();
-        let job = Job::Send(Sent { id: "s1".into(), text: "more".into(), device: Phone::default() });
-        assert!(sending.job(job, reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_, _| {}).is_some());
-        let again = answer.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        let read = sh(r#"cat "$2"; tmux kill-session -t "$1"; rm -f "$2""#, &[&name, &log]);
-        assert_eq!((said, keys, again), (Ok(Done::Sent), Typed::Sent, Err(NotNow::Busy)), "{read:?}");
-        assert_eq!(read, format!("{text}\r"));
+        assert!(sending.job(job("more"), reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_, _| {}).is_some());
+        assert_eq!(answer.recv().unwrap(), Err(NotNow::Busy));
+        assert_eq!(pane.read().concat(), format!("{text}\r"));
+    }
+
+    /// A turn stopped with Esc, from the phone.
+    #[test]
+    fn stops_a_turn_in_tmux() {
+        let Some(pane) = Pane::start("working") else { return };
+        let s = pane.session(Status::Working);
+        let mut sending = sending_for(&s);
+        let (said, typed) = run(&mut sending, Job::Stop("s1".into(), Phone::default()), &s);
+        assert_eq!((said, typed), (Ok(Done::Stopped), Some(Typed::Sent)), "{:?}", pane.read());
+        assert_eq!(pane.read(), ["\u{1b}"]);
+    }
+
+    /// A dialog in tmux: read for the phone and the live view, and answered with its number.
+    #[test]
+    fn reads_and_answers_a_dialog_in_tmux() {
+        let Some(pane) = Pane::start("dialog") else { return };
+        let s = pane.session(Status::NeedsInput);
+        let at = place(&s).unwrap();
+        let mut sending = sending_for(&s);
+        let (said, typed) = run(&mut sending, Job::Look("s1".into()), &s);
+        let Ok(Done::Dialog(dialog)) = said else { panic!("no dialog read: {said:?}") };
+        assert_eq!(typed, None, "reading presses nothing");
+        assert_eq!(look(at).as_ref(), Some(&dialog), "the live view reads the same");
+        let no = dialog.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
+        let no_answer = Answer { number: no, label: "No".into(), key: dialog.key().unwrap(), text: None, tab: None };
+        let (said, typed) = run(&mut sending, Job::Answer("s1".into(), no_answer.clone(), Phone::default()), &s);
+        assert_eq!((said, typed), (Ok(Done::Answered), Some(Typed::Sent)), "{:?}", pane.read());
+        assert_eq!(pane.read(), [no.to_string()]);
+        // The dialog is gone now: the live view finds none to read or answer.
+        assert_eq!(look(at), None);
+        assert_ne!(answer(at, &no_answer), Typed::Sent);
+        // Another one, answered from the live view (no wait for the keyboard: the user is there).
+        let Some(again) = Pane::start("dialog") else { return };
+        let at = place(&again.session(Status::NeedsInput)).unwrap();
+        assert_eq!(answer(at, &no_answer), Typed::Sent, "{:?}", again.read());
+        assert_eq!(again.read(), [no.to_string()]);
     }
 }

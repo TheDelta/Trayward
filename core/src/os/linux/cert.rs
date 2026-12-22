@@ -104,8 +104,13 @@ fn file_name(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The folder of `store`.
+/// The folder of `store`; for tests (`testing`), a store named by a whole path is that folder (a
+/// temporary one of theirs), never one in the user's data folder.
 fn folder(store: &str) -> Result<PathBuf, String> {
+    #[cfg(any(test, feature = "testing"))]
+    if std::path::Path::new(store).is_absolute() {
+        return Ok(PathBuf::from(store));
+    }
     let data = crate::os::data_dir().ok_or("no folder for Trayward's files (HOME isn't set)")?;
     Ok(data.join("certs").join(file_name(store)))
 }

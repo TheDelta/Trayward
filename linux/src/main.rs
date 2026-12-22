@@ -1,4 +1,4 @@
-//! `trayward`: the tray icon, its menu and notifications (`app.rs`). `trayward --demo` shows
+//! `trayward`: the tray icon, its menu and notifications (`app/`). `trayward --demo` shows
 //! made-up data and reads nothing of the user's; `trayward trayward-hook` is the hook mode
 //! Claude Code runs for each event (`hooks.rs`).
 //!

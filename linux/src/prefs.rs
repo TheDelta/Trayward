@@ -4,7 +4,7 @@
 //! that's missing, or not one of its choices, is its default, which is the Windows app's.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use trayward_core::alerts::Levels;
 use trayward_core::i18n::Choice;
 use trayward_core::os;
@@ -153,8 +153,12 @@ impl Prefs {
 
     /// The saved settings; the defaults for what isn't there, can't be read or isn't a choice.
     pub fn load() -> Prefs {
-        let text = Self::path().and_then(|p| std::fs::read(p).ok());
-        Self::from_json(text.as_deref().unwrap_or_default())
+        Self::path().map(|p| Self::load_from(&p)).unwrap_or_default()
+    }
+
+    /// The settings saved at `path`, as [`Prefs::load`] reads them.
+    fn load_from(path: &Path) -> Prefs {
+        Self::from_json(std::fs::read(path).as_deref().unwrap_or_default())
     }
 
     /// The settings in `text`: each one that can't be read (another version's choice, a typo) is
@@ -211,14 +215,18 @@ impl Prefs {
     /// Best effort: a setting that wasn't saved only comes back as it was. Written beside
     /// and moved over it, so an interrupted write leaves the old file whole.
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::path().ok_or("no folder for settings (HOME isn't set)")?;
+        self.save_to(&Self::path().ok_or("no folder for settings (HOME isn't set)")?)
+    }
+
+    /// [`Prefs::save`] to `path`.
+    fn save_to(&self, path: &Path) -> Result<(), String> {
         let dir = path.parent().ok_or("no folder for settings")?;
         let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         // A file of this program's own: the tray and the settings window may both save.
         let new = path.with_extension(format!("json.{}.new", std::process::id()));
         std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, &path))
+            .and_then(|()| std::fs::rename(&new, path))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
@@ -274,5 +282,22 @@ mod tests {
         let text = serde_json::to_vec(&p).unwrap();
         assert_eq!(Prefs::from_json(&text), p);
         assert!(String::from_utf8(text).unwrap().contains("\"language\":\"english\""));
+    }
+
+    #[test]
+    fn saved_and_read_again_from_its_file() {
+        let dir = std::env::temp_dir().join(format!("trayward-prefs-{}", std::process::id()));
+        let path = dir.join("trayward").join("settings.json");
+        assert_eq!(Prefs::load_from(&path), Prefs::default(), "no file: the defaults");
+        let prefs = Prefs { interval_secs: 300, away: true, ..Prefs::default() };
+        prefs.save_to(&path).unwrap();
+        assert_eq!(Prefs::load_from(&path), prefs);
+        assert!(std::fs::read_dir(path.parent().unwrap()).unwrap().count() == 1, "nothing left beside it");
+        // Where it can't be written: why, and the old file whole.
+        std::fs::create_dir_all(dir.join("blocked").join("settings.json")).unwrap();
+        assert!(prefs.save_to(&dir.join("blocked").join("settings.json")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(prefs.levels().weekly, prefs.warn_weekly);
+        assert_eq!(Language::German.choice(), Choice::German);
     }
 }
