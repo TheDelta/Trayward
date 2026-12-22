@@ -193,6 +193,42 @@ impl Session {
         matches!(self.status, Status::Done | Status::Idle) && since.is_some_and(|d| at - d < window_ms)
     }
 
+    /// Listed as done at `at_ms`: finished and not seen, or finished (or seen) within
+    /// [`DONE_STAYS_MS`]. Such a session still waits for the user: its cache is warned about.
+    pub fn finished(&self, at_ms: i64) -> bool {
+        self.status == Status::Done || self.recently_done(at_ms, DONE_STAYS_MS)
+    }
+
+    /// The state a list shows at `at_ms`: one that finished and was seen still shows as done for a
+    /// while ([`DONE_STAYS_MS`]), and as long as something it started runs in the background.
+    pub fn shown_status(&self, at_ms: i64) -> Status {
+        let busy = || self.shell || !self.watchers(at_ms).is_empty() || self.running_agents(at_ms) > 0;
+        if self.status == Status::Idle && (self.recently_done(at_ms, DONE_STAYS_MS) || busy()) {
+            Status::Done
+        } else {
+            self.status
+        }
+    }
+
+    /// Where it goes in a list at `at_ms`: its group (needs you, working, done, idle) and the time
+    /// it's sorted by in it, newest first. A session seen when it was done stays among the done
+    /// ones for [`DONE_STAYS_MS`], and while something it started runs.
+    pub fn list_place(&self, at_ms: i64) -> (u8, i64) {
+        match self.status {
+            Status::NeedsInput => (0, self.since_ms),
+            Status::Working => (1, self.since_ms),
+            _ if self.recently_done(at_ms, DONE_STAYS_MS) || self.shell || !self.watchers(at_ms).is_empty() => {
+                (2, self.done_at.unwrap_or(self.since_ms))
+            }
+            _ => (3, self.since_ms),
+        }
+    }
+
+    /// Its prompt cache runs out within [`CACHE_WARN_SECS`] of `now` (unix seconds).
+    pub fn cache_expiring(&self, now: i64) -> bool {
+        self.stats.cache_expires_at.is_some_and(|e| e > now && e - now <= CACHE_WARN_SECS)
+    }
+
     /// The best available description of the conversation.
     pub fn description(&self) -> Option<&str> {
         [&self.stats.title, &self.title, &self.last_prompt, &self.name]
@@ -693,6 +729,21 @@ impl Status {
 
 /// How long before a waiting session's prompt cache runs out it's warned about (seconds).
 pub const CACHE_WARN_SECS: i64 = 10 * 60;
+
+/// A session's state with `detail` (how long, what runs), as a list shows it: `Done · 3m`; an
+/// idle one by its detail alone.
+pub fn status_line(status: Status, detail: &str) -> String {
+    match status {
+        Status::Working => crate::i18n::f("Working · {0}", &[&detail]),
+        Status::NeedsInput => crate::i18n::f("Needs you · {0}", &[&detail]),
+        Status::Done => crate::i18n::f("Done · {0}", &[&detail]),
+        Status::Idle => detail.to_string(),
+    }
+}
+
+/// How long a finished session that was seen is still listed as done (ms): a glance at the list
+/// doesn't move what just finished down among the idle ones.
+pub const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
 
 /// The cache warning that's due at `now` (unix seconds): of `waiting` (the sessions that wait
 /// for the user, as each app shows them), the one whose prompt cache runs out first within
@@ -1289,6 +1340,39 @@ mod tests {
         m.session_id = "d".into();
         s.apply(&m);
         assert_eq!(s.get("d").unwrap().seen_at, None);
+    }
+
+    /// A finished session seen (Idle now) is listed as done for [`DONE_STAYS_MS`], among the done
+    /// ones, newest first, and its cache still counts as waiting for the user.
+    #[test]
+    fn a_seen_session_is_listed_as_done_for_a_while() {
+        let mut s = Sessions::default();
+        for (id, ev, at) in [("a", "Stop", 1_000), ("b", "UserPromptSubmit", 2_000), ("c", "Stop", 3_000)] {
+            let mut m = msg(ev, at);
+            m.session_id = id.into();
+            s.apply(&m);
+        }
+        assert!(s.mark_seen("a", 4_000));
+        let (a, b, c) = (s.get("a").unwrap(), s.get("b").unwrap(), s.get("c").unwrap());
+        assert_eq!(a.status, Status::Idle);
+        assert_eq!(a.shown_status(5_000), Status::Done, "a glance doesn't make it idle");
+        assert!(a.finished(5_000) && c.finished(5_000) && !b.finished(5_000));
+        assert_eq!((a.list_place(5_000).0, b.list_place(5_000).0, c.list_place(5_000).0), (2, 1, 2));
+        assert!(c.list_place(5_000).1 > a.list_place(5_000).1, "the newest done first");
+        // An hour and more after it was seen: idle.
+        let later = 4_000 + DONE_STAYS_MS;
+        assert_eq!(a.shown_status(later), Status::Idle);
+        assert!(!a.finished(later));
+        assert_eq!(a.list_place(later).0, 3);
+        assert_eq!(c.shown_status(later), Status::Done, "not seen: done until it is");
+    }
+
+    #[test]
+    fn a_cache_expiring_is_one_in_its_last_minutes() {
+        let mut s = Session::new("x", Status::NeedsInput, 0);
+        assert!(!s.cache_expiring(100));
+        s.stats.cache_expires_at = Some(100 + CACHE_WARN_SECS);
+        assert!(s.cache_expiring(100) && !s.cache_expiring(99) && !s.cache_expiring(100 + CACHE_WARN_SECS));
     }
 
     #[test]

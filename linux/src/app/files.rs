@@ -81,8 +81,8 @@ pub(super) fn open_folder(path: &Path) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
         let Some(text) = path.to_str().filter(|_| path.is_absolute() && path.is_dir()) else { return };
-        if let Some(opener) = os::find_program("xdg-open") {
-            launch(&opener, &[text]);
+        if let Some(opener) = xdg_open() {
+            launch(opener, &[text]);
         }
     });
 }

@@ -256,7 +256,7 @@ const BAR_H: f32 = 4.0;
 const LABEL_GAP: f32 = 5.0;
 const VALUE_GAP: f32 = 4.0;
 /// The states counted in the session column, top to bottom.
-pub const STATES: [Status; 3] = [Status::NeedsInput, Status::Done, Status::Working];
+pub const STATES: [Status; 3] = crate::mqtt::COUNTED;
 const STATE_ROW_H: f32 = 11.0;
 const STATE_FONT: f32 = 9.0;
 const DOT_R: f32 = 3.0;

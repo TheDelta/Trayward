@@ -97,12 +97,13 @@ impl Drop for Listener {
 /// Listens on this login's socket and gives each message that comes to `take`, on a thread
 /// of its own.
 pub fn listen(take: impl Fn(HookMessage) + Send + 'static) -> Result<Listener, String> {
-    let path = socket().ok_or("XDG_RUNTIME_DIR isn't set")?;
+    let path =
+        socket().ok_or_else(|| crate::i18n::t("The login's runtime folder (XDG_RUNTIME_DIR) isn't set").to_string())?;
     listen_at(path, take)
 }
 
 fn listen_at(path: PathBuf, take: impl Fn(HookMessage) + Send + 'static) -> Result<Listener, String> {
-    let dir = path.parent().ok_or("no folder")?;
+    let dir = path.parent().ok_or_else(|| crate::i18n::t("The hooks' socket has no folder").to_string())?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
     // Left by a Trayward that didn't end cleanly: only one runs (its name on the bus).
     let _ = std::fs::remove_file(&path);

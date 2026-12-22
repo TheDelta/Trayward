@@ -24,6 +24,9 @@ pub struct View {
     pub label: String,
     /// The tooltip's lines.
     pub tooltip: Vec<String>,
+    /// The tooltip's lines the menu doesn't have (the extensions' tooltip rows, the system
+    /// monitor's detail): where there's no tooltip (GNOME's top bar), they go at the menu's top.
+    pub details: Vec<String>,
     /// A session needs the user: the tray may make the icon stand out.
     pub attention: bool,
     pub menu: Vec<Entry>,
@@ -95,6 +98,8 @@ pub struct Row {
     pub live: bool,
     /// Unread messages in the inbox of its project, while the mailbox is on.
     pub mail: usize,
+    /// Since when it's in the state shown (unix seconds): `Done · 3m`.
+    pub since: Option<i64>,
 }
 
 /// One of the user's own merge or pull requests, as the menu lists it.
@@ -181,7 +186,7 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Info(t("No sessions right now").to_string()));
     }
     for row in s.rows {
-        let line = session_line(row);
+        let line = session_line(row, s.now);
         menu.push(if row.can_open { Entry::Action(line, Action::Open(row.id.clone())) } else { Entry::Info(line) });
     }
     if !s.mine.is_empty() {
@@ -250,16 +255,18 @@ pub fn build(s: &State) -> View {
     tooltip.extend(s.gpg.as_ref().filter(|k| k.unlocked).map(gpg_line));
     // The extensions' tooltip rows, each under its label; out of date, the label says so and the
     // rows are left out, as on Windows.
+    let mut details = Vec::new();
     for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
-        tooltip.push(extension_heading(e, s.now));
+        details.push(extension_heading(e, s.now));
         if e.stale(s.now).is_none() {
-            tooltip.extend(e.tooltip.iter().map(|row| format!("  {}", extension_line(row, s.now))));
+            details.extend(e.tooltip.iter().map(|row| format!("  {}", extension_line(row, s.now))));
         }
     }
     if let Some((m, sample)) = &s.monitor {
-        tooltip.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
+        details.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
     }
-    View { bars, label, tooltip, attention: needs > 0, menu }
+    tooltip.extend(details.iter().cloned());
+    View { bars, label, tooltip, details, attention: needs > 0, menu }
 }
 
 /// `5-hour: 42 % · resets 14:10`: the time alone within a day, with the weekday after.
@@ -348,9 +355,14 @@ fn gpg_line(key: &Countdown) -> String {
     format!("{} · {}", key.label(), key.note())
 }
 
-/// `shop · Needs you · ✉ 2 · !42 Pipeline failed · Fix the login`.
-fn session_line(row: &Row) -> String {
-    let state = row.status.label();
+/// `shop · Needs you · 3m · ✉ 2 · !42 Pipeline failed · Fix the login` (at `now`, unix seconds).
+fn session_line(row: &Row, now: i64) -> String {
+    let label = row.status.label();
+    let state = match row.since {
+        Some(since) => format!("{label} · {}", trayward_core::timefmt::ago(now - since)),
+        None => label.to_string(),
+    };
+    let state = state.as_str();
     let about = row.about.as_deref().map(|a| short(a, 48));
     let mail = (row.mail > 0).then(|| mailbox::mark("", row.mail));
     [Some(row.name.as_str()), Some(state), mail.as_deref(), row.change.as_deref(), about.as_deref()]
@@ -394,7 +406,17 @@ mod tests {
             change: None,
             live: true,
             mail: 0,
+            since: None,
         }
+    }
+
+    /// A session's state with how long it's been in it, as on Windows: `Done · 3m`.
+    #[test]
+    fn a_session_says_since_when() {
+        let now = 1_794_398_400;
+        let rows = [Row { since: Some(now - 180), ..row("shop", Status::Done, false) }];
+        let v = build(&State { rows: &rows, now, ..empty() });
+        assert!(v.menu.contains(&Entry::Info("shop · Done · 3m · Fix the login".into())), "{:?}", v.menu);
     }
 
     #[test]
@@ -693,6 +715,9 @@ mod tests {
         );
         assert!(v.tooltip.contains(&"CPU: 24 %".to_string()), "{:?}", v.tooltip);
         assert!(v.tooltip.contains(&"RAM: 18.6 GB of 32.0 GB · 58 %".to_string()), "{:?}", v.tooltip);
+        // Where there's no tooltip (GNOME's top bar), the detail goes atop the menu: only it.
+        assert!(v.details.contains(&"CPU: 24 %".to_string()) && v.details.iter().all(|d| v.tooltip.contains(d)));
+        assert!(!v.details.iter().any(|d| d.starts_with("5-hour")), "the limits are in the menu already");
         // Shown the other ways: memory in GB, the disks' rates.
         let other = Monitor { ram_gb: true, disk_rates: true, cpu: false, gpu: false, net: false, ..all };
         let v = build(&State { monitor: Some((other, sample)), ..empty() });

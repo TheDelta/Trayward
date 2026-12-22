@@ -7,6 +7,7 @@ import {
   BAR_WIDTH,
   barWidths,
   levelClass,
+  menuItems,
   parseStatus,
   mayRaise,
   pickWindow,
@@ -18,7 +19,8 @@ const sent = {
   bars: [40, 90.5],
   levels: ["normal", "warning"],
   label: "40% 91%",
-  tooltip: ["5-hour: 40 %"],
+  tooltip: ["5-hour: 40 %", "CPU: 24 %"],
+  details: ["CPU: 24 %"],
   attention: true,
   items: [
     { id: 1, type: "info", label: "5-hour: 40 %" },
@@ -35,6 +37,24 @@ test("reads the status the app sends", () => {
   assert.equal(s.label, "40% 91%");
   assert.equal(s.attention, true);
   assert.deepEqual(s.items, sent.items);
+  assert.deepEqual(s.details, ["CPU: 24 %"]);
+});
+
+test("the tooltip's lines the menu lacks go atop it: the top bar has no tooltip", () => {
+  const s = parseStatus(JSON.stringify(sent));
+  const items = menuItems(s);
+  assert.deepEqual(items.slice(0, 2), [
+    { id: -1, type: "info", label: "CPU: 24 %" },
+    { id: -2, type: "separator" },
+  ]);
+  assert.deepEqual(items.slice(2), sent.items);
+  // None: the menu as it came.
+  const none = parseStatus(JSON.stringify({ ...sent, details: [] }));
+  assert.equal(menuItems(none), none.items);
+  // Not text: left out; and not more than 40 lines.
+  const odd = parseStatus(JSON.stringify({ details: ["a", 7, null, ...Array(60).fill("x")] }));
+  assert.equal(odd.details.length, 40);
+  assert.equal(odd.details[0], "a");
 });
 
 test("a limit that isn't known shows no bar", () => {
@@ -81,6 +101,7 @@ test("what isn't as expected is left out, never shown as something else", () => 
     label: "",
     attention: false,
     items: [],
+    details: [],
   });
   assert.deepEqual(barWidths([0, 100], 2), [0, 2 * BAR_WIDTH]);
 });

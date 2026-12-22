@@ -410,9 +410,10 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   on exit and shutdown): `App::save` only hands it over.
 - **Other programs** (`gh`, `glab`, `git`, `gpg`, `wsl`) are started through `os::run`: no
   console window, a time limit (that also stops what they started, in a job object), their output read while they run (and kept when the time
-  runs out, see `Output::complete`). Always by full path (`os::find_program` searches PATH
-  without the exe's own folder, `os::system_program` the Windows folder): Windows would
-  otherwise run a file of that name next to `trayward.exe` first.
+  runs out, see `Output::complete`). Always by full path (`os::find_program` searches PATH,
+  on Windows without the exe's own folder, `os::system_program` the Windows folder): Windows
+  would otherwise run a file of that name next to `trayward.exe` first. On Linux the exe's
+  folder stays in the search: a package installs Trayward in `/usr/bin`, next to the tools.
 - **The demo shows nothing of the user's**, not even in the settings it starts with:
   addresses (MQTT broker, push service) read through `settings::private_string`, and its
   control window has its own class, so hooks of real sessions never reach it.
