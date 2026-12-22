@@ -6,6 +6,7 @@ use crate::state::{Web, WebPhase};
 use trayward_core::i18n::{self, Lang};
 use trayward_core::mailbox::InboxRow;
 use trayward_core::os;
+use trayward_core::status::{Status, Tone};
 
 /// A count with its thousands grouped: `12,345` (German `12.345`).
 pub fn count(n: u64) -> String {
@@ -68,20 +69,19 @@ pub fn bucket_name(at: i64, bucket: i64) -> String {
 }
 
 /// What the web companion's status row says: where it is (`web`, none while the tray doesn't
-/// run), or that the demo doesn't listen.
-pub fn web_phase(web: Option<&Web>, demo: bool) -> String {
-    let Some(web) = web else { return t("Trayward isn't running").to_string() };
+/// run), or that the demo doesn't listen; with the tones Windows gives it.
+pub fn web_phase(web: Option<&Web>, demo: bool) -> Status {
+    let Some(web) = web else { return Status::new(Tone::Warn, t("Trayward isn't running")) };
     match web.phase {
         Some(WebPhase::Listening) => match web.listening.first() {
-            Some(at) => f("Listening on https://{0}", &[at]),
-            None => t("Listening").to_string(),
+            Some(at) => Status::new(Tone::Good, f("Listening on https://{0}", &[at])),
+            None => Status::new(Tone::Good, t("Listening")),
         },
-        Some(WebPhase::Starting) => t("Starting…").to_string(),
-        Some(WebPhase::NoNetwork) => t("No private network: it listens once there is one").to_string(),
-        Some(WebPhase::Failed) => web.failure.clone().unwrap_or_default(),
-        Some(WebPhase::Off | WebPhase::Unknown) => t("Off").to_string(),
-        None if demo => t("Not in the demo: it doesn't listen").to_string(),
-        None => t("Off").to_string(),
+        Some(WebPhase::Starting) => Status::new(Tone::Busy, t("Starting…")),
+        Some(WebPhase::NoNetwork) => Status::new(Tone::Warn, t("No private network: it listens once there is one")),
+        Some(WebPhase::Failed) => Status::new(Tone::Bad, web.failure.as_deref().unwrap_or_default()),
+        None if demo => Status::new(Tone::Plain, t("Not in the demo: it doesn't listen")),
+        Some(WebPhase::Off | WebPhase::Unknown) | None => Status::new(Tone::Plain, t("Off")),
     }
 }
 
@@ -114,6 +114,21 @@ pub fn inbox_line(inbox: &InboxRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn phase(web: Option<&Web>, demo: bool) -> String {
+        web_phase(web, demo).text
+    }
+
+    #[test]
+    fn a_web_companion_that_needs_a_look_says_so_by_its_tone() {
+        let at = |phase| web_phase(Some(&Web { phase: Some(phase), ..Web::default() }), false).tone;
+        assert_eq!(at(WebPhase::Listening), Tone::Good);
+        assert_eq!(at(WebPhase::Starting), Tone::Busy);
+        assert_eq!(at(WebPhase::NoNetwork), Tone::Warn);
+        assert_eq!(at(WebPhase::Failed), Tone::Bad);
+        assert_eq!(at(WebPhase::Off), Tone::Plain);
+        assert_eq!(web_phase(None, false).tone, Tone::Warn);
+    }
     use trayward_core::i18n::Choice;
 
     #[test]
@@ -146,17 +161,17 @@ mod tests {
             ..Web::default()
         };
         let listening = web(Some(WebPhase::Listening), &["192.168.1.20:47832"], None);
-        assert_eq!(web_phase(Some(&listening), false), "Listening on https://192.168.1.20:47832");
-        assert_eq!(web_phase(Some(&web(Some(WebPhase::Listening), &[], None)), false), "Listening");
-        assert_eq!(web_phase(Some(&web(Some(WebPhase::Off), &[], None)), false), "Off");
-        assert_eq!(web_phase(Some(&web(Some(WebPhase::Unknown), &[], None)), false), "Off");
-        assert_eq!(web_phase(Some(&web(Some(WebPhase::Starting), &[], None)), false), "Starting…");
-        assert!(web_phase(Some(&web(Some(WebPhase::NoNetwork), &[], None)), false).starts_with("No private network"));
+        assert_eq!(phase(Some(&listening), false), "Listening on https://192.168.1.20:47832");
+        assert_eq!(phase(Some(&web(Some(WebPhase::Listening), &[], None)), false), "Listening");
+        assert_eq!(phase(Some(&web(Some(WebPhase::Off), &[], None)), false), "Off");
+        assert_eq!(phase(Some(&web(Some(WebPhase::Unknown), &[], None)), false), "Off");
+        assert_eq!(phase(Some(&web(Some(WebPhase::Starting), &[], None)), false), "Starting…");
+        assert!(phase(Some(&web(Some(WebPhase::NoNetwork), &[], None)), false).starts_with("No private network"));
         let failed = web(Some(WebPhase::Failed), &[], Some("Port 1 is taken"));
-        assert_eq!(web_phase(Some(&failed), false), "Port 1 is taken");
-        assert_eq!(web_phase(Some(&web(None, &[], None)), true), "Not in the demo: it doesn't listen");
-        assert_eq!(web_phase(Some(&web(None, &[], None)), false), "Off");
-        assert_eq!(web_phase(None, false), "Trayward isn't running");
+        assert_eq!(phase(Some(&failed), false), "Port 1 is taken");
+        assert_eq!(phase(Some(&web(None, &[], None)), true), "Not in the demo: it doesn't listen");
+        assert_eq!(phase(Some(&web(None, &[], None)), false), "Off");
+        assert_eq!(phase(None, false), "Trayward isn't running");
         assert_eq!((phones(0).as_str(), phones(1).as_str(), phones(3).as_str()), ("None yet", "1 phone", "3 phones"));
     }
 

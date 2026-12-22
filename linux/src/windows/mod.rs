@@ -441,14 +441,32 @@ fn remove_button(heading: &str, body: &str, then: impl Fn() + 'static) -> gtk::B
 /// Asks before something saved is forgotten, as Remove does everywhere: `heading`, what it
 /// means (`body`), and the red button's `action`; `then` runs only when that's chosen.
 fn confirm(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str, then: impl Fn() + 'static) {
+    question(over, (heading, body), action, adw::ResponseAppearance::Destructive, then);
+}
+
+/// Asks before something with a risk is switched on, as on Windows: `heading`, what it lets
+/// happen (`body`); `then` runs only when the user agrees.
+fn agree(over: &impl IsA<gtk::Widget>, heading: &str, body: &str, then: impl Fn() + 'static) {
+    question(over, (heading, body), crate::i18n::t("Switch on"), adw::ResponseAppearance::Default, then);
+}
+
+/// A question over `over`'s window, its heading and body, with Cancel (also what Enter and Escape
+/// choose) and `action`, which alone runs `then`.
+fn question(
+    over: &impl IsA<gtk::Widget>,
+    (heading, body): (&str, &str),
+    action: &str,
+    look: adw::ResponseAppearance,
+    then: impl Fn() + 'static,
+) {
     let parent = over.root().and_downcast::<gtk::Window>();
     let dialog = adw::MessageDialog::new(parent.as_ref(), Some(heading), Some(body));
-    dialog.add_responses(&[("cancel", crate::i18n::t("Cancel")), ("remove", action)]);
-    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.add_responses(&[("cancel", crate::i18n::t("Cancel")), ("do", action)]);
+    dialog.set_response_appearance("do", look);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     dialog.connect_response(None, move |_, response| {
-        if response == "remove" {
+        if response == "do" {
             then();
         }
     });

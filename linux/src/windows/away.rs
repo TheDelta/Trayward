@@ -11,18 +11,21 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::rc::Rc;
+use trayward_core::status::{Status, Tone};
 use trayward_core::{demo, os, push};
 
 /// What the settings show for a push service: its service and host, never a secret, and
-/// what to know about it.
-fn describe(c: &push::Config) -> String {
+/// what to know about it, which needs a look.
+fn describe(c: &push::Config) -> Status {
     let d = push::describe(c);
     if c.insecure() {
-        f("{0} · Potentially insecure (http://): use it only on a trusted local network", &[&d])
+        let text = f("{0} · Potentially insecure (http://): use it only on a trusted local network", &[&d]);
+        Status::new(Tone::Warn, text)
     } else if c.public() {
-        format!("{d} · {}", t("Goes to ntfy.sh too: anyone who knows your topic can read it"))
+        let known = t("Goes to ntfy.sh too: anyone who knows your topic can read it");
+        Status::new(Tone::Warn, format!("{d} · {known}"))
     } else {
-        d
+        Status::new(Tone::Plain, d)
     }
 }
 
@@ -55,12 +58,28 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
             p.away_done = v;
         },
     ));
-    group.add(&s.switch(
+    // Switching it on sends what the agent writes elsewhere: asked first, and marked while it's on.
+    let reply = s.switch_asking(
         t("Include the last reply"),
         t("Replies can hold code, paths and secrets: they go to your push service too"),
         |p| p.away_reply,
         |p, v| p.away_reply = v,
-    ));
+        |row, on| {
+            super::agree(
+                row,
+                t("Include the last reply?"),
+                t(
+                    "Pushes about agent sessions will carry what the agent wrote last. A reply can hold your code, file paths, project names and secrets the agent printed. Your push service gets it and keeps it, and your phone may show it on its lock screen.",
+                ),
+                on,
+            );
+        },
+    );
+    let warns = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    warns.add_css_class("warning");
+    reply.bind_property("active", &warns, "visible").sync_create().build();
+    reply.add_suffix(&warns);
+    group.add(&reply);
     group.add(&s.switch(
         t("Notify when a cache runs out"),
         t("A session waiting for you, in its cache's last minutes"),
@@ -151,6 +170,9 @@ fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Prioritie
     let saved: Rc<RefCell<Option<push::Config>>> = Rc::new(RefCell::new(None));
     let row = adw::ActionRow::builder().title(t("Push service")).use_markup(false).build();
     let test = gtk::Button::builder().label(t("Test")).valign(gtk::Align::Center).sensitive(false).build();
+    let icon = gtk::Image::new();
+    icon.set_visible(false);
+    row.add_suffix(&icon);
     row.add_suffix(&test);
     group.add(&row);
     let entry = adw::PasswordEntryRow::builder().title(t("Paste its address")).show_apply_button(true).build();
@@ -160,12 +182,12 @@ fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Prioritie
     let remove_slot: Rc<RefCell<Option<gtk::Button>>> = Rc::default();
     let show: Rc<dyn Fn(Option<push::Config>)> = {
         let (row, test, saved, slot) = (row.downgrade(), test.downgrade(), saved.clone(), remove_slot.clone());
+        let icon = icon.clone();
         Rc::new(move |config: Option<push::Config>| {
             priorities.show(config.as_ref().map(push::Config::service));
             if let (Some(row), Some(test)) = (row.upgrade(), test.upgrade()) {
-                row.set_subtitle(
-                    &config.as_ref().map_or_else(|| t("None yet: paste its address below").into(), describe),
-                );
+                let none = || Status::new(Tone::Plain, t("None yet: paste its address below"));
+                super::show_status(&row, &icon, &config.as_ref().map_or_else(none, describe));
                 test.set_sensitive(config.is_some());
                 if let Some(remove) = slot.borrow().as_ref() {
                     remove.set_sensitive(config.is_some());
@@ -212,7 +234,8 @@ fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Prioritie
                 Ok((None, true)) => {
                     show(None);
                     if let Some(row) = row.upgrade() {
-                        row.set_subtitle(trayward_core::status::keyring_locked());
+                        let locked = Status::new(Tone::Warn, trayward_core::status::keyring_locked());
+                        super::show_status(&row, &icon, &locked);
                     }
                 }
                 Ok((text, _)) => show(text.and_then(|s| push::Config::load(&s))),
@@ -273,10 +296,11 @@ mod tests {
     #[test]
     fn a_push_service_is_shown_without_its_secret() {
         let ntfy = push::Config::from_address("https://ntfy.sh/my-secret-topic").unwrap();
-        let shown = describe(&ntfy);
+        let shown = describe(&ntfy).text;
         assert!(!shown.contains("my-secret-topic"), "{shown}");
         assert!(shown.contains("anyone who knows your topic"), "{shown}");
         let local = push::Config::from_address("http://192.168.1.10:8080/hook").unwrap();
-        assert!(describe(&local).contains("Potentially insecure"));
+        let shown = describe(&local);
+        assert!(shown.text.contains("Potentially insecure") && shown.tone == Tone::Warn);
     }
 }
