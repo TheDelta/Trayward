@@ -1,0 +1,171 @@
+//! TLS over a TCP connection: the system's OpenSSL through the `openssl` crate, TLS 1.2
+//! or 1.3.
+//!
+//! - As a client, for `mqtts://` and HTTPS (`http.rs`): the server's certificate is
+//!   checked by OpenSSL, its chain against the system's certificate authorities and its
+//!   name against the host. Unlike on Windows, whether it was revoked isn't asked.
+//! - As a server, for the web companion: not yet (`other.rs`'s fallback).
+
+use openssl::ssl::{HandshakeError, SslConnector, SslMethod, SslStream, SslVersion};
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+
+pub use super::fallback::tls::{ServerCred, ServerStream};
+
+/// A TLS connection. Reads and writes plain bytes; what goes over the wire is encrypted.
+pub struct TlsStream(SslStream<TcpStream>);
+
+impl TlsStream {
+    /// Makes the TLS handshake with `host` over `tcp` and checks its certificate.
+    pub fn connect(tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
+        connect_trusting(tcp, host, None)
+    }
+}
+
+/// [`TlsStream::connect`], trusting `extra` too: a test's own certificate authority.
+pub(super) fn connect_trusting(
+    tcp: TcpStream,
+    host: &str,
+    extra: Option<&openssl::x509::X509>,
+) -> io::Result<TlsStream> {
+    let mut builder = SslConnector::builder(SslMethod::tls_client()).map_err(io::Error::other)?;
+    builder.set_min_proto_version(Some(SslVersion::TLS1_2)).map_err(io::Error::other)?;
+    if let Some(ca) = extra {
+        builder.cert_store_mut().add_cert(ca.clone()).map_err(io::Error::other)?;
+    }
+    // The name is checked by the connector (and sent for SNI).
+    builder.build().connect(host, tcp).map(TlsStream).map_err(|e| match e {
+        HandshakeError::SetupFailure(e) => io::Error::other(e),
+        HandshakeError::Failure(m) => io::Error::other(m.into_error()),
+        // Only a socket that doesn't wait stops in the middle; this one waits, up to its time limit.
+        HandshakeError::WouldBlock(_) => io::ErrorKind::TimedOut.into(),
+    })
+}
+
+impl Read for TlsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for TlsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    //! A TLS server on 127.0.0.1 with a certificate of its own CA, for the tests here
+    //! and in `http.rs`.
+
+    use openssl::asn1::Asn1Time;
+    use openssl::bn::BigNum;
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::hash::MessageDigest;
+    use openssl::nid::Nid;
+    use openssl::pkey::{PKey, Private};
+    use openssl::ssl::{SslAcceptor, SslMethod};
+    use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
+    use openssl::x509::{X509, X509NameBuilder};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn key() -> PKey<Private> {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
+    }
+
+    fn cert(name: &str, key: &PKey<Private>, issuer: Option<(&X509, &PKey<Private>)>) -> X509 {
+        let mut subject = X509NameBuilder::new().unwrap();
+        subject.append_entry_by_nid(Nid::COMMONNAME, name).unwrap();
+        let subject = subject.build();
+        let mut b = X509::builder().unwrap();
+        b.set_version(2).unwrap();
+        b.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap()).unwrap();
+        b.set_subject_name(&subject).unwrap();
+        b.set_issuer_name(issuer.map_or(&*subject, |(ca, _)| ca.subject_name())).unwrap();
+        b.set_pubkey(key).unwrap();
+        b.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        b.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+        match issuer {
+            None => b.append_extension(BasicConstraints::new().critical().ca().build().unwrap()).unwrap(),
+            Some(_) => {
+                let names = SubjectAlternativeName::new().dns(name).build(&b.x509v3_context(None, None)).unwrap();
+                b.append_extension(names).unwrap();
+            }
+        }
+        b.sign(issuer.map_or(key, |(_, k)| k), MessageDigest::sha256()).unwrap();
+        b.build()
+    }
+
+    /// A CA and a TLS server for `localhost` signed by it, which answers one connection
+    /// with `answer` after reading the request's head. Gives back the CA, the port and
+    /// what the server received.
+    pub fn serve(answer: &'static [u8]) -> (X509, u16, std::thread::JoinHandle<Vec<u8>>) {
+        let (ca_key, server_key) = (key(), key());
+        let ca = cert("Trayward test CA", &ca_key, None);
+        let server = cert("localhost", &server_key, Some((&ca, &ca_key)));
+        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        acceptor.set_private_key(&server_key).unwrap();
+        acceptor.set_certificate(&server).unwrap();
+        let acceptor = acceptor.build();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let Ok(mut tls) = acceptor.accept(tcp) else { return Vec::new() };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match tls.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(buf.get(..n).unwrap_or_default()),
+                }
+            }
+            let _ = tls.write_all(answer);
+            let _ = tls.shutdown();
+            got
+        });
+        (ca, port, thread)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tcp(port: u16) -> TcpStream {
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        tcp
+    }
+
+    #[test]
+    fn talks_to_a_server_it_trusts() {
+        let (ca, port, server) = testing::serve(b"hello back");
+        let mut tls = connect_trusting(tcp(port), "localhost", Some(&ca)).unwrap();
+        tls.write_all(b"hello\r\n\r\n").unwrap();
+        tls.flush().unwrap();
+        let mut got = Vec::new();
+        let _ = tls.read_to_end(&mut got);
+        assert_eq!(got, b"hello back");
+        assert_eq!(server.join().unwrap(), b"hello\r\n\r\n");
+    }
+
+    #[test]
+    fn refuses_a_certificate_it_cant_trust() {
+        // Not signed by an authority the system knows.
+        let (_, port, server) = testing::serve(b"");
+        assert!(TlsStream::connect(tcp(port), "localhost").is_err());
+        server.join().unwrap();
+        // Trusted, but for another name.
+        let (ca, port, server) = testing::serve(b"");
+        assert!(connect_trusting(tcp(port), "example.org", Some(&ca)).is_err());
+        server.join().unwrap();
+    }
+}

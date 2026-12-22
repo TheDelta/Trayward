@@ -53,6 +53,7 @@ words:
   - bitfield
   - bspace
   - bstr
+  - btime
   - bufs
   - Cascadia
   - charliermarsh
@@ -73,6 +74,7 @@ words:
   - Consolas
   - creds
   - davidanson
+  - dechunk
   - Deque
   - Diller
   - discordapp
@@ -97,8 +99,11 @@ words:
   - Flyouts
   - FOLDERID
   - foldhash
+  - freebsd
   - gemergt
   - getcwd
+  - getenv
+  - gettid
   - gitdir
   - gitea
   - gitee
@@ -110,6 +115,7 @@ words:
   - gloas
   - glpat
   - glptt
+  - gmtoff
   - Gotify
   - gotify
   - gpgconf
@@ -119,6 +125,7 @@ words:
   - hexdigit
   - HICON
   - hicon
+  - hidepid
   - Hinnant
   - homeassistant
   - hostport
@@ -129,6 +136,7 @@ words:
   - hwnd
   - hwnds
   - IDXGI
+  - inotify
   - Integrationen
   - inuse
   - ipad
@@ -139,10 +147,14 @@ words:
   - keygrip
   - KEYINFO
   - keyinfo
+  - killpg
   - labelledby
+  - libadwaita
+  - libc
   - libfuzzer
   - libuv
   - linux
+  - localtime
   - lpfn
   - lpstr
   - lpsz
@@ -151,10 +163,12 @@ words:
   - Marqueefin
   - maxlength
   - mccabe
+  - mday
   - Monday
   - monday
   - Mosquitto
   - mosquitto
+  - mozilla
   - MQTT
   - Mqtt
   - mqtt
@@ -182,9 +196,12 @@ words:
   - pathlib
   - PBGRA
   - peekable
+  - pkey
   - pokémon
+  - pollfd
   - Polybar
   - popd
+  - ppid
   - premajor
   - preminor
   - prepatch
@@ -209,6 +226,7 @@ words:
   - reflogs
   - relayout
   - relpath
+  - revents
   - rfind
   - Rollup
   - rposition
@@ -225,6 +243,8 @@ words:
   - Segoe
   - segs
   - serde
+  - setenv
+  - setpriority
   - setraw
   - setsockopt
   - shellcheck
@@ -245,6 +265,7 @@ words:
   - strikethrough
   - Strg # Ctrl on German keyboards
   - subsec
+  - sysconf
   - taiki
   - tamasfe
   - tanuki
@@ -263,6 +284,7 @@ words:
   - Trayward
   - trayward
   - Traywards
+  - tzset
   - unicode
   - uninit
   - unmute
@@ -274,6 +296,7 @@ words:
   - vram
   - vscdb
   - Waybar
+  - wday
   - winget
   - Winsock
   - winsqlite

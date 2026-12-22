@@ -102,9 +102,16 @@ jobs:
       - name: Clippy
         run: cargo clippy -p trayward-core --all-targets --locked -- -D warnings
 
-      # Its fallbacks (os/other.rs) and paths are only tested here
+      # Its Linux module (os/linux/) and paths are only tested here
       - name: Tests
         run: cargo test -p trayward-core --locked
+
+      # The fallbacks (os/other.rs) as a whole platform, on a system that is neither
+      # Windows nor Linux: Linux takes only a few of them
+      - name: Fallbacks
+        run: |
+          rustup target add x86_64-unknown-freebsd
+          cargo clippy -p trayward-core --all-targets --target x86_64-unknown-freebsd --locked -- -D warnings
 
   # The crates against RustSec's advisories, the allowed licenses and sources (deny.toml)
   dependencies:

@@ -88,7 +88,8 @@ function install(cmd) {
   return "install the Node tools with `npm ci`";
 }
 
-// Files committed with CRLF (or mixed) line endings; .gitattributes wants LF
+// Files committed with CRLF (or mixed) line endings; .gitattributes wants LF, but for the files
+// it marks binary (`attr/-text`), which keep their bytes as sent: the fuzzer's HTTP seeds
 function lineEndings() {
   // NOSONAR: git from PATH, on the developer's own machine
   const out = spawnSync("git", ["ls-files", "--eol"], {
@@ -96,7 +97,9 @@ function lineEndings() {
     encoding: "utf8",
   });
   if (out.status !== 0) return out.stderr || "git ls-files failed";
-  const bad = out.stdout.split("\n").filter((l) => /^i\/(crlf|mixed)/.test(l));
+  const bad = out.stdout
+    .split("\n")
+    .filter((l) => /^i\/(crlf|mixed)/.test(l) && !/\battr\/-text\b/.test(l));
   return bad.length ? `CRLF line endings in the index:\n${bad.join("\n")}` : "";
 }
 
