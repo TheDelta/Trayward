@@ -4,6 +4,10 @@
 //! icon, the tooltip, the menu) from the current [`View`], says when something changed,
 //! and hands the menu's clicks to the app as [`Action`]s. Any program on the session's
 //! bus can call it: what it's sent is checked, and nothing it's sent can end the app.
+//!
+//! Trayward's GNOME Shell extension (`gnome-shell/`) reads the same view as JSON
+//! (`io.github.thedelta.Trayward.Panel1`) and draws it in the top bar; while it runs, the item
+//! says it's passive, so trays that also show items (the AppIndicator extension) hide it.
 
 use crate::icon;
 use crate::view::{Action, Entry, View};
@@ -12,10 +16,12 @@ use dbus::blocking::LocalConnection;
 use dbus::channel::{MatchingReceiver, Sender};
 use dbus::message::MatchRule;
 use dbus::{Message, MethodErr, Path, Signature};
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use trayward_core::usage::Level;
 
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
@@ -26,6 +32,11 @@ const INTROSPECTABLE: &str = "org.freedesktop.DBus.Introspectable";
 const BUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+/// The view as JSON, for Trayward's GNOME Shell extension.
+const PANEL_PATH: &str = "/io/github/thedelta/Trayward";
+const PANEL: &str = "io.github.thedelta.Trayward.Panel1";
+/// The name Trayward's GNOME Shell extension takes on the bus while it runs.
+pub const SHELL: &str = "io.github.thedelta.Trayward.Shell";
 /// How wide the label can get, so the panel doesn't move as its numbers change.
 const LABEL_GUIDE: &str = "100% 100%";
 
@@ -48,6 +59,8 @@ pub struct ItemState {
     ids: HashMap<String, i32>,
     next_id: i32,
     clicks: Vec<Action>,
+    /// Trayward's GNOME Shell extension shows the view: the item steps back.
+    shell: bool,
 }
 
 impl ItemState {
@@ -60,6 +73,7 @@ impl ItemState {
             ids: HashMap::new(),
             next_id: 1,
             clicks: Vec::new(),
+            shell: false,
         };
         state.set(view);
         state
@@ -118,6 +132,7 @@ impl ItemState {
                 Ok(msg.method_return())
             }
             (MENU, _) if path == MENU_PATH => self.menu_call(msg, member),
+            (PANEL, _) if path == PANEL_PATH => self.panel_call(msg, member),
             // Ping and the like, as the library answers them; everything else is unknown.
             _ => return dbus::channel::default_reply(msg),
         };
@@ -164,7 +179,58 @@ impl ItemState {
     }
 
     fn status(&self) -> &'static str {
-        if self.view.attention { "NeedsAttention" } else { "Active" }
+        match (self.shell, self.view.attention) {
+            (true, _) => "Passive",
+            (false, true) => "NeedsAttention",
+            (false, false) => "Active",
+        }
+    }
+
+    /// A call of the extension's interface: the view, a click, the menu opening.
+    fn panel_call(&mut self, msg: &Message, member: &str) -> Result<Message, MethodErr> {
+        match member {
+            "GetStatus" => Ok(msg.method_return().append1(clean(&self.panel_json().to_string()))),
+            "Activate" => {
+                let id = msg.read1::<i32>().map_err(|e| MethodErr::invalid_arg(&e.to_string()))?;
+                self.event(id, "clicked");
+                Ok(msg.method_return())
+            }
+            "Opened" => {
+                self.event(0, "opened");
+                Ok(msg.method_return())
+            }
+            _ => Err(MethodErr::no_method(&member)),
+        }
+    }
+
+    /// The view for the extension: the bars with their levels, the label, the tooltip and the
+    /// menu's entries with the ids a click names.
+    fn panel_json(&self) -> serde_json::Value {
+        let level = |used: Option<f64>| {
+            used.map(|u| match Level::of(u) {
+                Level::Normal => "normal",
+                Level::Warning => "warning",
+                Level::Critical => "critical",
+            })
+        };
+        let items: Vec<serde_json::Value> = self
+            .items
+            .iter()
+            .map(|(id, entry)| match entry {
+                Entry::Separator => json!({ "id": id, "type": "separator" }),
+                Entry::Info(text) => json!({ "id": id, "type": "info", "label": text }),
+                Entry::Action(text, _) => json!({ "id": id, "type": "action", "label": text }),
+                Entry::Toggle(text, _, on) => json!({ "id": id, "type": "toggle", "label": text, "on": on }),
+            })
+            .collect();
+        json!({
+            "bars": self.view.bars,
+            "levels": self.view.bars.map(level),
+            "label": self.view.label,
+            "tooltip": self.view.tooltip,
+            "attention": self.view.attention,
+            "items": items,
+        })
     }
 
     /// `(icon name, icon pixmaps, title, text)`.
@@ -375,6 +441,14 @@ fn introspect(path: &str) -> String {
 <signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
 </interface>"#
         }
+        PANEL_PATH => {
+            r#"<interface name="io.github.thedelta.Trayward.Panel1">
+<method name="GetStatus"><arg type="s" name="status" direction="out"/></method>
+<method name="Activate"><arg type="i" name="id" direction="in"/></method>
+<method name="Opened"/>
+<signal name="Changed"/>
+</interface>"#
+        }
         "/" => r#"<node name="StatusNotifierItem"/><node name="MenuBar"/>"#,
         _ => "",
     };
@@ -390,6 +464,13 @@ pub struct Item {
     name: String,
     /// The tray (its watcher) came: register again.
     watcher_came: Rc<RefCell<bool>>,
+}
+
+/// Whether `name` has an owner on the bus now.
+fn has_owner(conn: &LocalConnection, name: &str) -> bool {
+    conn.with_proxy(BUS, "/org/freedesktop/DBus", Duration::from_secs(2))
+        .method_call::<(bool,), _, _, _>(BUS, "NameHasOwner", (name,))
+        .is_ok_and(|(owned,)| owned)
 }
 
 impl Item {
@@ -411,18 +492,30 @@ impl Item {
         );
         let watcher_came = Rc::new(RefCell::new(false));
         let came = Rc::clone(&watcher_came);
-        let rule = format!("type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{WATCHER}'");
-        conn.add_match_no_cb(&rule).map_err(|e| e.to_string())?;
+        for name in [WATCHER, SHELL] {
+            let rule =
+                format!("type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{name}'");
+            conn.add_match_no_cb(&rule).map_err(|e| e.to_string())?;
+        }
+        state.borrow_mut().shell = has_owner(conn, SHELL);
+        let shell = Rc::clone(&state);
         // Only the bus's own word counts: another program could send the signal too.
         let mut owner_changed = MatchRule::new_signal(BUS, "NameOwnerChanged");
         owner_changed.sender = Some(BUS.into());
         conn.start_receive(
             owner_changed,
-            Box::new(move |msg, _| {
-                if let Ok((name, _, new)) = msg.read3::<&str, &str, &str>() {
-                    if name == WATCHER && !new.is_empty() {
-                        *came.borrow_mut() = true;
+            Box::new(move |msg, conn| {
+                match msg.read3::<&str, &str, &str>() {
+                    Ok((WATCHER, _, new)) if !new.is_empty() => *came.borrow_mut() = true,
+                    // The extension came or went: the item steps back, or comes back.
+                    Ok((SHELL, _, new)) => {
+                        let mut state = shell.borrow_mut();
+                        state.shell = !new.is_empty();
+                        if let Ok(m) = Message::new_signal(ITEM_PATH, ITEM, "NewStatus") {
+                            let _ = conn.send(m.append1(state.status()));
+                        }
                     }
+                    _ => {}
                 }
                 true
             }),
@@ -443,6 +536,11 @@ impl Item {
                 let _ = conn.send(call.append1(self.name.as_str()));
             }
         }
+    }
+
+    /// Whether Trayward's GNOME Shell extension runs (and can bring windows to the front).
+    pub fn shell(&self) -> bool {
+        self.state.borrow().shell
     }
 
     /// The menu's clicks since the last call.
@@ -479,6 +577,7 @@ impl Item {
             state.revision = state.revision.wrapping_add(1);
             to_send.extend(signal(MENU_PATH, MENU, "LayoutUpdated").map(|m| m.append2(state.revision, 0i32)));
         }
+        to_send.extend(signal(PANEL_PATH, PANEL, "Changed"));
         for m in to_send {
             let _ = conn.send(m);
         }
@@ -609,6 +708,45 @@ mod tests {
         assert_eq!(bad.msg_type(), MessageType::Error);
         let extreme = call(MENU_PATH, MENU, "Event").append3(i32::MIN, "clicked", Variant(0i32)).append1(0u32);
         assert_eq!(state.answer(&extreme).unwrap().msg_type(), MessageType::MethodReturn);
+    }
+
+    #[test]
+    fn gives_the_extension_the_view_and_takes_its_clicks() {
+        let mut state = ItemState::new(view());
+        let reply = state.answer(&call(PANEL_PATH, PANEL, "GetStatus")).unwrap();
+        let status: serde_json::Value = serde_json::from_str(reply.read1::<&str>().unwrap()).unwrap();
+        assert_eq!(status["bars"], json!([40.0, 90.0]));
+        assert_eq!(status["levels"], json!(["normal", "warning"]));
+        assert_eq!(status["label"], "40% 90%");
+        assert_eq!(status["attention"], true);
+        let items = status["items"].as_array().unwrap();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[1]["type"], "separator");
+        assert_eq!(items[3], json!({ "id": items[3]["id"], "type": "toggle", "label": "Notifications", "on": true }));
+        // Its labels as they are: no access keys in the Shell's menus.
+        assert_eq!(items[2]["label"], "my_app · Needs you");
+
+        let quit = items[5]["id"].as_i64().unwrap() as i32;
+        let activate = call(PANEL_PATH, PANEL, "Activate").append1(quit);
+        assert_eq!(state.answer(&activate).unwrap().msg_type(), MessageType::MethodReturn);
+        assert_eq!(state.answer(&call(PANEL_PATH, PANEL, "Opened")).unwrap().msg_type(), MessageType::MethodReturn);
+        assert_eq!(state.clicks, [Action::Quit, Action::Opened]);
+        // Nothing for an id that isn't there, an error for what isn't an id.
+        state.answer(&call(PANEL_PATH, PANEL, "Activate").append1(9999));
+        assert_eq!(state.clicks.len(), 2);
+        let wrong = call(PANEL_PATH, PANEL, "Activate").append1("quit");
+        assert_eq!(state.answer(&wrong).unwrap().msg_type(), MessageType::Error);
+    }
+
+    #[test]
+    fn steps_back_while_the_extension_shows_it() {
+        let mut state = ItemState::new(view());
+        assert_eq!(state.status(), "NeedsAttention");
+        state.shell = true;
+        assert_eq!(state.status(), "Passive");
+        let get = call(ITEM_PATH, PROPERTIES, "Get").append2(ITEM, "Status");
+        let reply = state.answer(&get).unwrap();
+        assert_eq!(reply.read1::<Variant<String>>().unwrap().0, "Passive");
     }
 
     #[test]

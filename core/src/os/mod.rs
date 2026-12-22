@@ -33,6 +33,9 @@ pub mod sqlite;
 
 pub use platform::crypto::{random, sha256};
 use platform::current_path;
+/// A system library loaded at run time (the Linux app's X11, from libX11 where it's there).
+#[cfg(target_os = "linux")]
+pub use platform::library;
 #[cfg(windows)]
 pub use platform::windows_of;
 pub use platform::{

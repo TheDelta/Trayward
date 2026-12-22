@@ -70,6 +70,20 @@ const steps = [
             "scripts/tests/web/*.test.mjs",
           ],
         ],
+        // The GNOME Shell extension's logic (gnome-shell/…/status.js); its GNOME part can't run here
+        [
+          "Extension tests (JavaScript)",
+          [
+            process.execPath,
+            "--test",
+            "--experimental-test-coverage",
+            "--test-coverage-include=gnome-shell/**/status.js",
+            "--test-coverage-lines=90",
+            "--test-coverage-branches=90",
+            "--test-coverage-functions=90",
+            "scripts/tests/gnome-shell/*.test.mjs",
+          ],
+        ],
       ]
     : []),
 ];
