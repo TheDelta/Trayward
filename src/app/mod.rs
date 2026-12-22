@@ -117,8 +117,6 @@ const ANIMATION_MS: u32 = 33;
 const REFRESH_REST: Duration = refresh::REST;
 /// The refresh spinner turns at least this long, so a fast refresh is still visible.
 const MIN_SPIN: Duration = Duration::from_millis(700);
-/// A session that has needed the user this long turns the dot red.
-const URGENT_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// One glow pulse, and how often and how long the needs-you dot shakes.
 const PULSE_SECS: f32 = 1.6;

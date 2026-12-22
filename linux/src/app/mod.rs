@@ -420,18 +420,16 @@ impl App {
         let mut placed: Vec<((u8, i64), Row)> = self
             .shown()
             .map(|s| {
-                let status = s.shown_status(at);
-                let since = if status == Status::Done { s.done_at.unwrap_or(s.since_ms) } else { s.since_ms };
                 let row = Row {
                     id: s.id.clone(),
                     name: s.display_name(),
-                    status,
+                    status: s.shown_status(at),
                     about: s.description().map(str::to_string),
                     can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
                     change: self.branch_line(&s.cwd, &s.display_name()),
                     live: true,
                     mail: self.mail_for(&s.cwd),
-                    since: Some(since / 1000),
+                    since: Some(s.shown_since(at) / 1000),
                 };
                 (s.list_place(at), row)
             })
@@ -448,10 +446,9 @@ impl App {
                 mail: self.mail_for(&s.cwd),
                 since: Some(s.since),
             };
-            ((s.status.rank(), s.since * 1000), row)
+            (s.list_place(), row)
         }));
-        placed.sort_by_key(|((group, at), _)| (*group, std::cmp::Reverse(*at)));
-        let rows: Vec<Row> = placed.into_iter().map(|(_, row)| row).collect();
+        let rows = sessions::in_list_order(placed);
         let mine: Vec<view::Change> =
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         let others = self.other_limits();
@@ -1458,78 +1455,31 @@ impl App {
         Some(Box::new(move || trayward_core::transcripts::find(&config_dir, &session, &cwd)))
     }
 
-    /// What the page shows: the menu's limits and sessions.
+    /// What the page shows: the menu's limits and sessions, by the core's rules (`web::rows`).
     fn web_status(&self) -> web::data::Status {
-        use web::data::{LimitRow, Limits, Session};
-        let at = now();
-        let row = |label: &str, l: Option<usage::Limit>| LimitRow {
-            label: label.to_string(),
-            used: l.map(|l| l.used_at(at)),
-            resets_at: l.and_then(|l| l.resets_at),
-            note: None,
-            simulated: false,
-        };
+        use web::rows;
+        let at = os::now_ms();
+        let t = at / 1000;
         let mut limits = Vec::new();
         if !matches!(self.problem, Some(FetchError::NotUsed)) {
             let u = self.saved.usage.unwrap_or_default();
-            let mut rows = vec![row(t("Weekly"), u.weekly)];
-            rows.extend(u.fable.map(|f| row("Fable", Some(f.limit))));
-            if u.five_hour.is_some() || self.saved.usage.is_none() {
-                rows.push(row(t("5-hour"), u.five_hour));
-            }
-            limits.push(Limits { provider: Provider::Claude, plan: self.saved.plan.clone(), at: None, rows });
+            limits.push(rows::claude_limits(&u, false, self.saved.usage.is_some(), self.saved.plan.clone(), t));
         }
-        if let Some(c) = self.codex_limits() {
-            let rows = vec![row(t("Weekly"), c.weekly), row(t("5-hour"), c.five_hour)];
-            limits.push(Limits { provider: Provider::Codex, plan: self.codex.plan.clone(), at: Some(c.at), rows });
-        }
-        if let Some(q) = self.copilot_shown() {
-            let rows = vec![row(t("Copilot monthly"), Some(q.limit))];
-            limits.push(Limits { provider: Provider::Copilot, plan: q.plan.clone(), at: Some(q.at), rows });
-        }
-        let mut sessions: Vec<Session> = self
-            .shown()
-            .map(|s| Session {
-                id: s.id.clone(),
-                provider: Provider::Claude,
-                title: s.description().unwrap_or_default().to_string(),
-                project: s.display_name(),
-                state: s.status,
-                since: s.since_ms / 1000,
-                waiting: s.waiting_for().filter(|_| s.status == Status::NeedsInput).map(str::to_string),
-                details: s.stats.model.clone().unwrap_or_default(),
-                urgent: false,
-                agents: s.agents.len(),
-                watching: None,
-                live: true,
-                // Keys go only after nobody used the PC for a while: not offered where the
-                // desktop doesn't say how long it's been idle.
-                terminal: self.web_sending()
-                    && self.idle.known() != Some(false)
-                    && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
-            })
-            .collect();
-        sessions.extend(self.other_sessions().map(|(s, provider)| Session {
-            id: s.id.clone(),
-            provider,
-            title: s.title.clone(),
-            project: s.project().to_string(),
-            state: s.status,
-            since: s.since,
-            waiting: None,
-            details: s.model.clone().unwrap_or_default(),
-            urgent: false,
-            agents: 0,
-            watching: None,
-            live: false,
-            terminal: false,
-        }));
-        sessions.sort_by_key(|s| s.state.rank());
+        limits.extend(self.codex_limits().map(|c| rows::codex_limits(self.codex.plan.as_deref(), &c, t)));
+        limits.extend(self.copilot_shown().map(|q| rows::copilot_limits(q, t)));
+        // Keys go only after nobody used the PC for a while: not offered where the desktop doesn't
+        // say how long it's been idle.
+        let sending = self.web_sending() && self.idle.known() != Some(false);
+        let terminal =
+            |s: &sessions::Session| sending && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p));
+        let mut placed: Vec<_> =
+            self.shown().map(|s| (s.list_place(at), rows::claude_session(s, at, true, terminal(s)))).collect();
+        placed.extend(self.other_sessions().map(|(s, provider)| (s.list_place(), rows::other_session(s, provider))));
         web::data::Status {
             updated_at: self.saved.fetched_at,
             error: self.problem.as_ref().map(ToString::to_string),
             limits,
-            sessions,
+            sessions: sessions::in_list_order(placed),
             hidden: 0,
         }
     }
@@ -1889,7 +1839,8 @@ mod tests {
         let view = format!("{:?}", t.app.view().menu);
         assert!(view.contains("Codex · c1") && view.contains("Copilot · p1"), "{view}");
         let status = t.app.web_status();
-        assert_eq!(status.sessions.len(), 2);
+        let ids: Vec<&str> = status.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["c1", "p1"], "in the menu's order");
         let report = t.app.mqtt_report();
         assert_eq!(report.counts, [1, 0, 0], "done ones of other agents aren't counted");
         assert_eq!(t.app.forge_folders(), ["/home/me/c1", "/home/me/p1"]);
