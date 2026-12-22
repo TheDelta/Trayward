@@ -494,8 +494,7 @@ struct App {
     /// when its status was last handed over, and the sessions whose transcript is read
     /// because a phone follows their live view.
     web_page: Arc<crate::web::page::Page>,
-    web_throttle: crate::web::page::Throttle,
-    web_watches: crate::web::page::Watches<crate::live::Watch>,
+    web_feeds: crate::web::page::Feeds,
     /// Whether the UI Automation watcher should look at the taskbar.
     uia_active: Arc<AtomicBool>,
     /// When each kind of sound last played (the core's rules).

@@ -1437,12 +1437,12 @@ impl App {
         let post = move |id: String, number: u64, feed: serde_json::Value| {
             let _ = to.send(Event::WebFeed(id, number, feed));
         };
-        let ids = self.web.as_ref().map(crate::web::Web::live_ids).unwrap_or_default();
-        let finders = ids.into_iter().filter_map(|id| Some((id.clone(), self.transcript_finder(&id)?))).collect();
+        let ids = self.web.as_ref().map(crate::web::Web::followed).unwrap_or_default();
+        let followed = ids.into_iter().map(|id| (id.clone(), self.transcript_finder(&id))).collect();
         let json = {
             let Some(web) = &mut self.web else { return };
             web.publish(&status, at);
-            web.follow(finders, &post);
+            web.follow(followed, &post);
             web.json(&self.saved.web_devices, &self.saved.web_activity, at)
         };
         item.set_web(conn, json);

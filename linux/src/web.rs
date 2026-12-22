@@ -10,22 +10,17 @@
 
 use crate::i18n::t;
 use crate::state as window;
-use serde_json::{Value, json};
-use std::path::PathBuf;
+use serde_json::Value;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
-use trayward_core::live;
 use trayward_core::web::activity::{self, Activity};
 use trayward_core::web::companion::{self, Code, Command, Phase, Report, State, System};
-use trayward_core::web::data::{self, FeedJson};
-use trayward_core::web::events::Topic;
-use trayward_core::web::page::{Page, Throttle, Watches};
+use trayward_core::web::data;
+pub use trayward_core::web::page::Finder;
+use trayward_core::web::page::{Feeds, Page};
 use trayward_core::web::pairing::{Asking, Device};
 use trayward_core::web::send::Pin;
 use trayward_core::web::{cert, site};
-
-/// Where a session's transcript is (looked up again as it's read: it can move).
-pub type Finder = Box<dyn Fn() -> Option<PathBuf> + Send>;
 
 /// What the settings window asks of the companion (over D-Bus).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,8 +49,7 @@ pub enum Ask {
 pub struct Web {
     commands: Sender<Command>,
     page: Arc<Page>,
-    throttle: Throttle,
-    watches: Watches<live::Watch>,
+    feeds: Feeds,
     state: State,
     /// The pairing code the window shows, or why there's none.
     code: Option<Result<Code, String>>,
@@ -79,9 +73,8 @@ impl Web {
         let commands = companion::spawn(System::new(store, page.clone()), devices, post);
         Web {
             commands,
+            feeds: Feeds::new(page.clone()),
             page,
-            throttle: Throttle::default(),
-            watches: Watches::default(),
             state: State::default(),
             code: None,
             asking: None,
@@ -165,7 +158,7 @@ impl Web {
 
     /// Whether it listens (a phone can be paired).
     pub fn listening(&self) -> bool {
-        matches!(self.state.phase, Phase::Listening(_))
+        self.state.listening()
     }
 
     /// A phone asks to pair: who, to say so.
@@ -179,62 +172,26 @@ impl Web {
         if !self.on {
             return;
         }
-        let status = data::status_json(status);
-        let texts = site::texts(&terminals());
-        if !self.throttle.due(&json!([status, texts]), now_ms) {
-            return;
-        }
-        let changed = self.page.set_status(status, texts);
-        self.page.publish(&Topic::Status);
-        let watched = self.watches.ids();
-        for id in changed.into_iter().filter(|id| watched.contains(id)) {
-            self.page.publish(&Topic::Live(id));
-        }
+        self.feeds.publish(status, site::texts(&terminals()), now_ms);
     }
 
-    /// The sessions whose live view the page may show (a phone may follow one of them).
-    pub fn live_ids(&self) -> Vec<String> {
-        if self.on { self.page.live_ids() } else { Vec::new() }
+    /// The sessions a phone follows the live view of.
+    pub fn followed(&self) -> Vec<String> {
+        self.feeds.followed(self.on)
     }
 
-    /// Reads the transcripts of the sessions a phone follows the live view of, and no others:
-    /// started when one follows, ended when none does. `finders` say where those sessions'
-    /// transcripts are (of [`Web::live_ids`]); a feed goes to `post` with the session's id and
-    /// the watch's number.
+    /// Reads those sessions' transcripts, and no others (the core's [`Feeds::follow`]).
     pub fn follow(
         &mut self,
-        mut finders: std::collections::HashMap<String, Finder>,
+        followed: Vec<(String, Option<Finder>)>,
         post: &(impl Fn(String, u64, Value) + Clone + Send + 'static),
     ) {
-        let ids = self.live_ids();
-        let page = self.page.clone();
-        let changes = self.watches.update(
-            &ids,
-            |id| page.following(&Topic::Live(id.to_string())) > 0,
-            |id, number| {
-                let find = finders.remove(id);
-                let session = id.to_string();
-                let post = post.clone();
-                // The feed is made into JSON on the watch's thread, each entry's Markdown once.
-                let feeds = Mutex::new(FeedJson::default());
-                let deliver = move |snapshot| {
-                    let feed = feeds.lock().unwrap_or_else(PoisonError::into_inner).json(&snapshot);
-                    post(session.clone(), number, feed);
-                };
-                live::watch(id.to_string(), move || find.as_ref().and_then(|f| f()), deliver)
-            },
-        );
-        for id in changes.stopped {
-            self.page.set_feed(&id, None);
-        }
+        self.feeds.follow(followed, post);
     }
 
     /// A feed from a watch: kept and sent, if that watch still runs.
     pub fn feed(&mut self, id: &str, number: u64, feed: Value) {
-        if self.watches.current(id, number) {
-            self.page.set_feed(id, Some(feed));
-            self.page.publish(&Topic::Live(id.to_string()));
-        }
+        self.feeds.feed(id, number, feed);
     }
 
     /// How it stands, for the settings window: its phase, the addresses, the certificates'
@@ -338,17 +295,15 @@ mod tests {
     use super::*;
     use trayward_core::web::companion::CertInfo;
 
+    const CERT: CertInfo =
+        CertInfo { ca_sha256: [0xab; 32], ca_not_after: 2, server_sha256: [1; 32], server_not_after: 3 };
+
     #[test]
     fn the_window_gets_how_it_stands_and_never_a_key() {
         let state = State {
             phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]),
             public: vec!["203.0.113.7".parse().unwrap()],
-            cert: Some(CertInfo {
-                ca_sha256: [0xab; 32],
-                ca_not_after: 2,
-                server_sha256: [1; 32],
-                server_not_after: 3,
-            }),
+            cert: Some(CERT),
             ..State::default()
         };
         let device = Device {
@@ -385,7 +340,7 @@ mod tests {
         let store = folder.path().to_path_buf();
         std::fs::create_dir_all(&store).unwrap();
         let (reports, reported) = std::sync::mpsc::channel();
-        let reports = Mutex::new(reports);
+        let reports = std::sync::Mutex::new(reports);
         let mut web = Web::start_in(&store.to_string_lossy(), Vec::new(), move |r| {
             let _ = reports.lock().unwrap().send(r);
         });
@@ -425,7 +380,9 @@ mod tests {
         assert!(web.asking().is_some());
         let listening =
             State { phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]), ..State::default() };
-        web.report(Report::State(listening));
+        web.report(Report::State(listening.clone()));
+        assert!(!web.listening(), "no certificate: no phone can pair");
+        web.report(Report::State(State { cert: Some(CERT), ..listening }));
         assert!(web.listening() && web.asking().is_some());
         // It stopped listening: nobody can be asking.
         web.report(Report::State(State::default()));
@@ -449,14 +406,14 @@ mod tests {
         // Off: the page gets nothing, no live view is read.
         let status = data::Status::default();
         web.publish(&status, 0);
-        assert!(web.live_ids().is_empty());
-        web.follow(std::collections::HashMap::new(), &|_: String, _: u64, _: Value| {});
+        assert!(web.followed().is_empty());
+        web.follow(Vec::new(), &|_: String, _: u64, _: Value| {});
         web.feed("s1", 1, Value::Null);
         // Its status for the page, as on: sent once, then again only when it changed.
         web.on = true;
         web.publish(&status, 1_000);
         web.publish(&status, 1_500);
-        assert!(web.live_ids().is_empty(), "no session shows");
+        assert!(web.followed().is_empty(), "no session shows");
         let pin = Pin::new("a long enough pin 4711").ok();
         web.configure(false, 47100, pin, true);
         assert!(!web.on);

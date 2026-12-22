@@ -15,13 +15,14 @@
 //! - **Read only while watched** ([`Watches`]): a session's transcript is read only while
 //!   a phone follows its live view, and no longer once none does.
 
-use super::data::{self, VERSION};
+use super::data::{self, FeedJson, VERSION};
 use super::events::{Hub, Topic};
 use super::router::{Answer, Asset, NotNow, Phone, Site};
 use super::screen::Dialog;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
 
@@ -457,6 +458,79 @@ impl<W> Watches<W> {
             self.on.remove(id);
         }
         ids
+    }
+}
+
+/// Where a session's transcript is (looked up again as it's read: it can move).
+pub type Finder = Box<dyn Fn() -> Option<PathBuf> + Send>;
+
+/// What the app hands the page while the companion is on: the status, when it changed, and the
+/// live views phones follow.
+pub struct Feeds {
+    page: Arc<Page>,
+    throttle: Throttle,
+    watches: Watches<crate::live::Watch>,
+}
+
+impl Feeds {
+    pub fn new(page: Arc<Page>) -> Feeds {
+        Feeds { page, throttle: Throttle::default(), watches: Watches::default() }
+    }
+
+    /// Hands the page the `status` and its `texts` when they changed (at most once a second;
+    /// `now` in unix ms), and sends them to the phones that follow it, with the live views whose
+    /// session changed.
+    pub fn publish(&mut self, status: &data::Status, texts: Value, now: i64) {
+        let status = data::status_json(status);
+        if !self.throttle.due(&json!([status, texts]), now) {
+            return;
+        }
+        let changed = self.page.set_status(status, texts);
+        self.page.publish(&Topic::Status);
+        let watched = self.watches.ids();
+        for id in changed.into_iter().filter(|id| watched.contains(id)) {
+            self.page.publish(&Topic::Live(id));
+        }
+    }
+
+    /// The sessions a phone follows the live view of (none while the companion is off, `on`).
+    pub fn followed(&self, on: bool) -> Vec<String> {
+        let ids = if on { self.page.live_ids() } else { Vec::new() };
+        ids.into_iter().filter(|id| self.page.following(&Topic::Live(id.clone())) > 0).collect()
+    }
+
+    /// Reads the transcripts of the sessions in `followed` ([`Feeds::followed`], each with where
+    /// its transcript is), and no others: started when a phone follows one, ended when none does.
+    /// A feed goes to `post` with the session's id and its watch's number, for [`Feeds::feed`].
+    pub fn follow(
+        &mut self,
+        followed: Vec<(String, Option<Finder>)>,
+        post: &(impl Fn(String, u64, Value) + Clone + Send + 'static),
+    ) {
+        let ids: Vec<String> = followed.iter().map(|(id, _)| id.clone()).collect();
+        let mut finders: HashMap<String, Option<Finder>> = followed.into_iter().collect();
+        let start = |id: &str, number: u64| {
+            let find = finders.remove(id).flatten();
+            let (session, post) = (id.to_string(), post.clone());
+            // The feed is made into JSON on the watch's thread, each entry's Markdown once.
+            let feeds = Mutex::new(FeedJson::default());
+            let deliver = move |snapshot| {
+                let feed = feeds.lock().unwrap_or_else(PoisonError::into_inner).json(&snapshot);
+                post(session.clone(), number, feed);
+            };
+            crate::live::watch(id.to_string(), move || find.as_ref().and_then(|f| f()), deliver)
+        };
+        for id in self.watches.update(&ids, |_| true, start).stopped {
+            self.page.set_feed(&id, None);
+        }
+    }
+
+    /// A feed from a watch: kept and sent, if that watch still runs.
+    pub fn feed(&mut self, id: &str, number: u64, feed: Value) {
+        if self.watches.current(id, number) {
+            self.page.set_feed(id, Some(feed));
+            self.page.publish(&Topic::Live(id.to_string()));
+        }
     }
 }
 

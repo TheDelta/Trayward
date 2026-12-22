@@ -23,25 +23,22 @@ use crate::sessions::Status;
 use crate::terminal::{Place, Press, Typed};
 use crate::web::activity::{self, Entry};
 use crate::web::companion::{self, Command, Report};
-use crate::web::data::{self, FeedJson};
-use crate::web::events::Topic;
-use crate::web::page::{Done, Job};
-use crate::web::router::NotNow;
+use crate::web::data;
+use crate::web::page::{Finder, Job};
 use crate::web::rows;
 use crate::web::screen::Dialog;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
 use crate::{bubble, i18n};
 use crate::{settings_window, web_page, win};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use trayward_core::terminal::jobs::{Ask, Situation, keys_until, not_now, outcome};
+use trayward_core::terminal::jobs::{After, Ask, Handed, Situation};
 use trayward_core::terminal::live::Pick;
 use windows::Win32::Foundation::RECT;
 
 /// Where the UI thread says what became of a text a phone sent (the server's thread waits
 /// there).
-pub(super) type Reply = std::sync::mpsc::Sender<Result<Done, NotNow>>;
+pub(super) use trayward_core::terminal::jobs::Reply;
 
 /// Where a session's Claude Code runs (process `pid`, `started` then, in WSL's `distro` or on
 /// Windows) if it's one Trayward may type into: an interactive one (`entrypoint` `cli`) whose
@@ -143,61 +140,28 @@ impl App {
     /// the answer (`deadline`). What came of it goes to `reply` and, but for reading, shows in
     /// a bubble.
     pub(super) fn on_web_job(&mut self, job: Job, reply: Reply, deadline: Instant) {
-        let id = job.session().to_string();
-        let place = self.web_terminal(&id);
+        let id = job.session();
+        let place = self.web_terminal(id);
         let situation = Situation {
-            // This thread was busy until the server gave up.
-            late: Instant::now() > deadline,
             kept: self.web_kept(),
             sending: self.prefs.web_send,
             answering: self.prefs.web_answer,
-            status: self.sessions.get(&id).map(|s| s.status),
-            terminal: place.is_some(),
+            status: self.sessions.get(id).map(|s| s.status),
             gone: place.as_ref().is_some_and(ended),
-        };
-        let (ask, place) = match (self.jobs.admit(&job, situation, now_ms()), place) {
-            (Ok(ask), Some(place)) => (ask, place),
-            (verdict, _) => {
-                let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
-                let _ = reply.send(Err(not));
-                // Off, or switched off: nothing to say (the phone hears it runs elsewhere).
-                if let Some(why) = why {
-                    self.job_ended(&job, Some(why));
-                }
-                return;
-            }
+            ..Situation::default()
         };
         let ctl = SendHwnd::new(self.ctl);
-        // Keys go nowhere once the server has told the phone it failed.
-        let until = keys_until(deadline);
-        std::thread::spawn(move || {
-            let target = match crate::terminal::target_of(&place, until) {
-                Ok(target) => target,
-                Err(typed) => {
-                    let _ = reply.send(Err(not_now(&typed)));
-                    if ask.presses() {
-                        post_boxed(ctl, POSTED_WEB_TYPED, (job, typed));
-                    }
-                    return;
-                }
-            };
-            let typed = match &job {
-                Job::Send(sent) => crate::terminal::type_to(&target, &sent.text),
-                Job::Answer(_, answer, _) => crate::terminal::answer_to(&target, answer, false),
-                Job::Stop(..) => crate::terminal::stop_at(&target),
-                Job::Look(_) => {
-                    let read = crate::terminal::look_at(&target);
-                    // For the log: what an answer to it approves.
-                    if let Ok(dialog) = &read {
-                        post_boxed(ctl, POSTED_WEB_DIALOG, dialog.clone());
-                    }
-                    let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
-                    return;
-                }
-            };
-            let _ = reply.send(outcome(ask, &typed));
-            post_boxed(ctl, POSTED_WEB_TYPED, (job, typed));
-        });
+        let find = |place: Place, until| crate::terminal::target_of(&place, until);
+        let through = move |after| match after {
+            After::Typed(job, typed) => post_boxed(ctl, POSTED_WEB_TYPED, (job, typed)),
+            // For the log: what an answer to it approves.
+            After::Read(dialog) => post_boxed(ctl, POSTED_WEB_DIALOG, dialog),
+        };
+        let handed = Handed { job, reply, deadline };
+        // Off, or switched off: nothing to say (the phone hears it runs elsewhere).
+        if let Some((job, Some(why))) = self.jobs.start(handed, place, situation, now_ms(), find, through) {
+            self.job_ended(&job, Some(why));
+        }
     }
 
     /// What became of a text, an answer or a stop.
@@ -528,54 +492,23 @@ impl App {
         if !self.web_kept() {
             return;
         }
-        let status = data::status_json(&self.web_status());
-        let texts = crate::web::site::texts(&web_page::terminals());
-        let both = serde_json::json!([status, texts]);
-        if !self.web_throttle.due(&both, now_ms()) {
-            return;
-        }
-        let changed = self.web_page.set_status(status, texts);
-        self.web_page.publish(&Topic::Status);
-        let watched = self.web_watches.ids();
-        for id in changed.into_iter().filter(|id| watched.contains(id)) {
-            self.web_page.publish(&Topic::Live(id));
-        }
+        let status = self.web_status();
+        self.web_feeds.publish(&status, crate::web::site::texts(&web_page::terminals()), now_ms());
     }
 
     /// Reads the transcripts of the sessions a phone follows the live view of, and no
     /// others: started when one follows, ended when none does (looked at every second).
     pub(super) fn follow_web(&mut self) {
-        let ids = if self.web_kept() { self.web_page.live_ids() } else { Vec::new() };
-        let page = Arc::clone(&self.web_page);
+        let followed = self.web_feeds.followed(self.web_kept());
+        let finder = |id: &str| self.transcript_finder(id).map(|find| Box::new(find) as Finder);
+        let followed = followed.into_iter().map(|id| (id.clone(), finder(&id))).collect();
         let ctl = SendHwnd::new(self.ctl);
-        let mut watches = std::mem::take(&mut self.web_watches);
-        let changes = watches.update(
-            &ids,
-            |id| page.following(&Topic::Live(id.to_string())) > 0,
-            |id, watch| {
-                let find = self.transcript_finder(id);
-                let session = id.to_string();
-                // The feed is made into JSON on the watch's thread, each entry's Markdown once.
-                let json = Mutex::new(FeedJson::default());
-                let post = move |feed| {
-                    let feed = json.lock().unwrap_or_else(PoisonError::into_inner).json(&feed);
-                    post_boxed(ctl, POSTED_WEB_FEED, (session.clone(), watch, feed));
-                };
-                crate::live::watch(id.to_string(), move || find.as_ref().and_then(|f| f()), post)
-            },
-        );
-        self.web_watches = watches;
-        for id in changes.stopped {
-            self.web_page.set_feed(&id, None);
-        }
+        self.web_feeds.follow(followed, &move |id, watch, feed| post_boxed(ctl, POSTED_WEB_FEED, (id, watch, feed)));
     }
 
     /// A feed from a watch for the page: kept and sent, if that watch still runs.
     pub(super) fn on_web_feed(&mut self, id: &str, watch: u64, feed: serde_json::Value) {
-        if self.web_watches.current(id, watch) {
-            self.web_page.set_feed(id, Some(feed));
-            self.web_page.publish(&Topic::Live(id.to_string()));
-        }
+        self.web_feeds.feed(id, watch, feed);
     }
 }
 

@@ -3,12 +3,14 @@
 //! and [`admit`] decides, before any key; what the phone hears and what the PC shows follow from
 //! it and from what the keys did ([`super::Typed`]).
 
-use super::{Press, Typed};
+use super::{Pc, Press, Term, Typed};
 use crate::i18n::t;
 use crate::sessions::Status;
 use crate::web::page::{Done, Job};
-use crate::web::router::NotNow;
+use crate::web::router::{Answer, NotNow};
+use crate::web::screen::Dialog;
 use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 /// What a phone hears when the helper couldn't do it ([`Typed::Sent`] isn't one).
@@ -222,6 +224,80 @@ pub struct Situation {
     pub gone: bool,
 }
 
+/// Where the app says what became of a job (the server's thread waits there).
+pub type Reply = Sender<Result<Done, NotNow>>;
+
+/// What the app hears of a job done on its thread: what its keys did, or the dialog read for a
+/// phone (kept for the activity log: what an answer to it approved).
+#[derive(Debug, PartialEq)]
+pub enum After {
+    Typed(Job, Typed),
+    Read(Dialog),
+}
+
+/// A session's terminal, as a phone's job reaches it: the checks before and after each key are
+/// [`super`]'s, wherever they run (here, or in a console's helper).
+pub trait Target {
+    fn send(&self, text: &str) -> Typed;
+    fn answer(&self, answer: &Answer) -> Typed;
+    fn stop(&self) -> Typed;
+    fn look(&self) -> Result<Dialog, Typed>;
+}
+
+/// A terminal read and typed into from here, and the PC, asked whether somebody uses it.
+pub struct Here<T> {
+    pub term: T,
+    pub pc: Box<dyn Pc>,
+}
+
+impl<T: Term> Target for Here<T> {
+    fn send(&self, text: &str) -> Typed {
+        super::type_checked(&self.term, text, Some(self.pc.as_ref()))
+    }
+
+    fn answer(&self, answer: &Answer) -> Typed {
+        super::answer_checked(&self.term, answer, Some(self.pc.as_ref()))
+    }
+
+    fn stop(&self) -> Typed {
+        super::stop_checked(&self.term)
+    }
+
+    fn look(&self) -> Result<Dialog, Typed> {
+        super::dialog_of(&self.term)?.ok_or(Typed::NoDialog)
+    }
+}
+
+/// Does an admitted `job` in `target` (or says why there's none): what the phone hears goes to
+/// `reply`, and what the app hears to `through` (nothing for a dialog that couldn't be read).
+fn run(job: Job, target: Result<impl Target, Typed>, reply: &Reply, through: impl FnOnce(After)) {
+    let ask = Ask::of(&job);
+    let typed = match (&job, target) {
+        (Job::Look(_), target) => {
+            let read = target.and_then(|target| target.look());
+            // Before the phone has it: an answer to it may follow at once.
+            if let Ok(dialog) = &read {
+                through(After::Read(dialog.clone()));
+            }
+            let _ = reply.send(read.map(Done::Dialog).map_err(|typed| not_now(&typed)));
+            return;
+        }
+        (_, Err(typed)) => typed,
+        (Job::Send(sent), Ok(target)) => target.send(&sent.text),
+        (Job::Answer(_, answer, _), Ok(target)) => target.answer(answer),
+        (Job::Stop(..), Ok(target)) => target.stop(),
+    };
+    let _ = reply.send(outcome(ask, &typed));
+    through(After::Typed(job, typed));
+}
+
+/// A job as the server hands it over: where its answer goes, and by when it must start.
+pub struct Handed {
+    pub job: Job,
+    pub reply: Reply,
+    pub deadline: Instant,
+}
+
 /// What an app keeps of the jobs that press keys: the sessions keys go into right now (one job
 /// at a time in each: a phone's, the live view's) and when a text last went to each.
 #[derive(Debug, Default)]
@@ -257,6 +333,36 @@ impl Jobs {
             self.pressing.insert(id.to_string());
         }
         Ok(ask)
+    }
+
+    /// A phone's job, at `now` (unix ms): decided ([`Jobs::admit`]; `s`, whose `late` and
+    /// `terminal` are set here) and, if it's done, done on a thread of its own in the terminal
+    /// `find` finds at `place` in time for the server. The phone hears what became of it, and
+    /// `through` what the app is to know. Not done: the job, and why, for the PC to say (none when
+    /// sending is off).
+    pub fn start<P: Send + 'static, T: Target>(
+        &mut self,
+        Handed { job, reply, deadline }: Handed,
+        place: Option<P>,
+        s: Situation,
+        now: i64,
+        find: impl FnOnce(P, Instant) -> Result<T, Typed> + Send + 'static,
+        through: impl FnOnce(After) + Send + 'static,
+    ) -> Option<(Job, Option<String>)> {
+        // Late: the app was busy until the server gave up.
+        let s = Situation { late: Instant::now() > deadline, terminal: place.is_some(), ..s };
+        let place = match (self.admit(&job, s, now), place) {
+            (Ok(_), Some(place)) => place,
+            (verdict, _) => {
+                let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
+                let _ = reply.send(Err(not));
+                return Some((job, why));
+            }
+        };
+        // Keys go nowhere once the server has told the phone it failed.
+        let until = keys_until(deadline);
+        std::thread::spawn(move || run(job, find(place, until), &reply, through));
+        None
     }
 
     /// A phone's job's keys are through at `now` (`typed`): the next job may go in its session.
@@ -540,6 +646,81 @@ mod tests {
         assert!(jobs.admit(&text, busy, 1_200).is_err());
         jobs.release(&Job::Look("s2".into()), &Typed::NoDialog, 1_200);
         assert!(jobs.pressing("s2"));
+    }
+
+    /// A terminal of the test's own: it says what it was asked.
+    struct Fake(Sender<String>);
+
+    impl Target for Fake {
+        fn send(&self, text: &str) -> Typed {
+            let _ = self.0.send(format!("send {text}"));
+            Typed::Sent
+        }
+        fn answer(&self, answer: &Answer) -> Typed {
+            let _ = self.0.send(format!("answer {}", answer.number));
+            Typed::Changed
+        }
+        fn stop(&self) -> Typed {
+            let _ = self.0.send("stop".into());
+            Typed::Sent
+        }
+        fn look(&self) -> Result<Dialog, Typed> {
+            let _ = self.0.send("look".into());
+            Err(Typed::NoDialog)
+        }
+    }
+
+    /// The whole way of a job: decided, its terminal found by its place and in time, done there;
+    /// the phone hears it, then the app.
+    #[test]
+    fn a_job_goes_its_whole_way() {
+        use std::sync::mpsc::channel;
+        let answer = Answer { number: 3, label: "No".into(), key: String::new(), text: None, tab: None };
+        let stop = || Job::Stop("s1".into(), phone("P"));
+        let cases = [
+            (sent("hi", "P"), "send hi", Ok(Done::Sent), Some(Typed::Sent)),
+            (Job::Answer("s1".into(), answer, phone("P")), "answer 3", Err(NotNow::Changed), Some(Typed::Changed)),
+            (stop(), "stop", Ok(Done::Stopped), Some(Typed::Sent)),
+            (Job::Look("s1".into()), "look", Err(NotNow::NoDialog), None),
+        ];
+        let wait = Duration::from_secs(5);
+        for (job, asked, said, typed) in cases {
+            let status = Some(fits(Ask::of(&job)));
+            let s = Situation { kept: true, sending: true, answering: true, status, ..Situation::default() };
+            let (reply, phone) = channel();
+            let (tell, hears) = channel();
+            let (ask, asks) = channel();
+            let deadline = Instant::now() + START_BY;
+            let handed = |job: &Job| Handed { job: job.clone(), reply: reply.clone(), deadline };
+            let mut jobs = Jobs::default();
+            let find = move |place: u32, until: Instant| {
+                assert!(place == 7 && until == keys_until(deadline));
+                Ok(Fake(ask))
+            };
+            let through = move |after| {
+                let _ = tell.send(after);
+            };
+            assert_eq!(jobs.start(handed(&job), Some(7), s, 1_000, find, through), None);
+            assert_eq!(asks.recv_timeout(wait).unwrap(), asked);
+            assert_eq!(phone.recv_timeout(wait).unwrap(), said);
+            // The app hears of keys, not of a dialog that wasn't there.
+            assert_eq!(hears.recv_timeout(wait).ok(), typed.map(|typed| After::Typed(job.clone(), typed)));
+            // No terminal here, or too late: nothing is looked for, and the job comes back.
+            let never = |_: u32, _: Instant| -> Result<Fake, Typed> { panic!("looked for a terminal") };
+            let (back, why) = Jobs::default().start(handed(&job), None, s, 1_000, never, |_| {}).unwrap();
+            assert_eq!((back, why.is_some(), phone.recv().unwrap()), (job.clone(), true, Err(NotNow::Elsewhere)));
+            let late = Handed { deadline: Instant::now() - Duration::from_secs(1), ..handed(&job) };
+            assert!(Jobs::default().start(late, Some(7), s, 1_000, never, |_| {}).is_some());
+            assert_eq!(phone.recv().unwrap(), Err(NotNow::Failed));
+        }
+        // Its terminal is gone by then: the phone hears so, and so does the app, for its keys.
+        for (job, tells) in [(stop(), true), (Job::Look("s1".into()), false)] {
+            let (reply, phone) = channel();
+            let mut after = None;
+            run(job.clone(), Err::<Fake, _>(Typed::Gone), &reply, |a| after = Some(a));
+            assert_eq!(phone.recv().unwrap(), Err(NotNow::Gone));
+            assert_eq!(after, tells.then_some(After::Typed(job, Typed::Gone)));
+        }
     }
 
     #[test]
