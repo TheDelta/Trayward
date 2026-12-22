@@ -199,8 +199,9 @@ pub trait Term {
 
     /// Whether `runs` key presses and screen reads, with `waits` between them, end in the time
     /// it has: a console's helper what's left of its [`TYPE_TIMEOUT`] (it starts only in time
-    /// to use it all), a tmux pane what's left of its job.
-    fn in_time(&self, runs: u32, waits: Duration) -> bool;
+    /// to use it all), a tmux pane what's left of its job. `parts`: how many parts the text goes in
+    /// besides, for a terminal whose program is started for each.
+    fn in_time(&self, cost: TypingCost) -> bool;
 }
 
 /// Stops the turn the session in `term` works on: Esc, if it shows a turn running (its
@@ -394,8 +395,7 @@ fn fill(
     at_pc: Option<&dyn Pc>,
 ) -> Result<(Option<String>, Option<u32>), Typed> {
     // All of it in the time it has, or nothing: the arrows, the text, Enter, their looks.
-    let (runs, waits) = typing_cost(text);
-    if !term.in_time(runs.saturating_add(1), waits.saturating_add(LINE_LOOK)) {
+    if !term.in_time(typing_cost(text).and(1, LINE_LOOK)) {
         return Err(Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string()));
     }
     let before = Instant::now();
@@ -417,14 +417,30 @@ fn fill(
 /// What typing `text` takes ([`type_checked`]): its runs of keys and screen reads, and the
 /// waits between them. Each line break: its line and its Enter, each looked at; then the last
 /// line, Enter, a look.
-pub fn typing_cost(text: &str) -> (u32, Duration) {
+pub fn typing_cost(text: &str) -> TypingCost {
     let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
     let parts = u32::try_from(text.chars().count() / PART).unwrap_or(u32::MAX);
     let waits = LINE_LOOK
         .saturating_mul(breaks.saturating_mul(2))
         .saturating_add(ENTER_AFTER.saturating_mul(2))
         .saturating_add(PART_GAP.saturating_mul(parts.saturating_mul(2)));
-    (breaks.saturating_mul(2).saturating_add(3), waits)
+    TypingCost { runs: breaks.saturating_mul(2).saturating_add(3), parts, waits }
+}
+
+/// What typing takes: runs of keys and screen reads, the text's parts after each run's first (each
+/// typed and looked at within a run), and the waits between them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypingCost {
+    pub runs: u32,
+    pub parts: u32,
+    pub waits: Duration,
+}
+
+impl TypingCost {
+    /// With `runs` more, and `waits`.
+    fn and(self, runs: u32, waits: Duration) -> TypingCost {
+        TypingCost { runs: self.runs.saturating_add(runs), waits: self.waits.saturating_add(waits), ..self }
+    }
 }
 
 /// Types `text` into `term` and presses Enter, if it may: nobody used the PC for `at_pc`
@@ -455,12 +471,9 @@ pub fn type_checked(term: &impl Term, text: &str, at_pc: Option<&dyn Pc>) -> Typ
     };
     // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
     // A line that holds something: a key and Backspace more, each looked at (below).
-    let (runs, waits) = typing_cost(text);
-    let (runs, waits) = match held {
-        Some(_) => (runs.saturating_add(2), waits.saturating_add(LINE_LOOK.saturating_mul(2))),
-        None => (runs, waits),
-    };
-    if !term.in_time(runs, waits) {
+    let cost = typing_cost(text);
+    let cost = if held.is_some() { cost.and(2, LINE_LOOK.saturating_mul(2)) } else { cost };
+    if !term.in_time(cost) {
         return Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string());
     }
     let before = Instant::now();
@@ -468,7 +481,10 @@ pub fn type_checked(term: &impl Term, text: &str, at_pc: Option<&dyn Pc>) -> Typ
     let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
     // A run of keys that failed: before any key went in, why; after, what was typed waits in
     // the input line, unsent (whatever the failed run says of its own keys).
-    let failed = |e: std::io::Error, keyed: bool| if keyed { Typed::Unsent } else { Typed::Failed(e.to_string()) };
+    // Stopped by its time limit, some may have gone in as well.
+    let failed = |e: std::io::Error, keyed: bool| {
+        if keyed || e.kind() == std::io::ErrorKind::TimedOut { Typed::Unsent } else { Typed::Failed(e.to_string()) }
+    };
     // What the line holds may be the prompt Claude Code suggests after a turn, drawn faint (which a
     // console's screen doesn't tell from text): a key typed replaces it whole. A draft gets the
     // key where its cursor is, taken back with Backspace: nothing typed, as the draft says.
@@ -484,7 +500,7 @@ pub fn type_checked(term: &impl Term, text: &str, at_pc: Option<&dyn Pc>) -> Typ
                     _ => Typed::Unsent,
                 };
             }
-            Err(e) => return Typed::Failed(e.to_string()),
+            Err(e) => return failed(e, false),
         }
     }
     // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
@@ -916,9 +932,9 @@ mod tests {
             Ok(())
         }
 
-        fn in_time(&self, runs: u32, waits: Duration) -> bool {
+        fn in_time(&self, cost: TypingCost) -> bool {
             let c = self.0.borrow();
-            c.asked.set(Some((runs, waits)));
+            c.asked.set(Some((cost.runs, cost.waits)));
             !c.slow
         }
     }

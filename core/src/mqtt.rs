@@ -182,8 +182,15 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// This PC's name as it appears in topics: lowercase letters, digits, `-` and `_`.
+/// This PC's name as it appears in topics: letters, digits, `-` and `_`. Asked for once: Linux's can
+/// change while Trayward runs (a network names the PC), and then the entities Home Assistant was told
+/// about would be other ones than those the states go to.
 pub fn node() -> String {
+    static NODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NODE.get_or_init(read_node).clone()
+}
+
+fn read_node() -> String {
     let name = crate::os::host_name().unwrap_or_else(|| "pc".into());
     let node: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     if node.is_empty() { "pc".into() } else { node }

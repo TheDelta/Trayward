@@ -43,7 +43,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use trayward_core::terminal::tmux::{self, Resolved, Shell, TTY_SCRIPT, Tmux, resolved};
 use trayward_core::terminal::{
-    DIALOG, Key, PART, PART_GAP, Pc, Term, answer_checked, dialog_of, look_line, stop_checked, type_checked,
+    DIALOG, Key, PART, PART_GAP, Pc, Term, TypingCost, answer_checked, dialog_of, look_line, stop_checked, type_checked,
 };
 pub use trayward_core::terminal::{Press, TYPE_TIMEOUT, Typed};
 use trayward_core::web::router::Answer;
@@ -528,8 +528,8 @@ impl Term for Console {
         Ok(())
     }
 
-    fn in_time(&self, runs: u32, waits: Duration) -> bool {
-        console_fits(runs, waits, self.until.saturating_duration_since(Instant::now()))
+    fn in_time(&self, cost: TypingCost) -> bool {
+        console_fits(cost.runs, cost.waits, self.until.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -1878,12 +1878,12 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         let line = "x".repeat(TEXT_MAX / LINES_MAX - 1);
         let longest = vec![line; LINES_MAX].join("\n");
         assert!(longest.chars().count() <= TEXT_MAX);
-        let (runs, waits) = trayward_core::terminal::typing_cost(&longest);
+        let TypingCost { runs, waits, .. } = trayward_core::terminal::typing_cost(&longest);
         // Started a moment ago, it has all but that moment.
         assert!(console_fits(runs, waits, TYPE_TIMEOUT - Duration::from_millis(300)));
         assert!(!console_fits(runs, waits, TYPE_TIMEOUT / 2));
         assert!(!console_fits(u32::MAX, Duration::MAX, TYPE_TIMEOUT));
-        let (runs, waits) = trayward_core::terminal::typing_cost("hi");
+        let TypingCost { runs, waits, .. } = trayward_core::terminal::typing_cost("hi");
         assert!(console_fits(runs, waits, Duration::from_secs(2)));
         assert!(!console_fits(runs, waits, Duration::from_secs(1)));
     }

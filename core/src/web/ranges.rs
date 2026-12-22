@@ -23,7 +23,7 @@ pub fn local_range(ip: IpAddr) -> bool {
 }
 
 /// Whether `ip` is in the network `net` with the prefix length `len`.
-fn within(ip: IpAddr, net: IpAddr, len: u8) -> bool {
+pub(crate) fn within(ip: IpAddr, net: IpAddr, len: u8) -> bool {
     let (ip, net, bits) = match (ip, net) {
         (IpAddr::V4(ip), IpAddr::V4(net)) => (u128::from(u32::from(ip)), u128::from(u32::from(net)), 32),
         (IpAddr::V6(ip), IpAddr::V6(net)) => (u128::from(ip), u128::from(net), 128),
