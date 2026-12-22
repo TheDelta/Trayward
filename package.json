@@ -32,12 +32,12 @@
   "devDependencies": {
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
-    "@cspell/dict-de-de": "4.1.4",
+    "@cspell/dict-de-de": "4.1.5",
     "cspell": "10.7.0",
     "husky": "9.1.7",
     "lint-staged": "17.7.0",
-    "markdownlint-cli2": "0.24.2",
-    "prettier": "3.10.2"
+    "markdownlint-cli2": "0.25.0",
+    "prettier": "3.10.3"
   },
   "overrides": {
     "katex@<0.18.2": "0.19.1"
