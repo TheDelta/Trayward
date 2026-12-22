@@ -601,16 +601,11 @@ impl App {
             return;
         }
         let t = now();
-        // (By that Monday's own offset: on the Sunday the clocks change, today's is an hour off.)
-        let monday = crate::alerts::week_of(t, &timefmt::offsets());
-        let due = if crate::demo::active() {
-            self.started.elapsed() >= Duration::from_secs(30)
-        } else {
-            t >= monday + 8 * 3600
-        };
-        if !due || self.summary_week == Some(monday) {
+        let Some(monday) =
+            crate::alerts::summary_due(t, &timefmt::offsets(), self.summary_week, self.started.elapsed())
+        else {
             return;
-        }
+        };
         self.week_pending = Some(monday);
         let ctl = SendHwnd::new(self.ctl);
         let config_dir = self.config_dir.clone();
@@ -620,23 +615,8 @@ impl App {
             let roots = stats_roots(config_dir, wsl);
             let archived = crate::vscode_state::archived_sessions().unwrap_or_default();
             let offsets = timefmt::offsets();
-            // The week before this one, from its own Monday 00:00. The demo's sessions are of this week.
-            let (from, to) = if crate::demo::active() {
-                (t - 7 * 86_400, t)
-            } else {
-                (crate::alerts::week_of(monday - 3 * 86_400, &offsets), monday)
-            };
-            let o = crate::stats::overview(&roots, from, to, &offsets, &archived);
-            let s = &o.summary;
-            let week = crate::alerts::Week {
-                start: from,
-                sessions: o.sessions,
-                prompts: s.prompts,
-                tokens: s.output(),
-                cost: s.total_cost(),
-                working: s.working_secs(),
-            };
-            post_boxed(ctl, POSTED_WEEK, week);
+            let span = crate::alerts::summary_span(monday, t, &offsets);
+            post_boxed(ctl, POSTED_WEEK, crate::alerts::count_week(&roots, span, &offsets, &archived));
         });
     }
 

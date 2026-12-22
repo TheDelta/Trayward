@@ -19,9 +19,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use trayward_core::hook::HookMessage;
 use trayward_core::refresh::{self, Refresh};
+use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, collector, demo, os, store, tracking, vscode};
+use trayward_core::{alerts, collector, demo, os, store, timefmt, tracking, vscode, vscode_state};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -46,6 +47,8 @@ enum Event {
     Snapshot(Box<collector::Snapshot>),
     /// A hook's event: a session's state as it changes (`hooks.rs`).
     Hook(Box<HookMessage>),
+    /// The week the summary is for (its Monday), and the week before it as counted.
+    Week(i64, Box<alerts::Week>),
 }
 
 struct App {
@@ -75,6 +78,8 @@ struct App {
     /// Trayward's GNOME Shell extension runs: it can bring windows to the front too.
     shell: bool,
     started: Instant,
+    /// The week whose summary is being counted (its Monday).
+    week_pending: Option<i64>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -164,6 +169,7 @@ impl App {
             switch: if demo::active() { None } else { switch::way() },
             shell: false,
             started: now,
+            week_pending: None,
             events,
             changed: true,
             view_at: now,
@@ -364,6 +370,7 @@ impl App {
                     self.save();
                 }
             }
+            Event::Week(monday, week) => self.on_week(monday, &week, conn),
         }
     }
 
@@ -412,6 +419,7 @@ impl App {
             self.request_snapshot(false);
         }
         self.announce_freed(conn);
+        self.summarize_week();
     }
 
     /// Asks for the usage on a thread of its own.
@@ -543,6 +551,42 @@ impl App {
         }
         alerts::mark_freed(&mut self.saved.warned, &free);
         self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."));
+        self.save();
+    }
+
+    /// The weekly summary: from Monday 08:00 (local time), once per week, last week's numbers
+    /// in a notification. They're counted on a thread of their own (the core's).
+    fn summarize_week(&mut self) {
+        let on = self.prefs.week_summary && self.prefs.notifications;
+        if !on || self.week_pending.is_some() || self.started.elapsed() < refresh::STARTUP_QUIET {
+            return;
+        }
+        let t = now();
+        let given = self.saved.summary_week;
+        let Some(monday) = alerts::summary_due(t, &timefmt::offsets(), given, self.started.elapsed()) else {
+            return;
+        };
+        self.week_pending = Some(monday);
+        let roots = [Source { distro: None, config_dir: self.config_dir.clone() }];
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let offsets = timefmt::offsets();
+            let archived = vscode_state::archived_sessions().unwrap_or_default();
+            let week = alerts::count_week(&roots, alerts::summary_span(monday, t, &offsets), &offsets, &archived);
+            let _ = events.send(Event::Week(monday, Box::new(week)));
+        });
+    }
+
+    /// Last week, counted: kept for the statistics, and told unless it had nothing to tell.
+    /// Either way the summary for that week was given.
+    fn on_week(&mut self, monday: i64, week: &alerts::Week, conn: &LocalConnection) {
+        self.week_pending = None;
+        let this_week = alerts::week_of(now(), &timefmt::offsets());
+        alerts::save_weeks(&mut self.saved.weeks, std::slice::from_ref(week), this_week);
+        if let Some((headline, detail)) = alerts::week_text(week) {
+            self.notify(conn, &headline, &detail);
+        }
+        self.saved.summary_week = Some(monday);
         self.save();
     }
 
