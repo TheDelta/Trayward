@@ -10,7 +10,21 @@ fn path() -> Option<PathBuf> {
 
 /// Whether Trayward starts at login.
 pub fn enabled() -> bool {
-    path().is_some_and(|p| p.is_file())
+    path().is_some_and(|p| enabled_at(&p))
+}
+
+/// Whether the entry at `path` is there and on: a desktop's settings may switch it off in the file
+/// instead of removing it.
+fn enabled_at(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    !text.lines().filter_map(|l| l.split_once('=')).any(|(key, value)| {
+        let value = value.trim();
+        match key.trim() {
+            "Hidden" => value.eq_ignore_ascii_case("true"),
+            "X-GNOME-Autostart-enabled" => value.eq_ignore_ascii_case("false"),
+            _ => false,
+        }
+    })
 }
 
 /// Starts Trayward at login from now on (`on`), or no longer.
@@ -60,15 +74,7 @@ fn renew_at(path: &Path, exe: &Path) -> Result<bool, String> {
         })
         .collect();
     if changed {
-        std::fs::write(
-            path,
-            lines.join(
-                "
-",
-            ) + "
-",
-        )
-        .map_err(|e| e.to_string())?;
+        std::fs::write(path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
     }
     Ok(changed)
 }
@@ -154,14 +160,14 @@ mod tests {
         std::fs::write(&path, hand).unwrap();
         assert_eq!(renew_at(&path, Path::new("/usr/bin/trayward")), Ok(true));
         let now = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            now.contains(
-                "
-Exec=\"/usr/bin/trayward\"
-"
-            ) && now.contains("enabled=false"),
-            "{now}"
-        );
+        assert!(now.contains("\nExec=\"/usr/bin/trayward\"\n") && now.contains("enabled=false"), "{now}");
+        // Switched off in the file, it's off; switched on here, it's written anew.
+        assert!(!enabled_at(&path));
+        set_at(&path, true, || Ok(PathBuf::from("/usr/bin/trayward"))).unwrap();
+        assert!(enabled_at(&path));
+        std::fs::write(&path, "[Desktop Entry]\nHidden = true\n").unwrap();
+        assert!(!enabled_at(&path) && !enabled_at(&dir.join("missing.desktop")));
+        set_at(&path, true, || Ok(PathBuf::from("/usr/bin/trayward"))).unwrap();
         assert_eq!(renew_at(&path, Path::new("/usr/bin/trayward")), Ok(false), "already right");
     }
 }

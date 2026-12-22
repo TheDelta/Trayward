@@ -137,6 +137,7 @@ jobs:
       - name: Tests (with coverage)
         env:
           TRAYWARD_REAL_TERMINALS: tmux,screen,kitty
+          TRAYWARD_REAL_BUS: 1
         run: |
           mkdir -p coverage/rust-linux # llvm-cov doesn't make the folder
           cargo llvm-cov -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked --no-report

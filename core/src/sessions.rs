@@ -214,14 +214,7 @@ impl Session {
     /// it's sorted by in it, newest first. A session seen when it was done stays among the done
     /// ones for [`DONE_STAYS_MS`], and while something it started runs.
     pub fn list_place(&self, at_ms: i64) -> (u8, i64) {
-        match self.status {
-            Status::NeedsInput => (0, self.since_ms),
-            Status::Working => (1, self.since_ms),
-            _ if self.recently_done(at_ms, DONE_STAYS_MS) || self.shell || !self.watchers(at_ms).is_empty() => {
-                (2, self.done_at.unwrap_or(self.since_ms))
-            }
-            _ => (3, self.since_ms),
-        }
+        (self.shown_status(at_ms).rank(), self.shown_since(at_ms))
     }
 
     /// Since when it's in the state it shows at `at_ms` ([`Session::shown_status`], unix ms): a done

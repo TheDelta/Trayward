@@ -124,9 +124,10 @@ pub fn page<T: 'static, O: Order>(
     let all = items.len();
     // Hands `then` what the list shows, in its order: the rows that match the search, sorted.
     let with_found: Found<T> = {
-        let (search, by) = (search.clone(), by.clone());
+        // (Weak: the field keeps what's called when it changes, which would keep the field.)
+        let (search, by) = (search.downgrade(), by.clone());
         Rc::new(move |then| {
-            let query = search.text().trim().to_string();
+            let query = search.upgrade().map(|s| s.text().trim().to_string()).unwrap_or_default();
             let mut found: Vec<&T> = items.iter().filter(|i| matches.is_none_or(|m| m(i, &query))).collect();
             if let (Some(sort), Some((order, desc))) = (sorter, by.get()) {
                 sort(&mut found, order, desc);
@@ -135,8 +136,9 @@ pub fn page<T: 'static, O: Order>(
         })
     };
     let fill: Rc<dyn Fn()> = {
-        let (rows, note, with_found) = (rows.clone(), note.clone(), with_found.clone());
+        let (rows, note, with_found) = (rows.downgrade(), note.downgrade(), with_found.clone());
         Rc::new(move || {
+            let (Some(rows), Some(note)) = (rows.upgrade(), note.upgrade()) else { return };
             while let Some(child) = rows.first_child() {
                 rows.remove(&child);
             }

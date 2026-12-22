@@ -64,12 +64,16 @@ pub const READS_SINCE: u32 = 5;
 /// the terminal is asked to: the window's title is set to the marker `$5` for a moment, through
 /// the terminal itself (as a program in it sets it), screen is asked which window has that
 /// title, and the title is put back as it was (the windows' numbers and titles, read before,
-/// say what it was).
+/// say what it was). It's put back however the script ends; where the window wasn't found, or its
+/// title was a marker left behind, it gets none (screen names it anew).
 pub const WINDOW_SCRIPT: &str = r#"b=$1; d=$2; y=$3; t=$4; m=$5
 [ "$d" = - ] || { SCREENDIR=$d; export SCREENDIR; }
 list() { "$b" -S "$y" -Q windows '%n %t|'; }
 o=$(list) || exit 0
 case $o in *"$m"*) exit 0;; esac
+k=
+trap 'printf "\033k%s\033\\" "$k" > "$t"' EXIT
+trap 'exit 143' HUP INT TERM
 printf '\033k%s\033\\' "$m" > "$t" || exit 0
 i=0; a=
 while [ $i -lt 40 ]; do
@@ -82,7 +86,7 @@ p=${a%%" $m|"*}; e=${a#*" $m|"}
 n=${p##*|}
 k=${o#"$p "}; k=${k%"|$e"}
 [ "$p $k|$e" = "$o" ] || k=
-printf '\033k%s\033\\' "$k" > "$t"
+case $k in trayward-*) k=;; esac
 echo "$n""#;
 
 /// The major version in what [`VERSION_SCRIPT`] wrote (`Screen version 4.09.01 (GNU) …`).

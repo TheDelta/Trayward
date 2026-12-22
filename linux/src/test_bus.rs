@@ -65,8 +65,8 @@ impl Drop for Dir {
 }
 
 impl Bus {
-    /// A new bus; none where `dbus-daemon` isn't installed (CI installs it), and the test then
-    /// says so and checks nothing.
+    /// A new bus; none where `dbus-daemon` isn't installed, and the test then says so and checks
+    /// nothing. Where `TRAYWARD_REAL_BUS` says it's there (CI, the .rpm's checks), it fails instead.
     pub fn start() -> Option<Bus> {
         let config = Dir::new("bus");
         let file = config.path().join("bus.conf");
@@ -79,6 +79,10 @@ impl Bus {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut daemon) = spawned else {
+            assert!(
+                std::env::var_os("TRAYWARD_REAL_BUS").is_none(),
+                "TRAYWARD_REAL_BUS is set, but there's no dbus-daemon"
+            );
             eprintln!("no dbus-daemon: this test checks nothing here");
             return None;
         };

@@ -175,6 +175,17 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// A steady clock for waits: the time since some moment, whatever the wall clock is set to, and
+/// running on while the PC sleeps (`Instant` stands still then on Linux, not on Windows).
+pub fn steady() -> std::time::Duration {
+    #[cfg(target_os = "linux")]
+    if let Some(up) = platform::since_boot() {
+        return up;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// What a program run with [`run`] left behind.
 pub struct Output {
     /// It ended by itself with exit code 0.

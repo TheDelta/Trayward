@@ -190,7 +190,10 @@ impl Prefs {
             None => {
                 // Not JSON (a typo by hand, a cut-off write): kept for the user to look at, not
                 // written over by the next save.
-                let _ = std::fs::rename(path, path.with_extension("bad.json"));
+                // (The demo changes nothing of the user's: it leaves the file where it is.)
+                if !trayward_core::demo::active() {
+                    let _ = std::fs::rename(path, path.with_extension("bad.json"));
+                }
                 Ok(Prefs::default())
             }
         }
