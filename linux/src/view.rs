@@ -134,7 +134,7 @@ pub struct State<'a> {
     pub notifications: bool,
     pub autostart: bool,
     /// Whether Claude Code's hooks report sessions as they change; `None` where they can't.
-    pub instant: Option<bool>,
+    pub hooks: Option<bool>,
     /// The settings and statistics windows can be opened (`trayward-gtk` is installed).
     pub windows: bool,
     /// The web companion listens: a phone can be paired.
@@ -223,7 +223,7 @@ pub fn build(s: &State) -> View {
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
     menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
-    if let Some(on) = s.instant {
+    if let Some(on) = s.hooks {
         menu.push(Entry::Toggle(t("Claude Code hooks").to_string(), Action::Hooks, on));
     }
     menu.push(Entry::Toggle(t("Start at login").to_string(), Action::Autostart, s.autostart));
@@ -372,13 +372,7 @@ fn session_line(row: &Row, now: i64) -> String {
 
 /// `text` on one line, cut to `max` characters with `…`.
 fn short(text: &str, max: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= max {
-        return line;
-    }
-    let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
+    trayward_core::live::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
 #[cfg(test)]
@@ -476,7 +470,7 @@ mod tests {
 
     #[test]
     fn instant_updates_show_where_they_can_be_had() {
-        let state = |instant| State { instant, ..empty() };
+        let state = |hooks| State { hooks, ..empty() };
         let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
         assert_eq!(toggle(&build(&state(None))), None);
         assert_eq!(
@@ -564,7 +558,7 @@ mod tests {
             now: 0,
             notifications: true,
             autostart: true,
-            instant: None,
+            hooks: None,
             windows: false,
             others: &[],
             pairing: false,

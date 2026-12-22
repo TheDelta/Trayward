@@ -1756,56 +1756,63 @@ The app:
 
 The core, in `core/src/`:
 
-| File              | Contents                                                                                                                                              |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib.rs`          | What the core is: the logic without the UI                                                                                                            |
-| `os/mod.rs`       | What it asks of the system; the clock, running and finding programs, folders                                                                          |
-| `os/windows/`     | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports                                                                          |
-| `os/linux/`       | Linux: processes, time, language, folders, HTTPS and TLS (OpenSSL) through the environment's proxy, certificates, secrets (Secret Service), addresses |
-| `os/other.rs`     | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)                                                                      |
-| `os/sqlite.rs`    | One value read from an SQLite database with the system's own SQLite                                                                                   |
-| `collector.rs`    | Background thread: session lists, transcripts, window names, archived sessions                                                                        |
-| `vscode.rs`       | VS Code windows: which one holds a session, its name                                                                                                  |
-| `vscode_state.rs` | Archived sessions, from VS Code's global state                                                                                                        |
-| `i18n.rs`         | English and German: the language; the core's German in `i18n/de.rs`                                                                                   |
-| `docs.rs`         | Where the docs' headings are on GitHub: the settings' help, on both systems                                                                           |
-| `stats.rs`        | Statistics from transcripts, prices, disk usage                                                                                                       |
-| `setup.rs`        | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                                                      |
-| `keep.rs`         | Kept statistics: sessions' numbers after Claude Code deletes their transcripts                                                                        |
-| `usage.rs`        | Reading the login, fetching usage                                                                                                                     |
-| `sessions.rs`     | Session states and how the session list and hook events change them                                                                                   |
-| `registry.rs`     | Claude Code's session lists on Windows and in WSL                                                                                                     |
-| `resume.rs`       | The command that continues a session in its folder, quoted for its shell                                                                              |
-| `transcripts.rs`  | Incremental transcript reading: title, model, tokens, agents, background work                                                                         |
-| `jsonl.rs`        | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)                                                                        |
-| `live.rs`         | The live view's feed of one transcript, and the thread that reads it as it grows                                                                      |
-| `rich.rs`         | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)                                                                        |
-| `codex.rs`        | Codex: limits and sessions from its files                                                                                                             |
-| `copilot.rs`      | Copilot: sessions from its files, the monthly limit through gh                                                                                        |
-| `mailbox.rs`      | The session mailbox (opt-in): finding and reading its folder                                                                                          |
-| `extensions.rs`   | The user's own extensions (opt-in): their JSON files, read when they change                                                                           |
-| `forge.rs`        | Merge and pull requests and pipelines, via glab and gh                                                                                                |
-| `push.rs`         | Away mode's pushes: the services, their setup, the request per service                                                                                |
-| `markdown.rs`     | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut                                                                          |
-| `update.rs`       | The update check: GitHub's latest release, compared with this version                                                                                 |
-| `mqtt.rs`         | MQTT: the client, Home Assistant discovery, reconnecting                                                                                              |
-| `web/`            | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                                                     |
-| `web/data.rs`     | The page's status and live views as JSON                                                                                                              |
-| `web/page.rs`     | The page as served: the shared snapshot, publishing, reading only what's followed                                                                     |
-| `terminal/`       | Keys in a session's terminal: the checks before and after each key, tmux, screen, kitty and WezTerm panes, jobs                                       |
-| `alerts.rs`       | When limit warnings, "free again", the countdown and the weekly summary come                                                                          |
-| `gpg.rs`          | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                                                   |
-| `status.rs`       | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                                                     |
-| `lists.rs`        | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                                                             |
-| `export.rs`       | The statistics' lists as CSV, the same in both apps                                                                                                   |
-| `sysmon.rs`       | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                                                     |
-| `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                                                   |
-| `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                                                         |
-| `hook.rs`         | The hook mode Claude Code runs (the app delivers its message)                                                                                         |
-| `tracking.rs`     | Adding and removing the hooks in Claude Code's settings                                                                                               |
-| `store.rs`        | Saved state (and moving it over from the app's earlier name)                                                                                          |
-| `timefmt.rs`      | Time formatting                                                                                                                                       |
-| `demo.rs`         | Demo mode: made-up sessions, transcripts, usage and history                                                                                           |
+| File               | Contents                                                                                                                                              |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib.rs`           | What the core is: the logic without the UI                                                                                                            |
+| `os/mod.rs`        | What it asks of the system; the clock, running and finding programs, folders                                                                          |
+| `os/windows/`      | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports                                                                          |
+| `os/linux/`        | Linux: processes, time, language, folders, HTTPS and TLS (OpenSSL) through the environment's proxy, certificates, secrets (Secret Service), addresses |
+| `os/other.rs`      | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)                                                                      |
+| `os/sqlite.rs`     | One value read from an SQLite database with the system's own SQLite                                                                                   |
+| `os/paths.rs`      | How a system compares paths: case, separators; `file://` addresses                                                                                    |
+| `os/proc_stat.rs`  | Linux's `/proc/<pid>/stat`, read on Linux and for WSL's sessions                                                                                      |
+| `os/tls_server.rs` | A TLS connection as the server, for both systems                                                                                                      |
+| `collector.rs`     | Background thread: session lists, transcripts, window names, archived sessions                                                                        |
+| `vscode.rs`        | VS Code windows: which one holds a session, its name                                                                                                  |
+| `vscode_state.rs`  | Archived sessions, from VS Code's global state                                                                                                        |
+| `i18n.rs`          | English and German: the language; the core's German in `i18n/de.rs`                                                                                   |
+| `docs.rs`          | Where the docs' headings are on GitHub: the settings' help, on both systems                                                                           |
+| `stats.rs`         | Statistics from transcripts, prices, disk usage                                                                                                       |
+| `setup.rs`         | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                                                      |
+| `keep.rs`          | Kept statistics: sessions' numbers after Claude Code deletes their transcripts                                                                        |
+| `usage.rs`         | Reading the login, fetching usage                                                                                                                     |
+| `sessions.rs`      | Session states and how the session list and hook events change them                                                                                   |
+| `registry.rs`      | Claude Code's session lists on Windows and in WSL                                                                                                     |
+| `resume.rs`        | The command that continues a session in its folder, quoted for its shell                                                                              |
+| `transcripts.rs`   | Incremental transcript reading: title, model, tokens, agents, background work                                                                         |
+| `jsonl.rs`         | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)                                                                        |
+| `live.rs`          | The live view's feed of one transcript, and the thread that reads it as it grows                                                                      |
+| `rich.rs`          | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)                                                                        |
+| `codex.rs`         | Codex: limits and sessions from its files                                                                                                             |
+| `copilot.rs`       | Copilot: sessions from its files, the monthly limit through gh                                                                                        |
+| `mailbox.rs`       | The session mailbox (opt-in): finding and reading its folder                                                                                          |
+| `extensions.rs`    | The user's own extensions (opt-in): their JSON files, read when they change                                                                           |
+| `forge.rs`         | Merge and pull requests and pipelines, via glab and gh                                                                                                |
+| `push.rs`          | Away mode's pushes: the services, their setup, the request per service                                                                                |
+| `away.rs`          | Away mode's rules: who counts as away, what goes to the phone, waiting for a reply                                                                    |
+| `markdown.rs`      | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut                                                                          |
+| `update.rs`        | The update check: GitHub's latest release, compared with this version                                                                                 |
+| `mqtt.rs`          | MQTT: the client, Home Assistant discovery, reconnecting                                                                                              |
+| `web/`             | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                                                     |
+| `web/data.rs`      | The page's status and live views as JSON                                                                                                              |
+| `web/page.rs`      | The page as served: the shared snapshot, publishing, reading only what's followed                                                                     |
+| `web/site.rs`      | The page's files, built in, and its texts in the app's language                                                                                       |
+| `terminal/`        | Keys in a session's terminal: the checks before and after each key, tmux, screen, kitty and WezTerm panes, jobs                                       |
+| `alerts.rs`        | When limit warnings, "free again", the countdown and the weekly summary come                                                                          |
+| `sounds.rs`        | Which notifications play a sound, one for several of a moment                                                                                         |
+| `gpg.rs`           | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                                                   |
+| `status.rs`        | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                                                     |
+| `lists.rs`         | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                                                             |
+| `export.rs`        | The statistics' lists as CSV, the same in both apps                                                                                                   |
+| `sysmon.rs`        | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                                                     |
+| `forecast.rs`      | Weekly budget per day, pace, simulated 5-hour limit                                                                                                   |
+| `refresh.rs`       | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                                                         |
+| `hook.rs`          | The hook mode Claude Code runs (the app delivers its message)                                                                                         |
+| `tracking.rs`      | Adding and removing the hooks in Claude Code's settings                                                                                               |
+| `store.rs`         | Saved state (and moving it over from the app's earlier name)                                                                                          |
+| `timefmt.rs`       | Time formatting                                                                                                                                       |
+| `percent.rs`       | Percent-encoded addresses (`%20`) undone                                                                                                              |
+| `demo.rs`          | Demo mode: made-up sessions, transcripts, usage and history                                                                                           |
 
 The Linux app (experimental, [linux.md](linux.md)), in `linux/src/`:
 

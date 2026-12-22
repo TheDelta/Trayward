@@ -187,16 +187,7 @@ pub(super) fn archived() -> HashSet<String> {
 /// A row: a title, what it's about and its number, all shown as text (never as markup: names
 /// come from the user's projects).
 pub(super) fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(title).use_markup(false).build();
-    if let Some(s) = subtitle {
-        row.set_subtitle(s);
-    }
-    if !value.is_empty() {
-        let label = gtk::Label::new(Some(value));
-        label.add_css_class("numeric");
-        row.add_suffix(&label);
-    }
-    row
+    super::lists::row(title, subtitle.unwrap_or_default(), value)
 }
 
 /// [`row`] that opens a page: `open` when it's activated.

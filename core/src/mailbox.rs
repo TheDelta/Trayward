@@ -14,6 +14,7 @@
 //! Nothing is moved, written or sent anywhere.
 
 use crate::i18n::{f, t};
+use crate::os::PathRules;
 use crate::status::{Status, Tone};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,50 +173,18 @@ fn project(cwd: &str) -> Option<String> {
 /// The folder in pasted text, as a path: Explorer's "Copy as path" puts quotes around it, a Linux
 /// file manager copies a `file://` address. Empty when there's none.
 pub fn pasted(text: &str) -> String {
-    pasted_on(text, cfg!(windows))
+    pasted_on(text, PathRules::HERE)
 }
 
-/// [`pasted`], on Windows or not: a `file://` address names this PC's folder (no host, or
-/// `localhost`), or another PC's share, which only Windows has a path for.
-fn pasted_on(text: &str, windows: bool) -> String {
+/// [`pasted`], by a system's rules for paths.
+fn pasted_on(text: &str, rules: PathRules) -> String {
     let text = text.trim().trim_matches('"').trim();
     let Some(address) = text.strip_prefix("file://") else { return text.to_string() };
     let (host, path) = address.split_at(address.find('/').unwrap_or(address.len()));
-    let path = unescaped(path);
-    match (host.is_empty() || host.eq_ignore_ascii_case("localhost"), windows) {
-        // `file:///C:/work/box`: the drive's path, without the slash in front of it.
-        (true, true) => match path.strip_prefix('/') {
-            Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.to_string(),
-            _ => path,
-        },
-        (true, false) => path,
-        // `file://nas/share/box`: the share, as Windows names it.
-        (false, true) => format!(r"\\{host}{}", path.replace('/', r"\")),
-        // Elsewhere another PC's folder has no path: as pasted, which is no folder (never the
-        // folder of that name on this PC).
-        (false, false) => text.to_string(),
-    }
-}
-
-/// `path` with its `%20` escapes undone; nothing when what comes out isn't text.
-fn unescaped(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
-        match (b, hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                i += 3;
-            }
-            _ => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_default()
+    let path = String::from_utf8(crate::percent::decoded(path)).unwrap_or_default();
+    // Another PC's folder that has no path here: as pasted, which is no folder (never the folder of
+    // that name on this PC).
+    rules.from_file_address(host, &path).unwrap_or_else(|| text.to_string())
 }
 
 /// A session's details with `✉ 2` in front when `unread` messages wait in its inbox.
@@ -625,21 +594,21 @@ mod tests {
         // A folder pasted: as Explorer copies it, or a file manager's address.
         assert_eq!(pasted(" \"C:\\work\\.claude-mailbox\" \n"), r"C:\work\.claude-mailbox");
         assert_eq!(pasted("  "), "");
-        for windows in [false, true] {
-            assert_eq!(pasted_on(r"C:\work\box", windows), r"C:\work\box");
-            assert_eq!(pasted_on("/home/me/box", windows), "/home/me/box");
-            assert_eq!(pasted_on("file:///x/%FF", windows), "", "escapes that make no text");
+        for rules in [PathRules::WINDOWS, PathRules::UNIX] {
+            assert_eq!(pasted_on(r"C:\work\box", rules), r"C:\work\box");
+            assert_eq!(pasted_on("/home/me/box", rules), "/home/me/box");
+            assert_eq!(pasted_on("file:///x/%FF", rules), "", "escapes that make no text");
         }
         // This PC's folder: no host, or localhost.
-        assert_eq!(pasted_on("file:///home/me/my%20box/%C3%A4", false), "/home/me/my box/ä");
-        assert_eq!(pasted_on("file://localhost/home/me/x%2", false), "/home/me/x%2");
-        assert_eq!(pasted_on("file:///C:/work/my%20box", true), "C:/work/my box");
-        assert_eq!(pasted_on("file:///home", true), "/home");
+        assert_eq!(pasted_on("file:///home/me/my%20box/%C3%A4", PathRules::UNIX), "/home/me/my box/ä");
+        assert_eq!(pasted_on("file://localhost/home/me/x%2", PathRules::UNIX), "/home/me/x%2");
+        assert_eq!(pasted_on("file:///C:/work/my%20box", PathRules::WINDOWS), "C:/work/my box");
+        assert_eq!(pasted_on("file:///home", PathRules::WINDOWS), "/home");
         // Another PC's share: Windows' path for it; elsewhere no folder, and never this PC's
         // folder of that name.
-        assert_eq!(pasted_on("file://nas/share/my%20box", true), r"\\nas\share\my box");
-        assert_eq!(pasted_on("file://nas/share/box", false), "file://nas/share/box");
-        assert_eq!(pasted_on("file://%FF", false), "file://%FF");
+        assert_eq!(pasted_on("file://nas/share/my%20box", PathRules::WINDOWS), r"\\nas\share\my box");
+        assert_eq!(pasted_on("file://nas/share/box", PathRules::UNIX), "file://nas/share/box");
+        assert_eq!(pasted_on("file://%FF", PathRules::UNIX), "file://%FF");
         // The lists' texts, shared by the flyout and the menu.
         assert_eq!(snap.heading(), "2 unread");
         let shop = snap.listed().next().unwrap();

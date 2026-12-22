@@ -13,14 +13,10 @@ use trayward_core::alerts::Levels;
 use trayward_core::i18n::Choice;
 use trayward_core::os;
 
-/// How often the usage can be asked for (seconds), as on Windows.
-pub const INTERVALS: [u32; 5] = [60, 120, 300, 600, 900];
-/// The weekly limit's warning levels (0: none), as on Windows.
-pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
-/// The 5-hour limit's warning levels (0: none), as on Windows.
-pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
-/// After how many idle minutes away mode counts the user as away, as on Windows.
-pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
+pub use trayward_core::alerts::{FIVE_HOUR_LEVELS as WARN_FIVE_HOUR, WEEKLY_LEVELS as WARN_WEEKLY};
+pub use trayward_core::away::MINUTES as AWAY_MINUTES;
+pub use trayward_core::refresh::INTERVALS;
+
 /// Where away mode's push service is kept in the Secret Service (`os::secret`): its address
 /// or token is a secret, so it isn't in the settings file.
 pub const PUSH_SECRET: &str = "trayward:push";

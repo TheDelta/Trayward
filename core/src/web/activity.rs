@@ -326,7 +326,6 @@ pub fn taken_notice(name: &str) -> (String, String) {
     (taken_headline(&phone(name), PIN_TRIES), body.to_string())
 }
 
-/// A device's name, or "A phone" when it gave none.
 /// What a phone's job did (`kind`: sent, answered or stopped; `done`: it went through), by
 /// `device` (its name, [`phone`]), with `what` (the text, the answer): the log's headline and
 /// the PC's notification alike.
@@ -341,6 +340,7 @@ pub fn job_headline(kind: Kind, done: bool, device: &str, what: &str) -> String 
     }
 }
 
+/// A device's name, or "A phone" when it gave none.
 pub fn phone(name: &str) -> String {
     if name.is_empty() { t("A phone").to_string() } else { name.to_string() }
 }

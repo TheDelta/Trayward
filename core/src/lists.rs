@@ -5,7 +5,7 @@
 
 use crate::alerts::Week;
 use crate::forecast::LimitWeek;
-use crate::i18n::{f, t};
+use crate::i18n::{self, f, t};
 use crate::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use std::cmp::Ordering;
 
@@ -53,43 +53,35 @@ pub fn file_name(path: &str) -> &str {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// Claude Code's own folders and files, and what each is for (in English).
+const STORAGE: [(&str, &str); 16] = [
+    ("projects", "Transcripts"),
+    ("file-history", "File history (undo)"),
+    ("shell-snapshots", "Shell snapshots"),
+    ("session-env", "Session environments"),
+    ("plugins", "Plugins"),
+    ("skills", "Skills"),
+    ("todos", "To-do lists"),
+    ("plans", "Plans"),
+    ("cache", "Cache"),
+    ("backups", "Backups"),
+    ("debug", "Debug logs"),
+    ("statsig", "Feature flags"),
+    ("ide", "IDE connections"),
+    ("sessions", "Running sessions"),
+    ("history.jsonl", "Prompt history"),
+    ("settings.json", "Settings"),
+];
+
 /// What a folder or file of Claude Code's own is for, if it's a known one.
 pub fn storage_label(name: &str) -> Option<&'static str> {
-    Some(t(match name {
-        "projects" => "Transcripts",
-        "file-history" => "File history (undo)",
-        "shell-snapshots" => "Shell snapshots",
-        "session-env" => "Session environments",
-        "plugins" => "Plugins",
-        "skills" => "Skills",
-        "todos" => "To-do lists",
-        "plans" => "Plans",
-        "cache" => "Cache",
-        "backups" => "Backups",
-        "debug" => "Debug logs",
-        "statsig" => "Feature flags",
-        "ide" => "IDE connections",
-        "sessions" => "Running sessions",
-        "history.jsonl" => "Prompt history",
-        "settings.json" => "Settings",
-        _ => return None,
-    }))
+    STORAGE.iter().find(|(known, _)| *known == name).map(|(_, label)| t(label))
 }
 
 /// What a session's own files are (`stats::SessionData::storage`), in the app's language; a
 /// folder of its own that isn't known by its name.
 pub fn session_file_label(u: &crate::stats::Usage) -> String {
-    use crate::stats::Part;
-    match u.part {
-        Some(Part::Transcript) => t("Transcript"),
-        Some(Part::SubagentTranscripts) => t("Subagent transcripts"),
-        Some(Part::ToolOutput) => t("Saved tool output"),
-        Some(Part::FileHistory) => t("File history"),
-        Some(Part::Environment) => t("Session environment"),
-        Some(Part::Kept) => t("Kept statistics"),
-        None => return u.label.clone(),
-    }
-    .to_string()
+    u.part.map_or_else(|| u.label.clone(), |part| i18n::tr(part.english()))
 }
 
 /// A list's orders: all of them, each one's name, and whether it starts with the most first
@@ -652,7 +644,7 @@ mod tests {
     /// The orders' names are picked in a `match` inside `t(…)`, where the scan of the code doesn't
     /// see them: each has its German.
     #[test]
-    fn every_orders_name_has_its_german() {
+    fn every_name_has_its_german() {
         fn names<O: Order>() -> Vec<&'static str> {
             O::ORDERS.iter().map(|o| o.label()).collect()
         }
@@ -662,7 +654,14 @@ mod tests {
         all.extend(names::<ProjectSort>());
         all.extend(names::<WeekSort>());
         all.extend(names::<LimitSort>());
-        assert!(all.len() > 25, "{all:?}");
+        all.extend(STORAGE.map(|(_, label)| label));
+        all.extend(crate::stats::Period::ALL.map(crate::stats::Period::label));
+        {
+            use crate::stats::Part;
+            let parts = [Part::Transcript, Part::SubagentTranscripts, Part::ToolOutput, Part::FileHistory];
+            all.extend(parts.into_iter().chain([Part::Environment, Part::Kept]).map(Part::english));
+        }
+        assert!(all.len() > 45, "{all:?}");
         i18n::set(Choice::German);
         let _ = i18n::take_untranslated();
         for name in &all {

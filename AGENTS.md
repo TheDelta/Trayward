@@ -172,6 +172,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      the user's folders), sqlite.rs (a value from a database, with the system's SQLite),
                      proc_stat.rs (Linux's /proc/<pid>/stat, read on Linux and for WSL's sessions),
                      paths.rs (how a system compares paths: case, separators),
+                     tls_server.rs (a TLS connection as the server: its limits and end, for both systems),
                      windows/ (processes and their windows' titles, local time, language, folder
                      changes, HTTPS over WinHTTP,
                      TLS over SChannel as client and server, secrets in Credential Manager,
@@ -211,6 +212,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   extensions.rs      the user's own extensions (off by default): JSON files read, never run (docs/extensions.md)
   forge.rs           merge/pull requests and pipelines via glab and gh (off by default)
   push.rs            away mode: pushes to ntfy, Gotify, Discord, Slack or a JSON address (off by default)
+  away.rs            away mode's rules: who counts as away, what goes to the phone, waiting for a reply
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
@@ -244,6 +246,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   export.rs          the statistics' lists as CSV, the same in both apps: the file's name, text kept from
                      running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
+  sounds.rs          which notifications play a sound, one for several of a moment
+  percent.rs         percent-encoded addresses (%20) undone
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
   store.rs           saved state in %LOCALAPPDATA%\Trayward\state.json
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
@@ -504,7 +508,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   files must pass `newline="\n"`. PowerShell's `Set-Content` adds a BOM in Windows
   PowerShell 5; use `[IO.File]::WriteAllText` or pwsh.
 - **Translations:** the code holds the English (`t("…")`, `f("…", …)`); the German of all of
-  it is in one file per crate, `src/i18n/de.rs` and `core/src/i18n/de.rs`, grouped by the file
+  it is in one file per crate (`src/i18n/de.rs`, `linux/src/i18n/de.rs`, `core/src/i18n/de.rs`, which
+  also has the texts both apps use), grouped by the file
   the texts are from. A test fails on a text in the code without its German. Another language
   would get its own file next to them.
 - **Wording in the UI:** plain, short, sentence case; say what happens ("Opens it in

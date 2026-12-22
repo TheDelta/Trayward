@@ -92,5 +92,5 @@ it.
   matches (folders are inboxes, `*.md` files in them unread, `done/*.md` handled).
 - The demo (`--demo`) has a made-up mailbox; switch the option on in the demo's settings to see it.
 - On Linux the tray's menu shows the same (`linux/src/view.rs`, the mailbox's state in
-  `linux/src/app/files.rs`), and Settings → Extensions its folder and inboxes; there, a folder is
+  `linux/src/app/files.rs`), and the settings' **Mailbox** page (once it's on) its folder and inboxes; there, a folder is
   pasted as its path or as the `file://` address a file manager copies (`mailbox::pasted`).

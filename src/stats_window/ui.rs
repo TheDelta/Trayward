@@ -597,14 +597,7 @@ fn normalize(points: &[(i64, f64)], x_min: i64, x_max: i64, y_max: f64) -> Vec<(
     keep.iter().filter_map(|&i| points.get(i)).map(at).collect()
 }
 
-pub(super) fn duration(secs: i64) -> String {
-    let m = secs.max(0) / 60;
-    match (m / 1440, (m % 1440) / 60, m % 60) {
-        (0, 0, m) => format!("{m}m"),
-        (0, h, m) => format!("{h}h {m:02}m"),
-        (d, h, _) => f("{0}d {1}h", &[&d, &h]),
-    }
-}
+pub(super) use crate::timefmt::duration;
 
 pub(super) fn percent(v: Option<f64>) -> String {
     v.map_or("–".into(), |v| format!("{:.0}%", v * 100.0))

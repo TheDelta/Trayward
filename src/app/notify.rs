@@ -6,6 +6,7 @@ use super::{
 };
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
+use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, timefmt};
 use std::collections::HashMap;
@@ -214,12 +215,12 @@ impl App {
         self.snoozed_until.is_some_and(|u| u > now()) || sound::quiet()
     }
 
-    /// A sound and a bubble when a session of another provider (`name`: Codex,
-    /// Copilot) starts needing the user or finishes.
-    pub(super) fn announce_other(&mut self, name: &str, before: &[codex::Session], next: &[codex::Session]) {
+    /// A sound and a bubble when a session of another provider (Codex, Copilot) starts needing the user or finishes.
+    pub(super) fn announce_other(&mut self, provider: Provider, before: &[codex::Session], next: &[codex::Session]) {
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
+        let name = provider.name();
         let before = |id: &str| before.iter().find(|s| s.id == id).map(|s| s.status);
         let changed = news(next.iter().filter_map(|s| before(&s.id).map(|prev| (s, prev, s.status))));
         let mut bubble = None;
@@ -407,7 +408,7 @@ impl App {
             .map(|(s, provider)| crate::mqtt::Listed {
                 name: s.project().to_string(),
                 status: s.status,
-                provider: if provider == "Codex" { "codex" } else { "copilot" },
+                provider: provider.key(),
             })
             .collect();
         let report = crate::mqtt::Report {

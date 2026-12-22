@@ -297,8 +297,8 @@ impl ItemState {
         Ok(msg.method_return())
     }
 
-    /// The view for the extension: the bars with their levels, the label, the tooltip, its lines
-    /// the menu doesn't have (the top bar has no tooltip: the extension shows them atop the menu)
+    /// The view for the extension: the bars with their levels, the label, the tooltip's
+    /// lines the menu doesn't have (the top bar has no tooltip: the extension shows them atop the menu)
     /// and the menu's entries with the ids a click names.
     fn panel_json(&self) -> serde_json::Value {
         let level = |used: Option<f64>| {
@@ -313,7 +313,6 @@ impl ItemState {
             "bars": self.view.bars,
             "levels": self.view.bars.map(level),
             "label": self.view.label,
-            "tooltip": self.view.tooltip,
             "details": self.view.details,
             "attention": self.view.attention,
             "items": items,

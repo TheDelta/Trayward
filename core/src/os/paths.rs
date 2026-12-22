@@ -51,6 +51,24 @@ impl PathRules {
     pub fn from_file_uri(self, decoded: &str) -> String {
         if self.windows { decoded.replace('/', "\\") } else { format!("/{decoded}") }
     }
+
+    /// The folder a pasted `file://` address names, by its host and its decoded path (with the `/`
+    /// in front): this PC's (no host, or `localhost`), or another PC's share, which only Windows has
+    /// a path for (none elsewhere).
+    pub fn from_file_address(self, host: &str, path: &str) -> Option<String> {
+        let here = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+        match (here, self.windows) {
+            // `file:///C:/work/box`: the drive's path, without the slash in front of it.
+            (true, true) => {
+                let drive = path.strip_prefix('/').filter(|d| d.as_bytes().get(1) == Some(&b':'));
+                Some(drive.unwrap_or(path).to_string())
+            }
+            (true, false) => Some(path.to_string()),
+            // `file://nas/share/box`: the share, as Windows names it.
+            (false, true) => Some(format!(r"\\{host}{}", path.replace('/', r"\"))),
+            (false, false) => None,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,13 +4,13 @@
 //! this crate goes through here and never calls a system API itself, so
 //! another system only needs its own module next to `windows`.
 //!
-//! - `windows/`: Windows (Win32, WinHTTP, SChannel). The one platform the app runs on today.
+//! - `windows/`: Windows (Win32, WinHTTP, SChannel). What the Windows app runs on.
 //! - `linux/`: Linux (`/proc`, inotify, the system's OpenSSL for TLS and certificates, the
-//!   Secret Service, the PC's addresses), for an app there; the few parts it has no own version
-//!   of (randomness and SHA-256, window titles) are `other.rs`'s.
+//!   Secret Service, the PC's addresses), for the Linux app; window titles, the one part it
+//!   has no own version of, are `other.rs`'s.
 //! - `other.rs`: plain fallbacks (UTC time, no process details, no HTTPS, TLS or
 //!   certificates), so this crate builds on any other system (CI checks FreeBSD); Linux
-//!   takes the few it has no own version of from here.
+//!   takes the one it has no own version of from here.
 //!
 //! What is the same everywhere (the clock, running a program, finding one on
 //! PATH, the user's folders) is in this file.

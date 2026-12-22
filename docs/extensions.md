@@ -13,7 +13,7 @@ as a service, by hand); Trayward never starts it.
 
 1. Settings → **Extensions** → **Your custom extensions**. This adds the **Custom extensions** page.
 2. Your program writes its file into `%LOCALAPPDATA%\Trayward\extensions\` (**Open** on that page
-   shows the folder); on Linux into `~/.local/share/trayward/extensions/` (Settings → Extensions).
+   shows the folder); on Linux into `~/.local/share/trayward/extensions/` (**Open** on the same page there).
 3. The file appears on that page with its label, id and description, switched off. Switch it on:
    its rows show in the tooltip and the flyout.
 

@@ -52,6 +52,9 @@ impl Kind {
     }
 }
 
+/// The idle minutes both apps offer until the user counts as away.
+pub const MINUTES: [u32; 4] = [5, 10, 15, 30];
+
 /// Away mode's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -86,29 +89,25 @@ pub struct Priorities {
 }
 
 impl Priorities {
-    /// Which of the two holds `service`'s priorities (ntfy's, then Gotify's): none for a service
-    /// that takes no priority. Reading and setting look it up this one way.
-    fn slot(service: crate::push::Service) -> Option<usize> {
+    /// `service`'s priorities: none for one that takes no priority.
+    fn of(&mut self, service: crate::push::Service) -> Option<&mut [Option<u8>; 3]> {
         match service {
-            crate::push::Service::Ntfy => Some(0),
-            crate::push::Service::Gotify => Some(1),
+            crate::push::Service::Ntfy => Some(&mut self.ntfy),
+            crate::push::Service::Gotify => Some(&mut self.gotify),
             crate::push::Service::Discord | crate::push::Service::Slack | crate::push::Service::Webhook => None,
         }
     }
 
     /// The priority `kind` goes to `service` with: none for one it doesn't take.
-    pub fn get(&self, service: crate::push::Service, kind: Kind) -> Option<u8> {
-        let kept = [&self.ntfy, &self.gotify];
-        let p = kept.get(Self::slot(service)?)?.get(kind as usize).copied().flatten()?;
+    pub fn get(mut self, service: crate::push::Service, kind: Kind) -> Option<u8> {
+        let p = self.of(service)?.get(kind as usize).copied().flatten()?;
         service.priorities().is_some_and(|r| r.contains(&p)).then_some(p)
     }
 
     /// Sets it; one the service doesn't take is its default.
     pub fn set(&mut self, service: crate::push::Service, kind: Kind, priority: Option<u8>) {
         let priority = priority.filter(|p| service.priorities().is_some_and(|r| r.contains(p)));
-        let kept = [&mut self.ntfy, &mut self.gotify];
-        let of_service = Self::slot(service).and_then(|at| kept.into_iter().nth(at));
-        if let Some(p) = of_service.and_then(|kept| kept.get_mut(kind as usize)) {
+        if let Some(p) = self.of(service).and_then(|kept| kept.get_mut(kind as usize)) {
             *p = priority;
         }
     }

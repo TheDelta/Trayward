@@ -163,23 +163,7 @@ pub fn parse(url: &str) -> Result<Broker, BadAddress> {
 
 /// Undoes `%xx` escapes in a user name or password.
 fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten();
-        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-            Some(v) => {
-                out.push(v);
-                i += 3;
-            }
-            None => {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&crate::percent::decoded(s)).into_owned()
 }
 
 /// This PC's name as it appears in topics: letters, digits, `-` and `_`. Asked for once: Linux's can
