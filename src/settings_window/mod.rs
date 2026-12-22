@@ -169,7 +169,9 @@ pub struct Model {
     /// What the update check says: "Up to date", "Checking…", an error.
     pub update_status: Status,
     /// How the mailbox's folder stands.
-    pub mailbox_folder: MailboxFolder,
+    pub mailbox_folder: trayward_core::mailbox::Folder,
+    /// The angle of the turning arrow while the folder is looked for.
+    pub mailbox_spin: u16,
     /// Why a pasted mailbox folder wasn't taken, if so.
     pub mailbox_note: Option<String>,
     /// The mailbox's inboxes.
@@ -251,30 +253,8 @@ impl Model {
     }
 }
 
-/// How the mailbox's folder stands, for its card.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MailboxFolder {
-    /// Being looked for; the spinner's angle.
-    Searching(u16),
-    /// In use: set by hand, or found.
-    Found { path: String, set: bool },
-    /// Not there: the folder set by hand, or none was found.
-    Missing(Option<String>),
-}
-
-/// One inbox of the mailbox, as the settings list it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct InboxRow {
-    pub name: String,
-    pub unread: usize,
-    /// How long the oldest unread message has waited, e.g. "14h".
-    pub waiting: Option<String>,
-    pub done: usize,
-    /// How long ago the last one was handled, e.g. "2h".
-    pub last_done: Option<String>,
-    /// A session runs in the project folder of this name.
-    pub session: bool,
-}
+/// One inbox of the mailbox, as the settings list it (the core's).
+pub use trayward_core::mailbox::InboxRow;
 
 /// A text field of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1051,7 +1031,8 @@ mod tests {
             mqtt_password_set: true,
             update_new: true,
             update_status: Status::new(Tone::Info, "Version 0.12.0 is out"),
-            mailbox_folder: MailboxFolder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
+            mailbox_folder: trayward_core::mailbox::Folder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
+            mailbox_spin: 0,
             mailbox_note: None,
             mailbox_inboxes: (0..9)
                 .map(|i| InboxRow {

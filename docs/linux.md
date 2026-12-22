@@ -204,6 +204,18 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
   long is left, so it's worked out from when the key was unlocked and your last signed commit in
   the sessions' repositories, as on Windows; Trayward only asks the agent, never unlocks or signs.
   The setting's line says what's missing when there's nothing to watch.
+- **The session mailbox** (off until you switch it on, in the settings' Extensions page), as on
+  Windows ([mailbox.md](mailbox.md)): for sessions that can't message each other, the menu shows
+  what's unread in a shared folder of Markdown messages, by inbox (how many, how long the oldest
+  has waited, the newest's sender and topic; a click opens the inbox in your file manager), and
+  `✉ 2` on the session whose inbox it is; the tooltip says what's unread and for whom. The folder
+  is found above the sessions' folders (`.claude-mailbox`), or pasted in the settings. Trayward
+  only reads it.
+- **Your own extensions** (off until you switch them on, in the settings' Extensions page), as on
+  Windows ([extensions.md](extensions.md)): programs of yours write a JSON file into
+  `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip, each file
+  once you switch it on. Trayward only reads the files: nothing in them is run, opened or sent
+  anywhere, and nothing they show can be clicked.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from
@@ -219,8 +231,9 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
 Claude Code hooks, hiding the sessions archived in VS Code, the GPG key timer, Codex and Copilot, how often the usage
 is asked for, starting at login and the language; on pages of their own GitLab and GitHub (merge
-and pull requests, the tools' logins, Trayward's tokens), the system monitor, away mode and its push service, MQTT and
-the web companion. A change applies at once.
+and pull requests, the tools' logins, Trayward's tokens), the system monitor, away mode and its push service, MQTT,
+the web companion, and the extensions (the session mailbox, with its folder and inboxes, and your own extensions,
+each file switched on by itself). A change applies at once.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
@@ -256,7 +269,6 @@ distribution's packages update it.
 
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
-- **The session mailbox** and **your own extensions** (Windows' Extensions page).
 - **The web companion's activity log**: what phones did and tried, in the settings.
 - **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
   from outside.

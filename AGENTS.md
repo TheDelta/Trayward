@@ -244,7 +244,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   lib.rs             what the two share
   main.rs, app/      `trayward-linux` (installed as `trayward`), the tray: its state and what each event does
                      (app/mod.rs: refreshing, sessions, notifications, the menu's clicks, away mode, MQTT,
-                     the other agents; tested), its wiring (app/run.rs: the bus, the readers, the loop)
+                     the other agents; tested; app/files.rs: the session mailbox and the user's own
+                     extensions), its wiring (app/run.rs: the bus, the readers, the loop)
   prefs.rs           its settings (~/.config/trayward/settings.json), read and written by both programs
   program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
@@ -252,12 +253,12 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   send.rs            typing from a phone into a session that runs in tmux: the core's decision and checks,
                      whether a session's terminal is tmux (found out on the side); a dialog read or answered
   live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
-  state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the live
-                     view's dialog; typed the same on both ends
+  state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the mailbox's
+                     inboxes, the extensions' files, the live view's dialog; typed the same on both ends
   sysmon.rs          the system monitor's readings: /proc, the network adapters, the disks, AMD's and NVIDIA's GPUs
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
-                     its pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs, their pages and the pairing
+                     its pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs, extensions.rs, their pages and the pairing
                      window; statistics.rs, a period, a project, a session, the weeks; lists.rs, its lists;
                      charts.rs, its charts; export.rs, saving a list as CSV; live.rs, a session's live view and its
                      dialog; format.rs)

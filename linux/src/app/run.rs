@@ -27,6 +27,47 @@ impl Forges {
     }
 }
 
+impl files::Mail {
+    /// Starts the mailbox's reader, looking as `prefs` say, above the sessions' `folders` (or in
+    /// the folder found before, `remembered`); what it reads goes to `events`.
+    fn spawn(
+        prefs: &Prefs,
+        folders: Arc<Mutex<Vec<String>>>,
+        remembered: Option<String>,
+        events: &Sender<Event>,
+    ) -> files::Mail {
+        let mail = files::Mail::new(prefs);
+        let to = events.clone();
+        trayward_core::mailbox::spawn(
+            move |snap| {
+                let _ = to.send(Event::Mailbox(Box::new(snap)));
+            },
+            mail.on.clone(),
+            mail.poke.clone(),
+            mail.dir.clone(),
+            folders,
+            remembered.map(PathBuf::from),
+        );
+        mail
+    }
+}
+
+impl files::Own {
+    /// Starts the reader of the user's own extensions, reading while `prefs` say so.
+    fn spawn(prefs: &Prefs, events: &Sender<Event>) -> files::Own {
+        let own = files::Own::new(prefs);
+        let to = events.clone();
+        trayward_core::extensions::spawn(
+            move |snap| {
+                let _ = to.send(Event::Extensions(Box::new(snap)));
+            },
+            own.on.clone(),
+            own.poke.clone(),
+        );
+        own
+    }
+}
+
 impl Readers {
     /// Starts the readers, looking as `prefs` say; what they read goes to `events`.
     fn spawn(prefs: &Prefs, events: &Sender<Event>) -> Readers {
@@ -138,6 +179,9 @@ impl App {
         let readers = Readers::spawn(&prefs, &events);
         let saved = store::load();
         let forges = Forges::spawn(prefs.forge, &events);
+        // The mailbox is looked for above the sessions' folders, as merge requests are asked for.
+        let mail = files::Mail::spawn(&prefs, forges.folders.clone(), saved.mailbox_found.clone(), &events);
+        let own = files::Own::spawn(&prefs, &events);
         let to = events.clone();
         let monitor_on = trayward_core::sysmon::spawn::<crate::sysmon::Sampler>(move |sample| {
             let _ = to.send(Event::Monitor(Box::new(sample)));
@@ -178,6 +222,8 @@ impl App {
             web,
             forges,
             monitor_on,
+            mail,
+            own,
             events,
         })
     }
