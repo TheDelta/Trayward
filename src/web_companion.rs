@@ -6,8 +6,7 @@
 
 use crate::i18n::{f, t};
 use crate::pair_window::{self, Shown};
-use crate::settings_window::{ActivityRow, DeviceRow, Status, Tone};
-use crate::web::activity::{Activity, Entry, Kind};
+use crate::settings_window::{DeviceRow, Status, Tone};
 use crate::web::cert::fingerprint_text;
 use crate::web::companion::{CertInfo, Code, Phase, Report, State, base_url, pair_url};
 use crate::web::pairing::{Asking, Device};
@@ -33,11 +32,6 @@ pub fn status(state: &State) -> Status {
     }
 }
 
-/// Whether a phone can pair now: it listens, with a certificate.
-pub fn listening(state: &State) -> bool {
-    matches!(state.phase, Phase::Listening(_)) && state.cert.is_some()
-}
-
 /// The paired devices as the settings list them, the newest first: name, when paired
 /// (a date), when last seen (how long ago).
 pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
@@ -56,75 +50,7 @@ pub fn device_rows(devices: &[Device], now_ms: i64) -> Vec<DeviceRow> {
         .collect()
 }
 
-/// The activity log as the settings list it, the newest first: who did what (a headline in
-/// the words of the PC's bubbles), and when, in which session, why not, how often; in its tone.
-pub fn activity_rows(log: &Activity, now_ms: i64) -> Vec<ActivityRow> {
-    log.newest().map(|e| activity_row(e, now_ms)).collect()
-}
-
-fn activity_row(e: &Entry, now_ms: i64) -> ActivityRow {
-    let device = phone(&e.device);
-    let headline = match (e.kind, e.done) {
-        (Kind::Sent, true) => f("{0} sent: {1}", &[&device, &e.what]),
-        (Kind::Sent, false) => f("{0}'s text wasn't sent: {1}", &[&device, &e.what]),
-        (Kind::Answered, true) => f("{0} answered: {1}", &[&device, &e.what]),
-        (Kind::Answered, false) => f("{0}'s answer wasn't given: {1}", &[&device, &e.what]),
-        (Kind::Stopped, true) => f("{0} stopped the turn", &[&device]),
-        (Kind::Stopped, false) => f("{0} couldn't stop the turn", &[&device]),
-        (Kind::WrongPin, _) => match e.what.parse::<u32>() {
-            Ok(1) => f("{0} sent a wrong PIN: 1 try left", &[&device]),
-            Ok(left) => f("{0} sent a wrong PIN: {1} tries left", &[&device, &left]),
-            Err(_) => f("{0} sent a wrong PIN", &[&device]),
-        },
-        // How many wrong PINs it took then, if logged; else today's number.
-        (Kind::SendTaken, _) => {
-            let tries = e.what.parse::<u32>().unwrap_or(crate::web::send::PIN_TRIES);
-            f("{0} may no longer send text: {1} wrong PINs", &[&device, &tries])
-        }
-        (Kind::Pair, true) => f("{0} asked to pair: allowed on the PC", &[&device]),
-        (Kind::Pair, false) => f("{0} asked to pair and wasn't", &[&device]),
-        (Kind::Other, _) => f("{0}: something a newer version of Trayward logged", &[&device]),
-    };
-    let when =
-        format!("{} {}", trayward_core::os::local_date(e.at / 1000), trayward_core::os::local_time(e.at / 1000, false));
-    let mut parts = vec![when];
-    // A minute old at most; one from the future (the clock was set back) has its time.
-    if (0..60_000).contains(&(now_ms - e.at)) {
-        parts[0] = t("just now").to_string();
-    }
-    if !e.session.is_empty() {
-        parts.push(e.session.clone());
-    }
-    if !e.from.is_empty() {
-        parts.push(f("from {0}", &[&e.from]));
-    }
-    if !e.why.is_empty() {
-        parts.push(e.why.clone());
-    }
-    if e.count > 1 {
-        // The same day: its time; since another day: with its date.
-        let (first, at) = (e.first / 1000, e.at / 1000);
-        let date = trayward_core::os::local_date(first);
-        let since = if date == trayward_core::os::local_date(at) {
-            trayward_core::os::local_time(first, false)
-        } else {
-            format!("{date} {}", trayward_core::os::local_time(first, false))
-        };
-        parts.push(f("{0} times since {1}", &[&e.count, &since]));
-    }
-    let tone = match (e.kind, e.done) {
-        (Kind::WrongPin | Kind::SendTaken, _) => Tone::Bad,
-        (Kind::Other, _) => Tone::Info,
-        (_, true) => Tone::Good,
-        (_, false) => Tone::Warn,
-    };
-    ActivityRow { headline, detail: parts.join(" · "), tone }
-}
-
-/// A device's name, or "A phone" when it gave none.
-fn phone(name: &str) -> String {
-    if name.is_empty() { t("A phone").to_string() } else { name.to_string() }
-}
+use trayward_core::web::activity::phone;
 
 /// When a device was last seen, `secs` ago: "seen just now", "seen 4m ago".
 fn seen(secs: i64) -> String {
@@ -267,7 +193,7 @@ pub fn after(pairing: Option<Pairing>, report: &Report, known: &[String]) -> (Op
         (
             Some(Pairing::Making | Pairing::Ready(_) | Pairing::Asking(..) | Pairing::Allowed { .. }),
             Report::State(s),
-        ) if !listening(s) => (Some(stopped()), false),
+        ) if !s.listening() => (Some(stopped()), false),
         (Some(Pairing::Ready(code)), Report::Asking(Some(asking))) => {
             (Some(Pairing::Asking(code, asking.clone())), false)
         }
@@ -348,38 +274,6 @@ pub fn demo_devices(now_ms: i64) -> Vec<Device> {
     vec![phone("d1", "Pixel 9", 12 * day, 4 * 60_000), phone("d2", "iPad", 40 * day, 3 * day)]
 }
 
-/// The demo's made-up activity log: a few texts, an answer, a stop, a wrong PIN, a request
-/// to pair.
-pub fn demo_activity(now_ms: i64) -> Activity {
-    let min = 60_000;
-    let entry = |kind, ago: i64, done: bool| Entry { done, device: "Pixel 9".into(), ..Entry::new(kind, now_ms - ago) };
-    let mut log = Activity::default();
-    for e in [
-        Entry { device: "iPad".into(), from: "192.168.1.31".into(), ..entry(Kind::Pair, 3 * 24 * 60 * min, true) },
-        Entry { what: "2".into(), ..entry(Kind::WrongPin, 26 * 60 * min, false) },
-        Entry {
-            session: "web-shop".into(),
-            what: "run the tests and fix what fails".into(),
-            ..entry(Kind::Sent, 95 * min, true)
-        },
-        Entry {
-            session: "web-shop".into(),
-            what: "Yes · Bash command · npm test".into(),
-            ..entry(Kind::Answered, 80 * min, true)
-        },
-        Entry {
-            session: "api".into(),
-            what: "also update the changelog".into(),
-            why: t("The session was working on a turn, so nothing was typed.").into(),
-            ..entry(Kind::Sent, 40 * min, false)
-        },
-        Entry { session: "api".into(), ..entry(Kind::Stopped, 12 * min, true) },
-    ] {
-        log.add(e, now_ms);
-    }
-    log
-}
-
 /// A made-up pairing code for the demo's QR code: it pairs nothing.
 pub fn demo_code(port: u16, now_ms: i64) -> Code {
     let cert = demo_cert();
@@ -426,9 +320,9 @@ mod tests {
             status(&listening),
             Status::new(Tone::Good, "Listening on https://192.168.1.20:47832, https://[fd00::20]:47832")
         );
-        assert!(super::listening(&listening));
+        assert!(listening.listening());
         assert_eq!(address(&listening), "https://192.168.1.20:47832");
-        assert!(!super::listening(&State { cert: None, ..listening.clone() }));
+        assert!(!State { cert: None, ..listening.clone() }.listening());
         for (phase, public, tone, text) in [
             (Phase::Off, &[][..], Tone::Busy, "Starting…"),
             (Phase::Starting, &[], Tone::Busy, "Starting…"),
@@ -450,7 +344,7 @@ mod tests {
         ] {
             let s = state(phase, public);
             assert_eq!(status(&s), Status::new(tone, text));
-            assert!(!super::listening(&s));
+            assert!(!s.listening());
             assert_eq!(address(&s), "");
         }
         // On a private network, but with global addresses only: not listened on, and why.
@@ -653,7 +547,7 @@ mod tests {
     #[test]
     fn the_demo_makes_everything_up() {
         let s = demo_state(47832);
-        assert!(listening(&s));
+        assert!(s.listening());
         assert_eq!(address(&s), "https://192.168.1.20:47832");
         let code = demo_code(47832, NOW);
         assert_eq!(code.url.expose(), "https://192.168.1.20:47832/#pair=demo-code-pairs-nothing");
@@ -680,85 +574,5 @@ mod tests {
             assert!(shown.ends_with(&format!(" {year}")), "{shown}");
             assert_eq!(shown, format!("{} {year}", trayward_core::os::local_date(unix)));
         }
-    }
-
-    /// The log as the settings list it: the newest first, in the bubbles' words, its tone; when,
-    /// where, from where, why not, how often.
-    #[test]
-    fn lists_the_activity_newest_first() {
-        let now = 1_800_000_000_000;
-        let rows = activity_rows(&demo_activity(now), now);
-        assert_eq!(rows.len(), 6);
-        assert_eq!(rows[0].headline, "Pixel 9 stopped the turn");
-        assert_eq!(rows[0].tone, Tone::Good);
-        assert!(rows[0].detail.ends_with(" · api"), "{}", rows[0].detail);
-        let refused = &rows[1];
-        assert_eq!(refused.headline, "Pixel 9's text wasn't sent: also update the changelog");
-        assert_eq!(refused.tone, Tone::Warn);
-        assert!(refused.detail.ends_with("The session was working on a turn, so nothing was typed."));
-        assert!(rows[2].headline.starts_with("Pixel 9 answered: Yes · Bash command"));
-        let wrong = &rows[4];
-        assert_eq!((wrong.headline.as_str(), wrong.tone), ("Pixel 9 sent a wrong PIN: 2 tries left", Tone::Bad));
-        let paired = &rows[5];
-        assert_eq!(paired.headline, "iPad asked to pair: allowed on the PC");
-        assert!(paired.detail.ends_with(" · from 192.168.1.31"), "{}", paired.detail);
-        // A minute old at most: just now. Repeats: how often, since when.
-        let mut log = Activity::default();
-        let pin = |at| Entry { device: String::new(), what: "x".into(), ..Entry::new(Kind::WrongPin, at) };
-        log.add(pin(now - 600_000), now);
-        log.add(pin(now - 30_000), now);
-        let row = &activity_rows(&log, now)[0];
-        assert_eq!(row.headline, "A phone sent a wrong PIN");
-        // The same day: the time alone, no weekday.
-        let since = trayward_core::os::local_time((now - 600_000) / 1000, false);
-        assert_eq!(row.detail, format!("just now · 2 times since {since}"));
-        // From the future (the clock was set back): its date and time, not "just now".
-        let ahead = activity_row(&pin(now + 3_600_000), now);
-        assert!(!ahead.detail.starts_with("just now"), "{}", ahead.detail);
-        let when = trayward_core::os::local_time((now + 3_600_000) / 1000, false);
-        assert!(ahead.detail.ends_with(&when), "{}", ahead.detail);
-        // Since another day: with its date.
-        let first = now - 48 * 3_600_000;
-        let row = activity_row(&Entry { count: 9, first, ..pin(now) }, now);
-        let date = trayward_core::os::local_date(first / 1000);
-        assert!(row.detail.contains(&format!("9 times since {date} ")), "{}", row.detail);
-        // Not paired; a kind a newer version logged; lost the right.
-        for (kind, done, headline, tone) in [
-            (Kind::Pair, false, "P asked to pair and wasn't", Tone::Warn),
-            (Kind::Other, false, "P: something a newer version of Trayward logged", Tone::Info),
-            (Kind::SendTaken, false, "P may no longer send text: 5 wrong PINs", Tone::Bad),
-            (Kind::WrongPin, false, "P sent a wrong PIN", Tone::Bad),
-            (Kind::Stopped, false, "P couldn't stop the turn", Tone::Warn),
-            (Kind::Answered, false, "P's answer wasn't given: No", Tone::Warn),
-            (Kind::Sent, true, "P sent: No", Tone::Good),
-        ] {
-            let e = Entry { done, device: "P".into(), what: "No".into(), ..Entry::new(kind, now) };
-            let row = activity_row(&e, now);
-            assert_eq!((row.headline.as_str(), row.tone), (headline, tone), "{kind:?}");
-        }
-        // One try left: singular. Lost the right after the number of tries logged with it.
-        for (kind, what, headline) in [
-            (Kind::WrongPin, "1", "P sent a wrong PIN: 1 try left"),
-            (Kind::WrongPin, "0", "P sent a wrong PIN: 0 tries left"),
-            (Kind::SendTaken, "3", "P may no longer send text: 3 wrong PINs"),
-            (Kind::SendTaken, "", "P may no longer send text: 5 wrong PINs"),
-        ] {
-            let e = Entry { device: "P".into(), what: what.into(), ..Entry::new(kind, now) };
-            assert_eq!(activity_row(&e, now).headline, headline, "{kind:?} {what:?}");
-        }
-    }
-
-    #[test]
-    fn lists_the_activity_in_german() {
-        crate::i18n::set(crate::i18n::Choice::German);
-        let now = 1_800_000_000_000;
-        let rows = activity_rows(&demo_activity(now), now);
-        assert_eq!(rows[0].headline, "Pixel 9 hat den Durchgang gestoppt", "the bubble's own words");
-        assert_eq!(rows[4].headline, "Pixel 9 sandte eine falsche PIN: noch 2 Versuche");
-        let pin = |what: &str| Entry { device: "P".into(), what: what.into(), ..Entry::new(Kind::WrongPin, now) };
-        assert_eq!(activity_row(&pin("1"), now).headline, "P sandte eine falsche PIN: noch 1 Versuch");
-        let taken = Entry { device: "P".into(), what: "3".into(), ..Entry::new(Kind::SendTaken, now) };
-        assert_eq!(activity_row(&taken, now).headline, "P darf keinen Text mehr senden: 3 falsche PINs");
-        crate::i18n::set(crate::i18n::Choice::English);
     }
 }

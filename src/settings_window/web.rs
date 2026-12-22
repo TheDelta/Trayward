@@ -35,7 +35,7 @@ pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) ->
         l.desc_style = Some(DescStyle { color: tone_color(&l.pal, status.tone), spin: None });
         // Pairing needs it to listen: its button is there only then.
         let mut buttons = vec![("Port".to_string(), Action::Edit(Form::WebPort), false)];
-        if web_companion::listening(&web.state) {
+        if web.state.listening() {
             buttons.push(("Pair a phone".to_string(), Action::PairPhone, true));
         }
         y += l.buttons_card_h(y, H, "Address", &status.text, &buttons)?;
@@ -50,7 +50,7 @@ pub(super) fn page(l: &mut Layout, m: &Model, mut y: f32, form: Option<Form>) ->
         Some(Form::WebDevices(at)) => at,
         _ => 0,
     };
-    y = devices(l, &web.devices, at, m.prefs.web_send, web_companion::listening(&web.state), y)?;
+    y = devices(l, &web.devices, at, m.prefs.web_send, web.state.listening(), y)?;
     certificate(l, m, y)?;
     Ok(())
 }

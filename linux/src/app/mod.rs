@@ -82,6 +82,8 @@ enum Event {
     WebJob(Box<web::page::Job>, crate::send::Reply, Instant),
     /// A job's keys are through: what they did.
     WebTyped(Box<(web::page::Job, trayward_core::terminal::Typed)>),
+    /// A dialog read for a phone (for the activity log: what an answer to it approved).
+    WebDialog(Box<web::screen::Dialog>),
     /// What GitLab and GitHub say of the sessions' branches and the user's requests.
     Forge(Box<forge::Snapshot>),
     /// The system monitor's second.
@@ -94,6 +96,16 @@ enum Event {
     LiveDialog(String, Option<Box<trayward_core::web::screen::Dialog>>, u64),
     /// An answer picked in the live view is through: the session, the option, what the keys did.
     LiveAnswered(Box<(String, String, trayward_core::terminal::Typed)>),
+}
+
+impl Event {
+    /// What the tray hears of a phone's job done on its thread.
+    fn after(after: crate::send::After) -> Event {
+        match after {
+            crate::send::After::Typed(job, typed) => Event::WebTyped(Box::new((job, typed))),
+            crate::send::After::Read(dialog) => Event::WebDialog(Box::new(dialog)),
+        }
+    }
 }
 
 /// The reader of merge and pull requests (the core's), and what it's told.
@@ -210,6 +222,9 @@ struct App {
     web: Option<crate::web::Web>,
     /// The PIN phones send text with, once read from the Secret Service.
     web_pin: Option<web::send::Pin>,
+    /// What the activity log remembers between the companion's reports (the log itself is kept
+    /// in `saved`).
+    web_log: web::activity::Recorder,
     /// The jobs phones hand over: which sessions keys go into, which run in tmux.
     sending: crate::send::Sending,
     /// How long the GPG signing key stays unlocked, as far as is known.
@@ -339,6 +354,7 @@ impl App {
             cache_warned: HashMap::new(),
             web: parts.web,
             web_pin: None,
+            web_log: Default::default(),
             sending: crate::send::Sending::default(),
             gpg_check: None,
             forges: parts.forges,
@@ -574,6 +590,13 @@ impl App {
             Action::LiveAnswer(id, number) => self.answer_live(&id, number),
             Action::Reload => self.reload(),
             Action::Web(ask) => {
+                match ask {
+                    // Logged once the companion says whether the answer counted.
+                    crate::web::Ask::Answer(_) => self.web_log.answering(),
+                    // Forgetting the companion clears its log too, as on Windows.
+                    crate::web::Ask::ClearLog | crate::web::Ask::Forget => self.clear_web_log(),
+                    _ => {}
+                }
                 if let Some(web) = &mut self.web {
                     web.ask(ask);
                 }
@@ -764,6 +787,7 @@ impl App {
                 self.live.pressed(job.session());
                 self.job_ended(&job, trayward_core::terminal::typed_why(jobs::Ask::of(&job).press(), &typed), conn);
             }
+            Event::WebDialog(dialog) => self.web_log.dialog(&dialog),
             Event::Forge(snap) => self.on_forge(*snap),
             Event::LiveDialog(id, dialog, started) => {
                 let pressing = self.sending.pressing(&id);
@@ -838,6 +862,11 @@ impl App {
             self.request_snapshot(false);
         }
         self.announce_freed(conn);
+        // The activity log's old entries go also while no phone does anything (as on Windows).
+        if !demo::active() && self.saved.web_activity.prune(os::now_ms()) {
+            self.save();
+            self.changed = true;
+        }
         self.summarize_week();
         self.warn_caches(conn);
         self.send_away(None);
@@ -1088,8 +1117,8 @@ impl App {
         };
         let id = job.session().to_string();
         let to = self.events.clone();
-        let through = move |job, typed| {
-            let _ = to.send(Event::WebTyped(Box::new((job, typed))));
+        let through = move |after| {
+            let _ = to.send(Event::after(after));
         };
         let session = self.saved.sessions.get(&id);
         if let Some(why) = self.sending.job(job.clone(), reply, deadline, session, &switches, through) {
@@ -1098,10 +1127,14 @@ impl App {
     }
 
     /// A phone's job ended: done, or not and why (`failed`), in a notification, whatever the
-    /// notification settings: nothing is typed unseen.
-    fn job_ended(&self, job: &web::page::Job, failed: Option<String>, conn: &LocalConnection) {
+    /// notification settings: nothing is typed unseen; and in the activity log.
+    fn job_ended(&mut self, job: &web::page::Job, failed: Option<String>, conn: &LocalConnection) {
         let Some(headline) = jobs::headline(job, failed.is_none()) else { return };
         let id = job.session();
+        let name = self.saved.sessions.get(id).map(sessions::Session::display_name).unwrap_or_default();
+        if let Some(entry) = self.web_log.job(job, &name, failed.clone(), os::now_ms()) {
+            self.log_web(entry);
+        }
         let session = self.saved.sessions.get(id).map(|s| match s.description() {
             Some(about) => format!("{} · {about}", s.display_name()),
             None => s.display_name(),
@@ -1113,6 +1146,17 @@ impl App {
     /// What the web companion reports: devices to save, a phone that asks to pair (said in a
     /// notification: the settings window answers it).
     fn on_web(&mut self, report: web::companion::Report, conn: &LocalConnection) {
+        if self.web.is_none() {
+            return;
+        }
+        if let Some(entry) = self.web_log.report(&report, os::now_ms()) {
+            self.log_web(entry);
+        }
+        if let web::companion::Report::SendTaken(phone) = &report {
+            // Said even with notifications off, as each job is: a phone tried PINs.
+            let (headline, body) = web::activity::taken_notice(&phone.name);
+            notify::show(conn, &headline, &body, self.sound(Kind::NeedsYou));
+        }
         let Some(web) = &mut self.web else { return };
         let asked = web.asking().map(|a| a.check.clone());
         if let Some(devices) = web.report(report) {
@@ -1128,10 +1172,34 @@ impl App {
         }
     }
 
+    /// Adds `entry` to the activity log (never in the demo, which keeps nothing), and saves it.
+    fn log_web(&mut self, entry: web::activity::Entry) {
+        if demo::active() {
+            return;
+        }
+        self.saved.web_activity.add(entry, os::now_ms());
+        self.save();
+        self.changed = true;
+    }
+
+    /// Forgets the activity log (the user agreed, in the settings window).
+    fn clear_web_log(&mut self) {
+        if demo::active() || self.saved.web_activity.is_empty() {
+            return;
+        }
+        self.saved.web_activity.clear();
+        self.save();
+        self.changed = true;
+    }
+
     /// The page's status (what the menu shows: the limits and the sessions) and the live views
     /// phones follow; how the companion stands for the settings window.
     fn publish_web(&mut self, item: &Item, conn: &LocalConnection) {
         if self.web.is_none() {
+            // The demo's window shows a made-up activity log, as on Windows; nothing listens.
+            if demo::active() {
+                item.set_web(conn, crate::web::demo_json(os::now_ms()));
+            }
             return;
         }
         let status = self.web_status();
@@ -1146,7 +1214,7 @@ impl App {
             let Some(web) = &mut self.web else { return };
             web.publish(&status, at);
             web.follow(finders, &post);
-            web.json(&self.saved.web_devices, at)
+            web.json(&self.saved.web_devices, &self.saved.web_activity, at)
         };
         item.set_web(conn, json);
     }
@@ -1918,6 +1986,77 @@ mod tests {
         t.app.handle(Event::WebFeed("a".into(), 1, serde_json::Value::Null), &t.conn);
         assert!(!t.app.web_sending());
         t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
+    }
+
+    /// What phones did and tried goes into the activity log, as on Windows: wrong PINs, a right
+    /// lost (said on the PC too), a request to pair answered, an answer with what it approved;
+    /// the window clears it, and old entries go by themselves.
+    #[test]
+    fn what_phones_did_is_logged() {
+        use trayward_core::web::activity::{Entry, Kind};
+        use trayward_core::web::companion::Report;
+        use trayward_core::web::pairing::Asking;
+        use trayward_core::web::router::{Answer, Phone};
+        use trayward_core::web::screen::{Choice, Dialog};
+        trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+        let Some(mut t) = Test::new(Prefs { web: true, ..Prefs::default() }) else { return };
+        let report = |t: &mut Test, r: Report| t.app.handle(Event::Web(Box::new(r)), &t.conn);
+        // Without the companion (the demo's case) nothing is logged.
+        report(&mut t, Report::WrongPin(Phone::default(), 4));
+        assert!(t.app.saved.web_activity.is_empty());
+        let store = t._dir.path().join("certs");
+        t.app.web = Some(crate::web::Web::start_in(&store.to_string_lossy(), Vec::new(), |_| {}));
+        let phone = Phone { id: "d1".into(), name: "Pixel".into() };
+        report(&mut t, Report::WrongPin(phone.clone(), 2));
+        report(&mut t, Report::SendTaken(phone.clone()));
+        assert!(t.shown(1).iter().any(|s| s.contains("Pixel may no longer send text: 5 wrong PINs")));
+        // A phone asks to pair and is allowed in the window: logged once the companion says it counted.
+        let asking =
+            Asking { name: "iPad".into(), from: "192.168.1.31".parse().unwrap(), expires: i64::MAX, check: "1".into() };
+        report(&mut t, Report::Asking(Some(asking)));
+        t.app.act(Action::Web(crate::web::Ask::Answer(true)), &t.conn);
+        report(&mut t, Report::Asking(None));
+        report(&mut t, Report::Answered { allow: true, counted: true });
+        // A dialog read for a phone, then answered: what the answer approved.
+        t.hook("a", "Notification", Some("permission_prompt"));
+        let dialog = Dialog {
+            text: vec!["Bash command".into(), "npm test".into()],
+            options: vec![Choice { number: 1, label: "Yes".into(), typed: false }],
+            ..Default::default()
+        };
+        let key = dialog.key().unwrap();
+        t.app.handle(Event::after(crate::send::After::Read(dialog)), &t.conn);
+        let answer = Answer { number: 1, label: "Yes".into(), key, text: None, tab: None };
+        let job = web::page::Job::Answer("a".into(), answer, phone);
+        t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);
+        let log: Vec<(Kind, bool, String)> =
+            t.app.saved.web_activity.entries.iter().map(|e| (e.kind, e.done, e.what.clone())).collect();
+        assert_eq!(
+            log,
+            [
+                (Kind::WrongPin, false, "2".to_string()),
+                (Kind::SendTaken, false, "5".to_string()),
+                (Kind::Pair, true, String::new()),
+                (Kind::Answered, true, "Yes · Bash command · npm test".to_string()),
+            ]
+        );
+        assert_eq!(t.app.saved.web_activity.entries[3].session, "a", "its name, as on Windows");
+        t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
+        // Old entries go on the tick; the window's Clear log forgets the rest.
+        let old = Entry { device: "Old".into(), ..Entry::new(Kind::Stopped, os::now_ms()) };
+        t.app.saved.web_activity.add(old, os::now_ms());
+        t.app.saved.web_activity.entries.last_mut().unwrap().at = 0;
+        t.app.tick(&t.conn);
+        assert_eq!(t.app.saved.web_activity.len(), 4, "a month old: gone");
+        t.app.act(Action::Web(crate::web::Ask::ClearLog), &t.conn);
+        assert!(t.app.saved.web_activity.is_empty());
+        // Forgetting the companion clears it too.
+        report(&mut t, Report::WrongPin(Phone::default(), 1));
+        t.app.act(Action::Web(crate::web::Ask::Forget), &t.conn);
+        assert!(t.app.saved.web_activity.is_empty());
+        if let Some(web) = t.app.web.take() {
+            web.stop();
+        }
     }
 
     #[test]

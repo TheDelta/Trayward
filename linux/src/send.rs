@@ -24,6 +24,14 @@ use trayward_core::web::screen::Dialog;
 /// Where the tray says what became of a job (the server's thread waits there).
 pub type Reply = Sender<Result<Done, NotNow>>;
 
+/// What the tray hears of a job done on its thread: what a job's keys did, or the dialog read
+/// for a phone (kept for the activity log: what an answer to it approved).
+#[derive(Debug, PartialEq)]
+pub enum After {
+    Typed(Job, Typed),
+    Read(Dialog),
+}
+
 /// A session's Claude Code as keys reach it: its process and that one's start time (clock
 /// ticks since the PC started), without which its pid may be another's by now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -140,7 +148,7 @@ impl Sending {
     /// A phone's job for session `s`: decided ([`jobs::admit`]) and, if it's done, done on a
     /// thread of its own, in time for the server (`deadline`, when it stops waiting for the
     /// start). What became of it goes to `reply` and, for keys, to `through` (with the job and
-    /// what the keys did). Not done: why, for the PC to show (none when sending is off).
+    /// what the keys did; a dialog read, as read). Not done: why, for the PC to show (none when sending is off).
     pub fn job(
         &mut self,
         job: Job,
@@ -148,7 +156,7 @@ impl Sending {
         deadline: Instant,
         s: Option<&Session>,
         switches: &Switches,
-        through: impl FnOnce(Job, Typed) + Send + 'static,
+        through: impl FnOnce(After) + Send + 'static,
     ) -> Option<String> {
         let place = s.and_then(place).filter(|p| switches.sending && self.reach.tmux(*p));
         let situation = Situation {
@@ -177,7 +185,7 @@ impl Sending {
                 Err(typed) => {
                     let _ = reply.send(Err(jobs::not_now(&typed)));
                     if ask.presses() {
-                        through(job, typed);
+                        through(After::Typed(job, typed));
                     }
                     return;
                 }
@@ -189,12 +197,15 @@ impl Sending {
                 Job::Stop(..) => keys::stop_checked(&pane),
                 Job::Look(_) => {
                     let read = keys::dialog_of(&pane).and_then(|d| d.ok_or(Typed::NoDialog));
+                    if let Ok(dialog) = &read {
+                        through(After::Read(dialog.clone()));
+                    }
                     let _ = reply.send(read.map(Done::Dialog).map_err(|typed| jobs::not_now(&typed)));
                     return;
                 }
             };
             let _ = reply.send(jobs::outcome(ask, &typed));
-            through(job, typed);
+            through(After::Typed(job, typed));
         });
         None
     }
@@ -288,13 +299,13 @@ mod tests {
         let off = Switches { kept: true, sending: false, answering: false };
         let s = session("cli", Some(u32::MAX), Some(1));
         let later = Instant::now() + Duration::from_secs(4);
-        assert_eq!(sending.job(job.clone(), reply.clone(), later, Some(&s), &off, |_, _| {}), None);
+        assert_eq!(sending.job(job.clone(), reply.clone(), later, Some(&s), &off, |_| {}), None);
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Elsewhere));
         let on = Switches { kept: true, sending: true, answering: false };
-        assert!(sending.job(job.clone(), reply.clone(), later, None, &on, |_, _| {}).is_some());
+        assert!(sending.job(job.clone(), reply.clone(), later, None, &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Gone));
         // Its terminal not known to be tmux (yet): not here.
-        assert!(sending.job(job, reply, later, Some(&s), &on, |_, _| {}).is_some());
+        assert!(sending.job(job, reply, later, Some(&s), &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Elsewhere));
     }
 
@@ -395,16 +406,26 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
     /// A job for `s` with every switch on, and nobody at the PC: what the phone is told, and what
     /// the keys did (none for a read).
     fn run(sending: &mut Sending, job: Job, s: &Session) -> (Result<Done, NotNow>, Option<Typed>) {
+        let (said, after) = run_after(sending, job, s);
+        let typed = match after {
+            Some(After::Typed(_, typed)) => Some(typed),
+            _ => None,
+        };
+        (said, typed)
+    }
+
+    /// [`run`], with what the tray hears of the job.
+    fn run_after(sending: &mut Sending, job: Job, s: &Session) -> (Result<Done, NotNow>, Option<After>) {
         let (reply, answer) = std::sync::mpsc::channel();
-        let (done, typed) = std::sync::mpsc::channel();
+        let (done, after) = std::sync::mpsc::channel();
         let on = Switches { kept: true, sending: true, answering: true };
         let deadline = Instant::now() + jobs::START_BY;
-        let refused = sending.job(job, reply, deadline, Some(s), &on, move |_, t| {
-            let _ = done.send(t);
+        let refused = sending.job(job, reply, deadline, Some(s), &on, move |a| {
+            let _ = done.send(a);
         });
         assert_eq!(refused, None);
         let said = answer.recv_timeout(jobs::SEND_WAIT).unwrap();
-        (said, typed.recv_timeout(Duration::from_secs(1)).ok())
+        (said, after.recv_timeout(Duration::from_secs(1)).ok())
     }
 
     /// A Sending that asks the test's PC, once it knows the pane is tmux (found out on the side,
@@ -435,7 +456,7 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
         sending.through(&job(text), &Typed::Sent);
         let (reply, answer) = std::sync::mpsc::channel();
         let on = Switches { kept: true, sending: true, answering: true };
-        assert!(sending.job(job("more"), reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_, _| {}).is_some());
+        assert!(sending.job(job("more"), reply, Instant::now() + jobs::START_BY, Some(&s), &on, |_| {}).is_some());
         assert_eq!(answer.recv().unwrap(), Err(NotNow::Busy));
         assert_eq!(pane.read().concat(), format!("{text}\r"));
     }
@@ -458,9 +479,9 @@ tmux -L "$s" display-message -p '#{pane_pid}'"#;
         let s = pane.session(Status::NeedsInput);
         let at = place(&s).unwrap();
         let mut sending = sending_for(&s);
-        let (said, typed) = run(&mut sending, Job::Look("s1".into()), &s);
+        let (said, after) = run_after(&mut sending, Job::Look("s1".into()), &s);
         let Ok(Done::Dialog(dialog)) = said else { panic!("no dialog read: {said:?}") };
-        assert_eq!(typed, None, "reading presses nothing");
+        assert_eq!(after, Some(After::Read(dialog.clone())), "reading presses nothing; the tray keeps what was read");
         assert_eq!(look(at).as_ref(), Some(&dialog), "the live view reads the same");
         let no = dialog.answers().iter().find(|c| c.label == "No").map(|c| c.number).unwrap();
         let no_answer = Answer { number: no, label: "No".into(), key: dialog.key().unwrap(), text: None, tab: None };

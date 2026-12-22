@@ -276,6 +276,7 @@ impl ItemState {
             }
             "Renew" => Ask::Renew,
             "Forget" => Ask::Forget,
+            "ClearLog" => Ask::ClearLog,
             _ => return Err(MethodErr::no_method(&member)),
         };
         self.clicks.push(Action::Web(ask));
@@ -546,7 +547,7 @@ fn introspect(path: &str) -> String {
 <method name="Pair"/><method name="CancelPair"/>
 <method name="Answer"><arg type="b" name="allow" direction="in"/></method>
 <method name="Revoke"><arg type="s" name="id" direction="in"/></method>
-<method name="RevokeAll"/><method name="Renew"/><method name="Forget"/>
+<method name="RevokeAll"/><method name="Renew"/><method name="Forget"/><method name="ClearLog"/>
 <method name="MaySend"><arg type="s" name="id" direction="in"/><arg type="b" name="allow" direction="in"/></method>
 <signal name="Changed"/>
 </interface>"#
@@ -982,6 +983,7 @@ mod tests {
             web("MaySend").append2("d1", false),
             web("Renew"),
             web("Forget"),
+            web("ClearLog"),
             call(PANEL_PATH, APP, "Look").append1("s1"),
             call(PANEL_PATH, APP, "Answer").append2("s1", 2u32),
             call(PANEL_PATH, APP, "Recheck"),
@@ -997,6 +999,7 @@ mod tests {
             Ask::MaySend("d1".into(), false),
             Ask::Renew,
             Ask::Forget,
+            Ask::ClearLog,
         ];
         let mut want: Vec<Action> = asks.into_iter().map(Action::Web).collect();
         want.extend([Action::LiveLook("s1".into()), Action::LiveAnswer("s1".into(), 2), Action::Recheck]);
@@ -1056,8 +1059,12 @@ mod tests {
             let panel = client.with_proxy(name.as_str(), PANEL_PATH, Duration::from_secs(2));
             let state: Result<(String,), _> = panel.method_call(APP, "State", ());
             let web: Result<(String,), _> = panel.method_call(WEB, "Pair", ());
+            // Nor may it read or clear what phones did.
+            let log: Result<(String,), _> = panel.method_call(WEB, "State", ());
+            let cleared: Result<(), _> = panel.method_call(WEB, "ClearLog", ());
             let status: Result<(String,), _> = panel.method_call(PANEL, "GetStatus", ());
-            (title.map(|t| t.0.0), state.map_err(|e| e.name().map(str::to_string)), web.is_err(), status.is_ok())
+            let refused = web.is_err() && log.is_err() && cleared.is_err();
+            (title.map(|t| t.0.0), state.map_err(|e| e.name().map(str::to_string)), refused, status.is_ok())
         });
         assert!(until(&conn, || asks.is_finished()));
         let (title, state, web, status) = asks.join().unwrap();

@@ -178,6 +178,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   tmux (`tmux new -s work`, then `claude`). How long the PC has been idle comes from GNOME or the
   screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
   and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
+- **Phone activity**, in the web companion's settings: what phones sent, answered and tried
+  (wrong PINs, a right to type lost, requests to pair), as on Windows: kept only on this PC, in
+  Trayward's state file, for 30 days and 200 entries at most, a text's start only; never sent to a
+  phone or anywhere else. Clear log forgets it, and so does forgetting the web companion.
 - **MQTT** (off until you switch it on, in the settings): the limits and sessions to your broker,
   for Home Assistant, which finds the entities by itself, and events when a session needs you or is
   done, a limit warning, a limit free again; the same topics and keys as on Windows. The broker's
@@ -269,7 +273,6 @@ distribution's packages update it.
 
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.
-- **The web companion's activity log**: what phones did and tried, in the settings.
 - **Typing from the phone** into a session that doesn't run in tmux: other terminals take no keys
   from outside.
 
