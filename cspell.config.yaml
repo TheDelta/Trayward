@@ -91,6 +91,7 @@ words:
   - debuginfo
   - debugsource
   - dechunk
+  - dejavu
   - Deque
   - destdir
   - Diller
@@ -120,12 +121,14 @@ words:
   - Flyouts
   - FOLDERID
   - foldhash
+  - fontconfig
   - freebsd
   - freeifaddrs
   - gemergt
   - getcwd
   - getenv
   - getifaddrs
+  - getpid
   - getsockopt
   - gettid
   - getuid
@@ -189,6 +192,7 @@ words:
   - libappstream
   - libc
   - libdbus
+  - libfontconfig
   - libfuzzer
   - libnvidia
   - libsecret
@@ -214,6 +218,7 @@ words:
   - messageitem
   - metainfo
   - metainfodir
+  - mktemp
   - Monday
   - monday
   - mosquitto
@@ -245,6 +250,7 @@ words:
   - ntdll
   - ntfy
   - Ntfy
+  - nvim
   - nvme
   - nvml
   - onclick
@@ -291,6 +297,7 @@ words:
   - rawfile
   - rayward
   - readlink
+  - readreg
   - recv
   - redhat
   - reflog
@@ -399,6 +406,7 @@ words:
   - Waybar
   - wayland
   - wday
+  - wezterm
   - winget
   - Winsock
   - winsqlite
@@ -411,4 +419,5 @@ words:
   - Xlib
   - xlink
   - Xorg
+  - zellij
   - zizmor

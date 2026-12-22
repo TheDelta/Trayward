@@ -31,6 +31,17 @@ mod platform;
 
 mod paths;
 pub mod proc_stat;
+
+/// A process on the way up from one to its parents ([`process_ancestors`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ancestor {
+    pub pid: u32,
+    /// Its name, as the system cuts it (`bash`, `screen`).
+    pub name: String,
+    /// The terminal it's on, when that's a pseudo terminal (`/dev/pts/3`).
+    pub tty: Option<String>,
+}
+
 pub mod sqlite;
 #[cfg(any(windows, target_os = "linux"))]
 mod tls_server;
@@ -44,9 +55,9 @@ pub use platform::library;
 #[cfg(windows)]
 pub use platform::windows_of;
 pub use platform::{
-    DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_image,
-    process_start_time, process_started, process_table, secret, started_by, system_language_is_german, tls, trim_heap,
-    utc_offset, window_titles,
+    DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_ancestors,
+    process_environ, process_image, process_start_time, process_started, process_table, secret, started_by,
+    system_language_is_german, tls, trim_heap, utc_offset, window_titles,
 };
 
 /// A process in [`process_table`].

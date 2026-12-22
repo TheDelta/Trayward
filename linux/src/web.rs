@@ -4,8 +4,9 @@
 //! devices kept in the state file. The settings window (`trayward-gtk`) shows how it stands and
 //! pairs phones through the tray's `Web1` interface on D-Bus (`tray.rs`), as JSON made here.
 //!
-//! A phone allowed to send may type into a session that runs in tmux, answer its dialogs and stop its
-//! turn, once sending is switched on with a PIN: `send.rs` does it, as the core decides.
+//! A phone allowed to send may type into a session whose terminal takes keys (tmux, GNU screen,
+//! kitty, WezTerm), answer its dialogs and stop its turn, once sending is switched on with a PIN:
+//! `send.rs` does it, as the core decides.
 
 use crate::i18n::t;
 use serde_json::{Value, json};
@@ -307,17 +308,18 @@ fn state_json(
     })
 }
 
-/// What the page says of the terminals Trayward types into on Linux: tmux panes.
+/// What the page says of the terminals Trayward types into on Linux: tmux, GNU screen, kitty and
+/// WezTerm panes.
 pub fn terminals() -> site::Terminals {
     site::Terminals {
         unseen: t(
-            "Claude Code's input line isn't showing in the session's tmux pane (a question or menu in its place?): nothing was typed.",
+            "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed.",
         ),
         not_here: t(
-            "Sending and answering from here work only for Claude Code running in tmux on the PC. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.",
+            "Sending and answering from here work only for Claude Code running on the PC in tmux, GNU screen (version 5 or newer), kitty (with remote control on) or WezTerm. Not for one in another terminal, VS Code's Claude Code extension, Codex or Copilot.",
         ),
         unreachable: t(
-            "Its terminal can't be reached from here: Trayward types only into tmux. Started in tmux, it can.",
+            "Its terminal can't be reached from here: Trayward types only into tmux, GNU screen (version 5 or newer), kitty (with remote control on) and WezTerm. Started in one of them, it can.",
         ),
     }
 }

@@ -32,9 +32,9 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     tried on the Shell versions it lists besides 51.
   - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the Windows app's other settings
     as the Linux app gets them.
-  - a phone typing into sessions in other terminals than tmux: none takes keys from outside
-    (Fedora's kernel turns off TIOCSTI); a terminal's own interface would be needed (Kitty's
-    remote control, WezTerm's CLI), each opted into. Typing into tmux works.
+  - a phone typing into sessions in other terminals than tmux, GNU screen, kitty and WezTerm
+    (which work): the others take no keys from outside (Fedora's kernel turns off TIOCSTI);
+    zellij's actions reach only the pane in focus, so it waits for a way to name one.
   - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
     from `build-deb.sh`), tried by hand; each release attaches the `.rpm` (Fedora 45) and `.deb`
     (Ubuntu 24.04 and newer, Debian 13) CI builds (`linux-packages.yaml`). Still to do: a COPR project and the AUR's package

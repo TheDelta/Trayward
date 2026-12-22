@@ -225,7 +225,7 @@ struct App {
     /// What the activity log remembers between the companion's reports (the log itself is kept
     /// in `saved`).
     web_log: web::activity::Recorder,
-    /// The jobs phones hand over: which sessions keys go into, which run in tmux.
+    /// The jobs phones hand over: which sessions keys go into, whose terminals take keys.
     sending: crate::send::Sending,
     /// How long the GPG signing key stays unlocked, as far as is known.
     gpg: gpg::Timer,
@@ -871,15 +871,27 @@ impl App {
         self.warn_caches(conn);
         self.send_away(None);
         self.look_live();
+        self.say_refused(conn);
     }
 
-    /// While a live view is open and its session waits for the user in tmux: the dialog there,
-    /// read on a thread of its own now and then (the core's rules).
+    /// A session found in a terminal keys can't go into, for a reason worth knowing (GNU screen
+    /// 4, a terminal whose program isn't installed): said once, on the PC, as the phone only
+    /// shows that it can't type there.
+    fn say_refused(&mut self, conn: &LocalConnection) {
+        for (place, why) in self.sending.reach.refused() {
+            let session = self.saved.sessions.iter().find(|s| crate::send::place(s) == Some(place));
+            let name = session.map(sessions::Session::display_name).unwrap_or_default();
+            notify::show(conn, &f("Phones can't type into {0}", &[&name]), &why, Sound::Silent);
+        }
+    }
+
+    /// While a live view is open and its session waits for the user in a terminal keys reach: the
+    /// dialog there, read on a thread of its own now and then (the core's rules).
     fn look_live(&mut self) {
         let Some(id) = self.live.following().map(str::to_string) else { return };
         let Some(s) = self.saved.sessions.get(&id) else { return };
         let waits = s.status == Status::NeedsInput;
-        let place = crate::send::place(s).filter(|p| self.sending.reach.tmux(*p));
+        let place = crate::send::place(s).filter(|p| self.sending.reach.reachable(*p));
         let pressing = self.sending.pressing(&id);
         let Some(started) = self.live.start_look(&id, waits && place.is_some(), pressing) else { return };
         let Some(place) = place else { return };
@@ -893,7 +905,8 @@ impl App {
     /// Option `number` of session `id`'s dialog, picked in its live view: its key is pressed if
     /// the dialog is still the one read; a notification says when it couldn't be.
     fn answer_live(&mut self, id: &str, number: u32) {
-        let place = self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.tmux(*p));
+        let place =
+            self.saved.sessions.get(id).and_then(crate::send::place).filter(|p| self.sending.reach.reachable(*p));
         let pick = self.live.pick(id, number, place.is_some(), self.sending.pressing(id));
         let (trayward_core::terminal::live::Pick::Press(answer), Some(place)) = (pick, place) else { return };
         self.sending.press(id);
@@ -1272,7 +1285,7 @@ impl App {
                 agents: s.agents.len(),
                 watching: None,
                 live: true,
-                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.tmux(p)),
+                terminal: self.web_sending() && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p)),
             })
             .collect();
         sessions.extend(self.other_sessions().map(|(s, provider)| Session {
@@ -1977,6 +1990,16 @@ mod tests {
         assert!(answer.recv_timeout(Duration::from_secs(1)).unwrap().is_err());
         let shown = t.shown(2);
         assert!(shown.iter().any(|s| s.contains("Pixel")), "{shown:?}");
+        // Its terminal found to be one that can't be used: said once, with why.
+        let place = crate::send::Place::of(4242, 7);
+        t.app.sending.reach.refuse(place, "typing into GNU screen needs version 5 or newer");
+        let had = t.shown(0).len();
+        t.app.say_refused(&t.conn);
+        let shown = t.shown(had + 1);
+        let said = shown.last().is_some_and(|s| s.contains("Phones can't type into") && s.contains("version 5"));
+        assert!(shown.len() == had + 1 && said, "{shown:?}");
+        t.app.say_refused(&t.conn);
+        assert_eq!(t.shown(had + 1).len(), had + 1, "once");
         // A job's keys that went through: the session may take the next.
         t.app.sending.press("a");
         t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);

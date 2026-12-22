@@ -1,0 +1,1 @@
+[{"window_id": 0, "tab_id": 0, "pane_id": 4, "tty_name": "/dev/pts/3"}]

@@ -2,9 +2,10 @@
 //! transcript on a thread only while the window is open (`trayward_core::live`), the replies
 //! drawn from their Markdown (`trayward_core::rich`): styled text, headings, lists, code,
 //! quotes and tables, a link's address shown after it and never opened. All of it goes into
-//! the text view as text with tags, never as markup. While the session waits for you in tmux,
-//! the dialog it shows comes under it, with the options that can be picked here (the tray reads
-//! and answers it: `live.rs` in the tray).
+//! the text view as text with tags, never as markup. While the session waits for you in a
+//! terminal keys reach (tmux, GNU screen, kitty, WezTerm), the dialog it shows comes under it,
+//! with the options that can be picked here (the tray reads and answers it: `live.rs` in the
+//! tray).
 
 use crate::i18n::t;
 use crate::state::Dialog;

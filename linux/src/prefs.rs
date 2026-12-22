@@ -88,8 +88,8 @@ pub struct Prefs {
     pub web: bool,
     /// The port it listens on (1024 and up).
     pub web_port: u16,
-    /// Phones allowed to send may type into a session that runs in tmux (experimental, off; with a PIN
-    /// in the Secret Service, [`PIN_SECRET`]).
+    /// Phones allowed to send may type into a session whose terminal takes keys (tmux, GNU screen,
+    /// kitty, WezTerm; experimental, off; with a PIN in the Secret Service, [`PIN_SECRET`]).
     pub web_send: bool,
     /// Those phones may answer a session's dialogs too (off; only while sending is on).
     pub web_answer: bool,

@@ -224,8 +224,12 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      transcripts read only while a phone follows them)
   terminal/          keys in a session's terminal for a phone or the live view, for both apps: mod.rs (the
                      checks before and after each key, over any terminal, `Term`, and the PC's idle time, `Pc`),
-                     tmux.rs (a tmux pane: reading it, its keys, finding a process's pane; through a `Shell`:
-                     WSL from Windows, `sh` on Linux), jobs.rs (whether a phone's job is done, before any key,
+                     pane.rs (a pane a program reads and types into from outside: one script for all, through
+                     a `Shell`: WSL from Windows, `sh` on Linux), tmux.rs (a tmux pane, finding a process's
+                     terminal), gnu_screen.rs, kitty.rs, wezterm.rs (Linux: their panes, how each reads and
+                     types), reach.rs (Linux: which of those a process's environment names, confirmed by
+                     that terminal as the session's own; reach_real.rs: its tests in the real
+                     terminals), jobs.rs (whether a phone's job is done, before any key,
                      and what the phone and the PC hear), live.rs (the live view's dialog: what it offers,
                      when it's read again, what a pick presses)
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
@@ -250,8 +254,9 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
   web.rs             the web companion as the tray runs it; its state for the settings window (`Web1`)
-  send.rs            typing from a phone into a session that runs in tmux: the core's decision and checks,
-                     whether a session's terminal is tmux (found out on the side); a dialog read or answered
+  send.rs            typing from a phone into a session in tmux, GNU screen, kitty or WezTerm: the core's
+                     decision and checks, whether a session's terminal takes keys (found out on the side); a
+                     dialog read or answered
   live.rs            the live view's dialog on the tray's side: read while its window asks, answered from it
   state.rs           what the tray tells its windows (`App1.State`): the settings' status lines, the mailbox's
                      inboxes, the extensions' files, the live view's dialog; typed the same on both ends
@@ -538,9 +543,18 @@ without Claude Code.
   come up meanwhile, the line showing the text whole) run case by case against a fake Claude Code
   (`Claude` in its tests); the same against a real console with a Node program in Claude Code's
   place (`terminal.rs`, `--ignored`, named `…a_console`: CI runs them apart, one at a time), and in
-  a real tmux pane by hand (`works_in_a_tmux_pane`, `--ignored`: on Linux with tmux and Python, on
-  Windows in WSL's Ubuntu with them; the Linux tray's whole path, `types_into_a_session_in_tmux`,
-  needs a session bus with an idle time too). A new check gets a case in the fake. What an app
+  a real tmux pane on a tmux server of its own (`works_in_a_tmux_pane`: on Linux where tmux and
+  Python are installed; on Windows by hand, `--ignored`, in WSL's Ubuntu with them; the Linux
+  tray's whole path in `linux/src/send.rs`, `types_a_phones_text_into_tmux` and its neighbours,
+  with a stand-in for the PC's idle time). GNU screen, kitty and WezTerm the same, for real
+  (`terminal/reach_real.rs`, a file of its own, out of the coverage): each where its program is
+  installed (kitty with Xvfb), with a window renumbered and a session on a terminal of its own
+  inside the pane. Where a program is missing its test checks nothing and says `SKIPPED`, unless
+  `TRAYWARD_REAL_TERMINALS` names the terminal (`terminal::real_terminal`): then it fails. CI
+  names `tmux,screen,kitty` (its screen is 4, so there the test is that it's refused); WezTerm and
+  screen 5 run on a developer's Linux, which names all of them. How a pane is found and confirmed
+  is tested with a fake shell that answers as each terminal does (`terminal/reach.rs`), and fuzzed
+  (the `terminal` target). A new check gets a case in the fake. What an app
   decides on a phone's job before any key (`terminal/jobs.rs`, `admit`, kept by `Jobs` in both
   apps) is a plain function with its tests.
 - **Release scripts** (`scripts/tests/`, stdlib `unittest`): version bumps, the
