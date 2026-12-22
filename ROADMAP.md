@@ -38,8 +38,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' pages of a session,
     a project and the weeks, the lists of tool calls and files, the live view, pairing a phone,
     and the Windows app's other settings as the Linux app gets them.
-  - certificates, secrets (the Secret Service: GNOME Keyring, KWallet, KeePassXC) and the PC's
-    addresses, for the web companion and the tokens for `glab` and `gh`; a phone typing into and
+  - certificates and the PC's addresses, for the web companion (secrets are in the Secret
+    Service already, `os/linux/secret.rs`); a phone typing into and
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
     TIOCSTI, so a terminal can't be typed into otherwise), to be extended later.
   - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
