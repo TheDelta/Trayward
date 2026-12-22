@@ -45,7 +45,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   1. Actions → **Prepare release** (`prepare-release.yaml`, input `patch` / `minor` /
      `major` / `rc` / `prepatch` / `preminor` / `premajor` / an exact version).
      `scripts/release.py prepare` adds the changelog lines, sets the version in
-     `Cargo.toml` and `Cargo.lock` and, for a final version, turns `[Unreleased]`
+     `Cargo.toml` and `Cargo.lock` (and, for a final version, in the Linux packages' recipes,
+     `packaging/rpm/trayward.spec` and `packaging/arch/PKGBUILD`) and, for a final version, turns `[Unreleased]`
      into `[x.y.z] - <date>` with a fresh `[Unreleased]` above it and compare links at
      the bottom. It pushes `release/vX.Y.Z` and opens the pull request
      "chore(release): vX.Y.Z" (unknown words in the new notes in a warning box on top:
@@ -54,9 +55,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   3. **`release.yaml`** sees a push to `main` titled `chore(release): vX.Y.Z` (the
      merged release pull request; other pull requests that touch the version publish
      nothing) that changed the version to that untagged one (the first release may
-     keep it): builds `trayward.exe` on Windows (`--locked`, no cache), adds its
-     SHA-256 sum, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
-<sha>` creates the tag and the release from the changelog section with the exe.
+     keep it): builds `trayward.exe` on Windows (`--locked`, no cache) and the Linux
+     packages (`linux-packages.yaml`: `.deb` on Ubuntu 24.04, `.rpm` in Fedora 45), adds their
+     SHA-256 sums, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
+<sha>` creates the tag and the release from the changelog section with the exe and the packages.
      Notes are checked before anything is built or published (in "Is this a
      release?"). Prepare release refuses when nothing was merged since the last
      release (`main`'s newest commit carries a release tag), except to make that
@@ -91,8 +93,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   token is made in the last step, for the commit and the pull request alone. The dev tools
   from npm (CSpell, for the notes) run in a job of their own before it, which passes on only
   the words it doesn't know: no npm package runs where the token is, or where the commit's
-  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock` and
-  `CHANGELOG.md`. The release exe is built without a
+  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock`,
+  `CHANGELOG.md` and the two recipes. The release exe is built without a
   cache (zizmor: cache poisoning), on Windows, and published from Linux, where the
   attestation and `gh` live. It has the C runtime linked in (`.cargo/config.toml`,
   `+crt-static`, for every build): `VCRUNTIME140.dll` isn't part of Windows, and "one

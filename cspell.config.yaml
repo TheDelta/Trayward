@@ -52,12 +52,15 @@ words:
   - bdemo
   - Bezier
   - bidi
+  - bindir
   - bitbucket
   - bitfield
   - bspace
   - bstr
   - btime
   - bufs
+  - bugtracker
+  - buildroot
   - Cascadia
   - charliermarsh
   - checkmark
@@ -80,8 +83,12 @@ words:
   - davidanson
   - dbus
   - dbusmenu
+  - debian
+  - debuginfo
+  - debugsource
   - dechunk
   - Deque
+  - destdir
   - Diller
   - discordapp
   - dlclose
@@ -164,7 +171,9 @@ words:
   - killpg
   - kwin
   - labelledby
+  - launchable
   - libadwaita
+  - libappstream
   - libc
   - libdbus
   - libfuzzer
@@ -177,11 +186,15 @@ words:
   - lpsz
   - luid
   - lycheeverse
+  - makedepends
+  - makepkg
   - Marqueefin
   - maxlength
   - mccabe
   - mday
   - messageitem
+  - metainfo
+  - metainfodir
   - Monday
   - monday
   - Mosquitto
@@ -197,12 +210,15 @@ words:
   - Nayuki
   - ncols
   - Ndis
+  - noarch
   - nocapture
   - nodelay
   - nologo
   - nonblocking
   - nonoverlapping
   - nosniff
+  - npkgrel
+  - npkgver
   - ntdll
   - Ntfy
   - ntfy
@@ -216,6 +232,13 @@ words:
   - PBGRA
   - peekable
   - pkey
+  - pkgbase
+  - pkgdesc
+  - pkgdir
+  - pkgname
+  - pkgrel
+  - pkgver
+  - podman
   - pokémon
   - pollfd
   - Polybar
@@ -248,6 +271,8 @@ words:
   - revents
   - rfind
   - Rollup
+  - rpmbuild
+  - rpmdir
   - rposition
   - rsplit
   - rustc
@@ -267,6 +292,8 @@ words:
   - setraw
   - setsockopt
   - shellcheck
+  - shlibdeps
+  - shlibs
   - Sidechain
   - sidechains
   - sigaction
@@ -278,6 +305,7 @@ words:
   - socklen
   - sonarlint
   - sonarsource
+  - sourcedir
   - sourceforge
   - splitlines
   - Sqlite
@@ -289,6 +317,7 @@ words:
   - stdlib
   - strikethrough
   - Strg # Ctrl on German keyboards
+  - stylesheet
   - subsec
   - sysconf
   - taiki
@@ -318,6 +347,7 @@ words:
   - unown
   - urlopen
   - userinfo
+  - uuid
   - venv
   - Verbindet
   - vivaxy

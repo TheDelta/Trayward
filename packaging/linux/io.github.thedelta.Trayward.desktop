@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Trayward
+GenericName=AI agents' limits and sessions
+GenericName[de]=Limits und Sitzungen von KI-Agenten
+Comment=Your AI coding agents' usage limits and sessions in the tray
+Comment[de]=Nutzungslimits und Sitzungen deiner KI-Coding-Agenten im Tray
+Exec=trayward
+Icon=io.github.thedelta.Trayward
+Terminal=false
+Categories=Development;Utility;
+Keywords=Claude;Codex;Copilot;limits;usage;sessions;
+StartupNotify=false

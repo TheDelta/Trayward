@@ -42,11 +42,15 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     addresses, for the web companion and the tokens for `glab` and `gh`; a phone typing into and
     answering sessions in tmux, with the web companion's tmux code (Fedora's kernel turns off
     TIOCSTI, so a terminal can't be typed into otherwise), to be extended later.
-  - packages: `.deb` and `.rpm` from one recipe through the openSUSE Build Service (Ubuntu, Debian,
-    Mint, Fedora, openSUSE), Fedora's COPR, the AUR, and a plain archive for the rest (immutable
-    systems); built per release, since OpenSSL's major version differs between them (Fedora 45 has
-    4, Ubuntu and Debian 3); x86-64 and ARM64. Not Flatpak: its sandbox would stand between
-    Trayward and the agents' files and tools.
+  - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
+    from `build-deb.sh`), tried by hand; each release attaches the `.rpm` (Fedora 45) and `.deb`
+    (Ubuntu 24.04 and newer, Debian 13) CI builds (`linux-packages.yaml`). Still to do: a COPR project and the AUR's package
+    (accounts of their own), `.deb`s through the openSUSE Build Service or an apt repository
+    (its builds have no network: the crates vendored, without the Windows ones), the release's
+    tarball's checksum in the PKGBUILD, ARM64 builds, and a plain archive for immutable systems;
+    built per release, since OpenSSL's major version differs between them (Fedora 45 has 4,
+    Ubuntu and Debian 3). Not Flatpak: its sandbox would stand between Trayward and the agents'
+    files and tools.
   - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
     app; the drawing behind an interface the flyout, settings and statistics windows can share.
 - **More languages** than English and German.

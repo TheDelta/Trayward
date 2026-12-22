@@ -124,8 +124,11 @@ fn run(demo: bool) -> Result<(), String> {
     // Claude Code's hooks report here while it runs (not to the demo, which reads nothing).
     let _hooks = if demo { None } else { app.listen(events) };
     let (item, registered) = Item::start(&conn, app.view())?;
-    if !registered {
-        say(t("No tray found yet. The icon shows once there is one; on GNOME, turn on the AppIndicator extension."));
+    // Trayward's GNOME Shell extension shows it without a tray.
+    if !registered && !item.shell() {
+        say(t(
+            "No tray found yet. The icon shows once there is one; on GNOME, turn on Trayward's extension (docs/linux.md).",
+        ));
     }
     let ended = app.run(&conn, &item, &received);
     // However it ended (Quit, a signal, the session's bus gone at logout): saved now.
