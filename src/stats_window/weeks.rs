@@ -11,7 +11,8 @@ use windows::core::Result;
 
 use super::lists::{indices, sort_items};
 use super::ui::{Ui, duration, header, num, plural};
-use super::{Action, DOWNLOAD, LimitSort, Order, View, W, WeekSort, X0, csv, memo};
+use super::{Action, DOWNLOAD, LimitSort, Order, View, W, WeekSort, X0, memo};
+use trayward_core::lists;
 
 /// Every week, the latest first: what the weekly summary says of it. This week
 /// is counted as far as it is; weeks that are over show as they were saved.
@@ -79,26 +80,10 @@ fn limit_weeks_list(ui: &Ui, v: &View, mut y: f32) -> Result<f32> {
 }
 
 /// The limit's weeks in the order the list shows them (and the CSV has them).
-/// Equal ones: the latest first, whichever way the sort goes.
 pub(super) fn limit_rows<'a>(l: &'a [forecast::LimitWeek], order: &Order) -> Vec<&'a forecast::LimitWeek> {
     let mut rows: Vec<&forecast::LimitWeek> = l.iter().collect();
-    let busiest = |w: &forecast::LimitWeek| w.busiest().and_then(|d| d.used).unwrap_or(0.0);
-    rows.sort_by(|a, b| {
-        let o = match order.limits {
-            LimitSort::Recent => a.resets_at.cmp(&b.resets_at),
-            LimitSort::Used => a.used.total_cmp(&b.used),
-            LimitSort::Busiest => busiest(a).total_cmp(&busiest(b)),
-            LimitSort::DaysOver => a.days_over().cmp(&b.days_over()),
-        };
-        let o = if order.limits_desc { o.reverse() } else { o };
-        o.then(b.resets_at.cmp(&a.resets_at))
-    });
+    lists::sort_limit_weeks(&mut rows, order.limits, order.limits_desc);
     rows
-}
-
-/// A percentage of the week with one decimal.
-fn pct(v: f64) -> String {
-    format!("{v:.1}%")
 }
 
 /// One of the limit's weeks: its dates, then its days as segments, each filled by
@@ -124,31 +109,14 @@ fn limit_week_row(
     }
     let Some(c) = ui.c else { return Ok(()) };
     let pal = ui.pal;
-    let busiest = week.busiest().filter(|d| d.used.is_some_and(|u| u > 0.0));
     let cols = [
         (LimitSort::Used, t("used"), format!("{:.0}%", week.used)),
-        (
-            LimitSort::Busiest,
-            t("busiest day"),
-            busiest.map_or_else(
-                || "–".to_string(),
-                |d| format!("{} {}", timefmt::weekday(d.begin + (d.end - d.begin) / 2), pct(d.used.unwrap_or(0.0))),
-            ),
-        ),
+        (LimitSort::Busiest, t("busiest day"), lists::busiest_day(week)),
         (LimitSort::DaysOver, t("days over"), week.days_over().to_string()),
     ];
-    let start = week.resets_at - forecast::WEEK;
-    let dates = format!("{} – {}", timefmt::local_date(start), timefmt::local_date(week.resets_at));
-    let title = ui.text(&dates, 13.0, true, Some(text_w))?;
+    let title = ui.text(&lists::limit_week_dates(week), 13.0, true, Some(text_w))?;
     c.text(&title, x + 10.0, y + 7.0, pal.text);
-    let mut sub = Vec::new();
-    if week.resets_at > now {
-        sub.push(t("This week").to_string());
-    } else if week.resets_at > now - forecast::WEEK {
-        sub.push(t("Last week").to_string());
-    }
-    sub.push(f("resets {0}", &[&timefmt::local_time(week.resets_at, true)]));
-    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w))?;
+    let sub = ui.text(&lists::limit_week_note(week, now), 12.0, false, Some(text_w))?;
     c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
     // The days: a segment each, its weekday's letter under it; today outlined.
     let seg_y = y + 14.0;
@@ -156,11 +124,7 @@ fn limit_week_row(
         let sx = bar_x + i as f32 * (seg_w + seg_gap);
         c.fill_round_rect(sx, seg_y, seg_w, seg_h, seg_h / 2.0, pal.track);
         let over = d.over();
-        let fill = match (d.used, d.budget > 0.0) {
-            (Some(u), true) => (u / d.budget) as f32,
-            (Some(u), false) if u > 0.0 => 1.0,
-            _ => 0.0,
-        };
+        let fill = d.fill() as f32;
         let color = if over { pal.warn } else { pal.done };
         if fill > 0.0 {
             c.fill_round_rect(sx, seg_y, (seg_w * fill.min(1.0)).max(seg_h), seg_h, seg_h / 2.0, color);
@@ -176,7 +140,7 @@ fn limit_week_row(
             let ring = if over { pal.warn } else { pal.accent };
             c.stroke_round_rect(sx - 1.5, seg_y - 1.5, seg_w + 3.0, seg_h + 3.0, (seg_h + 3.0) / 2.0, 1.0, ring);
         }
-        let name = timefmt::weekday(d.begin + (d.end - d.begin) / 2);
+        let name = timefmt::weekday(d.middle());
         let letter = ui.text(&name.chars().next().map(String::from).unwrap_or_default(), 10.0, false, None)?;
         c.text(
             &letter,
@@ -185,12 +149,7 @@ fn limit_week_row(
             if over { pal.warn } else { pal.text_dim },
         );
         if mouse.is_some_and(|(mx, _)| mx >= sx - seg_gap / 2.0 && mx < sx + seg_w + seg_gap / 2.0) {
-            let title = format!("{name} {}", timefmt::local_date(d.begin + (d.end - d.begin) / 2));
-            let line = match d.used {
-                Some(u) => f("Used {0} of its {1}", &[&pct(u), &pct(d.budget)]),
-                None if d.begin > now => f("Budget {0}", &[&pct(d.budget)]),
-                None => t("No readings").to_string(),
-            };
+            let (title, line) = lists::limit_day_tip(d, now);
             ui.tip(sx + seg_w / 2.0, y + h, title, vec![line]);
         }
     }
@@ -204,42 +163,17 @@ fn limit_week_row(
     Ok(())
 }
 
-/// The limit's weeks as CSV, in the list's order: each week's start, reset, what
-/// it used and how many days went over, then each day's start, budget and use.
-pub(super) fn limit_csv(l: &[forecast::LimitWeek], order: &Order) -> (String, String) {
-    let t = |at: i64| timefmt::rfc3339(at);
-    let mut head: Vec<String> = ["week_start", "resets_at", "used_percent", "days_over"].map(String::from).to_vec();
-    for d in 1..=7 {
-        head.extend([format!("day{d}_start"), format!("day{d}_budget_percent"), format!("day{d}_used_percent")]);
-    }
-    let head: Vec<&str> = head.iter().map(String::as_str).collect();
-    let rows = limit_rows(l, order).into_iter().map(|w| {
-        let mut row =
-            vec![t(w.resets_at - forecast::WEEK), t(w.resets_at), format!("{:.1}", w.used), w.days_over().to_string()];
-        for d in &w.days {
-            row.extend([t(d.begin), format!("{:.2}", d.budget), d.used.map(|u| format!("{u:.2}")).unwrap_or_default()]);
-        }
-        row
-    });
-    ("limit-weeks".to_string(), csv(&head, rows))
+/// The limit's weeks as CSV, in the list's order (the core's `export::limit_weeks`), and the
+/// file's name, made as every list's is.
+pub(super) fn limit_csv(l: &[forecast::LimitWeek], order: &Order, now: i64) -> (String, String) {
+    let name = trayward_core::export::file_name("limit-weeks", now);
+    (name, trayward_core::export::limit_weeks(&limit_rows(l, order)))
 }
 
-/// The weeks in the order the list shows them (and the CSV has them). Equal ones:
-/// the latest first, whichever way the sort goes.
+/// The weeks in the order the list shows them (and the CSV has them).
 pub(super) fn week_rows<'a>(l: &'a [Week], order: &Order) -> Vec<&'a Week> {
     let mut rows: Vec<&Week> = l.iter().collect();
-    rows.sort_by(|a, b| {
-        let o = match order.weeks {
-            WeekSort::Recent => a.start.cmp(&b.start),
-            WeekSort::Sessions => a.sessions.cmp(&b.sessions),
-            WeekSort::Prompts => a.prompts.cmp(&b.prompts),
-            WeekSort::Tokens => a.tokens.cmp(&b.tokens),
-            WeekSort::Cost => a.cost.total_cmp(&b.cost),
-            WeekSort::Working => a.working.cmp(&b.working),
-        };
-        let o = if order.weeks_desc { o.reverse() } else { o };
-        o.then(b.start.cmp(&a.start))
-    });
+    lists::sort_weeks(&mut rows, order.weeks, order.weeks_desc);
     rows
 }
 

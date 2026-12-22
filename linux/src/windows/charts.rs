@@ -1,6 +1,7 @@
 //! The statistics' charts, drawn with cairo in a `gtk::DrawingArea`: bars (what Claude wrote per
-//! hour, day or week, a tooltip on each), the week's hours as a heat map, and a line (a
-//! session's context as it grew). Their text is in labels around them, never drawn.
+//! hour, day or week, a tooltip on each), the week's hours as a heat map, a line (a session's
+//! context as it grew), and a limit's week's days against their budgets. Their text is in labels
+//! around them, never drawn.
 
 use crate::i18n::t;
 use adw::prelude::*;
@@ -147,6 +148,68 @@ pub fn shade(n: u32, max: u32) -> f64 {
         return 0.0;
     }
     0.25 + 0.75 * f64::from(n) / f64::from(max)
+}
+
+/// Within a day's budget: GNOME's green.
+const WITHIN: (f64, f64, f64) = (0.18, 0.76, 0.49);
+/// Over it: GNOME's yellow.
+const OVER: (f64, f64, f64) = (0.90, 0.65, 0.04);
+/// A day's segment in a limit's week.
+const SEGMENT: (f64, f64, f64) = (24.0, 3.0, 6.0);
+
+/// A limit's week's days, as on Windows: a segment each, filled by what its day used of its budget
+/// (green within it, yellow over it, darker beyond it), today outlined, and each day's weekday,
+/// date and use in its tooltip.
+pub fn days(week: &trayward_core::forecast::LimitWeek, now: i64) -> gtk::Widget {
+    let (seg_w, gap, seg_h) = SEGMENT;
+    let width = 7.0 * seg_w + 6.0 * gap;
+    let area = gtk::DrawingArea::builder()
+        .content_width(width as i32)
+        .content_height(seg_h as i32 + 4)
+        .valign(gtk::Align::Center)
+        .has_tooltip(true)
+        .build();
+    let days = week.days;
+    area.set_draw_func(move |area, cr, _, _| {
+        let (r, g, b) = ink(area);
+        for (i, d) in days.iter().enumerate() {
+            let x = i as f64 * (seg_w + gap);
+            let y = 2.0;
+            cr.set_source_rgba(r, g, b, 0.15);
+            cr.rectangle(x, y, seg_w, seg_h);
+            let _ = cr.fill();
+            let fill = d.fill();
+            let (cr_, cg, cb) = if d.over() { OVER } else { WITHIN };
+            if fill > 0.0 {
+                cr.set_source_rgb(cr_, cg, cb);
+                cr.rectangle(x, y, (seg_w * fill.min(1.0)).max(2.0), seg_h);
+                let _ = cr.fill();
+            }
+            // Over its budget: the part beyond it darker, from where the budget ends.
+            if d.over() && fill > 1.0 {
+                let from = seg_w / fill;
+                cr.set_source_rgb(cr_ * 0.65, cg * 0.65, cb * 0.65);
+                cr.rectangle(x + from, y, seg_w - from, seg_h);
+                let _ = cr.fill();
+            }
+            if (d.begin..d.end).contains(&now) {
+                let (ar, ag, ab) = if d.over() { OVER } else { ACCENT };
+                cr.set_source_rgb(ar, ag, ab);
+                cr.set_line_width(1.0);
+                cr.rectangle(x - 1.5, y - 1.5, seg_w + 3.0, seg_h + 3.0);
+                let _ = cr.stroke();
+            }
+        }
+    });
+    area.connect_query_tooltip(move |_, x, _, _, tip| {
+        let Some(d) = slot_at(f64::from(x) + gap / 2.0, width + gap, 7).and_then(|i| days.get(i)) else {
+            return false;
+        };
+        let (title, line) = trayward_core::lists::limit_day_tip(d, now);
+        tip.set_text(Some(&format!("{title}\n{line}")));
+        true
+    });
+    area.upcast()
 }
 
 /// `chart` with `first` under its left edge and `last` under its right.

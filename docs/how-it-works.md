@@ -1750,6 +1750,7 @@ The core, in `core/src/`:
 | `gpg.rs`          | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                   |
 | `status.rs`       | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                     |
 | `lists.rs`        | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                             |
+| `export.rs`       | The statistics' lists as CSV, the same in both apps                                                                   |
 | `sysmon.rs`       | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                     |
 | `forecast.rs`     | Weekly budget per day, pace, simulated 5-hour limit                                                                   |
 | `refresh.rs`      | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                         |

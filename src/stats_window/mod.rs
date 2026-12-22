@@ -17,11 +17,10 @@ use crate::i18n::{f, t};
 use crate::sessions::Status;
 use crate::stats::{self, CallRow, FileRow, Overview, Period, SessionData, SessionInfo, Storage};
 use crate::theme;
-use crate::timefmt;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use trayward_core::lists::Order as _;
-pub use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
+pub use trayward_core::lists::{FileSort, LimitSort, ProjectSort, SessionSort, WeekSort};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -203,55 +202,6 @@ impl Page {
             ) => a == b,
             _ => false,
         }
-    }
-}
-
-/// What the list of weeks is sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WeekSort {
-    Recent,
-    Sessions,
-    Prompts,
-    Tokens,
-    Cost,
-    Working,
-}
-
-impl WeekSort {
-    const ALL: [WeekSort; 6] =
-        [WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
-
-    fn label(self) -> &'static str {
-        t(match self {
-            WeekSort::Recent => "Recent",
-            WeekSort::Sessions => "Sessions",
-            WeekSort::Prompts => "Prompts",
-            WeekSort::Tokens => "Tokens",
-            WeekSort::Cost => "API value",
-            WeekSort::Working => "Claude worked",
-        })
-    }
-}
-
-/// What the list of the limit's reset periods is sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LimitSort {
-    Recent,
-    Used,
-    Busiest,
-    DaysOver,
-}
-
-impl LimitSort {
-    const ALL: [LimitSort; 4] = [LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
-
-    fn label(self) -> &'static str {
-        t(match self {
-            LimitSort::Recent => "Recent",
-            LimitSort::Used => "Used",
-            LimitSort::Busiest => "Busiest day",
-            LimitSort::DaysOver => "Days over",
-        })
     }
 }
 
@@ -590,199 +540,28 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
     }
 }
 
-/// A CSV field, quoted when needed. Text that a spreadsheet would run as a
-/// formula (it starts with `=`, `+`, `-` or `@`; titles and tool details
-/// come from transcripts) gets a leading apostrophe; numbers stay numbers.
-fn csv_field(s: &str) -> String {
-    let formula = s.starts_with(['=', '+', '-', '@', '\t', '\r']) && s.parse::<f64>().is_err();
-    let s = if formula { format!("'{s}") } else { s.to_string() };
-    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
-}
-
-/// CSV text (UTF-8 with a byte order mark, so Excel reads it right).
-fn csv(header: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
-    let mut out = String::from("\u{FEFF}");
-    out += &header.join(",");
-    out += "\r\n";
-    for row in rows {
-        out += &row.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",");
-        out += "\r\n";
-    }
-    out
-}
-
-/// What the page lists, as a file name and CSV text.
+/// What the page lists, as a file name and CSV text (the core's `export`), in the order and with
+/// the search the list shows.
 fn export(page: &Page, data: &Data, search: &str, order: &Order, now: i64) -> Option<(String, String)> {
-    let t = |at: i64| timefmt::rfc3339(at);
-    let opt = |at: Option<i64>| at.map(timefmt::rfc3339).unwrap_or_default();
+    use trayward_core::export as csv;
     let (kind, text) = match (page, data) {
-        (Page::Overview(p), Data::Overview(o)) => (
-            format!("overview-{}", p.label().replace(' ', "-").to_lowercase()),
-            csv(
-                &[
-                    "start",
-                    "prompts",
-                    "replies",
-                    "tokens_written",
-                    "tokens_by_agents",
-                    "tool_calls",
-                    "failed_calls",
-                    "api_value_usd",
-                ],
-                o.buckets.iter().map(|(at, a)| {
-                    vec![
-                        t(*at),
-                        a.prompts.to_string(),
-                        a.replies.to_string(),
-                        a.output.to_string(),
-                        a.agent_output.to_string(),
-                        a.tool_calls.to_string(),
-                        a.errors.to_string(),
-                        format!("{:.4}", a.cost),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Calls { filter, .. }, Data::Calls(l)) => (
-            "tool-calls".to_string(),
-            csv(
-                &["time", "session", "tool", "detail", "error", "declined"],
-                call_rows(l, filter, search, order).into_iter().map(|i| &l.items[i]).map(|r| {
-                    vec![
-                        t(r.call.at),
-                        r.session.as_ref().map_or(l.title.clone(), |(_, s)| s.clone()),
-                        r.call.tool.clone(),
-                        r.call.detail.clone(),
-                        r.call.error.clone().unwrap_or_default(),
-                        r.call.declined().to_string(),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Files { .. }, Data::Files(l)) => (
-            "files".to_string(),
-            csv(
-                &["path", "edits", "lines_written", "lines_replaced", "reads", "last_used"],
-                file_rows(l, search, order).into_iter().map(|f| {
-                    vec![
-                        f.path.clone(),
-                        f.edits.to_string(),
-                        f.added.to_string(),
-                        f.removed.to_string(),
-                        f.reads.to_string(),
-                        t(f.last_at),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Sessions { archived }, Data::Sessions(l)) => (
-            "sessions".to_string(),
-            csv(
-                &[
-                    "id",
-                    "title",
-                    "project",
-                    "wsl",
-                    "first",
-                    "last",
-                    "prompts",
-                    "tokens_written",
-                    "api_value_usd",
-                    "failed_calls",
-                    "bytes",
-                    "archived",
-                ],
-                session_rows(l, *archived, search, order).into_iter().map(|s| {
-                    vec![
-                        s.id.clone(),
-                        s.title.clone(),
-                        s.project.clone(),
-                        s.distro.clone().unwrap_or_default(),
-                        opt(s.first_at),
-                        opt(s.last_at),
-                        s.prompts.to_string(),
-                        s.output.to_string(),
-                        format!("{:.4}", s.cost),
-                        s.errors.to_string(),
-                        s.size.bytes.to_string(),
-                        s.archived.to_string(),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Projects, Data::Projects(l)) => (
-            "projects".to_string(),
-            csv(
-                &["project", "sessions", "prompts", "tokens_written", "api_value_usd", "failed_calls", "first", "last"],
-                project_rows(l, order).into_iter().map(|p| {
-                    vec![
-                        p.name.clone(),
-                        p.sessions.to_string(),
-                        p.prompts.to_string(),
-                        p.output.to_string(),
-                        format!("{:.4}", p.cost),
-                        p.errors.to_string(),
-                        opt(p.first_at),
-                        opt(p.last_at),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Project { name, .. }, Data::Overview(o)) => (
-            format!("project-{}", name.replace(' ', "-").to_lowercase()),
-            csv(
-                &["model", "tokens_written", "tokens_read", "replies", "api_value_usd"],
-                o.models.iter().map(|m| {
-                    vec![
-                        m.name.clone(),
-                        m.output.to_string(),
-                        m.input.to_string(),
-                        m.replies.to_string(),
-                        format!("{:.4}", m.cost),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Weeks, Data::Weeks(l)) => (
-            "weeks".to_string(),
-            csv(
-                &["week_start", "sessions", "prompts", "tokens_written", "api_value_usd", "claude_worked_seconds"],
-                week_rows(l, order).into_iter().map(|w| {
-                    vec![
-                        t(w.start),
-                        w.sessions.to_string(),
-                        w.prompts.to_string(),
-                        w.tokens.to_string(),
-                        format!("{:.4}", w.cost),
-                        w.working.to_string(),
-                    ]
-                }),
-            ),
-        ),
-        (Page::Storage, Data::Storage(roots)) => (
-            "storage".to_string(),
-            csv(
-                &["where", "folder", "path", "bytes", "files"],
-                roots.iter().flat_map(|r| {
-                    r.entries.iter().chain(&r.projects).map(|u| {
-                        vec![
-                            r.label.clone(),
-                            u.label.clone(),
-                            u.path.display().to_string(),
-                            u.size.bytes.to_string(),
-                            u.size.files.to_string(),
-                        ]
-                    })
-                }),
-            ),
-        ),
+        (Page::Overview(p), Data::Overview(o)) => (format!("overview-{}", csv::kind_of(p.label())), csv::overview(o)),
+        (Page::Calls { filter, .. }, Data::Calls(l)) => {
+            let rows: Vec<&CallRow> =
+                call_rows(l, filter, search, order).into_iter().filter_map(|i| l.items.get(i)).collect();
+            ("tool-calls".to_string(), csv::calls(&rows, &l.title))
+        }
+        (Page::Files { .. }, Data::Files(l)) => ("files".to_string(), csv::files(&file_rows(l, search, order))),
+        (Page::Sessions { archived }, Data::Sessions(l)) => {
+            ("sessions".to_string(), csv::sessions(&session_rows(l, *archived, search, order)))
+        }
+        (Page::Projects, Data::Projects(l)) => ("projects".to_string(), csv::projects(&project_rows(l, order))),
+        (Page::Project { name, .. }, Data::Overview(o)) => (format!("project-{}", csv::kind_of(name)), csv::models(o)),
+        (Page::Weeks, Data::Weeks(l)) => ("weeks".to_string(), csv::weeks(&week_rows(l, order))),
+        (Page::Storage, Data::Storage(roots)) => ("storage".to_string(), csv::storage(roots)),
         _ => return None,
     };
-    let stamp: String = timefmt::rfc3339(now).chars().filter(char::is_ascii_digit).take(12).collect();
-    // A project's name is part of it: only what a file's name can have (a `:` would
-    // write into a stream of another file).
-    let kind: String = kind.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
-    Some((format!("trayward-{kind}-{stamp}.csv"), text))
+    Some((csv::file_name(&kind, now), text))
 }
 
 pub struct StatsWindow {
@@ -1142,7 +921,7 @@ impl StatsWindow {
                 let now = self.model.as_ref().map_or(0, |m| m.now);
                 let limits = self.model.as_ref().filter(|_| self.page == Page::Weeks && self.order.weeks_by_reset);
                 match limits {
-                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order)),
+                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order, now)),
                     None => export(&self.page, &self.data, &self.search, &self.order, now),
                 }
                 .map(|(name, csv)| Command::Export { name, csv })
@@ -1479,8 +1258,10 @@ mod tests {
         assert!(used(true).windows(2).all(|p| p[0] >= p[1]));
         assert!(used(false).windows(2).all(|p| p[0] <= p[1]));
         // The CSV: a line per week, each with its seven days.
-        let (name, text) = limit_csv(&l, &order);
-        assert_eq!(name, "limit-weeks");
+        let (name, text) = limit_csv(&l, &order, 1_700_000_000);
+        // Named as the other lists' files are: once it was the bare `limit-weeks`, written over
+        // each time.
+        assert_eq!(name, "trayward-limit-weeks-202311142213.csv");
         assert_eq!(text.lines().count(), l.len() + 1);
         assert_eq!(text.lines().next().unwrap_or_default().split(',').count(), 4 + 7 * 3);
     }
@@ -1502,16 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_csv() {
-        assert_eq!(csv_field("plain"), "plain");
-        // Not a formula for a spreadsheet; a negative number stays one.
-        assert_eq!(csv_field("=cmd|' /C calc'!A0"), "'=cmd|' /C calc'!A0");
-        assert_eq!(csv_field("@file, please"), "\"'@file, please\"");
-        assert_eq!(csv_field("-12.5"), "-12.5");
-        assert_eq!(csv_field("a,b"), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
-        let text = csv(&["a", "b"], [vec!["1".to_string(), "x,y".to_string()]].into_iter());
-        assert_eq!(text, "\u{FEFF}a,b\r\n1,\"x,y\"\r\n");
+    fn searches_fields() {
         assert!(matches("", &["x"]));
         assert!(matches("CARGO", &["git", "cargo build"]));
         assert!(!matches("npm", &["git"]));
@@ -1859,7 +1631,7 @@ mod tests {
 
     /// Sixty weeks back from this one (into last year), one without tokens.
     fn weeks() -> Vec<Week> {
-        let this = crate::alerts::week_of(NOW, &timefmt::offsets());
+        let this = crate::alerts::week_of(NOW, &crate::timefmt::offsets());
         (0..60i64)
             .map(|i| Week {
                 start: this - i * 7 * DAY,
