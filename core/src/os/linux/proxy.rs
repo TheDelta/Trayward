@@ -110,27 +110,7 @@ pub fn parse(address: &str) -> Result<Proxy, String> {
 
 /// `text` with its `%xx` escapes undone (as bytes; what isn't UTF-8 after that is kept as it is).
 fn unescaped(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        let byte = (b == b'%')
-            .then(|| bytes.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match byte {
-            Some(byte) => {
-                out.push(byte);
-                i += 3;
-            }
-            None => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+    String::from_utf8(crate::percent::decoded(text)).unwrap_or_else(|_| text.to_string())
 }
 
 /// Whether `no_proxy` (a list split by commas or spaces) names `host`: `*` names every host, a

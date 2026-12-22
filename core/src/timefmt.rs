@@ -127,6 +127,16 @@ pub fn rfc3339(unix: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
 }
 
+/// A length of time: `12m`, `3h 05m`, `2d 4h`.
+pub fn duration(secs: i64) -> String {
+    let m = secs.max(0) / 60;
+    match (m / 1440, (m % 1440) / 60, m % 60) {
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m:02}m"),
+        (d, h, _) => crate::i18n::f("{0}d {1}h", &[&d, &h]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

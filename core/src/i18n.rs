@@ -261,6 +261,27 @@ pub mod testing {
         assert!(missing.is_empty(), "no German translation for:\n{}", missing.join("\n"));
     }
 
+    /// Every text in the table `own` is in the code in `dir` and its folders, as it's written there
+    /// (a line's end after a `\\` left out): a translation nothing uses any more goes.
+    pub fn check_no_unused_texts(dir: &std::path::Path, own: Table) {
+        let mut code = String::new();
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    dirs.extend((!path.ends_with("i18n")).then_some(path));
+                } else {
+                    let src = std::fs::read_to_string(&path).unwrap();
+                    let mut lines = src.split("\\\n");
+                    code.push_str(lines.next().unwrap_or_default());
+                    lines.for_each(|l| code.push_str(l.trim_start()));
+                }
+            }
+        }
+        let unused: Vec<_> = own.iter().map(|(en, _)| en).filter(|en| !code.contains(&format!("{en:?}"))).collect();
+        assert!(unused.is_empty(), "translations nothing uses: {unused:#?}");
+    }
+
     /// The string literals passed to `t(…)` / `f(…)` in `src` (escapes resolved), also where
     /// the formatter put the literal on a line of its own after the `(`.
     pub fn translated_literals(src: &str) -> Vec<String> {

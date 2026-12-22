@@ -19,7 +19,6 @@ const sent = {
   bars: [40, 90.5],
   levels: ["normal", "warning"],
   label: "40% 91%",
-  tooltip: ["5-hour: 40 %", "CPU: 24 %"],
   details: ["CPU: 24 %"],
   attention: true,
   items: [

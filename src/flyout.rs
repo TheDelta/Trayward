@@ -14,6 +14,7 @@ use crate::theme::{self, Palette};
 use crate::timefmt;
 use crate::tracking;
 use crate::usage::Limit;
+use crate::web::data::Provider;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -65,7 +66,7 @@ pub struct SessionRow {
     pub archived: bool,
     /// A session of another provider, by its name, e.g. "Codex" (shows it as
     /// a tag; no statistics, can't be hidden).
-    pub other: Option<&'static str>,
+    pub other: Option<Provider>,
     /// Its branch's merge or pull request, or pipeline (see [`ChangeLine`]).
     pub change: Option<ChangeLine>,
     /// Pinned to the taskbar.
@@ -938,7 +939,7 @@ pub fn render<'a>(
 /// What a screen reader says a session's row is: its title, state, window and tag,
 /// as the row shows them.
 fn row_name(row: &SessionRow) -> String {
-    let tag = row.other.or_else(|| row.archived.then_some(t("archived"))).unwrap_or_default();
+    let tag = row.other.map(Provider::name).or_else(|| row.archived.then_some(t("archived"))).unwrap_or_default();
     let parts = [row.title.as_str(), row.status_text.as_str(), row.workspace.as_str(), tag];
     parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
@@ -979,7 +980,7 @@ fn session_row(
     // Other providers' sessions can't be hidden or pinned: no buttons, but
     // Copilot's have statistics, so they get that one button.
     let buttons = row.other.is_none();
-    let stats_only = row.other == Some("Copilot");
+    let stats_only = row.other == Some(Provider::Copilot);
     let close_hovered = buttons && hits.next_hovered();
     // The row's buttons, for screen readers: their names say whose they are.
     let whose = if row.title.is_empty() { &row.workspace } else { &row.title };
@@ -1172,7 +1173,7 @@ fn session_row(
     };
 
     // "archived" tag after the window name for sessions archived in the extension.
-    let tag = row.other.or_else(|| row.archived.then_some(t("archived")));
+    let tag = row.other.map(Provider::name).or_else(|| row.archived.then_some(t("archived")));
     let tag = tag.map(|t| g.text(t, 11.0, NORMAL, None)).transpose()?;
     let tag_w = tag.as_ref().map_or(0.0, |t| t.width + 14.0);
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
@@ -2265,7 +2266,7 @@ mod tests {
             details: "Opus 5.5 · 343k ctx · 97k out".into(),
             vscode: !codex,
             archived: i == 4,
-            other: codex.then_some("Codex"),
+            other: codex.then_some(Provider::Codex),
             cache_left: Some(if i == 1 { 300 } else { -60 }),
             urgent: i == 0,
             watching: (i == 2).then(|| "Wait for the CI pipeline".into()),
@@ -2496,7 +2497,7 @@ mod tests {
         assert!(!hide_or_stats("s5"));
         // Copilot's rows have statistics: that button, and no other.
         let mut m = model();
-        m.sessions[5].other = Some("Copilot");
+        m.sessions[5].other = Some(Provider::Copilot);
         let hover_row = render(None, &m, None, None, &View::default()).unwrap().hits;
         let of = |a: fn(&Action) -> bool| hover_row.iter().filter(|h| a(&h.action)).count();
         assert_eq!(of(|a| matches!(a, Action::Stats(Some(x)) if x == "s5")), 1);
@@ -3114,10 +3115,10 @@ mod tests {
             }
         }
         // Other providers' sessions: Codex's without buttons, Copilot's with statistics only.
-        for (i, other) in [(0, "Codex"), (1, "Copilot")] {
+        for (i, other) in [(0, Provider::Codex), (1, Provider::Copilot)] {
             for status in [Status::Working, Status::Idle] {
                 let mut r = row(i, status, true);
-                r.id = format!("{other}-{status:?}");
+                r.id = format!("{other:?}-{status:?}");
                 r.other = Some(other);
                 rows.push(r);
             }

@@ -654,7 +654,7 @@ pub struct Prefs {
 pub use trayward_core::sysmon::Monitor;
 
 /// The choices for how long without input counts as away (minutes).
-pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];
+pub use crate::away::MINUTES as AWAY_MINUTES;
 /// The most minutes a custom time for away can be: 10 hours.
 pub const AWAY_MAX: u32 = 600;
 
@@ -732,8 +732,7 @@ fn parse_budgets(s: &str) -> Option<crate::forecast::DayBudgets> {
 }
 
 /// Choices for the weekly and 5-hour warnings (0: off).
-pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
-pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
+pub use crate::alerts::{FIVE_HOUR_LEVELS as WARN_FIVE_HOUR, WEEKLY_LEVELS as WARN_WEEKLY};
 
 /// A stored warning level, if it's one of the choices.
 fn warn_level(name: &str, choices: &[u8], default: u8) -> u8 {
@@ -1163,6 +1162,7 @@ mod tests {
         assert!(AWAY_MINUTES.contains(&p.away_minutes));
         assert!(SESSION_POLLS.iter().any(|(s, _)| *s == p.session_poll_secs));
         assert!(INTERVALS.iter().any(|(s, _)| *s == DEFAULT_INTERVAL));
+        assert_eq!(INTERVALS.map(|(s, _)| s), crate::refresh::INTERVALS, "the ones both apps offer");
         assert_eq!(VOLUMES.map(|(v, _)| v), [Volume::Quiet, Volume::Medium, Volume::Loud]);
     }
 

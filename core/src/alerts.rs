@@ -200,6 +200,11 @@ pub struct Warning {
     pub detail: String,
 }
 
+/// The weekly limit's warning levels both apps offer (percent; 0: none).
+pub const WEEKLY_LEVELS: [u8; 4] = [0, 70, 80, 90];
+/// The 5-hour limit's.
+pub const FIVE_HOUR_LEVELS: [u8; 4] = [0, 75, 90, 95];
+
 /// The warning levels (Settings → Limits); 0 is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Levels {

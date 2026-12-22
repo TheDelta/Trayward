@@ -124,7 +124,7 @@ pub mod library {
             (!f.is_null()).then_some(f as *const ())
         }
 
-        /// The function `name` as its type `F` (an `unsafe extern "C" fn(…)`): the one place a
+        /// The function `name` as its type `F` (an `unsafe extern "C" fn(…)`): the way a
         /// symbol's address becomes a function. None when it isn't there, or `F` isn't the size
         /// of a function's address.
         ///

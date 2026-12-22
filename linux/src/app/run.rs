@@ -106,6 +106,12 @@ impl Readers {
 
 /// Runs the app; the exit code.
 pub fn main() -> i32 {
+    // The version, for a bug report: the windows have no About page.
+    if std::env::args().skip(1).any(|a| a == "--version") {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "Trayward {}", env!("TRAYWARD_VERSION"));
+        return 0;
+    }
     let demo = std::env::args().skip(1).any(|a| a == "--demo");
     match run(demo) {
         Ok(()) => 0,

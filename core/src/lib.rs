@@ -30,6 +30,7 @@ pub mod mailbox;
 pub mod markdown;
 pub mod mqtt;
 pub mod os;
+mod percent;
 pub mod push;
 pub mod refresh;
 pub mod registry;

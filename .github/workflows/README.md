@@ -99,7 +99,8 @@ the resulting version and links the pull request.
   - Adds a line to `[Unreleased]` in `CHANGELOG.md` for every pull request merged
     since the last release, from its title, with its author and the issues it
     fixes (`scripts/changelog.py`; the token reads them from GitHub).
-  - Sets the version in `Cargo.toml` and `Cargo.lock` and, for a final version, turns
+  - Sets the version in `Cargo.toml` and `Cargo.lock` and, for a final version, in the
+    packages' recipes (`packaging/`), and turns
     `[Unreleased]` into the version's section (`scripts/release.py`).
   - Commits it as the bot, through the API, so GitHub signs it (Verified: `main` takes
     signed commits only) and the squash merge on `main` is fully verified. The pull

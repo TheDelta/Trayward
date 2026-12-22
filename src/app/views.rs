@@ -7,6 +7,7 @@ use super::{
 };
 use crate::sessions::{Session, Status, status_line};
 use crate::usage::{self, Usage};
+use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{
     codex, copilot, extensions, flyout, forecast, forge, i18n, live_window, settings, settings_window, stats_window,
@@ -326,10 +327,10 @@ impl App {
         self.sessions.iter().filter(|s| self.listed(s) && s.status == Status::NeedsInput)
     }
 
-    /// Codex's and Copilot's sessions, while they're switched on, with their provider's name.
-    pub(super) fn other_sessions(&self) -> impl Iterator<Item = (&codex::Session, &'static str)> {
-        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
-        codex.chain(self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot")))
+    /// Codex's and Copilot's sessions, while they're switched on, with their provider.
+    pub(super) fn other_sessions(&self) -> impl Iterator<Item = (&codex::Session, Provider)> {
+        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, Provider::Codex));
+        codex.chain(self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, Provider::Copilot)))
     }
 
     /// Codex's and Copilot's sessions that need the user.
@@ -629,9 +630,7 @@ impl App {
                 (s.list_place(at), row)
             })
             .collect();
-        let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
-        let copilot = self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot"));
-        for (s, provider) in codex.chain(copilot) {
+        for (s, provider) in self.other_sessions() {
             let mut row = other_row(s, provider, at);
             row.change = self.change_line(&s.cwd, &row.title);
             self.mark_mail(&mut row, &s.cwd);
@@ -735,7 +734,7 @@ impl App {
         let sessions = self
             .session_rows(at)
             .into_iter()
-            .filter(|r| r.other != Some("Codex"))
+            .filter(|r| r.other != Some(Provider::Codex))
             .map(|r| stats_window::Entry { id: r.id, title: r.title, workspace: r.workspace, status: r.status })
             .collect();
         stats_window::Model {
@@ -862,7 +861,7 @@ fn extension_look(row: &extensions::Row) -> tip::Look {
 }
 
 /// A session of another provider (`provider`: Codex, Copilot) in the flyout.
-fn other_row(s: &codex::Session, provider: &'static str, at_ms: i64) -> flyout::SessionRow {
+fn other_row(s: &codex::Session, provider: Provider, at_ms: i64) -> flyout::SessionRow {
     let status_text = status_line(s.status, &timefmt::ago(at_ms / 1000 - s.since));
     flyout::SessionRow {
         id: s.id.clone(),

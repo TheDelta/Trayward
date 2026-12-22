@@ -22,15 +22,7 @@ pub fn count(n: u64) -> String {
     out
 }
 
-/// A length of time: `12m`, `3h 05m`, `2d 4h`.
-pub fn duration(secs: i64) -> String {
-    let m = secs.max(0) / 60;
-    match (m / 1440, (m % 1440) / 60, m % 60) {
-        (0, 0, m) => format!("{m}m"),
-        (0, h, m) => format!("{h}h {m:02}m"),
-        (d, h, _) => f("{0}d {1}h", &[&d, &h]),
-    }
-}
+pub use trayward_core::timefmt::duration;
 
 /// How many of a list are shown at most (the rest: search for it).
 pub const SHOWN: usize = 200;

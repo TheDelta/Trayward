@@ -48,4 +48,9 @@ mod tests {
     fn every_text_in_the_code_has_a_translation() {
         check_code_translated(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &GERMAN);
     }
+
+    #[test]
+    fn no_translation_is_left_over() {
+        check_no_unused_texts(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), de::DE);
+    }
 }

@@ -12,7 +12,8 @@
     python scripts/release.py check-bump         # warns if the notes need a bigger bump
 
 `prepare` adds the pull requests since the last release to [Unreleased] and bumps the
-version (in Cargo.toml and Cargo.lock); a final version also gets its own section and
+version (in Cargo.toml and Cargo.lock, a final one also in the packages' recipes); a
+final version also gets its own section and
 compare link. Bumps work like npm's, except that release candidates start at rc.1.
 The first release may keep the version Cargo.toml has.
 """

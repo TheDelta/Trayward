@@ -79,24 +79,10 @@ impl Ask {
     }
 }
 
-/// How the app and a session stand when a phone's job for it comes: what [`admit`] decides on.
+/// What [`admit`] decides on: how the app and the session stand, and what [`Jobs`] keeps of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Standing {
-    /// The server stopped waiting for it ([`START_BY`] passed): the phone was told it failed.
-    pub late: bool,
-    /// The companion is on (never in the demo, which doesn't listen).
-    pub kept: bool,
-    /// Sending is on (the user may have just switched it off: the server hears so a moment
-    /// later).
-    pub sending: bool,
-    /// The session's state; none for a session not known (any more).
-    pub status: Option<Status>,
-    /// Sending is on, and the session runs in a terminal Trayward can type into.
-    pub terminal: bool,
-    /// Answering dialogs is on.
-    pub answering: bool,
-    /// Its process ended: the pid's start time isn't the session's (or isn't known).
-    pub gone: bool,
+    pub situation: Situation,
     /// A text was typed into it a moment ago ([`SESSION_GAP_MS`]).
     pub sent_lately: bool,
     /// A job presses keys in it right now (another phone's, the live view's).
@@ -119,7 +105,8 @@ pub enum Why {
 /// Whether a phone's job is done: `Ok`, or what the phone hears and why (none: no bubble,
 /// as when the companion is off). Checked in this order: what's checked first can't be
 /// passed by what comes after.
-pub fn admit(ask: Ask, s: &Standing) -> Result<(), (NotNow, Option<Why>)> {
+pub fn admit(ask: Ask, standing: &Standing) -> Result<(), (NotNow, Option<Why>)> {
+    let s = standing.situation;
     // The phone was told it failed: done now, it might be done twice.
     if s.late {
         return Err((NotNow::Failed, Some(Why::Late)));
@@ -148,7 +135,7 @@ pub fn admit(ask: Ask, s: &Standing) -> Result<(), (NotNow, Option<Why>)> {
     // A text sent it a moment ago: it's working on that, even if its hook hasn't said so. And
     // one job that presses keys at a time per session (two phones, a phone and the live view):
     // a second one's keys could land on what the first one's brought up.
-    if (ask == Ask::Text && s.sent_lately) || (ask.presses() && s.pressing) {
+    if (ask == Ask::Text && standing.sent_lately) || (ask.presses() && standing.pressing) {
         return Err((NotNow::Busy, Some(Why::Busy)));
     }
     Ok(())
@@ -205,22 +192,23 @@ pub fn outcome(ask: Ask, typed: &Typed) -> Result<Done, NotNow> {
     if *typed == Typed::Sent { Ok(ask.done()) } else { Err(not_now(typed)) }
 }
 
-/// How an app and a session stand when a phone's job for it comes, besides what [`Jobs`] keeps.
+/// How the app and a session stand when a phone's job for it comes, besides what [`Jobs`] keeps.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Situation {
-    /// See [`Standing::late`].
+    /// The server stopped waiting for it ([`START_BY`] passed): the phone was told it failed.
     pub late: bool,
-    /// See [`Standing::kept`].
+    /// The companion is on (never in the demo, which doesn't listen).
     pub kept: bool,
-    /// See [`Standing::sending`].
+    /// Sending is on (the user may have just switched it off: the server hears so a moment
+    /// later).
     pub sending: bool,
-    /// See [`Standing::answering`].
+    /// Answering dialogs is on.
     pub answering: bool,
-    /// See [`Standing::status`].
+    /// The session's state; none for a session not known (any more).
     pub status: Option<Status>,
-    /// See [`Standing::terminal`].
+    /// Sending is on, and the session runs in a terminal Trayward can type into.
     pub terminal: bool,
-    /// See [`Standing::gone`].
+    /// Its process ended: the pid's start time isn't the session's (or isn't known).
     pub gone: bool,
 }
 
@@ -314,17 +302,8 @@ impl Jobs {
     pub fn admit(&mut self, job: &Job, s: Situation, now: i64) -> Result<Ask, (NotNow, Option<String>)> {
         let (ask, id) = (Ask::of(job), job.session());
         self.sent_at.retain(|_, at| lately(*at, now, SESSION_GAP_MS));
-        let standing = Standing {
-            late: s.late,
-            kept: s.kept,
-            sending: s.sending,
-            status: s.status,
-            terminal: s.terminal,
-            answering: s.answering,
-            gone: s.gone,
-            sent_lately: self.sent_at.contains_key(id),
-            pressing: self.pressing.contains(id),
-        };
+        let standing =
+            Standing { situation: s, sent_lately: self.sent_at.contains_key(id), pressing: self.pressing.contains(id) };
         admit(ask, &standing).map_err(|(not, why)| (not, why.map(|why| refusal(ask, why))))?;
         if ask == Ask::Text {
             self.sent_at.insert(id.to_string(), now);
@@ -437,14 +416,21 @@ mod tests {
     /// A session that waits for a prompt in a terminal here, with sending and answering on:
     /// one every job that fits its state is done in.
     fn ready(status: Status) -> Standing {
-        Standing {
+        with(status, |_| ())
+    }
+
+    /// [`ready`], but for what `change` changes.
+    fn with(status: Status, change: impl FnOnce(&mut Situation)) -> Standing {
+        let mut situation = Situation {
             kept: true,
             sending: true,
             status: Some(status),
             terminal: true,
             answering: true,
-            ..Standing::default()
-        }
+            ..Situation::default()
+        };
+        change(&mut situation);
+        Standing { situation, ..Standing::default() }
     }
 
     const ASKS: [Ask; 4] = [Ask::Text, Ask::Look, Ask::Answer, Ask::Stop];
@@ -487,10 +473,10 @@ mod tests {
     #[test]
     fn nothing_is_done_once_the_phone_was_told_it_failed() {
         for ask in ASKS {
-            let late = Standing { late: true, ..ready(fits(ask)) };
+            let late = with(fits(ask), |s| s.late = true);
             assert_eq!(admit(ask, &late), Err((NotNow::Failed, Some(Why::Late))));
             // Whatever else: late comes first.
-            let off = Standing { late: true, ..Standing::default() };
+            let off = Standing { situation: Situation { late: true, ..Situation::default() }, ..Standing::default() };
             assert_eq!(admit(ask, &off), Err((NotNow::Failed, Some(Why::Late))));
         }
         assert_eq!(refusal(Ask::Text, Why::Late), "The phone stopped waiting for it, so nothing was typed.");
@@ -500,16 +486,16 @@ mod tests {
     fn nothing_is_done_with_the_companion_or_sending_off() {
         for ask in ASKS {
             // Off: the phone hears it runs elsewhere, and no bubble.
-            let off = Standing { kept: false, ..ready(fits(ask)) };
+            let off = with(fits(ask), |s| s.kept = false);
             assert_eq!(admit(ask, &off), Err((NotNow::Elsewhere, None)));
             // Sending switched off a moment ago (the server didn't hear yet): no bubble either.
-            let switched = Standing { sending: false, ..ready(fits(ask)) };
+            let switched = with(fits(ask), |s| s.sending = false);
             assert_eq!(admit(ask, &switched), Err((NotNow::Elsewhere, None)));
             // Not in a terminal Trayward can type into.
-            let elsewhere = Standing { terminal: false, ..ready(fits(ask)) };
+            let elsewhere = with(fits(ask), |s| s.terminal = false);
             assert_eq!(admit(ask, &elsewhere), Err((NotNow::Elsewhere, Some(Why::NoLonger))));
             // A session not known (any more).
-            let unknown = Standing { status: None, ..ready(fits(ask)) };
+            let unknown = with(fits(ask), |s| s.status = None);
             assert_eq!(admit(ask, &unknown), Err((NotNow::Gone, Some(Why::NoLonger))));
         }
     }
@@ -517,7 +503,7 @@ mod tests {
     #[test]
     fn dialogs_need_answering_on() {
         for ask in ASKS {
-            let off = Standing { answering: false, ..ready(fits(ask)) };
+            let off = with(fits(ask), |s| s.answering = false);
             let dialog = matches!(ask, Ask::Look | Ask::Answer);
             assert_eq!(admit(ask, &off).is_ok(), !dialog, "{ask:?}");
             // Switched off: as sending.
@@ -538,7 +524,7 @@ mod tests {
     #[test]
     fn a_process_that_ended_gets_nothing() {
         for ask in ASKS {
-            let gone = Standing { gone: true, ..ready(fits(ask)) };
+            let gone = with(fits(ask), |s| s.gone = true);
             assert_eq!(admit(ask, &gone), Err((NotNow::Gone, Some(Why::Gone))));
         }
         assert_eq!(refusal(Ask::Text, Why::Gone), super::super::typed_why(Press::Text, &Typed::Gone).unwrap());

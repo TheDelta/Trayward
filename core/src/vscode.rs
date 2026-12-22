@@ -9,8 +9,8 @@
 //! that folder, or the folder's own name.
 //!
 //! Paths compare as the system does (`os::PathRules`): on Windows without regard to case and
-//! with `\` and `/` alike; elsewhere with case, and `\` taken as `/` (a path Claude Code writes
-//! never has one), but for a trailing `/`.
+//! with `\` and `/` alike; elsewhere with case, and a `\` is part of a name; a trailing
+//! separator doesn't count.
 
 use crate::os;
 use serde::Deserialize;
@@ -138,24 +138,7 @@ fn window_folders() -> Vec<String> {
 /// A `file://` URI's path: `file:///c%3A/dev/app` → `c:\dev\app` on Windows,
 /// `file:///home/u/app` → `/home/u/app` elsewhere; `None` for other URIs (remote windows).
 pub(crate) fn file_uri_path(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("file:///")?;
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&byte) = bytes.get(i) {
-        let hex = (byte == b'%').then(|| rest.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
-        match hex {
-            Some(b) => {
-                out.push(b);
-                i += 3;
-            }
-            None => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    let path = String::from_utf8(out).ok()?;
+    let path = String::from_utf8(crate::percent::decoded(uri.strip_prefix("file:///")?)).ok()?;
     Some(PATHS.from_file_uri(&path))
 }
 

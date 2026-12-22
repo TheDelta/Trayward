@@ -25,6 +25,7 @@ use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
 use crate::tip;
 use crate::usage::{self, FetchError, Usage};
+use crate::web::data::Provider;
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{forecast, refresh, settings, store, theme, timefmt, tracking, uia, vscode, vscode_switch};
@@ -737,13 +738,13 @@ impl App {
             }
             Event::Codex(snap) => {
                 let before = std::mem::take(&mut self.codex.sessions);
-                self.announce_other("Codex", &before, &snap.sessions);
+                self.announce_other(Provider::Codex, &before, &snap.sessions);
                 self.codex = *snap;
                 self.refresh_views();
             }
             Event::Copilot(sessions) => {
                 let before = std::mem::take(&mut self.copilot);
-                self.announce_other("Copilot", &before, &sessions);
+                self.announce_other(Provider::Copilot, &before, &sessions);
                 self.copilot = sessions;
                 self.refresh_views();
             }

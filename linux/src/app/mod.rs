@@ -493,7 +493,7 @@ impl App {
             now: now(),
             notifications: self.prefs.notifications,
             autostart: self.autostart,
-            instant: self.tracking.map(|s| s == tracking::State::On),
+            hooks: self.tracking.map(|s| s == tracking::State::On),
             windows: self.windows.is_some(),
             others: &others,
             pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
@@ -815,8 +815,8 @@ impl App {
         );
     }
 
-    /// The settings window saved: its settings take effect, and what it switched (instant
-    /// updates, start at login) is read again, off the loop.
+    /// The settings window saved: its settings take effect, and what it switched (Claude Code
+    /// hooks, start at login) is read again, off the loop.
     fn reload(&mut self) {
         // The demo's settings window changes nothing: there's nothing to read.
         if demo::active() {

@@ -304,8 +304,10 @@ They're counted from Claude Code's transcripts on this PC, as on Windows. The li
 period's tool calls and files, its longest turns and common failures (each opens the calls that
 failed alike), and of every session and project, are searched as you type; files, sessions and
 projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
-own folders take, and each project's transcripts. Each list and overview saves as CSV (the save
-button, as on Windows: what the list shows, in its order, all of it). A
+own folders take, and each project's transcripts. The overview and
+the lists of tool calls, files, sessions, projects, weeks and the space used save as CSV (the save button, as on
+Windows: what the list shows, in its order, all of it); the longest turns and the calls that failed
+alike don't. A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
 grew, its models and subagents, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks: Monday to Sunday, or from one reset of the weekly limit

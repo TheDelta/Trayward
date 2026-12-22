@@ -30,11 +30,7 @@ pub fn terminals() -> crate::web::site::Terminals {
 /// A session's row in the flyout, for the page: what it waits for (while it needs you),
 /// whether it has a live view there, and whether a phone may send it text (`terminal`).
 pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, terminal: bool) -> Session {
-    let provider = match row.other {
-        Some("Codex") => Provider::Codex,
-        Some(_) => Provider::Copilot,
-        None => Provider::Claude,
-    };
+    let provider = row.other.unwrap_or(Provider::Claude);
     Session {
         id: row.id.clone(),
         provider,
@@ -91,7 +87,7 @@ mod tests {
         i18n::set(Choice::English);
     }
 
-    fn row(id: &str, status: State, other: Option<&'static str>) -> flyout::SessionRow {
+    fn row(id: &str, status: State, other: Option<Provider>) -> flyout::SessionRow {
         flyout::SessionRow {
             id: id.into(),
             workspace: "shop".into(),
@@ -124,9 +120,12 @@ mod tests {
         );
         let works = session(&row("b", State::Working, None), Some("old".into()), false, false);
         assert_eq!((works.waiting, works.live), (None, false));
-        let codex = session(&row("c", State::Idle, Some("Codex")), None, true, false);
+        let codex = session(&row("c", State::Idle, Some(Provider::Codex)), None, true, false);
         assert_eq!((codex.provider, codex.live), (Provider::Codex, false), "no live view of Codex");
-        assert_eq!(session(&row("d", State::Done, Some("Copilot")), None, true, false).provider, Provider::Copilot);
+        assert_eq!(
+            session(&row("d", State::Done, Some(Provider::Copilot)), None, true, false).provider,
+            Provider::Copilot
+        );
     }
 
     /// What the preview (`npm run web-preview`) serves has the shape the app sends:
@@ -196,7 +195,7 @@ mod tests {
                 agents: 0,
                 watching: None,
                 since: at(40) * 1000,
-                ..row("demo-4", State::Working, Some("Codex"))
+                ..row("demo-4", State::Working, Some(Provider::Codex))
             },
         ];
         rows.push(flyout::SessionRow {
@@ -206,7 +205,7 @@ mod tests {
             agents: 0,
             watching: None,
             since: at(300) * 1000,
-            ..row("demo-5", State::Idle, Some("Copilot"))
+            ..row("demo-5", State::Idle, Some(Provider::Copilot))
         });
         let waiting =
             |r: &flyout::SessionRow| (r.id == "demo-1").then(|| "Claude needs your permission to use Bash".to_string());
