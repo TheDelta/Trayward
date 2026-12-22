@@ -176,8 +176,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      certificates, keys and signatures over CNG, an exclusive listening port,
                      randomness and SHA-256),
                      linux/ (processes from /proc, local time, language, folder changes over
-                     inotify, HTTPS and TLS as a client over OpenSSL, secrets in the Secret
-                     Service over D-Bus; the rest from other.rs),
+                     inotify, HTTPS and TLS as client and server over OpenSSL, certificates and
+                     ECDSA keys kept in Trayward's data folder (0600), secrets in the Secret
+                     Service over D-Bus, the PC's addresses; the rest from other.rs),
                      other.rs (fallbacks elsewhere, so the core builds there; checked for FreeBSD)
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   stats.rs           statistics from transcripts (cached per file), prices, disk usage

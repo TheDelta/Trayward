@@ -979,7 +979,7 @@ mod tests {
 
     /// Made, kept, found again, made again where needed, and removed, in a store of the
     /// test's own; the chain checked as Windows checks a server's, trusting only the CA.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn keeps_its_ca_and_makes_the_server_certificate_again() {
         use crate::os::cert::testing::{TestStore, key_exists, key_of, verify};
@@ -1079,7 +1079,7 @@ mod tests {
     }
 
     /// A CA an earlier version made, without name constraints: replaced, with its key.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn replaces_a_ca_without_name_constraints() {
         use crate::os::cert::testing::{TestStore, key_exists, key_of, verify};

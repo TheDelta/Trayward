@@ -116,9 +116,11 @@ words:
   - FOLDERID
   - foldhash
   - freebsd
+  - freeifaddrs
   - gemergt
   - getcwd
   - getenv
+  - getifaddrs
   - getsockopt
   - gettid
   - getuid
@@ -155,6 +157,7 @@ words:
   - hwnds
   - Idletime # Mutter's GetIdletime
   - IDXGI
+  - ifaddrs
   - iiay
   - inotify
   - Integrationen
@@ -233,6 +236,7 @@ words:
   - pathlib
   - PBGRA
   - peekable
+  - pkcs
   - pkey
   - pkgbase
   - pkgdesc
@@ -304,6 +308,7 @@ words:
   - signingkey
   - Sigstore
   - Sockaddr
+  - sockaddr
   - socklen
   - sonarlint
   - sonarsource
@@ -323,6 +328,7 @@ words:
   - subsec
   - sysconf
   - taiki
+  - tailscale
   - tamasfe
   - tanuki
   - taskkill
@@ -352,6 +358,8 @@ words:
   - uuid
   - venv
   - Verbindet
+  - veth
+  - virbr
   - vivaxy
   - vram
   - vscdb
