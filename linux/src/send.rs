@@ -11,30 +11,19 @@
 
 use crate::idle;
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use trayward_core::os;
 use trayward_core::sessions::Session;
-use trayward_core::terminal::jobs::{self, Jobs, Situation};
+pub use trayward_core::terminal::jobs::{After, Reply};
+use trayward_core::terminal::jobs::{Handed, Here, Jobs, Situation};
 use trayward_core::terminal::pane::{Pane, Sh};
 use trayward_core::terminal::reach::{self, Missing};
 use trayward_core::terminal::tmux::{self, Resolved};
 use trayward_core::terminal::{self as keys, Typed};
-use trayward_core::web::page::{Done, Job};
-use trayward_core::web::router::{Answer, NotNow};
+use trayward_core::web::page::Job;
+use trayward_core::web::router::Answer;
 use trayward_core::web::screen::Dialog;
-
-/// Where the tray says what became of a job (the server's thread waits there).
-pub type Reply = Sender<Result<Done, NotNow>>;
-
-/// What the tray hears of a job done on its thread: what a job's keys did, or the dialog read
-/// for a phone (kept for the activity log: what an answer to it approved).
-#[derive(Debug, PartialEq)]
-pub enum After {
-    Typed(Job, Typed),
-    Read(Dialog),
-}
 
 /// A session's Claude Code as keys reach it: its process and that one's start time (clock
 /// ticks since the PC started), without which its pid may be another's by now.
@@ -223,7 +212,7 @@ impl Default for Sending {
 }
 
 impl Sending {
-    /// A phone's job for session `s`: decided ([`jobs::admit`]) and, if it's done, done on a
+    /// A phone's job for session `s`: decided ([`Jobs::start`]) and, if it's done, done on a
     /// thread of its own, in time for the server (`deadline`, when it stops waiting for the
     /// start). What became of it goes to `reply` and, for keys, to `through` (with the job and
     /// what the keys did; a dialog read, as read). Not done: why, for the PC to show (none when sending is off).
@@ -238,54 +227,17 @@ impl Sending {
     ) -> Option<String> {
         let place = s.and_then(place).filter(|p| switches.sending && self.reach.reachable(*p));
         let situation = Situation {
-            late: Instant::now() > deadline,
             kept: switches.kept,
             sending: switches.sending,
             answering: switches.answering,
             status: s.map(|s| s.status),
-            terminal: place.is_some(),
             gone: place.is_some_and(|p| !os::process_alive(p.pid, Some(p.started))),
+            ..Situation::default()
         };
-        let (ask, place) = match (self.jobs.admit(&job, situation, os::now_ms()), place) {
-            (Ok(ask), Some(place)) => (ask, place),
-            (verdict, _) => {
-                let (not, why) = verdict.err().unwrap_or((NotNow::Elsewhere, None));
-                let _ = reply.send(Err(not));
-                return why;
-            }
-        };
-        // Keys go nowhere once the server has told the phone it failed.
-        let until = jobs::keys_until(deadline);
         let at_pc = self.pc;
-        std::thread::spawn(move || {
-            let pane = match target(place, until, true) {
-                Ok(pane) => pane,
-                Err(typed) => {
-                    let _ = reply.send(Err(jobs::not_now(&typed)));
-                    if ask.presses() {
-                        through(After::Typed(job, typed));
-                    }
-                    return;
-                }
-            };
-            let pc = at_pc();
-            let typed = match &job {
-                Job::Send(sent) => keys::type_checked(&pane, &sent.text, Some(pc.as_ref())),
-                Job::Answer(_, answer, _) => keys::answer_checked(&pane, answer, Some(pc.as_ref())),
-                Job::Stop(..) => keys::stop_checked(&pane),
-                Job::Look(_) => {
-                    let read = keys::dialog_of(&pane).and_then(|d| d.ok_or(Typed::NoDialog));
-                    if let Ok(dialog) = &read {
-                        through(After::Read(dialog.clone()));
-                    }
-                    let _ = reply.send(read.map(Done::Dialog).map_err(|typed| jobs::not_now(&typed)));
-                    return;
-                }
-            };
-            let _ = reply.send(jobs::outcome(ask, &typed));
-            through(After::Typed(job, typed));
-        });
-        None
+        let find = move |place, until| target(place, until, true).map(|term| Here { term, pc: at_pc() });
+        let handed = Handed { job, reply, deadline };
+        self.jobs.start(handed, place, situation, os::now_ms(), find, through).and_then(|(_, why)| why)
     }
 
     /// A job's keys are through: the next one may go in its session (the core's names: a job
@@ -330,8 +282,9 @@ pub fn answer(place: Place, answer: &Answer) -> Typed {
 mod tests {
     use super::*;
     use trayward_core::sessions::Status;
-    use trayward_core::web::page::Sent;
-    use trayward_core::web::router::Phone;
+    use trayward_core::terminal::jobs;
+    use trayward_core::web::page::{Done, Sent};
+    use trayward_core::web::router::{NotNow, Phone};
 
     fn session(entrypoint: &str, pid: Option<u32>, started: Option<u64>) -> Session {
         let mut s = Session::new("s1", Status::Idle, 0);

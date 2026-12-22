@@ -690,6 +690,25 @@ pub fn stop_at(target: &Target) -> Typed {
     }
 }
 
+/// For a phone's job (`trayward_core::terminal::jobs`).
+impl trayward_core::terminal::jobs::Target for Target {
+    fn send(&self, text: &str) -> Typed {
+        type_to(self, text)
+    }
+
+    fn answer(&self, answer: &Answer) -> Typed {
+        answer_to(self, answer, false)
+    }
+
+    fn stop(&self) -> Typed {
+        stop_at(self)
+    }
+
+    fn look(&self) -> Result<Dialog, Typed> {
+        look_at(self)
+    }
+}
+
 /// Why the terminal couldn't be looked at, for the user.
 fn look_failed(e: impl std::fmt::Display) -> String {
     crate::i18n::f("Couldn't look at the terminal: {0}", &[&e.to_string()])
