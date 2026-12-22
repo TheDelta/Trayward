@@ -59,6 +59,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
      packages (`linux-packages.yaml`: `.deb` on Ubuntu 24.04, `.rpm` in Fedora 45), adds their
      SHA-256 sums, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
 <sha>` creates the tag and the release from the changelog section with the exe and the packages.
+     The packages aren't a required check: when they fail, the release goes out with the exe
+     alone and says so in its summary (a broken recipe shouldn't hold back Windows). A release
+     candidate's packages are named with `.` where Debian and rpm write `~` (`1.0.0.rc.1`):
+     GitHub serves an asset's `~` as `.`, and the sums name what's downloaded.
      Notes are checked before anything is built or published (in "Is this a
      release?"). Prepare release refuses when nothing was merged since the last
      release (`main`'s newest commit carries a release tag), except to make that

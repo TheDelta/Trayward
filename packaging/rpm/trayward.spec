@@ -1,13 +1,17 @@
-# Trayward for Fedora and openSUSE (COPR, or rpmbuild by hand): the tray, the windows, and the
-# GNOME Shell extension as a package of its own. Built from the release's tag with cargo, which
-# fetches the crates Cargo.lock names (COPR: turn on the network for the project). Version: the
-# root Cargo.toml's.
+# Trayward for Fedora (COPR, or rpmbuild by hand): the tray, the windows, and the GNOME Shell
+# extension as a package of its own. Built from the release's tag with cargo, which fetches the
+# crates Cargo.lock names (COPR: turn on the network for the project). Version: the last final
+# release's (Prepare release raises it).
 #
-# By hand, from a checkout: the source tarball first (as CI makes it), then the packages.
+# By hand, from a checkout: the source tarball and a copy of this spec at the checkout's version
+# (a release candidate as rpm writes it: 1.0.0~rc.1 comes before 1.0.0), as CI does
+# (.github/workflows/linux-packages.yaml), then the packages:
 #
 #   v=$(python3 scripts/release.py current | sed 's/-/~/')
+#   mkdir -p ~/rpmbuild/SOURCES ~/rpmbuild/SPECS
 #   git archive --prefix=Trayward-$v/ -o ~/rpmbuild/SOURCES/Trayward-$v.tar.gz HEAD
-#   rpmbuild -ba packaging/rpm/trayward.spec
+#   sed "s/^\(Version:[[:space:]]*\).*/\1$v/" packaging/rpm/trayward.spec > ~/rpmbuild/SPECS/trayward.spec
+#   rpmbuild -ba ~/rpmbuild/SPECS/trayward.spec
 #
 # (Or `spectool -g -R packaging/rpm/trayward.spec` for a release's tarball from GitHub.)
 
@@ -19,9 +23,11 @@ License:        MIT AND Apache-2.0
 URL:            https://github.com/TheDelta/Trayward
 Source0:        %{url}/archive/v%{version}/Trayward-%{version}.tar.gz
 
-ExclusiveArch:  x86_64 aarch64
-BuildRequires:  cargo >= 1.85
-BuildRequires:  rust >= 1.85
+# Only what CI builds and tries (docs/linux.md, "What's not there yet": ARM)
+ExclusiveArch:  x86_64
+# gtk4's Rust
+BuildRequires:  cargo >= 1.92
+BuildRequires:  rust >= 1.92
 BuildRequires:  gcc
 BuildRequires:  pkgconfig(openssl)
 BuildRequires:  pkgconfig(dbus-1)
@@ -35,6 +41,8 @@ Requires:       hicolor-icon-theme
 # Loaded when needed, so rpm doesn't see them: VS Code's archived sessions, switching on X11.
 Requires:       sqlite-libs
 Recommends:     libX11
+# Links (merge requests, folders) open through xdg-open
+Recommends:     xdg-utils
 # The tray icon needs a tray: GNOME's comes with the extension below.
 Recommends:     (%{name}-gnome-shell-extension if gnome-shell)
 
