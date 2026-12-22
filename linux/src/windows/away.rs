@@ -9,7 +9,7 @@ use crate::i18n::{f, t, tr};
 use crate::prefs::{AWAY_MINUTES, PUSH_SECRET};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::status::{Status, Tone};
 use trayward_core::{demo, os, push};
@@ -39,9 +39,10 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
         .title(t("Away mode"))
         .description(t("While you're away, notifications go to your phone too"))
         .build();
-    group.add(&super::unknown_idle_row(t(
-        "This desktop doesn't say how long the PC has been idle, so away mode can't tell when you're away",
-    )));
+    super::add_unknown_idle_row(
+        &group,
+        t("This desktop doesn't say how long the PC has been idle, so away mode can't tell when you're away"),
+    );
     group.add(&s.choice(
         t("Away after"),
         t("Minutes without keyboard or mouse"),
@@ -164,6 +165,28 @@ impl Priorities {
     }
 }
 
+/// Shows a push service in the window (none: none saved).
+type Show = Rc<dyn Fn(Option<push::Config>)>;
+
+/// Reads the push service saved from the keyring, on a thread, and hands it to `show`; a locked
+/// keyring isn't unlocked for it: `row` says so instead.
+fn read_service(row: &adw::ActionRow, icon: &gtk::Image, show: &Show, s: &Settings) {
+    let (show, row, icon, me) = (show.clone(), row.downgrade(), icon.clone(), s.clone());
+    glib::spawn_future_local(async move {
+        match gio::spawn_blocking(|| (os::secret::read(PUSH_SECRET), os::secret::locked())).await {
+            Ok((None, true)) => {
+                show(None);
+                if let Some(row) = row.upgrade() {
+                    let locked = Status::new(Tone::Warn, trayward_core::status::keyring_locked());
+                    super::show_status(&row, &icon, &locked);
+                }
+            }
+            Ok((text, _)) => show(text.and_then(|s| push::Config::load(&s))),
+            Err(_) => me.toast(t("The keyring couldn't be reached")),
+        }
+    });
+}
+
 /// The push service: what's saved, a test, removing it, and an address to save; `priorities`
 /// follow the service saved.
 fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Priorities>) {
@@ -175,12 +198,13 @@ fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Prioritie
     row.add_suffix(&icon);
     row.add_suffix(&test);
     group.add(&row);
+    super::add_keyring_row(group);
     let entry = adw::PasswordEntryRow::builder().title(t("Paste its address")).show_apply_button(true).build();
     group.add(&entry);
 
     // What's saved, shown once read; Remove while there's one.
     let remove_slot: Rc<RefCell<Option<gtk::Button>>> = Rc::default();
-    let show: Rc<dyn Fn(Option<push::Config>)> = {
+    let show: Show = {
         let (row, test, saved, slot) = (row.downgrade(), test.downgrade(), saved.clone(), remove_slot.clone());
         let icon = icon.clone();
         Rc::new(move |config: Option<push::Config>| {
@@ -227,19 +251,15 @@ fn service(group: &adw::PreferencesGroup, s: &Settings, priorities: Rc<Prioritie
         show(None);
     } else {
         row.set_subtitle(t("Reading the keyring…"));
-        let (show, row, me) = (show.clone(), row.downgrade(), s.clone());
-        glib::spawn_future_local(async move {
-            // A locked keyring isn't unlocked for this: it says so instead.
-            match gio::spawn_blocking(|| (os::secret::read(PUSH_SECRET), os::secret::locked())).await {
-                Ok((None, true)) => {
-                    show(None);
-                    if let Some(row) = row.upgrade() {
-                        let locked = Status::new(Tone::Warn, trayward_core::status::keyring_locked());
-                        super::show_status(&row, &icon, &locked);
-                    }
+        read_service(&row, &icon, &show, s);
+        // Unlocked while the window shows: what's saved can be read now.
+        let was = Cell::new(false);
+        let (again, shown, icon, me) = (Rc::downgrade(&show), row.downgrade(), icon.clone(), s.clone());
+        super::follow_state(&row, move |state| {
+            if was.replace(state.keyring_locked) && !state.keyring_locked {
+                if let (Some(show), Some(row)) = (again.upgrade(), shown.upgrade()) {
+                    read_service(&row, &icon, &show, &me);
                 }
-                Ok((text, _)) => show(text.and_then(|s| push::Config::load(&s))),
-                Err(_) => me.toast(t("The keyring couldn't be reached")),
             }
         });
     }

@@ -152,7 +152,7 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
         }
     });
     // Its password (the PIN) is kept in the keyring: said when that's locked.
-    super::say_if_keyring_locked(&group);
+    super::add_keyring_row(&group);
     group
 }
 
@@ -170,9 +170,12 @@ fn sending(group: &adw::PreferencesGroup, s: &Settings) -> (adw::PasswordEntryRo
         move |row, on| ask_to_type(&me, row, on),
     );
     group.add(&send);
-    group.add(&super::unknown_idle_row(t(
-        "This desktop doesn't say how long the PC has been idle, so phones can't type here: keys go only once nobody used it for a while",
-    )));
+    super::add_unknown_idle_row(
+        group,
+        t(
+            "This desktop doesn't say how long the PC has been idle, so phones can't type here: keys go only once nobody used it for a while",
+        ),
+    );
 
     let pin = adw::PasswordEntryRow::builder().title(t("PIN for typing")).show_apply_button(true).build();
     pin.set_sensitive(!demo::active());

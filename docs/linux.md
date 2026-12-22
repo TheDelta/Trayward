@@ -325,10 +325,10 @@ The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage
 history for the forecast, the sessions, the warnings given) in
 `~/.local/share/trayward/state.json`; the secrets (away mode's push service, the MQTT broker's
 password, the tokens for GitLab and GitHub) in your keyring. A locked keyring (after an automatic
-login) is asked to unlock once when Trayward starts, when you change a setting and when you click
-Recheck, only if something you switched on keeps a secret there; never every time it reads. If you
-close its dialog, what's in it isn't used until you click Recheck (or change a setting), and the
-settings say the keyring is locked. Where `XDG_CONFIG_HOME` or
+login) is asked to unlock once, when Trayward starts or when you change a setting, only if something
+you switched on keeps a secret there; never every time it reads. If you close its dialog, it isn't
+shown again on its own: away mode's, MQTT's and the web companion's pages say the keyring is locked,
+with **Unlock…** to ask for its password again. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
 `~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local

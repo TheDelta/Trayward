@@ -88,6 +88,10 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
         return;
     }
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == name) {
+        if name == STATISTICS {
+            // Counted again, as on Windows: it may have been open since yesterday.
+            statistics::count_again(&open);
+        }
         open.present();
         return;
     }
@@ -290,8 +294,9 @@ fn not_running() -> adw::Banner {
 
 /// A row that says, while the tray says so, that the desktop doesn't tell how long the PC has
 /// been idle (KDE Plasma on Wayland, sway, Hyprland): `text` says what that leaves out. Hidden
-/// elsewhere.
-pub(super) fn unknown_idle_row(text: &str) -> adw::ActionRow {
+/// elsewhere. Added to `group`, which is what follows the tray: a hidden row isn't mapped, and would
+/// never hear that it's to show.
+pub(super) fn add_unknown_idle_row(group: &adw::PreferencesGroup, text: &str) {
     let row = adw::ActionRow::builder()
         .title(crate::i18n::t("Idle time unknown"))
         .subtitle(text)
@@ -301,13 +306,13 @@ pub(super) fn unknown_idle_row(text: &str) -> adw::ActionRow {
     let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
     icon.add_css_class("warning");
     row.add_suffix(&icon);
+    group.add(&row);
     let shown = row.downgrade();
-    follow_state(&row, move |state| {
+    follow_state(group, move |state| {
         if let Some(row) = shown.upgrade() {
             row.set_visible(state.idle == Some(false));
         }
     });
-    row
 }
 
 /// Shows `text` in a toast: plain text, never markup (it can hold a path or an error with `&` or
@@ -323,25 +328,26 @@ pub(super) fn plain(text: &str) -> String {
     glib::markup_escape_text(text).to_string()
 }
 
-/// Adds to `group`'s description that the keyring is locked, when it is (asked off the GTK
-/// thread, once): what the group keeps there isn't used until it's unlocked. Not in the demo.
-pub(super) fn say_if_keyring_locked(group: &adw::PreferencesGroup) {
-    if demo::active() {
-        return;
-    }
-    let group = group.clone();
-    glib::spawn_future_local(async move {
-        if gio::spawn_blocking(trayward_core::os::secret::locked).await.unwrap_or(false) {
-            let before = group.description().map(|d| d.to_string()).unwrap_or_default();
-            let locked = plain(trayward_core::status::keyring_locked());
-            group.set_description(Some(&if before.is_empty() {
-                locked
-            } else {
-                format!(
-                    "{before}
-{locked}"
-                )
-            }));
+/// A row that says, while it is, that the keyring is locked, with Unlock: the tray then asks for its
+/// password again, also after its dialog was closed once. For a page whose feature keeps something
+/// there. Added to `group`, which follows the tray (see [`add_unknown_idle_row`]).
+pub(super) fn add_keyring_row(group: &adw::PreferencesGroup) {
+    let row = adw::ActionRow::builder()
+        .title(trayward_core::status::keyring_locked())
+        .use_markup(false)
+        .visible(false)
+        .build();
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.add_css_class("warning");
+    row.add_prefix(&icon);
+    let unlock = gtk::Button::builder().label(crate::i18n::t("Unlock…")).valign(gtk::Align::Center).build();
+    unlock.connect_clicked(|_| tray_call(TRAY_APP, "Recheck", None));
+    row.add_suffix(&unlock);
+    group.add(&row);
+    let shown = row.downgrade();
+    follow_state(group, move |state| {
+        if let Some(row) = shown.upgrade() {
+            row.set_visible(state.keyring_locked);
         }
     });
 }
