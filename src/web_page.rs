@@ -8,10 +8,9 @@
 //! `createElement` and `textContent`, never HTML from data.
 
 use crate::flyout;
-use crate::i18n::{f, t};
+use crate::i18n::t;
 use crate::sessions::Status as State;
-use crate::usage::Usage;
-use crate::web::data::{LimitRow, Limits, Provider, Session};
+use crate::web::data::{Provider, Session};
 
 /// What the page says of the terminals Trayward types into on Windows.
 pub fn terminals() -> crate::web::site::Terminals {
@@ -25,70 +24,6 @@ pub fn terminals() -> crate::web::site::Terminals {
         unreachable: t(
             "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
         ),
-    }
-}
-
-/// Claude Code's limits as the flyout shows them (`flyout::render`'s limits): the weekly
-/// one, Fable's under it with its share, and the 5-hour one (simulated, or left out on
-/// plans without one once the usage was read). `None` when Claude Code isn't used here.
-pub fn claude_limits(
-    u: &Usage,
-    simulated: bool,
-    read: bool,
-    plan: Option<String>,
-    claude: bool,
-    now: i64,
-) -> Option<Limits> {
-    if !claude {
-        return None;
-    }
-    let row = |label: &str, l: Option<crate::usage::Limit>, note: Option<String>, simulated: bool| LimitRow {
-        label: label.to_string(),
-        used: l.map(|l| l.used_at(now)),
-        resets_at: l.and_then(|l| l.resets_at),
-        note,
-        simulated,
-    };
-    let mut rows = vec![row(t("Weekly"), u.weekly, None, false)];
-    if let Some(fable) = u.fable {
-        let share = fable.share.map(|s| f("Up to {0}% of your weekly limit", &[&crate::flyout::dec(s)]));
-        rows.push(row(t("Fable"), Some(fable.limit), share, false));
-    }
-    if u.five_hour.is_some() || !read {
-        let label = if simulated { t("5-hour (simulated)") } else { t("5-hour") };
-        rows.push(row(label, u.five_hour, None, simulated));
-    }
-    Some(Limits { provider: Provider::Claude, plan, at: None, rows })
-}
-
-/// Codex's limits, as the flyout shows them.
-pub fn codex_limits(c: &flyout::Codex, now: i64) -> Limits {
-    let row = |label: &str, l: Option<crate::usage::Limit>| LimitRow {
-        label: label.to_string(),
-        used: l.map(|l| l.used_at(now)),
-        resets_at: l.and_then(|l| l.resets_at),
-        ..LimitRow::default()
-    };
-    Limits {
-        provider: Provider::Codex,
-        plan: c.plan.as_deref().map(|p| format!("ChatGPT {p}")),
-        at: Some(c.at),
-        rows: vec![row(t("Weekly"), c.weekly), row(t("5-hour"), c.five_hour)],
-    }
-}
-
-/// Copilot's monthly limit, as the flyout shows it.
-pub fn copilot_limits(c: &flyout::Copilot, now: i64) -> Limits {
-    Limits {
-        provider: Provider::Copilot,
-        plan: c.plan.clone(),
-        at: Some(c.at),
-        rows: vec![LimitRow {
-            label: c.label.clone(),
-            used: Some(c.limit.used_at(now)),
-            resets_at: c.limit.resets_at,
-            ..LimitRow::default()
-        }],
     }
 }
 
@@ -121,10 +56,11 @@ pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, te
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
-    use crate::usage::{Limit, ModelLimit};
+    use crate::usage::{Limit, ModelLimit, Usage};
     use crate::web::data;
     use crate::web::page::Page;
     use crate::web::router::Site;
+    use crate::web::rows::{claude_limits, codex_limits, copilot_limits};
     use crate::web::site::texts;
     use serde_json::{Value, json};
 
@@ -153,49 +89,6 @@ mod tests {
         assert_eq!(same, ["limits", "iphone", "ipad", "claude", "view_chat", "code", "link", "pin"]);
         assert!(i18n::take_untranslated().is_empty());
         i18n::set(Choice::English);
-    }
-
-    #[test]
-    fn limits_as_the_flyout_shows_them() {
-        i18n::set(Choice::English);
-        let week = Limit { used: 42.0, resets_at: Some(NOW + 3600) };
-        let u = Usage {
-            weekly: Some(week),
-            five_hour: None,
-            fable: Some(ModelLimit { limit: Limit { used: 10.0, resets_at: None }, share: Some(50.0) }),
-        };
-        let l = claude_limits(&u, false, true, Some("Max".into()), true, NOW).unwrap();
-        let labels: Vec<&str> = l.rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, ["Weekly", "Fable"], "no 5-hour limit on this plan");
-        assert_eq!(l.rows[1].note.as_deref(), Some("Up to 50% of your weekly limit"));
-        assert_eq!(
-            (l.rows[0].used, l.rows[0].resets_at, l.plan.as_deref()),
-            (Some(42.0), Some(NOW + 3600), Some("Max"))
-        );
-        // Before the first reading: the 5-hour limit is there, without numbers.
-        let none = claude_limits(&Usage::default(), false, false, None, true, NOW).unwrap();
-        assert_eq!(none.rows.iter().map(|r| r.used).collect::<Vec<_>>(), [None, None]);
-        // Simulated; a reset that passed: nothing used.
-        let five = Usage { five_hour: Some(Limit { used: 30.0, resets_at: Some(NOW - 1) }), ..Usage::default() };
-        let sim = claude_limits(&five, true, true, None, true, NOW).unwrap();
-        assert_eq!(
-            (sim.rows[1].label.as_str(), sim.rows[1].simulated, sim.rows[1].used),
-            ("5-hour (simulated)", true, Some(0.0))
-        );
-        assert!(claude_limits(&u, false, true, None, false, NOW).is_none(), "Claude Code isn't used here");
-        let codex = codex_limits(
-            &flyout::Codex { plan: Some("Plus".into()), weekly: Some(week), five_hour: None, at: NOW - 60 },
-            NOW,
-        );
-        assert_eq!((codex.plan.as_deref(), codex.at, codex.rows.len()), (Some("ChatGPT Plus"), Some(NOW - 60), 2));
-        let copilot = copilot_limits(
-            &flyout::Copilot { plan: None, label: "Premium requests · 225 of 300 left".into(), limit: week, at: NOW },
-            NOW,
-        );
-        assert_eq!(
-            (copilot.provider, copilot.rows[0].label.as_str()),
-            (Provider::Copilot, "Premium requests · 225 of 300 left")
-        );
     }
 
     fn row(id: &str, status: State, other: Option<&'static str>) -> flyout::SessionRow {
@@ -265,10 +158,12 @@ mod tests {
                 share: Some(50.0),
             }),
         };
-        let codex = flyout::Codex { plan: Some("Plus".into()), weekly: limit(12.0, 100), five_hour: None, at: at(20) };
-        let copilot = flyout::Copilot {
+        let codex = crate::codex::Limits { weekly: limit(12.0, 100), five_hour: None, at: at(20) };
+        let copilot = crate::copilot::Quota {
+            kind: crate::copilot::Kind::Premium,
+            remaining: 225.0,
+            entitlement: 300.0,
             plan: Some("Pro".into()),
-            label: "Premium requests · 225 of 300 left".into(),
             limit: Limit { used: 25.0, resets_at: Some(NOW + 9 * 86_400) },
             at: at(5),
         };
@@ -319,8 +214,8 @@ mod tests {
             updated_at: Some(at(1)),
             error: None,
             limits: vec![
-                claude_limits(&u, false, true, Some("Max".into()), true, NOW).unwrap(),
-                codex_limits(&codex, NOW),
+                claude_limits(&u, false, true, Some("Max".into()), NOW),
+                codex_limits(Some("Plus"), &codex, NOW),
                 copilot_limits(&copilot, NOW),
             ],
             sessions: rows.iter().map(|r| session(r, waiting(r), true, true)).collect(),

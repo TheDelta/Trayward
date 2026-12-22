@@ -639,7 +639,7 @@ pub fn render<'a>(
     // Fable's limit under the weekly one, with how much of the week it may use.
     let mut limits: Vec<(&str, Option<Limit>, Option<String>)> = vec![("Weekly", m.weekly, None)];
     if let Some(fable) = m.fable {
-        let share = fable.share.map(|s| f("Up to {0}% of your weekly limit", &[&dec(s)]));
+        let share = fable.share.map(crate::web::rows::share_note);
         limits.push(("Fable", Some(fable.limit), share));
     }
     if !no_five_hour {

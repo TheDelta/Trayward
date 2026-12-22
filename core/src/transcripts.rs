@@ -122,6 +122,23 @@ pub struct Watcher {
     pub until: Option<i64>,
 }
 
+impl Watcher {
+    /// What it waits for, as a session's row says it.
+    pub fn text(&self) -> String {
+        use crate::i18n::{f, t};
+        match (self.kind, self.label.is_empty()) {
+            (WatchKind::Wakeup, _) => match self.until {
+                Some(at) => f("wakes up {0}", &[&crate::timefmt::local_time(at, false)]),
+                None => t("wake-up").into(),
+            },
+            (_, false) => self.label.clone(),
+            (WatchKind::Command, true) => t("command").into(),
+            (WatchKind::Monitor, true) => t("monitor").into(),
+            (WatchKind::Agent, true) => t("agent").into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchKind {
     /// A shell command running in the background.

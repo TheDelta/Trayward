@@ -34,6 +34,7 @@ pub mod page;
 pub mod pairing;
 pub mod ranges;
 pub mod router;
+pub mod rows;
 pub mod screen;
 pub mod send;
 pub mod server;

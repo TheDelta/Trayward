@@ -71,6 +71,23 @@ pub struct Quota {
     pub at: i64,
 }
 
+impl Quota {
+    /// What it counts, with how many are left: "Premium requests · 225 of 300 left".
+    pub fn label(&self) -> String {
+        let what = match self.kind {
+            Kind::Premium => crate::i18n::t("Premium requests"),
+            Kind::Chat => crate::i18n::t("Chat messages"),
+        };
+        let left = crate::i18n::f("{0} of {1} left", &[&count(self.remaining), &count(self.entitlement)]);
+        format!("{what} · {left}")
+    }
+}
+
+/// How many requests: whole, or with one decimal when there's a fraction.
+pub fn count(n: f64) -> String {
+    if (n - n.round()).abs() < 0.05 { format!("{n:.0}") } else { format!("{n:.1}") }
+}
+
 /// What asking for the limit gave: the limit (none on a plan without one), or
 /// why it failed.
 pub type QuotaResult = Result<Option<Quota>, String>;

@@ -2,8 +2,8 @@
 //! settings window.
 
 use super::{
-    App, DEMO_EXE_DIR, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS, T_TIP,
-    URGENT_AFTER_MS, now, stats_roots,
+    App, DEMO_EXE_DIR, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS, T_TIP, now,
+    stats_roots,
 };
 use crate::sessions::{Session, Status, status_line};
 use crate::usage::{self, Usage};
@@ -353,8 +353,9 @@ impl App {
         let waiting: Vec<&Session> = self.waiting().collect();
         let others: Vec<i64> = self.others_waiting().map(|s| s.since * 1000).collect();
         // Red when a session has waited long, or its cache is about to expire.
-        let urgent = waiting.iter().any(|s| at - s.since_ms >= URGENT_AFTER_MS || self.cache_expiring(s))
-            || others.iter().any(|since| at - since >= URGENT_AFTER_MS);
+        let urgent =
+            waiting.iter().any(|s| at - s.since_ms >= crate::sessions::URGENT_AFTER_MS || self.cache_expiring(s))
+                || others.iter().any(|since| at - since >= crate::sessions::URGENT_AFTER_MS);
         let done_expiring = self.sessions.iter().any(|s| self.finished(s, at) && self.cache_expiring(s));
         if waiting.is_empty() && others.is_empty() && !done_expiring {
             return widget::Attention::default();
@@ -469,7 +470,7 @@ impl App {
         Some(widget::Monthly {
             used: Some(q.limit.used_at(t).round() as u8),
             countdown,
-            note: i18n::f("{0} left", &[&copilot_count(q.remaining)]),
+            note: i18n::f("{0} left", &[&copilot::count(q.remaining)]),
         })
     }
 
@@ -604,45 +605,39 @@ impl App {
 
     /// Copilot's monthly limit in the flyout, when it's on and known.
     pub(super) fn copilot_view(&self) -> Option<flyout::Copilot> {
-        self.copilot_shown().map(|q| {
-            let what = match q.kind {
-                copilot::Kind::Premium => i18n::t("Premium requests"),
-                copilot::Kind::Chat => i18n::t("Chat messages"),
-            };
-            let left = i18n::f("{0} of {1} left", &[&copilot_count(q.remaining), &copilot_count(q.entitlement)]);
-            flyout::Copilot { plan: q.plan.clone(), label: format!("{what} · {left}"), limit: q.limit, at: q.at }
+        self.copilot_shown().map(|q| flyout::Copilot {
+            plan: q.plan.clone(),
+            label: q.label(),
+            limit: q.limit,
+            at: q.at,
         })
     }
 
     /// Rows for the flyout: needs you, working, done (including finished
     /// sessions already seen, for an hour), then idle; newest first in each.
     pub(super) fn session_rows(&self, at: i64) -> Vec<flyout::SessionRow> {
-        let group = |s: &Session| s.list_place(at);
-        let mut list: Vec<(u8, i64, flyout::SessionRow)> = self
+        let mut list: Vec<((u8, i64), flyout::SessionRow)> = self
             .sessions
             .iter()
             .filter(|s| self.listed(s))
             .map(|s| {
-                let (g, t) = group(s);
                 let mut row = session_row(s, at);
                 row.change = self.change_line(&s.cwd, &row.title);
                 row.pinned = self.pinned.as_deref() == Some(s.id.as_str());
                 row.live = self.live_on();
                 self.mark_mail(&mut row, &s.cwd);
-                (g, t, row)
+                (s.list_place(at), row)
             })
             .collect();
         let codex = self.codex.sessions.iter().filter(|_| self.prefs.codex).map(|s| (s, "Codex"));
         let copilot = self.copilot.iter().filter(|_| self.prefs.copilot).map(|s| (s, "Copilot"));
         for (s, provider) in codex.chain(copilot) {
-            let g = s.status.rank();
             let mut row = other_row(s, provider, at);
             row.change = self.change_line(&s.cwd, &row.title);
             self.mark_mail(&mut row, &s.cwd);
-            list.push((g, s.since * 1000, row));
+            list.push((s.list_place(), row));
         }
-        list.sort_by_key(|(g, t, _)| (*g, std::cmp::Reverse(*t)));
-        list.into_iter().map(|(_, _, row)| row).collect()
+        crate::sessions::in_list_order(list)
     }
 
     /// Whether the mailbox is being looked for: until its reader answered, and
@@ -850,8 +845,6 @@ impl App {
     }
 }
 
-/// A session's state and a detail, e.g. "Done · 3m" or "Working · 2 agents".
-/// How many requests: whole, or with one decimal when there's a fraction.
 /// How an extension's row shows in the tooltip: its colour, and a bar for progress.
 fn extension_look(row: &extensions::Row) -> tip::Look {
     use extensions::State;
@@ -868,28 +861,17 @@ fn extension_look(row: &extensions::Row) -> tip::Look {
     tip::Look { ink, bar }
 }
 
-fn copilot_count(n: f64) -> String {
-    if (n - n.round()).abs() < 0.05 { format!("{n:.0}") } else { format!("{n:.1}") }
-}
-
 /// A session of another provider (`provider`: Codex, Copilot) in the flyout.
 fn other_row(s: &codex::Session, provider: &'static str, at_ms: i64) -> flyout::SessionRow {
     let status_text = status_line(s.status, &timefmt::ago(at_ms / 1000 - s.since));
-    let mut details = Vec::new();
-    if let Some(model) = &s.model {
-        details.push(model.clone());
-    }
-    if s.context_tokens > 0 {
-        details.push(format!("{} ctx", transcripts::tokens(s.context_tokens)));
-    }
     flyout::SessionRow {
         id: s.id.clone(),
         workspace: s.project().to_string(),
-        title: if s.title.is_empty() { s.cwd.clone() } else { s.title.clone() },
+        title: s.about().to_string(),
         status: s.status,
         seen: false,
         status_text,
-        details: details.join(" · "),
+        details: s.details(),
         vscode: false,
         archived: false,
         other: Some(provider),
@@ -906,34 +888,12 @@ fn other_row(s: &codex::Session, provider: &'static str, at_ms: i64) -> flyout::
 }
 
 fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
-    // Background work still running, shown with an eye: done with the turn,
-    // but not finished.
-    let watchers = s.watchers(at_ms);
-    let mut labels: Vec<String> = watchers.iter().map(|w| watch_label(w)).collect();
-    // A command in the background the transcript doesn't show (a subagent's): Claude Code's
-    // list says one runs. A monitor is one too (its command runs in a shell).
-    use transcripts::WatchKind::{Command, Monitor};
-    if s.shell && !watchers.iter().any(|w| matches!(w.kind, Command | Monitor)) {
-        labels.push(i18n::t("shell").into());
-    }
-    let watching = (s.status != Status::Working && !labels.is_empty()).then(|| labels.join(" · "));
-    let agents = s.running_agents(at_ms);
     // A finished session that was already seen still shows as done for a while,
     // and as long as something it started runs in the background.
     let status = s.shown_status(at_ms);
     let seen_done = s.status == Status::Idle && status == Status::Done;
-    let since = if status == Status::Done { s.done_at.unwrap_or(s.since_ms) } else { s.since_ms };
+    let since = s.shown_since(at_ms);
     let status_text = status_line(status, &timefmt::ago((at_ms - since) / 1000));
-    let mut details = Vec::new();
-    if let Some(model) = &s.stats.model {
-        details.push(transcripts::model_name(model));
-    }
-    if s.stats.context_tokens > 0 {
-        details.push(format!("{} ctx", transcripts::tokens(s.stats.context_tokens)));
-    }
-    if s.stats.output_tokens > 0 {
-        details.push(format!("{} out", transcripts::tokens(s.stats.output_tokens)));
-    }
     let mut workspace = s.display_name();
     if let Some(d) = &s.distro {
         workspace.push_str(&format!(" · WSL {d}"));
@@ -945,34 +905,19 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
         status,
         seen: seen_done,
         status_text,
-        details: details.join(" · "),
+        details: s.details(),
         vscode: s.in_vscode(),
         archived: s.archived,
         other: None,
         change: None,
         pinned: false,
         cache_left: s.stats.cache_expires_at.map(|e| e - at_ms / 1000),
-        urgent: s.status == Status::NeedsInput && at_ms - s.since_ms >= URGENT_AFTER_MS,
-        watching,
-        agents,
+        urgent: s.urgent(at_ms),
+        watching: s.watching(at_ms),
+        agents: s.running_agents(at_ms),
         context: s.stats.model.as_deref().and_then(|m| transcripts::context_fill(m, s.stats.context_tokens)),
         live: false,
         since,
-    }
-}
-
-/// What a watcher is waiting for, for the flyout.
-fn watch_label(w: &transcripts::Watcher) -> String {
-    use transcripts::WatchKind;
-    match (w.kind, w.label.is_empty()) {
-        (WatchKind::Wakeup, _) => match w.until {
-            Some(at) => i18n::f("wakes up {0}", &[&timefmt::local_time(at, false)]),
-            None => i18n::t("wake-up").into(),
-        },
-        (_, false) => w.label.clone(),
-        (WatchKind::Command, true) => i18n::t("command").into(),
-        (WatchKind::Monitor, true) => i18n::t("monitor").into(),
-        (WatchKind::Agent, true) => i18n::t("agent").into(),
     }
 }
 

@@ -27,6 +27,7 @@ use crate::web::data::{self, FeedJson};
 use crate::web::events::Topic;
 use crate::web::page::{Done, Job};
 use crate::web::router::NotNow;
+use crate::web::rows;
 use crate::web::screen::Dialog;
 use crate::web_companion::{self as wc, Pairing};
 use crate::win::{SendHwnd, now_ms, post_boxed};
@@ -495,18 +496,13 @@ impl App {
         let at = now_ms();
         let t = at / 1000;
         let (u, simulated) = self.shown_usage();
-        let mut limits: Vec<data::Limits> = web_page::claude_limits(
-            &u,
-            simulated,
-            self.fetched_at.is_some(),
-            self.plan.clone(),
-            !self.claude_absent,
-            t,
-        )
-        .into_iter()
-        .collect();
-        limits.extend(self.codex_view().map(|c| web_page::codex_limits(&c, t)));
-        limits.extend(self.copilot_view().map(|c| web_page::copilot_limits(&c, t)));
+        let mut limits = Vec::new();
+        if !self.claude_absent {
+            limits.push(rows::claude_limits(&u, simulated, self.fetched_at.is_some(), self.plan.clone(), t));
+        }
+        let codex = self.codex.limits.filter(|_| self.prefs.codex);
+        limits.extend(codex.map(|c| rows::codex_limits(self.codex.plan.as_deref(), &c, t)));
+        limits.extend(self.copilot_shown().map(|q| rows::copilot_limits(q, t)));
         // A phone shows no more than the PC: live views only with the Live view extension on.
         let live = self.prefs.transcripts && self.prefs.live_view;
         let sessions = self

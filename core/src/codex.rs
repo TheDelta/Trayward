@@ -73,6 +73,23 @@ impl Session {
         let trimmed = self.cwd.trim_end_matches(['\\', '/']);
         trimmed.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or("—")
     }
+
+    /// What it's about: its title, else its folder.
+    pub fn about(&self) -> &str {
+        if self.title.is_empty() { &self.cwd } else { &self.title }
+    }
+
+    /// Its model and tokens ("GPT-5 · 42k ctx").
+    pub fn details(&self) -> String {
+        let context =
+            (self.context_tokens > 0).then(|| format!("{} ctx", crate::transcripts::tokens(self.context_tokens)));
+        self.model.clone().into_iter().chain(context).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// Where it goes in a list (as [`crate::sessions::Session::list_place`]).
+    pub fn list_place(&self) -> (u8, i64) {
+        (self.status.rank(), self.since * 1000)
+    }
 }
 
 /// Everything read from Codex's files.

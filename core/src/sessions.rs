@@ -11,7 +11,7 @@
 //! last change. Pure logic, no Win32, so it is unit-tested.
 
 use crate::hook::HookMessage;
-use crate::transcripts::{Stats, WatchKind, Watcher};
+use crate::transcripts::{self, Stats, WatchKind, Watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Background tasks older than this are assumed gone.
@@ -222,6 +222,45 @@ impl Session {
             }
             _ => (3, self.since_ms),
         }
+    }
+
+    /// Since when it's in the state it shows at `at_ms` ([`Session::shown_status`], unix ms): a done
+    /// one since it finished, seen or not.
+    pub fn shown_since(&self, at_ms: i64) -> i64 {
+        if self.shown_status(at_ms) == Status::Done { self.done_at.unwrap_or(self.since_ms) } else { self.since_ms }
+    }
+
+    /// It has needed the user for long ([`URGENT_AFTER_MS`]).
+    pub fn urgent(&self, at_ms: i64) -> bool {
+        self.status == Status::NeedsInput && at_ms - self.since_ms >= URGENT_AFTER_MS
+    }
+
+    /// Its model and tokens ("Opus 5.5 · 42k ctx · 3k out").
+    pub fn details(&self) -> String {
+        let mut details = Vec::new();
+        if let Some(model) = &self.stats.model {
+            details.push(transcripts::model_name(model));
+        }
+        if self.stats.context_tokens > 0 {
+            details.push(format!("{} ctx", transcripts::tokens(self.stats.context_tokens)));
+        }
+        if self.stats.output_tokens > 0 {
+            details.push(format!("{} out", transcripts::tokens(self.stats.output_tokens)));
+        }
+        details.join(" · ")
+    }
+
+    /// The background work that still runs, as a row names it: done with the turn, but not
+    /// finished. None while it works on a prompt.
+    pub fn watching(&self, at_ms: i64) -> Option<String> {
+        let watchers = self.watchers(at_ms);
+        let mut labels: Vec<String> = watchers.iter().map(|w| w.text()).collect();
+        // A command in the background the transcript doesn't show (a subagent's): Claude Code's
+        // list says one runs. A monitor is one too (its command runs in a shell).
+        if self.shell && !watchers.iter().any(|w| matches!(w.kind, WatchKind::Command | WatchKind::Monitor)) {
+            labels.push(crate::i18n::t("shell").into());
+        }
+        (self.status != Status::Working && !labels.is_empty()).then(|| labels.join(" · "))
     }
 
     /// Its prompt cache runs out within [`CACHE_WARN_SECS`] of `now` (unix seconds).
@@ -725,6 +764,15 @@ impl Status {
             Status::Idle => crate::i18n::t("Idle"),
         }
     }
+}
+
+/// How long a session needs the user until it's urgent.
+pub const URGENT_AFTER_MS: i64 = 10 * 60 * 1000;
+
+/// `rows` in a list's order ([`Session::list_place`]): by group, the newest first in each.
+pub fn in_list_order<T>(mut rows: Vec<((u8, i64), T)>) -> Vec<T> {
+    rows.sort_by_key(|((group, at), _)| (*group, std::cmp::Reverse(*at)));
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 /// How long before a waiting session's prompt cache runs out it's warned about (seconds).
