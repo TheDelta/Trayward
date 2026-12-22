@@ -772,7 +772,7 @@ doesn't talk to them itself: it runs their command-line tools, `glab` and `gh`.
 - **Which login:** Trayward's own token for the host, when the user pasted one (Settings → GitLab
   and GitHub), else the tool's own login. The token is kept in Windows Credential Manager, a
   generic credential named `trayward:gitlab:<host>` or `trayward:github:<host>`, which Windows
-  encrypts with the user's login (DPAPI). Trayward reads it each time it runs the tool and hands it
+  encrypts with the user's login (DPAPI); on Linux in the desktop's keyring, under the same name. Trayward reads it each time it runs the tool and hands it
   over only as an environment variable of that one process: `GITLAB_TOKEN` and `GITLAB_HOST` for
   `glab`, `GH_TOKEN` for `gh` on github.com (`GH_ENTERPRISE_TOKEN` and `GH_HOST` on another host).
   Never on the command line, which any program of the user can read; never in `state.json`, the

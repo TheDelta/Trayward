@@ -47,7 +47,10 @@ usage, so security problems matter even though it is a small app. In scope, for 
   around a phone's right or the PIN to send text or answer a dialog, text typed somewhere else than
   the session's empty input line, or an answer given to another dialog or with an option the phone
   isn't offered,
-- the published `trayward.exe` not matching this repository's code (each release
+- on Linux (experimental): the tray's D-Bus interfaces doing or telling another program what only
+  the settings window or the GNOME extension may ask, the GNOME extension itself, and secrets kept
+  anywhere but in the keyring,
+- the published `trayward.exe` or Linux packages not matching this repository's code (each release
   has a build provenance attestation).
 
 Out of scope: vulnerabilities in Claude Code, Codex CLI, GitHub Copilot, VS Code, Windows or other software

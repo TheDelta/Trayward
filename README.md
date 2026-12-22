@@ -277,7 +277,7 @@ All of it in detail below.
 - From GitLab and GitHub through their own tools, `glab` and `gh`
   (`winget install --id GLab.GLab`, `winget install --id GitHub.cli`): with a narrow,
   read-only token of Trayward's own that you paste in the settings (kept in Windows
-  Credential Manager, handed to the tool only as an environment variable), or the tools'
+  Credential Manager, on Linux in your keyring; handed to the tool only as an environment variable), or the tools'
   own logins.
 - Switch it on in Settings → **Extensions** → **Merge and pull requests**; the
   **GitLab and GitHub** page then shows how the tools stand and takes the tokens.
@@ -570,6 +570,21 @@ of its own.
   find its terminal), `glab` and `gh` (if you switch merge requests on; `gh` also for
   Copilot's monthly limit) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
   `gpg-connect-agent`.
+
+**On Linux** (experimental) the same goes, but for:
+
+- **No update check:** your distribution's packages update it, so `api.github.com` isn't asked.
+- **Network:** through the proxy your environment names (`https_proxy`, `no_proxy`), if it does.
+- **Writes** its preferences to `~/.config/trayward`, the rest to `~/.local/share/trayward` (the
+  state, kept statistics, your extensions' folder, and the web companion's certificates and keys, as
+  files only your account can read), **Start at login** to `~/.config/autostart/trayward.desktop`,
+  and its own hook entries as above.
+- **Secrets** (the push service, the MQTT password, tokens for GitLab and GitHub, the PIN's hash) are
+  kept in your desktop's keyring.
+- **Starts** your terminals' own programs (`tmux`, `screen`, `kitten`, `wezterm`) to reach a
+  session's terminal, instead of `wsl.exe` and Explorer.
+- **On your session's D-Bus** it offers its tray icon, and interfaces for its own settings window and
+  the GNOME extension.
 
 The usage endpoint and Claude Code's files are internal and undocumented. Trayward
 reads them defensively, but a Claude Code update can break parts of it until
