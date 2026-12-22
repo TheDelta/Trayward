@@ -5,9 +5,10 @@
 //! requests it asks for (on a thread of its own) and hands it what came back.
 
 use crate::forecast::{self, Sample};
+use crate::os;
 use crate::timefmt;
 use crate::usage::{self, FetchError, Usage};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often the plan's name is asked for: it changes rarely, and the login file's is
 /// only updated when signing in.
@@ -23,10 +24,10 @@ pub const REST: Duration = Duration::from_secs(15);
 pub struct Refresh {
     /// Rate limits in a row, for the back-off.
     rate_limited: u32,
-    /// The server asked to wait: from when, and how long. On the steady clock, as Windows
-    /// had it: a clock set forward or back (a time sync after sleep, another system booted)
-    /// neither ends the wait before the server's time nor holds the usage longer.
-    held: Option<(Instant, Duration)>,
+    /// The server asked to wait: until then on the steady clock ([`os::steady`]), so a clock set
+    /// forward or back (a time sync after sleep, another system booted) neither ends the wait
+    /// before the server's time nor holds the usage longer, and sleep counts.
+    held: Option<Duration>,
     /// When the plan's name was last asked for (or when a failed check counts from).
     plan_checked: Option<i64>,
     /// When a refresh by hand last started (unix milliseconds).
@@ -51,12 +52,11 @@ impl Refresh {
     /// How long the server asked to wait still (seconds, rounded up); `None` when a request
     /// may go now.
     pub fn held_for(&self) -> Option<u32> {
-        self.held_for_at(Instant::now())
+        self.held_for_at(os::steady())
     }
 
-    fn held_for_at(&self, at: Instant) -> Option<u32> {
-        let (from, length) = self.held?;
-        let left = (from + length).saturating_duration_since(at);
+    fn held_for_at(&self, at: Duration) -> Option<u32> {
+        let left = self.held?.saturating_sub(at);
         let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
         (secs > 0).then(|| u32::try_from(secs).unwrap_or(u32::MAX))
     }
@@ -113,8 +113,8 @@ impl Refresh {
             }
             Err(_) => self.rate_limited = 0,
         }
-        let at = Instant::now();
-        self.held = retry_after.map(|s| (at, Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS)))));
+        let at = os::steady();
+        self.held = retry_after.map(|s| at + Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
         usage::fetch_wait(interval, self.rate_limited, retry_after)
     }
 }
@@ -134,7 +134,7 @@ mod tests {
         let limited = Err(FetchError::RateLimited(Some(600)));
         assert_eq!(r.fetched(&limited, Plan::NotAsked, &mut plan, &mut history, 120, 1000), 600);
         // On the steady clock, whatever the wall clock does meanwhile.
-        let (from, _) = r.held.unwrap();
+        let from = r.held.unwrap() - Duration::from_secs(600);
         assert_eq!(r.held_for_at(from), Some(600));
         assert_eq!(r.held_for_at(from + Duration::from_millis(300_500)), Some(300));
         assert_eq!(r.held_for_at(from + Duration::from_secs(600)), None);

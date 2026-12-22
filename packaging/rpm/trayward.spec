@@ -37,6 +37,8 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 # The crates' licenses (scripts/licenses.py)
 BuildRequires:  python3
+# The tests start a bus of their own
+BuildRequires:  dbus-daemon
 Requires:       hicolor-icon-theme
 # Loaded when needed, so rpm doesn't see them: VS Code's archived sessions, switching on X11.
 Requires:       sqlite-libs
@@ -79,7 +81,7 @@ rm -r %{buildroot}%{_datadir}/licenses
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.thedelta.Trayward.desktop
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.thedelta.Trayward.Windows.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/io.github.thedelta.Trayward.metainfo.xml
-cargo test --release --locked -p trayward-linux --features gtk
+TRAYWARD_REAL_BUS=1 cargo test --release --locked -p trayward-linux --features gtk
 
 %files
 %license LICENSE THIRD-PARTY-LICENSES.txt

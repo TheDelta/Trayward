@@ -195,7 +195,7 @@ Turn on **Start at login** in its menu to keep it: that writes
   waits for. Its keys are kept in
   Trayward's data folder, readable only by you. Linux doesn't tell a home network from a café's:
   it listens on the PC's local addresses on its own network adapters, Ethernet and Wi-Fi as the
-  kernel describes them (not on containers', VMs' or VPNs', whatever they're called, nor on IPv6
+  kernel describes them, also through a bridge, a VLAN or a bond over them (not on containers', VMs' or VPNs', whatever they're called, nor on IPv6
   addresses made up for privacy), so switch it off on networks you don't trust. The settings
   window shows the pairing code and allows a phone only to Trayward's own window, by the program
   the tray started; a program of yours that runs as you could get past that, as it could read

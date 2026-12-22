@@ -80,6 +80,12 @@ impl Watch {
         self.known.lock().ok().and_then(|k| *k)
     }
 
+    /// A test's stand-in for how long the desktop says nobody used the PC.
+    #[cfg(test)]
+    pub fn set_secs(&self, secs: Option<u64>) {
+        store(&self.last, secs.map(|s| (s, Instant::now())));
+    }
+
     /// A test's stand-in for what the desktop answered.
     #[cfg(test)]
     pub fn set_known(&self, known: Option<bool>) {

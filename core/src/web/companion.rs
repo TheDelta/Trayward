@@ -35,6 +35,8 @@ use std::time::Duration;
 pub const PROBE: Duration = Duration::from_secs(10);
 /// How long after a start the network made, another one waits (milliseconds).
 pub const RESTART_GAP_MS: i64 = 60_000;
+/// How often an address that couldn't be listened on is tried again.
+const RETRIES: u8 = 3;
 /// How long stopping waits for the server's threads (on the companion's thread).
 const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The ports the user may choose: none of the system's own (below 1024).
@@ -375,6 +377,9 @@ pub struct Companion<B: Backend> {
     port: u16,
     /// The private addresses it was started on, while it runs.
     running: Option<Vec<IpAddr>>,
+    /// Not every address could be listened on (one that wasn't usable yet): it's tried again this
+    /// many times, then left until the network changes, as each start ends the phones' streams.
+    retries: u8,
     /// The network when it last looked, so a failure is tried again only when it changes.
     seen: Option<Networks>,
     /// When the network last started it (unix ms), so it doesn't again too soon.
@@ -396,6 +401,7 @@ impl<B: Backend> Companion<B> {
             on: false,
             port: super::server::PORT,
             running: None,
+            retries: 0,
             seen: None,
             restarted: None,
             cert: None,
@@ -551,12 +557,17 @@ impl<B: Backend> Companion<B> {
         // changing (router advertisements) don't start it over and over: each start makes a
         // server certificate when the addresses are new. Until then it stays as it is, and
         // a later look still finds the change.
+        let again = !moved && self.retries > 0;
         let due = self.restarted.is_none_or(|at| now < at || now >= at.saturating_add(RESTART_GAP_MS));
-        if expiring || (moved && due) {
-            if moved {
+        if expiring || ((moved || again) && due) {
+            if moved || again {
                 self.restarted = Some(now);
             }
+            let left = self.retries.saturating_sub(1);
             self.start(nets, false);
+            if again {
+                self.retries = self.retries.min(left);
+            }
         } else if !moved && (nets.public != self.state.public || nets.global != self.state.global) {
             let phase = self.state.phase.clone();
             self.set(phase, &nets);
@@ -579,6 +590,7 @@ impl<B: Backend> Companion<B> {
     /// Starts on the private addresses of `nets` (after stopping), or says why not.
     fn start(&mut self, nets: Networks, renew: bool) {
         self.stop();
+        self.retries = 0;
         self.seen = Some(nets.clone());
         if nets.private.is_empty() {
             self.set(Phase::NoNetwork, &nets);
@@ -596,11 +608,19 @@ impl<B: Backend> Companion<B> {
         let config = Config { addresses: nets.private.clone(), port: self.port, names, limits: Limits::default() };
         match self.backend.start(&config, Box::new(self.kept.clone())) {
             Ok(bound) => {
+                if bound.len() < nets.private.len() {
+                    self.retries = RETRIES;
+                }
                 self.backend.configure_sending(self.pin.clone());
                 self.set(Phase::Listening(bound), &nets);
                 self.running = Some(nets.private);
             }
-            Err(e) => self.set(Phase::Failed(e.into()), &nets),
+            Err(e) => {
+                if matches!(e, StartError::NoAddress) {
+                    self.retries = RETRIES;
+                }
+                self.set(Phase::Failed(e.into()), &nets);
+            }
         }
     }
 
@@ -859,6 +879,8 @@ mod tests {
         addresses: Vec<LocalAddress>,
         /// The port that's taken, and whether the certificate fails.
         taken: Option<u16>,
+        /// Addresses nothing can listen on yet.
+        unusable: Vec<IpAddr>,
         cert_fails: bool,
         /// Until when the server certificate is valid (unix seconds).
         server_until: i64,
@@ -918,7 +940,9 @@ mod tests {
                 return Err(StartError::PortTaken(config.port));
             }
             w.devices = Some(devices);
-            Ok(config.addresses.iter().map(|ip| SocketAddr::new(*ip, config.port)).collect())
+            let usable = config.addresses.iter().filter(|ip| !w.unusable.contains(ip));
+            let bound: Vec<_> = usable.map(|ip| SocketAddr::new(*ip, config.port)).collect();
+            if bound.is_empty() { Err(StartError::NoAddress) } else { Ok(bound) }
         }
 
         fn stop(&mut self) {
@@ -1108,6 +1132,37 @@ mod tests {
         c.probe(NOW + 3 * RESTART_GAP_MS);
         assert!(fake.log().is_empty());
         assert_eq!((c.state().phase.clone(), c.state().global.clone()), (Phase::NoNetwork, ips(&["2001:db8::5"])));
+    }
+
+    /// An address that wasn't usable when the server started is tried again, a few times.
+    #[test]
+    fn an_address_not_usable_yet_is_tried_again() {
+        let both = vec![at("192.168.1.20", NetworkKind::Private), at("fd00::20", NetworkKind::Private)];
+        let (mut c, fake, rx) = companion(both);
+        fake.world().unusable = ips(&["192.168.1.20", "fd00::20"]);
+        c.handle(on(47832), NOW);
+        assert!(matches!(phases(&rx).last(), Some(Phase::Failed(_))), "none yet");
+        fake.world().unusable = ips(&["fd00::20"]);
+        c.probe(NOW + 10_000);
+        assert_eq!(phases(&rx), [Phase::Starting, listening(&["192.168.1.20"], 47832)]);
+        fake.world().unusable.clear();
+        c.probe(NOW + 20_000);
+        assert!(phases(&rx).is_empty(), "not within a minute");
+        c.probe(NOW + 10_000 + RESTART_GAP_MS);
+        assert_eq!(phases(&rx), [Phase::Starting, listening(&["192.168.1.20", "fd00::20"], 47832)]);
+        fake.log();
+        c.probe(NOW + 10 * RESTART_GAP_MS);
+        assert!(fake.log().is_empty(), "all are listened on");
+        // One that never is: given up on after a few tries.
+        fake.world().unusable = ips(&["fd00::20"]);
+        c.handle(on(47833), NOW + 11 * RESTART_GAP_MS);
+        fake.log();
+        let mut starts = 0;
+        for n in 12..30 {
+            c.probe(NOW + n * RESTART_GAP_MS);
+            starts += fake.log().iter().filter(|l| l.starts_with("start")).count();
+        }
+        assert_eq!(starts, usize::from(RETRIES));
     }
 
     #[test]

@@ -186,6 +186,8 @@ impl Readers {
 const VERSION: &str = env!("TRAYWARD_VERSION");
 
 struct App {
+    /// The settings file, as it's read and saved off the loop.
+    settings: SettingsFile,
     config_dir: PathBuf,
     /// Usage, its history, the sessions and the warnings given, as saved between runs.
     saved: store::Saved,
@@ -200,7 +202,8 @@ struct App {
     problem: Option<FetchError>,
     refresh: Refresh,
     fetching: bool,
-    next_fetch: Instant,
+    /// On the clock that runs while the PC sleeps ([`os::steady`]): fresh numbers soon after.
+    next_fetch: Duration,
     next_snapshot: Instant,
     collector: Sender<collector::Request>,
     /// VS Code's command, to open a session's folder there.
@@ -354,6 +357,35 @@ fn say(text: &str) {
     eprintln!("trayward: {text}");
 }
 
+/// The settings file's reads and saves under way, each on a thread of its own.
+#[derive(Debug, Default)]
+struct SettingsFile {
+    /// Saves of the menu's changes under way.
+    saving: u32,
+    reading: bool,
+    /// It's to be read (again): it changed.
+    wanted: bool,
+}
+
+impl SettingsFile {
+    /// Whether a read starts now: one is wanted, and nothing is under way.
+    fn start_read(&mut self) -> bool {
+        let start = self.wanted && !self.reading && self.saving == 0;
+        if start {
+            (self.wanted, self.reading) = (false, true);
+        }
+        start
+    }
+
+    /// A read came back: whether it's the settings as they are now. Not when they changed since it
+    /// started (then it's read again).
+    fn read_is_current(&mut self) -> bool {
+        self.reading = false;
+        self.wanted |= self.saving > 0;
+        !self.wanted
+    }
+}
+
 impl App {
     /// The app at its start, from its `parts`.
     fn of(parts: Parts) -> App {
@@ -369,7 +401,7 @@ impl App {
             problem: None,
             refresh: Refresh::default(),
             fetching: false,
-            next_fetch: now,
+            next_fetch: os::steady(),
             next_snapshot: now,
             collector: parts.collector,
             code: parts.code,
@@ -409,6 +441,7 @@ impl App {
             changed: true,
             view_at: now,
             quit: false,
+            settings: SettingsFile::default(),
         }
     }
 
@@ -645,7 +678,7 @@ impl App {
             Action::Refresh => {
                 // Not more often than the usage API takes: a rest between two by hand.
                 if self.refresh.by_hand(os::now_ms()) {
-                    self.next_fetch = Instant::now();
+                    self.next_fetch = os::steady();
                     self.request_snapshot(true);
                 }
             }
@@ -765,9 +798,10 @@ impl App {
     /// Saves the change the menu made to the settings (from `before`: Notifications, the one setting
     /// it changes), off the loop, into the file as it is: what the settings window saved meanwhile
     /// stays. One that wasn't saved is said and put back.
-    fn save_prefs(&self, before: Prefs) {
+    fn save_prefs(&mut self, before: Prefs) {
         let after = self.prefs.clone();
         let undo = before.clone();
+        self.settings.saving += 1;
         self.off_loop(
             move || Prefs::save_change(&before, &after),
             move |app, saved, conn| {
@@ -775,6 +809,8 @@ impl App {
                     notify::show(conn, &f("The settings couldn't be saved: {0}", &[&e]), "", Sound::Desktop);
                     app.prefs.notifications = undo.notifications;
                 }
+                app.settings.saving -= 1;
+                app.reload_if_wanted();
             },
         );
     }
@@ -786,11 +822,25 @@ impl App {
         if demo::active() {
             return;
         }
+        self.settings.wanted = true;
+        self.reload_if_wanted();
+    }
+
+    /// Reads the settings again if that's wanted, one read at a time and none while the menu's
+    /// change is being saved: a read overtaken by either would bring older settings back.
+    fn reload_if_wanted(&mut self) {
+        if !self.settings.start_read() {
+            return;
+        }
         let dir = self.config_dir.clone();
         let hooks_here = self.tracking.is_some();
         self.off_loop(
             move || (Prefs::read(), autostart::enabled(), hooks_here.then(|| hooks::state(&dir))),
             |app, (prefs, autostart, hooks), _| {
+                if !app.settings.read_is_current() {
+                    app.reload_if_wanted();
+                    return;
+                }
                 app.autostart = autostart;
                 if let (Some(state), Some(_)) = (hooks, app.tracking) {
                     app.tracking = Some(state);
@@ -828,7 +878,7 @@ impl App {
         // A shorter interval: the next refresh comes sooner. Only then: another setting changed
         // mustn't cut short the wait the server asked for (a rate limit).
         if self.prefs.interval_secs < before.interval_secs {
-            let soonest = Instant::now() + Duration::from_secs(u64::from(self.prefs.interval_secs));
+            let soonest = os::steady() + Duration::from_secs(u64::from(self.prefs.interval_secs));
             self.next_fetch = self.next_fetch.min(soonest);
         }
     }
@@ -1035,10 +1085,10 @@ impl App {
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
     fn tick(&mut self, conn: &LocalConnection) {
         let at = Instant::now();
-        if !self.fetching && at >= self.next_fetch {
+        if !self.fetching && os::steady() >= self.next_fetch {
             match self.refresh.held_for() {
                 // The server asked to wait (Retry-After): not before then, whoever asks.
-                Some(wait) => self.next_fetch = at + Duration::from_secs(u64::from(wait)),
+                Some(wait) => self.next_fetch = os::steady() + Duration::from_secs(u64::from(wait)),
                 None => self.fetch(),
             }
         }
@@ -1150,7 +1200,7 @@ impl App {
         let saved = &mut self.saved;
         let interval = self.prefs.interval_secs;
         let wait = self.refresh.fetched(&result, plan, &mut saved.plan, &mut saved.history, interval, now());
-        self.next_fetch = Instant::now() + Duration::from_secs(u64::from(wait));
+        self.next_fetch = os::steady() + Duration::from_secs(u64::from(wait));
         match result {
             Ok(u) => {
                 // A window that just ended: kept with its days, for the statistics' weeks from reset
@@ -1615,7 +1665,7 @@ impl App {
         self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound);
         self.save();
         // Then fresh numbers, as on Windows (unless the server asked to wait: `tick`).
-        self.next_fetch = Instant::now();
+        self.next_fetch = os::steady();
     }
 
     /// The weekly summary: from Monday 08:00 (local time), once per week, last week's numbers
@@ -1886,7 +1936,7 @@ mod tests {
         assert_eq!(t.app.saved.usage, None);
         assert!(t.app.web_status().limits.is_empty());
         // The next reading: asked on a thread, in a folder that isn't there (nothing online).
-        t.app.next_fetch = Instant::now();
+        t.app.next_fetch = os::steady();
         t.app.tick(&t.conn);
         assert!(t.app.fetching);
         // The tick asks other readers too: their answers may come first.
@@ -1920,6 +1970,57 @@ mod tests {
         assert_eq!(t.app.saved.limit_weeks.len(), 1);
     }
 
+    /// A read of the settings overtaken by the menu's save, or by a later change, isn't taken.
+    #[test]
+    fn older_settings_never_come_back() {
+        let mut file = SettingsFile { wanted: true, ..SettingsFile::default() };
+        assert!(file.start_read() && !file.start_read(), "one at a time");
+        assert!(file.read_is_current());
+        // The menu changes a setting while they're read.
+        file.wanted = true;
+        assert!(file.start_read());
+        file.saving = 1;
+        assert!(!file.read_is_current() && !file.start_read(), "not before it's saved");
+        file.saving = 0;
+        assert!(file.start_read());
+        // Saved again in the window meanwhile.
+        file.wanted = true;
+        assert!(!file.read_is_current() && file.start_read() && file.read_is_current());
+        assert!(!file.start_read(), "nothing more to read");
+    }
+
+    /// A shorter interval brings the next refresh forward; another setting doesn't.
+    #[test]
+    fn only_a_shorter_interval_refreshes_sooner() {
+        let Some(mut t) = Test::new(Prefs { interval_secs: 600, ..Prefs::default() }) else { return };
+        let asked = os::steady() + Duration::from_secs(3600);
+        t.app.next_fetch = asked;
+        t.app.apply_prefs(Prefs { interval_secs: 600, notifications: false, ..Prefs::default() });
+        assert_eq!(t.app.next_fetch, asked);
+        t.app.apply_prefs(Prefs { interval_secs: 900, ..Prefs::default() });
+        assert_eq!(t.app.next_fetch, asked, "a longer one waits as it was");
+        t.app.apply_prefs(Prefs { interval_secs: 120, ..Prefs::default() });
+        assert!(t.app.next_fetch <= os::steady() + Duration::from_secs(120));
+    }
+
+    /// Away: a session that's done goes to the phone, with its last reply once its transcript has
+    /// been read past the change; at the PC, nothing does.
+    #[test]
+    fn a_push_waits_for_the_last_reply() {
+        let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
+        let Some(mut t) = Test::new(prefs) else { return };
+        t.app.push = push::Config::from_address("https://ntfy.sh/a-topic");
+        // One that asks nothing: the test says how long nobody used the PC.
+        t.app.idle = idle::Watch::spawn();
+        assert!(t.app.push.is_some());
+        t.app.idle.set_secs(Some(5));
+        t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+        assert!(t.app.away.is_empty(), "the user is here");
+        t.app.idle.set_secs(Some(3600));
+        t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+        assert!(!t.app.away.is_empty());
+    }
+
     #[test]
     fn a_limit_free_again_and_the_week_are_told() {
         let Some(mut t) = Test::new(Prefs::default()) else { return };
@@ -1930,10 +2031,10 @@ mod tests {
         let warned = t.shown(1).len();
         let reset = usage::Limit { used: 99.0, resets_at: Some(now() - 1) };
         t.app.saved.usage = Some(Usage { weekly: Some(reset), ..u });
-        t.app.next_fetch = Instant::now() + Duration::from_secs(600);
+        t.app.next_fetch = os::steady() + Duration::from_secs(600);
         t.app.announce_freed(&t.conn);
         assert!(t.shown(warned + 1).len() > warned, "free again");
-        assert!(t.app.next_fetch <= Instant::now(), "then fresh numbers");
+        assert!(t.app.next_fetch <= os::steady(), "then fresh numbers");
         let week = alerts::Week { prompts: 12, sessions: 3, ..alerts::Week::default() };
         t.app.week_pending = Some(0);
         t.app.handle(Event::Week(1_700_000_000, Box::new(week)), &t.conn);

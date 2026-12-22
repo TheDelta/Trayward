@@ -84,28 +84,41 @@ fn virtual_interface(name: &str) -> bool {
 }
 
 /// Whether interface `name` is real, as the kernel describes it under `sys` (`/sys/class/net`): of
-/// the Ethernet type, and hardware (a `device` of its own) or a bridge with a hardware port.
+/// the Ethernet type, and hardware (a `device` of its own), or a bridge, a VLAN or a bond over one
+/// that is (`eno1.10`, `bond0`, a bridge over a bond).
 fn real_interface(sys: &Path, name: &str) -> bool {
+    real_within(sys, name, 4)
+}
+
+/// [`real_interface`], over at most `depth` others.
+fn real_within(sys: &Path, name: &str, depth: u8) -> bool {
     // A name from the kernel has no '/'; one that had could read elsewhere.
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return false;
     }
     let at = sys.join(name);
     let ether = |at: &Path| std::fs::read_to_string(at.join("type")).is_ok_and(|t| t.trim() == ETHER);
-    let hardware = |at: &Path| ether(at) && at.join("device").exists();
     if !ether(&at) {
         return false;
     }
-    if hardware(&at) {
+    if at.join("device").exists() {
         return true;
     }
+    let Some(depth) = depth.checked_sub(1) else { return false };
     // A bridge the PC's own Ethernet is in (its address is the bridge's, then).
-    std::fs::read_dir(at.join("brif")).is_ok_and(|ports| {
-        ports.flatten().any(|port| {
-            let port = port.file_name();
-            port.to_str().is_some_and(|p| !p.contains('/') && hardware(&sys.join(p)))
-        })
-    })
+    let real = |under: &str| real_within(sys, under, depth);
+    let entries = |at: &Path| {
+        let names =
+            std::fs::read_dir(at).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+        names.collect::<Vec<_>>()
+    };
+    if entries(&at.join("brif")).iter().any(|port| real(port)) {
+        return true;
+    }
+    // A VLAN or a bond says so itself (a VPN's or a container's overlay has something under it too).
+    let kind = std::fs::read_to_string(at.join("uevent")).unwrap_or_default();
+    kind.lines().any(|l| matches!(l, "DEVTYPE=vlan" | "DEVTYPE=bond"))
+        && entries(&at).iter().filter_map(|e| e.strip_prefix("lower_")).any(real)
 }
 
 /// One line of `/proc/net/if_inet6`: the address, its interface's name and its flags.
@@ -134,7 +147,8 @@ pub fn parse_if_inet6(text: &str) -> Vec<Inet6> {
 /// What an address on interface `name` is to the web companion; `real` says whether the kernel
 /// calls the interface real, `flags` an IPv6 address's (0 for IPv4).
 fn classify(name: &str, real: bool, ip: IpAddr, flags: u32) -> Option<LocalAddress> {
-    if !real || virtual_interface(name) || ip.is_loopback() || ip.is_unspecified() {
+    // (`br-…` is a container's bridge, unless a real port is in it, as in `br-lan`: the kernel says.)
+    if !real || (virtual_interface(name) && !name.starts_with("br-")) || ip.is_loopback() || ip.is_unspecified() {
         return None;
     }
     let network = if crate::web::local_range(ip) { NetworkKind::Private } else { NetworkKind::Public };
@@ -281,10 +295,32 @@ mod tests {
         make("veth1", "1", false);
         std::fs::create_dir_all(sys.join("br0/brif/eno1")).unwrap();
         std::fs::create_dir_all(sys.join("docker0/brif/veth1")).unwrap();
+        // A VLAN, a bond, and a bridge over it; a VLAN over a container's bridge; an overlay.
+        let over = |name: &str, kind: &str, under: &str| {
+            make(name, "1", false);
+            std::fs::write(sys.join(name).join("uevent"), format!("DEVTYPE={kind}\nINTERFACE={name}\n")).unwrap();
+            std::fs::create_dir_all(sys.join(name).join(format!("lower_{under}"))).unwrap();
+        };
+        over("eno1.10", "vlan", "eno1");
+        over("bond0", "bond", "enp3s0");
+        over("docker0.5", "vlan", "docker0");
+        over("overlay", "vxlan", "eno1");
+        over("loop", "vlan", "loop");
+        make("br-lan", "1", false);
+        std::fs::create_dir_all(sys.join("br-lan/brif/bond0")).unwrap();
+        make("br-0a1b2c", "1", false);
+        std::fs::create_dir_all(sys.join("br-0a1b2c/brif/veth1")).unwrap();
         for (name, real) in [
             ("enp3s0", true),
             ("wlp2s0", true),
             ("br0", true),
+            ("eno1.10", true),
+            ("bond0", true),
+            ("br-lan", true),
+            ("docker0.5", false),
+            ("br-0a1b2c", false),
+            ("overlay", false),
+            ("loop", false),
             ("home", false),
             ("tun0", false),
             ("ppp0", false),

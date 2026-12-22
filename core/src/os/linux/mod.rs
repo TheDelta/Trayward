@@ -425,6 +425,15 @@ pub fn local_date(unix: i64) -> String {
     format!("{} {}", tm.tm_mday, month(&tm))
 }
 
+/// The time since the PC started, the time it slept counted too.
+pub fn since_boot() -> Option<std::time::Duration> {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it writes only to `at`, which lives through the call.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut at) } == 0;
+    let (secs, nanos) = (u64::try_from(at.tv_sec).ok()?, u32::try_from(at.tv_nsec).ok()?);
+    read.then(|| std::time::Duration::new(secs, nanos))
+}
+
 /// Local wall-clock time, optionally with the weekday: `14:10` or `Thu 14:10`.
 pub fn local_time(unix: i64, with_day: bool) -> String {
     let Some(tm) = local(unix) else { return String::new() };

@@ -133,6 +133,7 @@ words:
   - getpid
   - getsockopt
   - gettid
+  - gettime
   - getuid
   - gitdir
   - gitea
@@ -375,6 +376,7 @@ words:
   - thursday
   - Thursday
   - timefmt
+  - timespec
   - tmpdir
   - tojson
   - toks
@@ -387,6 +389,7 @@ words:
   - Traywards
   - tzset
   - ucred
+  - uevent
   - unicode
   - uninit
   - unmute
@@ -405,9 +408,11 @@ words:
   - vexpand
   - virbr
   - vivaxy
+  - vlan
   - vmnet
   - vram
   - vscdb
+  - vxlan
   - Waybar
   - waydroid
   - wayland

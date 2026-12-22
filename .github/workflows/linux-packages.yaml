@@ -70,7 +70,7 @@ jobs:
       - name: Build tools and libraries
         run: |
           dnf install -y -q git-core python3 rpm-build cargo rust gcc openssl-devel \
-            dbus-devel gtk4-devel libadwaita-devel desktop-file-utils libappstream-glib
+            dbus-devel gtk4-devel libadwaita-devel desktop-file-utils libappstream-glib dbus-daemon
           rustc --version
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
