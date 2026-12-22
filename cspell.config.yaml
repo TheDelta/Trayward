@@ -56,6 +56,7 @@ words:
   - bindir
   - bitbucket
   - bitfield
+  - brif
   - bspace
   - bstr
   - btime
@@ -170,6 +171,7 @@ words:
   - ifaddrs
   - iiay
   - incusbr
+  - inet
   - inotify
   - Integrationen
   - Introspectable
@@ -224,6 +226,7 @@ words:
   - mosquitto
   - Mosquitto
   - mozilla
+  - mpqemubr
   - MQTT
   - Mqtt
   - mqtt
@@ -404,6 +407,7 @@ words:
   - vram
   - vscdb
   - Waybar
+  - waydroid
   - wayland
   - wday
   - wezterm
@@ -414,7 +418,9 @@ words:
   - worktrees
   - wslenv
   - wslpath
+  - wwan
   - xalign
+  - xfrm
   - xlib
   - Xlib
   - xlink

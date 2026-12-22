@@ -268,7 +268,10 @@ impl ItemState {
             "State" => return Ok(msg.method_return().append1(clean(&self.web))),
             "Pair" => Ask::Pair,
             "CancelPair" => Ask::CancelPair,
-            "Answer" => Ask::Answer(msg.read1::<bool>().map_err(bad)?),
+            "Answer" => {
+                let (allow, check) = msg.read2::<bool, &str>().map_err(bad)?;
+                Ask::Answer(allow, check.to_string())
+            }
             "Revoke" => Ask::Revoke(msg.read1::<&str>().map_err(bad)?.to_string()),
             "RevokeAll" => Ask::RevokeAll,
             "MaySend" => {
@@ -322,9 +325,11 @@ impl ItemState {
             .collect()
     }
 
-    /// `(icon name, icon pixmaps, title, text)`.
+    /// `(icon name, icon pixmaps, title, text)`. The text is markup to KDE Plasma (the item's
+    /// specification allows it), so a session's or an extension's `<` and `&` are escaped.
     fn tooltip(&self) -> (String, Vec<Pixmap>, String, String) {
-        (String::new(), Vec::new(), "Trayward".to_string(), clean(&self.view.tooltip.join("\n")))
+        let text = crate::notify::escape(&clean(&self.view.tooltip.join("\n")));
+        (String::new(), Vec::new(), "Trayward".to_string(), text)
     }
 
     /// A call of `com.canonical.dbusmenu`.
@@ -548,7 +553,7 @@ fn introspect(path: &str) -> String {
 <interface name="io.github.thedelta.Trayward.Web1">
 <method name="State"><arg type="s" name="state" direction="out"/></method>
 <method name="Pair"/><method name="CancelPair"/>
-<method name="Answer"><arg type="b" name="allow" direction="in"/></method>
+<method name="Answer"><arg type="b" name="allow" direction="in"/><arg type="s" name="check" direction="in"/></method>
 <method name="Revoke"><arg type="s" name="id" direction="in"/></method>
 <method name="RevokeAll"/><method name="Renew"/><method name="Forget"/><method name="ClearLog"/>
 <method name="MaySend"><arg type="s" name="id" direction="in"/><arg type="b" name="allow" direction="in"/></method>
@@ -989,7 +994,7 @@ mod tests {
         for m in [
             web("Pair"),
             web("CancelPair"),
-            web("Answer").append1(true),
+            web("Answer").append2(true, "482 913"),
             web("Revoke").append1("d1"),
             web("RevokeAll"),
             web("MaySend").append2("d1", false),
@@ -1005,7 +1010,7 @@ mod tests {
         let asks = [
             Ask::Pair,
             Ask::CancelPair,
-            Ask::Answer(true),
+            Ask::Answer(true, "482 913".into()),
             Ask::Revoke("d1".into()),
             Ask::RevokeAll,
             Ask::MaySend("d1".into(), false),
@@ -1033,6 +1038,10 @@ mod tests {
         let state = ItemState::new(view());
         let tooltip = state.tooltip();
         assert_eq!((tooltip.2.as_str(), tooltip.3.as_str()), ("Trayward", "5-hour: 40 %\nWeekly: 90 %"));
+        // What a session or an extension wrote stays text, not markup.
+        let mut marked = view();
+        marked.tooltip = vec!["Backup: <b>a & b</b>".into()];
+        assert_eq!(ItemState::new(marked).tooltip().3, "Backup: &lt;b&gt;a &amp; b&lt;/b&gt;");
     }
 
     /// The tray's item on a bus of the test's own: it registers with the tray, answers calls, keeps

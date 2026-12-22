@@ -790,6 +790,7 @@ pub fn tools(asked: bool) -> crate::forge::Tools {
         glab: tool("glab", "glab 1.52.0", "gitlab.example.com", true),
         gh: tool("gh", "gh version 2.70.0", "github.com", false),
         asked,
+        locked: false,
     }
 }
 

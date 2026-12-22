@@ -8,10 +8,13 @@
 //!
 //! Secrets travel to and from the service in the "plain" session: the session's bus is the
 //! user's own, and a program of the user's could ask the service for them itself (the desktop's
-//! own library, libsecret, encrypts the transfer when it can, and goes plain otherwise). A locked
-//! collection or item is unlocked first,
-//! which may show the service's own dialog asking for its password: callers run on a
-//! thread of their own.
+//! own library, libsecret, encrypts the transfer when it can, and goes plain otherwise).
+//!
+//! Reading and listing never unlock anything: a locked keyring (after an automatic login, or
+//! when the user locked it) gives nothing until it's unlocked, and [`locked`] says so. Only
+//! [`unlock`], writing and removing (which the user asks for) unlock, which may show the
+//! service's own dialog asking for its password: callers run on a thread of their own. Trayward
+//! asks for it once when it starts and when the user acts, never every time it reads.
 
 use dbus::arg::{PropMap, RefArg, Variant};
 use dbus::blocking::{Connection, Proxy};
@@ -69,27 +72,34 @@ impl Store {
         self.conn.with_proxy(SERVICE, SERVICE_PATH, CALL)
     }
 
-    /// Trayward's items with these attributes, unlocked first where they're locked.
-    fn search(&self, target: Option<&str>) -> Result<Vec<Path<'static>>, String> {
-        let (mut unlocked, locked): (Vec<Path<'static>>, Vec<Path<'static>>) = self
+    /// Trayward's items with these attributes: those unlocked, and those locked.
+    fn find(&self, target: Option<&str>) -> Result<Found, String> {
+        let (unlocked, locked): (Vec<Path<'static>>, Vec<Path<'static>>) = self
             .service()
             .method_call(SERVICE_IFACE, "SearchItems", (attributes(target),))
             .map_err(|e| e.to_string())?;
+        Ok(Found { unlocked, locked })
+    }
+
+    /// Trayward's items with these attributes, unlocked first where they're locked (which may
+    /// ask the user).
+    fn search(&self, target: Option<&str>) -> Result<Vec<Path<'static>>, String> {
+        let Found { mut unlocked, locked } = self.find(target)?;
         if !locked.is_empty() {
             unlocked.extend(self.unlock(locked)?);
         }
         Ok(unlocked)
     }
 
-    /// Unlocks `paths`; the ones that are unlocked now.
+    /// Unlocks `paths`; the ones that are unlocked now: those the service unlocked at once, and
+    /// those it unlocked once the user answered its dialog.
     fn unlock(&self, paths: Vec<Path<'static>>) -> Result<Vec<Path<'static>>, String> {
-        let (done, prompt): (Vec<Path<'static>>, Path<'static>) =
+        let (mut done, prompt): (Vec<Path<'static>>, Path<'static>) =
             self.service().method_call(SERVICE_IFACE, "Unlock", (paths,)).map_err(|e| e.to_string())?;
-        if &*prompt == "/" {
-            return Ok(done);
+        if &*prompt != "/" {
+            done.extend(self.prompt(&prompt)?.iter().filter_map(|p| owned_path(p)));
         }
-        // The service asks the user: what it unlocked comes with its answer.
-        Ok(self.prompt(&prompt)?.iter().filter_map(|p| owned_path(p)).collect())
+        Ok(done)
     }
 
     /// Shows the service's dialog at `prompt` and waits for the user; the objects it gave
@@ -125,18 +135,23 @@ impl Store {
             }
         };
         let _ = self.conn.remove_match(token);
+        // Not answered in time, or broken off: the dialog goes away with it, not left for the user.
+        if outcome.is_err() {
+            let _: Result<(), dbus::Error> = self.proxy(prompt).method_call(PROMPT_IFACE, "Dismiss", ());
+        }
         match outcome? {
             (true, _) => Err("the keyring wasn't unlocked".into()),
             (false, result) => Ok(result),
         }
     }
 
-    /// The default collection, unlocked.
+    /// The default collection, unlocked; made first if there's none yet (a new account's
+    /// keyring may have none until a program keeps something).
     fn collection(&self) -> Result<Path<'static>, String> {
-        let (path,): (Path<'static>,) =
+        let (mut path,): (Path<'static>,) =
             self.service().method_call(SERVICE_IFACE, "ReadAlias", ("default",)).map_err(|e| e.to_string())?;
         if &*path == "/" {
-            return Err("the keyring has no default collection".into());
+            path = self.create_default()?;
         }
         let locked: bool = dbus::blocking::stdintf::org_freedesktop_dbus::Properties::get(
             &self.proxy(&path),
@@ -150,6 +165,22 @@ impl Store {
         Ok(path)
     }
 
+    /// Makes the default collection, named "Login" as the desktops name theirs; the service may
+    /// ask the user for its password.
+    fn create_default(&self) -> Result<Path<'static>, String> {
+        let mut properties = PropMap::new();
+        properties.insert(format!("{COLLECTION_IFACE}.Label"), Variant(Box::new("Login".to_string())));
+        let (made, prompt): (Path<'static>, Path<'static>) = self
+            .service()
+            .method_call(SERVICE_IFACE, "CreateCollection", (properties, "default"))
+            .map_err(|e| e.to_string())?;
+        if &*made != "/" {
+            return Ok(made);
+        }
+        let given = self.prompt(&prompt)?;
+        given.iter().find_map(|p| owned_path(p)).ok_or_else(|| "the keyring has no default collection".into())
+    }
+
     fn value(&self, item: &Path<'static>) -> Option<String> {
         let (secret,): (Secret,) = self.proxy(item).method_call(ITEM_IFACE, "GetSecret", (&self.session,)).ok()?;
         String::from_utf8(secret.2).ok()
@@ -159,6 +190,12 @@ impl Store {
     fn finish(&self, prompt: &Path<'static>) -> Result<(), String> {
         if &**prompt == "/" { Ok(()) } else { self.prompt(prompt).map(drop) }
     }
+}
+
+/// Items found: those unlocked, and those locked.
+struct Found {
+    unlocked: Vec<Path<'static>>,
+    locked: Vec<Path<'static>>,
 }
 
 fn owned_path(s: &str) -> Option<Path<'static>> {
@@ -173,11 +210,30 @@ fn paths(v: &dyn RefArg) -> Vec<String> {
     }
 }
 
-/// What's kept under `target`, if anything (and it's text).
+/// What's kept under `target`, if anything (and it's text), from an unlocked keyring: a locked
+/// one isn't unlocked for it (see [`locked`] and [`unlock`]).
 pub fn read(target: &str) -> Option<String> {
     let store = Store::open().ok()?;
-    let items = store.search(Some(target)).ok()?;
+    let items = store.find(Some(target)).ok()?.unlocked;
     items.iter().find_map(|item| store.value(item))
+}
+
+/// Whether some of Trayward's secrets are in a locked keyring: they can't be read until it's
+/// unlocked.
+pub fn locked() -> bool {
+    Store::open().ok().and_then(|store| store.find(None).ok()).is_some_and(|found| !found.locked.is_empty())
+}
+
+/// Unlocks the keyring Trayward's secrets are in, which may show the service's dialog asking for
+/// its password (and wait for the user, two minutes at most). Whether they're all readable now.
+pub fn unlock() -> Result<bool, String> {
+    let store = Store::open()?;
+    let Found { locked, .. } = store.find(None)?;
+    if locked.is_empty() {
+        return Ok(true);
+    }
+    let wanted = locked.len();
+    Ok(store.unlock(locked)?.len() >= wanted)
 }
 
 /// Keeps `secret` under `target` (replacing what was there), with `user` as the name the
@@ -210,11 +266,13 @@ pub fn delete(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The targets of Trayward's secrets that start with `prefix`.
+/// The targets of Trayward's secrets that start with `prefix`, from an unlocked keyring (a
+/// locked one isn't unlocked for it).
 pub fn list(prefix: &str) -> Vec<String> {
     let Ok(store) = Store::open() else { return Vec::new() };
     let mut targets: Vec<String> = store
-        .search(None)
+        .find(None)
+        .map(|found| found.unlocked)
         .unwrap_or_default()
         .iter()
         .filter_map(|item| {
@@ -253,7 +311,9 @@ mod tests {
     fn a_keyring() {
         let target = format!("trayward:test:{}", std::process::id());
         assert_eq!(read(&target), None);
+        assert_eq!(unlock(), Ok(true));
         write(&target, "me", "secret ü").unwrap();
+        assert!(!locked());
         assert_eq!(read(&target).as_deref(), Some("secret ü"));
         // Replaced, not added.
         write(&target, "me", "other").unwrap();

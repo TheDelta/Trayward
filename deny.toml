@@ -1,9 +1,13 @@
-# cargo-deny: what the dependencies must be (`cargo deny check`, in `npm run check` and CI).
+# cargo-deny: what the dependencies must be (`cargo deny --workspace check`, in `npm run check` and
+# CI: every crate of the workspace, the Linux app's too, not only its default members).
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
 # The app's system and the one "Core on Linux" checks.
 targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+# Every feature's crates too: the Linux packages ship the GTK windows (the feature `gtk`), whose
+# crates are as much the app's as the default ones.
+all-features = true
 
 # RustSec's advisory database: known vulnerabilities, crates no longer maintained, yanked releases.
 [advisories]
@@ -22,6 +26,9 @@ exceptions = [
     { crate = "foldhash", allow = ["Zlib"] },
     # Unicode's data, used only while compiling (proc-macro2, syn)
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+    # Target triples, read only while compiling (gtk4's system-deps, through cfg-expr): Apache-2.0
+    # with LLVM's exception, which only waives terms for code linked into a program; none of it is.
+    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 
 [bans]

@@ -123,10 +123,12 @@ pub fn state(data: &[u8]) {
 }
 
 /// What the user types or pastes: broker and push addresses, the mailbox's folder (a path or a
-/// file manager's `file://` address); and versions and times read from GitHub and the agents'
-/// files.
+/// file manager's `file://` address); versions and times read from GitHub and the agents'
+/// files; and on Linux the kernel's list of IPv6 addresses with their flags.
 pub fn addresses(data: &[u8]) {
     let text = text(data);
+    #[cfg(target_os = "linux")]
+    let _ = crate::os::net::parse_if_inet6(&text);
     let _ = crate::mailbox::pasted(&text);
     let _ = crate::mqtt::parse(&text);
     let _ = crate::push::Config::from_address(&text);
