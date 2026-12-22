@@ -120,6 +120,10 @@ jobs:
       - name: Clippy (the tray without its windows)
         run: cargo clippy -p trayward-linux --all-targets --locked -- -D warnings
 
+      # Broken links and HTML in the doc comments of what only Linux builds (the Rust job checks the rest)
+      - name: Docs
+        run: cargo doc --no-deps --document-private-items -p trayward-core -p trayward-linux --features trayward-linux/gtk --locked
+
       # A prebuilt cargo-llvm-cov, as in the Rust job
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:

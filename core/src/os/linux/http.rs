@@ -4,7 +4,7 @@
 //! were meant for and no other. A proxy the environment names is used (`proxy.rs`), as
 //! WinHTTP uses the system's. A whole exchange (connecting, the proxy's tunnel, TLS's handshake,
 //! the request, the answer) has a time limit of its own, besides each read's and write's
-//! ([`Timed`]), so a server that sends its answer a byte at a time can't keep a thread for long,
+//! (`Timed`), so a server that sends its answer a byte at a time can't keep a thread for long,
 //! over TLS neither; only looking up the host's name has the system's. What came is read once,
 //! not again with each part that comes. Unlike WinHTTP, no certificate's revocation is checked
 //! (OpenSSL doesn't ask the authorities' lists by itself).
@@ -210,7 +210,7 @@ fn exchange(stream: &mut (impl Read + Write), message: &[u8], until: Instant) ->
     }
 }
 
-/// How far reading a response got, for [`parse`].
+/// How far reading a response got, for [`Answer`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum End {
     /// More may come.
