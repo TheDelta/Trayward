@@ -30,7 +30,9 @@ use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::{alerts, codex, collector, copilot, demo, os, store, timefmt, tracking, vscode, vscode_state, web};
+use trayward_core::{
+    alerts, codex, collector, copilot, demo, gpg, os, status, store, timefmt, tracking, vscode, vscode_state, web,
+};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
@@ -201,6 +203,10 @@ struct App {
     web_pin: Option<web::send::Pin>,
     /// The jobs phones hand over: which sessions keys go into, which run in tmux.
     sending: crate::send::Sending,
+    /// How long the GPG signing key stays unlocked, as far as is known.
+    gpg: gpg::Timer,
+    /// How the GPG key timer's setup stands, for the settings window (none until it was looked at).
+    gpg_check: Option<gpg::Check>,
     events: Sender<Event>,
     /// Something changed since the view was made.
     changed: bool,
@@ -239,6 +245,17 @@ fn send_push(config: push::Config, line: String, reply: Option<String>, priority
 /// How Claude Code's hooks stand for this app's tray program.
 pub fn hooks_state(config_dir: &Path) -> tracking::State {
     crate::program::tray().map_or(tracking::State::Off, |tray| tracking::current_for(config_dir, &tray))
+}
+
+/// A status line's tone as the settings window names it.
+fn tone_name(tone: status::Tone) -> &'static str {
+    match tone {
+        status::Tone::Plain => "plain",
+        status::Tone::Busy | status::Tone::Info => "info",
+        status::Tone::Good => "good",
+        status::Tone::Warn => "warn",
+        status::Tone::Bad => "bad",
+    }
 }
 
 /// A line for whoever started it from a terminal (at login, nobody reads it).
@@ -304,6 +321,7 @@ impl App {
         let prefs = Prefs::load();
         let readers = Readers::spawn(&prefs, &events);
         let saved = store::load();
+        let gpg = gpg::Timer::new(saved.gpg_unlocked);
         let web = (!demo::active()).then(|| {
             let to = events.clone();
             let web = crate::web::Web::start(saved.web_devices.clone(), move |report| {
@@ -359,6 +377,8 @@ impl App {
             web,
             web_pin: None,
             sending: crate::send::Sending::default(),
+            gpg,
+            gpg_check: None,
             events,
             changed: true,
             view_at: now,
@@ -387,6 +407,7 @@ impl App {
                 item.show(conn, self.view());
                 self.publish_mqtt();
                 self.publish_web(item, conn);
+                item.set_state(conn, self.state_json().to_string());
                 self.changed = false;
                 self.view_at = Instant::now();
             }
@@ -428,7 +449,15 @@ impl App {
             windows: self.windows.is_some(),
             others: &others,
             pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
+            gpg: if self.prefs.gpg_timer { self.gpg.view(now()) } else { None },
         })
+    }
+
+    /// How what the settings window shows stands (JSON, `App1.State`): the GPG key timer's
+    /// setup, as its status line.
+    fn state_json(&self) -> serde_json::Value {
+        let line = |s: status::Status| serde_json::json!({ "tone": tone_name(s.tone), "text": trayward_core::i18n::tr(&s.text) });
+        serde_json::json!({ "gpg": line(status::gpg_status(self.prefs.gpg_timer, self.gpg_check)) })
     }
 
     /// Codex's and Copilot's sessions while they're shown, with whose they are.
@@ -576,8 +605,13 @@ impl App {
         if demo::active() {
             return;
         }
+        let gpg_was = self.prefs.gpg_timer;
         self.prefs = Prefs::load();
         trayward_core::i18n::set(self.prefs.language.choice());
+        // The GPG key timer switched: looked at now, not at its next turn.
+        if self.prefs.gpg_timer != gpg_was {
+            self.request_snapshot(true);
+        }
         self.autostart = autostart::enabled();
         self.read_secrets();
         self.configure_mqtt();
@@ -844,7 +878,8 @@ impl App {
             .iter()
             .map(|s| collector::Known { id: s.id.clone(), cwd: s.cwd.clone(), distro: s.distro.clone() })
             .collect();
-        let _ = self.collector.send(collector::Request { known, force, transcripts: true, wsl: false, gpg: false });
+        let gpg = self.prefs.gpg_timer;
+        let _ = self.collector.send(collector::Request { known, force, transcripts: true, wsl: false, gpg });
     }
 
     fn on_snapshot(&mut self, snap: collector::Snapshot, conn: &LocalConnection) {
@@ -862,6 +897,15 @@ impl App {
         }
         if let Some(archived) = &snap.archived {
             changed |= sessions.set_archived(archived);
+        }
+        if let Some(reading) = snap.gpg {
+            if self.gpg.update(reading, now()) {
+                self.saved.gpg_unlocked = self.gpg.saved();
+                changed = true;
+            }
+        }
+        if snap.gpg_check.is_some() {
+            self.gpg_check = snap.gpg_check;
         }
         // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
         self.read_at = Some(at);

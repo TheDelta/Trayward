@@ -36,6 +36,7 @@ pub mod sessions;
 pub mod setup;
 pub mod sounds;
 pub mod stats;
+pub mod status;
 pub mod store;
 pub mod terminal;
 pub mod timefmt;
