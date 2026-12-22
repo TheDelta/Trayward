@@ -12,7 +12,9 @@ use super::format::{count, duration};
 use crate::i18n::{f, t};
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
 use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
 use trayward_core::registry::Source;
@@ -45,27 +47,54 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
         .content(&nav)
         .build();
 
+    // The period shown, to count it again.
+    let shown: Rc<Cell<Option<Period>>> = Rc::default();
+    let again = gio::SimpleAction::new(COUNT_AGAIN, None);
+    {
+        let (stack, scroll, nav, now) = (stack.clone(), scroll.clone(), nav.downgrade(), shown.clone());
+        again.connect_activate(move |_, _| {
+            if let (Some(period), Some(nav)) = (now.get(), nav.upgrade()) {
+                load(period, &stack, &scroll, &nav);
+            }
+        });
+    }
+    window.add_action(&again);
+
     let mut first: Option<gtk::ToggleButton> = None;
     for period in Period::ALL {
         let button = gtk::ToggleButton::with_label(t(period.label()));
         button.set_group(first.as_ref());
-        let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
+        let (stack, scroll, nav, now) = (stack.clone(), scroll.clone(), nav.downgrade(), shown.clone());
         button.connect_toggled(move |b| {
-            if b.is_active() {
+            if let Some(nav) = nav.upgrade().filter(|_| b.is_active()) {
+                now.set(Some(period));
                 load(period, &stack, &scroll, &nav);
             }
         });
         periods.append(&button);
         first.get_or_insert(button);
     }
-    let to = nav.clone();
-    weeks
-        .connect_clicked(move |_| push(&to, t("Weeks"), super::weeks::count_weeks, |w, _| super::weeks::weeks_page(w)));
+    let to = nav.downgrade();
+    weeks.connect_clicked(move |_| {
+        if let Some(nav) = to.upgrade() {
+            push(&nav, t("Weeks"), super::weeks::count_weeks, |w, _| super::weeks::weeks_page(w));
+        }
+    });
     // The last 7 days first, as on Windows.
     if let Some(week) = periods.first_child().and_then(|c| c.next_sibling()).and_downcast::<gtk::ToggleButton>() {
         week.set_active(true);
     }
     window
+}
+
+/// The window's action that counts the period shown again.
+const COUNT_AGAIN: &str = "count-again";
+
+/// Counts the period the open statistics `window` shows again.
+pub fn count_again(window: &gtk::Window) {
+    if let Some(window) = window.downcast_ref::<adw::ApplicationWindow>() {
+        gio::prelude::ActionGroupExt::activate_action(window, COUNT_AGAIN, None);
+    }
 }
 
 /// A spinner, and in its place once there's something to show, a scrolled page.

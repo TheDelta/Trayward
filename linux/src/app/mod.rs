@@ -78,6 +78,8 @@ enum Event {
     Push(Option<Box<push::Config>>),
     /// The MQTT broker's password, as read from the Secret Service.
     MqttPassword(Option<String>),
+    /// Whether something Trayward keeps is in a locked keyring.
+    KeyringLocked(bool),
     /// How the connection to the MQTT broker goes.
     Mqtt(mqtt::Status),
     /// What Codex's files say: its limits, plan and sessions.
@@ -240,6 +242,8 @@ struct App {
     web: Option<crate::web::Web>,
     /// The PIN phones send text with, once read from the Secret Service.
     web_pin: Option<web::send::Pin>,
+    /// Something Trayward keeps is in a locked keyring, as last seen.
+    keyring_locked: bool,
     /// What the activity log remembers between the companion's reports (the log itself is kept
     /// in `saved`).
     web_log: web::activity::Recorder,
@@ -295,7 +299,8 @@ struct Parts {
     events: Sender<Event>,
 }
 
-/// The user dismissed the keyring's dialog: it isn't shown again until they ask (Recheck).
+/// The user dismissed the keyring's dialog: it isn't shown again until they ask (Unlock
+/// in the settings, `App1.Recheck`).
 static KEYRING_DECLINED: AtomicBool = AtomicBool::new(false);
 
 /// Sends a push on a thread of its own. The reply only goes into the request: it's never
@@ -388,6 +393,7 @@ impl App {
             cache_warned: HashMap::new(),
             web: parts.web,
             web_pin: None,
+            keyring_locked: false,
             web_log: Default::default(),
             sending: crate::send::Sending::default(),
             gpg_check: None,
@@ -522,6 +528,7 @@ impl App {
             mailbox: self.mailbox_state(),
             extensions: self.extensions_state(),
             idle: self.idle.known(),
+            keyring_locked: self.keyring_locked,
             menu: state::Menu {
                 notifications: Some(self.prefs.notifications),
                 autostart: Some(self.autostart),
@@ -908,6 +915,10 @@ impl App {
             }
             Event::Week(monday, week) => self.on_week(monday, &week, conn),
             Event::Push(config) => self.push = config.map(|c| *c),
+            Event::KeyringLocked(locked) => {
+                self.changed |= self.keyring_locked != locked;
+                self.keyring_locked = locked;
+            }
             Event::MqttPassword(password) => {
                 self.mqtt_password = password;
                 self.configure_mqtt();
@@ -1276,6 +1287,7 @@ impl App {
             let _ = events.send(Event::MqttPassword(read(mqtt, crate::prefs::MQTT_SECRET)));
             let pin = read(pin, crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p));
             let _ = events.send(Event::WebPin(pin.map(Box::new)));
+            let _ = events.send(Event::KeyringLocked(os::secret::locked()));
         });
     }
 
@@ -2374,6 +2386,9 @@ mod tests {
         t.app.handle(Event::Push(None), &t.conn);
         t.app.handle(Event::MqttPassword(Some("secret".into())), &t.conn);
         assert_eq!(t.app.mqtt_password.as_deref(), Some("secret"));
+        assert!(!t.app.window_state().keyring_locked);
+        t.app.handle(Event::KeyringLocked(true), &t.conn);
+        assert!(t.app.window_state().keyring_locked, "the windows offer to unlock it");
         t.app.handle(Event::Mqtt(Err("refused".into())), &t.conn);
         t.app.handle(Event::Mqtt(Err("refused".into())), &t.conn);
         assert_eq!(t.app.mqtt_error.as_deref(), Some("refused"));

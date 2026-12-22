@@ -52,6 +52,7 @@ pub const DE: Table = &[
     ("{0} in {1} is done", "{0} in {1} ist fertig"),
     ("Claude Code hooks aren't available: {0}", "Claude-Code-Hooks gehen hier nicht: {0}"),
     // From windows/mod.rs:
+    ("Unlock…", "Entsperren…"),
     ("Idle time unknown", "Ruhezeit unbekannt"),
     ("Trayward isn't running: start it to see how things stand here", "Trayward läuft nicht: starte es, um hier zu sehen, wie alles steht"),
     // From windows/settings.rs:

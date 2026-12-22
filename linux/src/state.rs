@@ -25,6 +25,9 @@ pub struct State {
     /// Whether the desktop says how long the PC has been idle (away mode and phones typing need
     /// it): `None` until the tray asked, or from another version.
     pub idle: Option<bool>,
+    /// Something Trayward keeps is in a locked keyring: it's used once that's unlocked (the
+    /// windows offer it: `App1.Recheck`).
+    pub keyring_locked: bool,
     /// The menu's switches as they are, so the window's follow what the menu changed.
     pub menu: Menu,
 }
@@ -256,6 +259,7 @@ mod tests {
                 }],
             },
             idle: Some(false),
+            keyring_locked: true,
             mailbox: Mailbox {
                 line: Status::new(Tone::Good, "✓ /m"),
                 inboxes: vec![InboxRow { name: "shop".into(), unread: 2, session: true, ..InboxRow::default() }],

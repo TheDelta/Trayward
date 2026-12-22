@@ -11,7 +11,7 @@ import {
   parseStatus,
   mayRaise,
   pickWindow,
-  sameItems,
+  sameShape,
 } from "../../../gnome-shell/trayward@thedelta.github.io/status.js";
 
 // As the app sends it (linux/src/tray.rs, panel_json).
@@ -134,11 +134,18 @@ test("a submenu comes with its items, one level deep", () => {
   ]);
 });
 
-test("the menu is made again only when its items changed", () => {
+test("the menu is made again only when other items are in it, not when they say something else", () => {
   const items = parseStatus(JSON.stringify(sent)).items;
-  assert.ok(sameItems(items, structuredClone(items)));
-  assert.ok(!sameItems(null, items));
-  assert.ok(!sameItems(items, [...items.slice(0, 3), { ...items[3], on: false }]));
+  assert.ok(sameShape(items, structuredClone(items)));
+  assert.ok(sameShape(items, [{ ...items[0], label: "5-hour: 41 %" }, ...items.slice(1)]));
+  assert.ok(sameShape(items, [...items.slice(0, 3), { ...items[3], on: false }]));
+  assert.ok(!sameShape(items, items.slice(1)));
+  assert.ok(!sameShape(items, [{ ...items[0], id: 9 }, ...items.slice(1)]));
+  assert.ok(!sameShape(items, [{ ...items[0], type: "action" }, ...items.slice(1)]));
+  const menu = (...inner) => [{ id: 1, type: "submenu", label: "Live view", items: inner }];
+  const [a, b] = items;
+  assert.ok(sameShape(menu(a), menu({ ...a, label: "other" })));
+  assert.ok(!sameShape(menu(a), menu(a, b)));
 });
 
 test("the window is the nearest process's that has one", () => {

@@ -121,6 +121,6 @@ pub fn group(s: &Settings) -> adw::PreferencesGroup {
         password.set_sensitive(false);
     }
     // Its password is kept in the keyring: said when that's locked.
-    super::say_if_keyring_locked(&group);
+    super::add_keyring_row(&group);
     group
 }

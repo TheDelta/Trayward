@@ -76,9 +76,21 @@ export function levelClass(level) {
   return `trayward-${level ?? "normal"}`;
 }
 
-/** Whether two lists of menu items are the same (the menu is made again only when not). */
-export function sameItems(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
+/**
+ * Whether two lists of menu items have the same items in the same places, whatever they say now:
+ * then only their texts and switches change, and the menu isn't made again (which would close an
+ * open submenu and lose the hover, the focus and a click under way).
+ */
+export function sameShape(a, b) {
+  return (
+    a.length === b.length &&
+    a.every(
+      (x, i) =>
+        x.id === b[i].id &&
+        x.type === b[i].type &&
+        (x.type !== "submenu" || sameShape(x.items, b[i].items)),
+    )
+  );
 }
 
 /**

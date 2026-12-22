@@ -26,7 +26,7 @@ import {
   menuItems,
   parseStatus,
   pickWindow,
-  sameItems,
+  sameShape,
 } from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
@@ -130,6 +130,7 @@ const Indicator = GObject.registerClass(
       this._proxy = proxy;
       this._refresh = refresh;
       this._items = null;
+      this._entries = [];
       const box = new St.BoxLayout({ style_class: "trayward-box" });
       const bars = verticalBox({
         style_class: "trayward-bars",
@@ -171,33 +172,42 @@ const Indicator = GObject.registerClass(
       if (status.attention) this.add_style_class_name("trayward-attention");
       else this.remove_style_class_name("trayward-attention");
       const items = menuItems(status);
-      if (!sameItems(this._items, items)) {
-        this._items = items;
-        this._fillMenu(items);
+      if (this._items && sameShape(this._items, items)) {
+        this._updateItems(this._entries, items);
+      } else {
+        this.menu.removeAll();
+        this._entries = this._addItems(this.menu, items);
       }
+      this._items = items;
     }
 
-    _fillMenu(items) {
-      this.menu.removeAll();
-      this._addItems(this.menu, items);
+    /** Says in the menu's `entries` (as _addItems made them) what `items` say now. */
+    _updateItems(entries, items) {
+      entries.forEach(({ entry, inner }, i) => {
+        const item = items[i];
+        if (item.type === "separator") return;
+        if (entry.label.text !== item.label) entry.label.text = item.label;
+        // Also when Trayward says what it said before: a change it couldn't make goes back.
+        if (item.type === "toggle") entry.setToggleState(item.on);
+        if (item.type === "submenu") this._updateItems(inner, item.items);
+      });
     }
 
+    /** Adds `items` to `menu`; each one's entry, a submenu's with its own (`inner`). */
     _addItems(menu, items) {
-      for (const item of items) {
+      return items.map((item) => {
         let entry;
+        let inner = null;
         if (item.type === "submenu") {
           entry = new PopupMenu.PopupSubMenuMenuItem(item.label);
-          this._addItems(entry.menu, item.items);
+          inner = this._addItems(entry.menu, item.items);
         } else if (item.type === "separator") {
           entry = new PopupMenu.PopupSeparatorMenuItem();
         } else if (item.type === "toggle") {
           entry = new PopupMenu.PopupSwitchMenuItem(item.label, item.on);
           // The switch shows what Trayward says once it answers: a change it couldn't make
           // (the settings file unwritable) puts the switch back.
-          entry.connect("toggled", () => {
-            this._items = null;
-            this._activate(item.id);
-          });
+          entry.connect("toggled", () => this._activate(item.id));
         } else if (item.type === "action") {
           entry = new PopupMenu.PopupMenuItem(item.label);
           entry.connect("activate", () => this._activate(item.id));
@@ -209,7 +219,8 @@ const Indicator = GObject.registerClass(
           });
         }
         menu.addMenuItem(entry);
-      }
+        return { entry, inner };
+      });
     }
 
     _activate(id) {
