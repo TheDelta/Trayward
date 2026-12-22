@@ -128,7 +128,13 @@ pub fn state(data: &[u8]) {
 pub fn addresses(data: &[u8]) {
     let text = text(data);
     #[cfg(target_os = "linux")]
-    let _ = crate::os::net::parse_if_inet6(&text);
+    {
+        let _ = crate::os::net::parse_if_inet6(&text);
+        let _ = crate::os::proxy::parse(&text);
+        let _ = crate::os::proxy::status_of(&text);
+        let (host, list) = text.split_once('\n').unwrap_or((&text, &text));
+        let _ = crate::os::proxy::bypassed(host, list);
+    }
     let _ = crate::mailbox::pasted(&text);
     let _ = crate::mqtt::parse(&text);
     let _ = crate::push::Config::from_address(&text);

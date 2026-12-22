@@ -10,8 +10,10 @@
 //! `http://` one is sent to it whole. A user and password in its address go to it as Basic
 //! authentication, and never into an error or a log.
 
+use super::http::Timed;
+use crate::web::ranges::within;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::IpAddr;
 use std::time::Instant;
 
 /// A proxy's port when its address names none (curl's).
@@ -133,12 +135,20 @@ fn unescaped(text: &str) -> String {
 
 /// Whether `no_proxy` (a list split by commas or spaces) names `host`: `*` names every host, a
 /// name names itself and the names under it (`example.com`, `.example.com`: `a.example.com`
-/// too), an address itself; a port after an entry is passed over.
+/// too), an address itself, a range (`192.168.0.0/16`, `fd00::/8`) the addresses in it, as curl
+/// reads it; a port after an entry is passed over.
 pub fn bypassed(host: &str, no_proxy: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    let ip = host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
     no_proxy.split([',', ' ']).map(str::trim).filter(|e| !e.is_empty()).any(|entry| {
         if entry == "*" {
             return true;
+        }
+        if let Some((net, len)) = entry.split_once('/') {
+            let range = net.parse::<IpAddr>().ok().zip(len.parse::<u8>().ok());
+            return ip
+                .zip(range)
+                .is_some_and(|(ip, (net, len))| len <= if net.is_ipv4() { 32 } else { 128 } && within(ip, net, len));
         }
         // `[::1]:8080`, `host:8080`: the port doesn't count. An IPv6 address alone keeps its colons.
         let entry = match entry.strip_prefix('[') {
@@ -153,14 +163,13 @@ pub fn bypassed(host: &str, no_proxy: &str) -> bool {
 
 /// A connection to `proxy`, then a tunnel through it to `host`:`port` (`CONNECT`), done before
 /// `until`: what's sent over it after is the request's own (TLS's handshake).
-pub fn tunnel(proxy: &Proxy, host: &str, port: u16, until: Instant) -> Result<TcpStream, String> {
-    let tcp = super::http::connect(&proxy.host, proxy.port)?;
+pub(super) fn tunnel(proxy: &Proxy, host: &str, port: u16, until: Instant) -> Result<Timed, String> {
+    let mut tcp = super::http::connect(&proxy.host, proxy.port, until).map_err(|e| failed(proxy, e))?;
     let target = authority(host, port);
     let ask = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{}\r\n", proxy.login_header());
-    (&tcp).write_all(ask.as_bytes()).map_err(|e| failed(proxy, e))?;
-    let answer = read_answer(&tcp, until).map_err(|e| failed(proxy, e))?;
-    let status = answer.split(' ').nth(1).and_then(|s| s.parse::<u16>().ok());
-    match status {
+    tcp.write_all(ask.as_bytes()).map_err(|e| failed(proxy, e))?;
+    let answer = read_answer(&mut tcp, until).map_err(|e| failed(proxy, e))?;
+    match status_of(&answer) {
         Some(200..=299) => Ok(tcp),
         Some(407) => Err(format!("the proxy {} wants a login (user and password in its address)", proxy.address())),
         Some(s) => Err(format!("the proxy {} refused the connection ({s})", proxy.address())),
@@ -168,14 +177,19 @@ pub fn tunnel(proxy: &Proxy, host: &str, port: u16, until: Instant) -> Result<Tc
     }
 }
 
+/// The status in a proxy's answer to `CONNECT` (`HTTP/1.1 200 Connection established`).
+pub fn status_of(answer: &str) -> Option<u16> {
+    answer.split(' ').nth(1).and_then(|s| s.trim().parse().ok())
+}
+
 /// A network error on the way to `proxy`, naming it (never its login).
-fn failed(proxy: &Proxy, e: impl std::fmt::Display) -> String {
+pub(super) fn failed(proxy: &Proxy, e: impl std::fmt::Display) -> String {
     format!("the proxy {}: {e}", proxy.address())
 }
 
 /// The proxy's answer to `CONNECT`, up to its empty line: read a byte at a time, so nothing of
 /// what follows (the host's own bytes) is taken.
-fn read_answer(mut tcp: &TcpStream, until: Instant) -> io::Result<String> {
+fn read_answer(mut tcp: impl Read, until: Instant) -> io::Result<String> {
     let mut got = Vec::new();
     let mut byte = [0u8; 1];
     while !got.ends_with(b"\r\n\r\n") {
@@ -302,6 +316,19 @@ mod tests {
         assert!(bypassed("10.0.0.5", "10.0.0.5:8080"));
         assert!(bypassed("::1", "::1"));
         assert!(bypassed("[::1]", "[::1]:8080"));
+        // Ranges, as curl takes them.
+        assert!(bypassed("192.168.1.5", "localhost,192.168.0.0/16"));
+        assert!(bypassed("[fd00::5]", "fd00::/8"));
+        assert!(bypassed("10.1.2.3", "0.0.0.0/0"));
+        for (host, range) in [
+            ("192.169.1.5", "192.168.0.0/16"),
+            ("nas.home", "192.168.0.0/16"),
+            ("192.168.1.5", "192.168.0.0/33"),
+            ("192.168.1.5", "192.168.0.0/x"),
+            ("192.168.1.5", "fd00::/8"),
+        ] {
+            assert!(!bypassed(host, range), "{host} {range}");
+        }
         assert!(!bypassed("a.example", ""));
         assert!(!bypassed("a.example", ", ,"));
     }

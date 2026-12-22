@@ -337,7 +337,8 @@ on Windows, there's no update check: your distribution's packages update it.
 
 **Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
 do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service over plain HTTP,
-`all_proxy` for both, and `no_proxy` for the hosts reached without one. Only an `http://` proxy
+`all_proxy` for both, and `no_proxy` for the hosts reached without one (names, addresses and
+ranges such as `192.168.0.0/16`). Only an `http://` proxy
 (HTTPS goes through it in a tunnel, so it sees only the host's name); a user and password in its
 address go to it as its login and are never shown. Each exchange has a minute at most. Unlike
 Windows, Trayward doesn't check whether a server's certificate was revoked: OpenSSL doesn't ask

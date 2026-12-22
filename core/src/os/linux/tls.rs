@@ -86,11 +86,16 @@ pub(super) fn client() -> io::Result<openssl::ssl::SslConnectorBuilder> {
 
 /// The TLS handshake with `host` over `tcp` by `connector`, its certificate checked.
 pub(super) fn connect_with(connector: &SslConnector, tcp: TcpStream, host: &str) -> io::Result<TlsStream> {
+    handshake(connector, tcp, host).map(TlsStream)
+}
+
+/// [`connect_with`] over any stream (`http.rs`'s, which has a time limit).
+pub(super) fn handshake<S: Read + Write>(connector: &SslConnector, stream: S, host: &str) -> io::Result<SslStream<S>> {
     // The name is checked by the connector (and sent for SNI).
-    connector.connect(host, tcp).map(TlsStream).map_err(|e| match e {
+    connector.connect(host, stream).map_err(|e| match e {
         HandshakeError::SetupFailure(e) => io::Error::other(e),
         HandshakeError::Failure(m) => io::Error::other(m.into_error()),
-        // Only a socket that doesn't wait stops in the middle; this one waits, up to its time limit.
+        // Only a stream at its time limit stops in the middle.
         HandshakeError::WouldBlock(_) => io::ErrorKind::TimedOut.into(),
     })
 }
@@ -125,7 +130,29 @@ pub(super) mod testing {
     use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
     use openssl::x509::{X509, X509NameBuilder};
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    /// A connection that writes a byte at a time, with a pause after each, once it has one.
+    struct Slow(TcpStream, Option<Duration>);
+
+    impl Read for Slow {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(out)
+        }
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let Some(pause) = self.1 else { return self.0.write(data) };
+            std::thread::sleep(pause);
+            self.0.write(data.get(..1).unwrap_or(data))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
 
     /// The client's settings, trusting the test's own certificate authority `ca` too.
     pub fn trusting(ca: &X509) -> openssl::ssl::SslConnector {
@@ -166,6 +193,14 @@ pub(super) mod testing {
     /// with `answer` after reading the request's head. Gives back the CA, the port and
     /// what the server received.
     pub fn serve(answer: &'static [u8]) -> (X509, u16, std::thread::JoinHandle<Vec<u8>>) {
+        serve_slowly(answer, None)
+    }
+
+    /// [`serve`], the answer's record sent a byte at a time with `pause` after each.
+    pub fn serve_slowly(
+        answer: &'static [u8],
+        pause: Option<Duration>,
+    ) -> (X509, u16, std::thread::JoinHandle<Vec<u8>>) {
         let (ca_key, server_key) = (key(), key());
         let ca = cert("Trayward test CA", &ca_key, None);
         let server = cert("localhost", &server_key, Some((&ca, &ca_key)));
@@ -178,7 +213,7 @@ pub(super) mod testing {
         let thread = std::thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
             tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let Ok(mut tls) = acceptor.accept(tcp) else { return Vec::new() };
+            let Ok(mut tls) = acceptor.accept(Slow(tcp, None)) else { return Vec::new() };
             let mut got = Vec::new();
             let mut buf = [0u8; 4096];
             while !got.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -187,8 +222,10 @@ pub(super) mod testing {
                     Ok(n) => got.extend_from_slice(buf.get(..n).unwrap_or_default()),
                 }
             }
-            let _ = tls.write_all(answer);
-            let _ = tls.shutdown();
+            tls.get_mut().1 = pause;
+            if tls.write_all(answer).is_ok() {
+                let _ = tls.shutdown();
+            }
             got
         });
         (ca, port, thread)

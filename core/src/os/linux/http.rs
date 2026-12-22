@@ -2,9 +2,10 @@
 //! system's OpenSSL). One request per connection (`Connection: close`). Like WinHTTP on
 //! Windows it follows no redirect: a request and its login header reach the host they
 //! were meant for and no other. A proxy the environment names is used (`proxy.rs`), as
-//! WinHTTP uses the system's. A whole exchange (connecting, the proxy's tunnel, the request,
-//! the answer) has a time limit of its own, besides each read's and write's, so a server that
-//! sends its answer a byte at a time can't keep a thread for long; and what came is read once,
+//! WinHTTP uses the system's. A whole exchange (connecting, the proxy's tunnel, TLS's handshake,
+//! the request, the answer) has a time limit of its own, besides each read's and write's
+//! ([`Timed`]), so a server that sends its answer a byte at a time can't keep a thread for long,
+//! over TLS neither; only looking up the host's name has the system's. What came is read once,
 //! not again with each part that comes. Unlike WinHTTP, no certificate's revocation is checked
 //! (OpenSSL doesn't ask the authorities' lists by itself).
 
@@ -103,38 +104,80 @@ fn request(
 
     let tcp = match via {
         Some(p) if secure => proxy::tunnel(p, host, port, until).map_err(net_err)?,
-        Some(p) => connect(&p.host, p.port)?,
-        None => connect(host, port)?,
+        Some(p) => connect(&p.host, p.port, until).map_err(|e| net_err(proxy::failed(p, e)))?,
+        None => connect(host, port, until).map_err(net_err)?,
     };
     if secure {
-        let mut stream = tls::connect_with(&tls().map_err(net_err)?, tcp, host).map_err(net_err)?;
+        let mut stream = tls::handshake(&tls().map_err(net_err)?, tcp, host).map_err(net_err)?;
         exchange(&mut stream, &message, until)
     } else {
-        exchange(&mut &tcp, &message, until)
+        let mut tcp = tcp;
+        exchange(&mut tcp, &message, until)
     }
 }
 
+/// A connection whose reads and writes wait [`IO_TIMEOUT`] at most, and from `until` on not at
+/// all: they say `WouldBlock`. That holds in the middle of a TLS record too, where OpenSSL reads on
+/// by itself while bytes come: a server that sent one now and then would keep it reading for hours.
+#[derive(Debug)]
+pub(super) struct Timed {
+    tcp: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    /// How long the next read or write may wait.
+    fn wait(&self) -> io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(left.min(IO_TIMEOUT)) }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.wait()?))?;
+        self.tcp.read(out)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.wait()?))?;
+        self.tcp.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// Whether `e` is a time limit's: a socket's, or [`Timed`]'s.
+fn timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
+}
+
 /// A connection to `host` at `port`: each of its addresses in turn, each for up to
-/// [`CONNECT_TIMEOUT`].
-pub(super) fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+/// [`CONNECT_TIMEOUT`], all of it until `until`.
+pub(super) fn connect(host: &str, port: u16, until: Instant) -> io::Result<Timed> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for the host");
-    for addr in (host, port).to_socket_addrs().map_err(net_err)? {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(tcp) => {
-                tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(net_err)?;
-                tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(net_err)?;
-                return Ok(tcp);
-            }
+    for addr in (host, port).to_socket_addrs()? {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match TcpStream::connect_timeout(&addr, left.min(CONNECT_TIMEOUT)) {
+            Ok(tcp) => return Ok(Timed { tcp, until }),
             Err(e) => last = e,
         }
     }
-    Err(net_err(last))
+    Err(last)
 }
 
 /// Sends the request and reads the response, until it's whole or the server closes, before
 /// `until`.
 fn exchange(stream: &mut (impl Read + Write), message: &[u8], until: Instant) -> Result<Response, String> {
-    stream.write_all(message).and_then(|()| stream.flush()).map_err(net_err)?;
+    let sent = stream.write_all(message).and_then(|()| stream.flush());
+    sent.map_err(|e| if timed_out(&e) { net_err("the request couldn't be sent in time") } else { net_err(e) })?;
     let mut answer = Answer::default();
     let mut chunk = [0u8; 16 * 1024];
     loop {
@@ -147,9 +190,7 @@ fn exchange(stream: &mut (impl Read + Write), message: &[u8], until: Instant) ->
                 answer.got.extend_from_slice(chunk.get(..n).unwrap_or_default());
                 false
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
-                return Err(net_err("no answer in time"));
-            }
+            Err(e) if timed_out(&e) => return Err(net_err("no answer in time")),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             // Most often a TLS server that closes without saying so first. A body whose
             // length is known must still be whole (`parse`), so a dropped connection is
@@ -236,9 +277,10 @@ impl Answer {
             },
         };
         // What came of a body that isn't whole yet: more to wait for, cut off, or too little.
-        let partial = |body: Vec<u8>| match end {
+        // (Copied only when it's given back, not for each part that comes.)
+        let partial = |body: &dyn Fn() -> Vec<u8>| match end {
             End::Open => Ok(None),
-            End::Full => Ok(Some(body)),
+            End::Full => Ok(Some(body())),
             End::Closed => Err(net_err("the connection ended before the whole answer came")),
         };
         let rest = self.got.get(head.body_at..).unwrap_or_default();
@@ -246,14 +288,12 @@ impl Answer {
             Framing::None => Some(Vec::new()),
             Framing::Chunked => {
                 self.chunks.read(&self.got);
-                match self.chunks.body(&self.got) {
-                    (body, true) => Some(body),
-                    (body, false) => partial(body)?,
-                }
+                let body = || self.chunks.body(&self.got);
+                if self.chunks.done { Some(body()) } else { partial(&body)? }
             }
             Framing::Length(length) => match rest.get(..length) {
                 Some(body) => Some(body.to_vec()),
-                None => partial(rest.to_vec())?,
+                None => partial(&|| rest.to_vec())?,
             },
             Framing::Closed => (end != End::Open).then(|| rest.to_vec()),
         };
@@ -365,20 +405,17 @@ impl Chunks {
         }
     }
 
-    /// The body so far, and whether it's whole: the chunks read whole, then what came of the one
-    /// cut off (once more can't come, what came is all there is).
-    fn body(&self, got: &[u8]) -> (Vec<u8>, bool) {
-        if self.done {
-            return (self.body.clone(), true);
-        }
+    /// The body so far (whole once [`Chunks::done`]): the chunks read whole, then what came of the
+    /// one cut off (once more can't come, what came is all there is).
+    fn body(&self, got: &[u8]) -> Vec<u8> {
         let mut body = self.body.clone();
-        if !self.broken {
+        if !self.done && !self.broken {
             let rest = got.get(self.at..).unwrap_or_default();
             if let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") {
                 body.extend_from_slice(rest.get(line_end + 2..).unwrap_or_default());
             }
         }
-        (body, false)
+        body
     }
 }
 
@@ -387,7 +424,7 @@ impl Chunks {
 fn dechunk(rest: &[u8]) -> (Vec<u8>, bool) {
     let mut chunks = Chunks::default();
     chunks.read(rest);
-    chunks.body(rest)
+    (chunks.body(rest), chunks.done)
 }
 
 #[cfg(test)]
@@ -610,13 +647,45 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        let tcp = connect("127.0.0.1", port).unwrap();
         let started = Instant::now();
-        let r = exchange(&mut &tcp, b"GET / HTTP/1.1\r\n\r\n", started + Duration::from_millis(300));
+        let until = started + Duration::from_millis(300);
+        let mut tcp = connect("127.0.0.1", port, until).unwrap();
+        let r = exchange(&mut tcp, b"GET / HTTP/1.1\r\n\r\n", until);
         assert_eq!(r.err().as_deref(), Some("Network error: no answer in time"));
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         drop(tcp);
         server.join().unwrap();
+    }
+
+    /// The same over TLS, where the bytes are of one record: OpenSSL reads on by itself until it has
+    /// it whole, and the exchange still ends at its time limit.
+    #[test]
+    fn gives_up_on_a_tls_record_that_takes_too_long() {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        let (ca, port, server) = tls::testing::serve_slowly(answer, Some(Duration::from_millis(50)));
+        let started = Instant::now();
+        let until = started + Duration::from_millis(900);
+        let tcp = connect("localhost", port, until).unwrap();
+        let mut stream = tls::handshake(&tls::testing::trusting(&ca), tcp, "localhost").unwrap();
+        let r = exchange(&mut stream, b"GET / HTTP/1.1\r\n\r\n", until);
+        assert_eq!(r.err().as_deref(), Some("Network error: no answer in time"));
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        drop(stream);
+        server.join().unwrap();
+        // Past its end already: nothing is connected to.
+        assert_eq!(connect("127.0.0.1", port, started).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A proxy nobody runs is named in the error, once.
+    #[test]
+    fn names_a_proxy_nobody_runs() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let via = proxy::parse(&format!("http://me:secret@127.0.0.1:{port}")).unwrap();
+        for secure in [false, true] {
+            let e = request("GET", ("a.example", 443, secure), "/", &[], &[], (&plain_tls, Some(&via))).err().unwrap();
+            assert!(e.starts_with(&format!("Network error: the proxy 127.0.0.1:{port}: ")), "{e}");
+            assert!(e.matches("Network error").count() == 1 && !e.contains("secret"), "{e}");
+        }
     }
 
     /// Plain HTTP through a proxy: the request goes to it whole, the host's address its target,

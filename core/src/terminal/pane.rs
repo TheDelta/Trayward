@@ -10,7 +10,7 @@
 //! else the scripts use (`sed`, `awk`, `sha256sum`, `mktemp`) is the system's own, found by the
 //! shell that runs them.
 
-use super::{Key, PART, Term};
+use super::{Key, PART, Term, TypingCost};
 use crate::i18n::t;
 use crate::os::Output;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -94,6 +94,18 @@ impl Kind {
     /// `wezterm`).
     pub fn program(self) -> &'static str {
         self.terminal().program
+    }
+
+    /// How many reads of the pane each further part of a text takes about as long as: its terminal's
+    /// program is started to type it and to look for a dialog before it (screen's twice for each
+    /// command). tmux's take a few milliseconds, which [`super::PART_GAP`]'s waits have room for,
+    /// while a read in WSL is mostly WSL's own start.
+    fn reads_per_part(self) -> u32 {
+        match self {
+            Kind::Tmux => 0,
+            Kind::Kitty | Kind::WezTerm => 2,
+            Kind::Screen => 3,
+        }
     }
 
     /// Its whole script: the arguments, what the checks read of a pane, its functions, the keys.
@@ -348,6 +360,10 @@ impl<S: Shell> Pane<S> {
                 "dialog" => return Err(failed(t("a dialog came up while it typed"))),
                 _ => {}
             }
+            // Stopped with keys to press: some may have gone in.
+            if !out.complete && !words.is_empty() {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, t("it took too long")));
+            }
             let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(failed(if why.is_empty() { terminal.not_taken } else { &why }));
         }
@@ -402,8 +418,9 @@ impl<S: Shell> Term for Pane<S> {
         self.keys(keys, Some(wait)).map(|said| pane_rows(&said))
     }
 
-    fn in_time(&self, runs: u32, waits: Duration) -> bool {
+    fn in_time(&self, TypingCost { runs, parts, waits }: TypingCost) -> bool {
         let cost = self.cost.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(RUN);
+        let runs = runs.saturating_add(parts.saturating_mul(self.kind.reads_per_part()));
         fits(cost, runs, waits, self.until.saturating_duration_since(Instant::now()))
     }
 }
@@ -467,9 +484,40 @@ mod tests {
         assert!(!fits(ms(300), 41, LINE_LOOK * 38 + ENTER_AFTER * 2, TYPE_TIMEOUT));
         assert!(!fits(Duration::MAX, u32::MAX, Duration::MAX, TYPE_TIMEOUT));
         let pane = Pane::tmux(Nowhere, "/tmp/s".into(), "%1".into(), Instant::now() + ms(1_000));
-        assert!(!pane.in_time(3, ms(800)), "untimed, a run is taken to take {RUN:?}");
+        let cost = |waits| TypingCost { runs: 3, parts: 0, waits };
+        assert!(!pane.in_time(cost(ms(800))), "untimed, a run is taken to take {RUN:?}");
         *pane.cost.lock().unwrap() = Some(ms(10));
-        assert!(pane.in_time(3, ms(700)));
+        assert!(pane.in_time(cost(ms(700))));
+        // A long text's parts start the terminal's program each: tmux's in no time, kitty's not.
+        let long = TypingCost { parts: 60, ..cost(ms(0)) };
+        assert!(pane.in_time(long));
+        let kitty = Pane { kind: Kind::Kitty, ..pane };
+        assert!(kitty.in_time(cost(ms(700))) && !kitty.in_time(long));
+    }
+
+    /// A run of keys stopped by its time limit may have pressed some: it says so, a read doesn't.
+    #[test]
+    fn says_when_keys_were_cut_off() {
+        /// A shell whose scripts take all the time they get.
+        struct Slow;
+        impl Shell for Slow {
+            fn run(&self, _: &str, _: &[&str], _: &[(&str, &str)], time: Duration) -> Result<Output, String> {
+                std::thread::sleep(time);
+                Ok(Output { stdout: Vec::new(), stderr: Vec::new(), success: false, complete: false })
+            }
+        }
+        let pane = |ms| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            let pane = Pane::tmux(Slow, "/tmp/s".into(), "%1".into(), until);
+            // Read before, or no keys go.
+            *pane.seen() = Some("a".repeat(64));
+            pane
+        };
+        let kind = |r: std::io::Result<()>| r.unwrap_err().kind();
+        assert_eq!(kind(pane(50).press(&[Key::Text("hi")])), std::io::ErrorKind::TimedOut);
+        assert_ne!(kind(pane(50).screen().map(|_| ())), std::io::ErrorKind::TimedOut);
+        // Over before it started: nothing was pressed.
+        assert_ne!(kind(pane(0).press(&[Key::Text("hi")])), std::io::ErrorKind::TimedOut);
     }
 
     /// Every terminal's script has the functions the keys use, and says the same things.
