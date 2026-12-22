@@ -41,7 +41,8 @@ pub mod site;
 
 pub use ranges::local_range;
 
-// End to end, with a real certificate and TLS: Windows only, for now.
+// End to end, with a real certificate and TLS, through Windows' own TLS client (SChannel); on
+// Linux the server's TLS and certificates have their own tests (os/linux/tls.rs, web/cert.rs).
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;

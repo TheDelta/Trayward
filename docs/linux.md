@@ -26,7 +26,9 @@ On GNOME the numbers show next to the bars: `42% 60%`.
 
 It draws what the running Trayward shows (it reads nothing else, and shows nothing while
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
-Wayland lets no other program do that. It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
+Wayland lets no other program do that. It brings a window to the front only when the running
+Trayward asks (the process that holds Trayward's name on the bus, running a program named
+`trayward`). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on
 GNOME's extensions website, install it from the source:
 
 ```sh
@@ -97,6 +99,8 @@ extension (as a package of its own) for the system it runs on:
   fetches the crates, so turn on the network for a COPR project.
 
   ```sh
+  v=$(python3 scripts/release.py current | sed 's/-/~/')
+  git archive --prefix=Trayward-$v/ -o ~/rpmbuild/SOURCES/Trayward-$v.tar.gz HEAD
   rpmbuild -ba packaging/rpm/trayward.spec
   ```
 
@@ -178,9 +182,10 @@ Turn on **Start at login** in its menu to keep it: that writes
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds, away mode and its push service, MQTT, Claude Code hooks, hiding
-the sessions archived in VS Code, how often the usage is asked for, starting at login and the
-language. A change applies at once.
+on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
+Claude Code hooks, hiding the sessions archived in VS Code, Codex and Copilot, how often the usage
+is asked for, starting at login and the language; on pages of their own away mode and its push
+service, MQTT and the web companion. A change applies at once.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
@@ -190,8 +195,11 @@ Windows.
 
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
-`~/.local/share/trayward/state.json`. Nothing goes anywhere but to Anthropic's usage API, as on
-Windows.
+`~/.local/share/trayward/state.json`; the secrets (away mode's push service, the MQTT broker's
+password) in your keyring. Out of the box only Anthropic's usage API is asked; what goes elsewhere
+is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
+network), Copilot's limit through `gh`. Unlike on Windows, there's no update check: your
+distribution's packages update it.
 
 ## What's not there yet
 

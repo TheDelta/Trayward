@@ -22,9 +22,10 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
-  Linux app (`linux/`) adds `dbus` (the system's libdbus) for its tray icon, its menu and
-  notifications, and its windows are a second program, `trayward-gtk`, with `gtk4` and
-  `libadwaita` (the system's GTK 4 and libadwaita), so the tray runs where GTK isn't installed. A new
+  core takes `dbus` (the system's libdbus) for the Secret Service, and the Linux app (`linux/`) for
+  its tray icon, its menu and notifications; its windows are a second program, `trayward-gtk`, with
+  `gtk4`, `libadwaita` (the system's GTK 4 and libadwaita) and `qrcodegen` (pairing a phone), so the
+  tray runs where GTK isn't installed. A new
   crate needs a good reason and an MIT or Apache-2.0 license. The one exception that isn't
   Rust: the GNOME Shell extension (`gnome-shell/`, JavaScript), because the GNOME Shell takes
   nothing else in its top bar and lets no other program bring a window to the front on Wayland.
@@ -91,9 +92,8 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   statistics, MQTT, push, the update check. It calls no system API itself: what it
   needs from the system (processes, running programs, local time, the display
   language, HTTPS, TLS) goes through `core/src/os/`, with Windows in `os/windows/`, Linux in
-  `os/linux/` (for the app on Linux to come: ROADMAP.md, "Other operating systems") and
-  fallbacks in `os/other.rs` (the parts Linux has no own version of yet, and every part on
-  any other system), so the core builds and its tests run there too (CI's "Core on Linux"
+  `os/linux/` (the Linux app's: docs/linux.md) and fallbacks in `os/other.rs` (the few parts
+  Linux takes from there, and every part on any other system), so the core builds and its tests run there too (CI's "Core on Linux"
   tests Linux and checks the fallbacks alone for FreeBSD). The Windows app (`src/`) has the rest: windows and
   drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app/procs.rs`), the taskbar
   (`taskbars.rs`, `uia.rs`, `widget.rs`'s placing), settings in the registry
@@ -229,10 +229,14 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
 linux/src/           the Linux app (a preview: docs/linux.md), a library and two programs, empty on other systems:
   lib.rs             what the two share
   main.rs, app.rs    `trayward-linux` (installed as `trayward`), the tray: its state and loop (refreshing,
-                     sessions, notifications, the menu's clicks)
+                     sessions, notifications, the menu's clicks, away mode, MQTT, the other agents)
   prefs.rs           its settings (~/.config/trayward/settings.json), read and written by both programs
-  bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows, GTK4 and
-                     libadwaita (mod.rs: one instance, the tray told to reload; settings.rs; statistics.rs;
+  program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
+  idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
+  web.rs             the web companion as the tray runs it; its state for the settings window (`Web1`)
+  bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
+                     phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
+                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs;
                      format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
@@ -241,11 +245,11 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
   hooks.rs           Claude Code hooks (instant feedback): the hook mode's message over a Unix socket in $XDG_RUNTIME_DIR
   switch.rs, x11.rs  switching to a session's window: a KWin script on KDE, EWMH on X11 (libX11 loaded at run time),
                      the GNOME Shell extension on GNOME
-gnome-shell/trayward@thedelta.github.io/   the GNOME Shell extension (JavaScript): the app's status in
-                     the top bar (extension.js, stylesheet.css), what it makes of it (status.js, tested in
-                     scripts/tests/gnome-shell/), raising a session's window
   signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
   i18n.rs, i18n/de.rs  its German, on top of the core's
+gnome-shell/trayward@thedelta.github.io/   the GNOME Shell extension (JavaScript): the app's status in
+                     the top bar (extension.js, stylesheet.css), what it makes of it (status.js, tested in
+                     scripts/tests/gnome-shell/), raising a session's window (only when Trayward asks)
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),
                      page.js (everything else, testable in Node), icon.svg; installable as an app:

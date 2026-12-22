@@ -63,15 +63,15 @@ pub fn send(bytes: &[u8]) {
 fn send_to(path: &Path, bytes: &[u8]) {
     let Ok(mut stream) = UnixStream::connect(path) else { return };
     // The app must be this program (it runs from the exe the hooks name), and the user's.
-    // When either path can't be read, it's sent, as on Windows.
+    // When the listener's program can't be read, nothing is sent: what a hook carries (a
+    // session's folder, its prompt) goes to Trayward or nowhere.
     let Some((pid, user)) = peer(&stream) else { return };
     if user != uid() {
         return;
     }
-    if let (Some(theirs), Some(ours)) = (os::process_image(pid), os::process_image(std::process::id())) {
-        if theirs != ours {
-            return;
-        }
+    let ours = os::process_image(std::process::id());
+    if ours.is_none() || os::process_image(pid) != ours {
+        return;
     }
     let _ = stream.set_write_timeout(Some(WAIT));
     let _ = stream.write_all(bytes);

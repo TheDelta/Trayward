@@ -53,12 +53,24 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
     window
 }
 
-/// Counts `period` on a thread and shows it.
+thread_local! {
+    /// Which count was asked for last: an earlier one that ends after it isn't shown.
+    static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `period` on a thread and shows it, unless another period was asked for meanwhile.
 fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow) {
     stack.set_visible_child_name("waiting");
+    let asked = ASKED.with(|a| {
+        a.set(a.get() + 1);
+        a.get()
+    });
     let (stack, scroll) = (stack.clone(), scroll.clone());
     glib::spawn_future_local(async move {
         let Ok(o) = gio::spawn_blocking(move || count_period(period)).await else { return };
+        if ASKED.with(std::cell::Cell::get) != asked {
+            return;
+        }
         scroll.set_child(Some(&page(&o)));
         stack.set_visible_child_name("shown");
     });

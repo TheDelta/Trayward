@@ -3,6 +3,7 @@
 
     python scripts/licenses.py                 # checks that every crate has its license text
     python scripts/licenses.py --out FILE      # writes THIRD-PARTY-LICENSES.txt for a release
+    python scripts/licenses.py --linux --out FILE   # the same for the Linux programs (packaging/)
 
 The release workflow attaches the file to the release, next to the exe; the README and
 the About page link to it. The crates are the ones `Cargo.lock` pins for the Windows
@@ -25,6 +26,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-pc-windows-msvc"
 # The package the exe is built from, and the workspace's own crates (Trayward's license)
 APP = "trayward"
+# The Linux programs (`trayward`, `trayward-gtk`): their package, with every feature (the windows)
+LINUX_TARGET = "x86_64-unknown-linux-gnu"
+LINUX_APP = "trayward-linux"
 # License, copying and notice files as crates name them (LICENSE-MIT, license-apache-2.0, COPYING…)
 LICENSE_FILE = re.compile(
     r"^(license|licence|copying|notice|unlicense|copyright)([-_.].*)?$", re.IGNORECASE
@@ -60,8 +64,8 @@ HEADER = """\
 Third-party licenses
 ====================
 
-Trayward itself is under the MIT license (LICENSE in its repository). trayward.exe is
-built from the Rust crates listed below and from Rust's standard library; this file has
+Trayward itself is under the MIT license (LICENSE in its repository). {programs} built
+from the Rust crates listed below and from Rust's standard library; this file has
 their licenses. A crate under "A OR B" is used under either one, and both texts are here.
 
 Rust's standard library (MIT OR Apache-2.0, Copyright (c) The Rust Project
@@ -70,10 +74,19 @@ licenses, whose texts are among those below.
 """
 
 
-def metadata(root):
-    """`cargo metadata` for the Windows exe, with the versions Cargo.lock pins."""
+def metadata(root, target=TARGET):
+    """`cargo metadata` for `target` (with every feature), with the versions Cargo.lock pins."""
+    args = [
+        "metadata",
+        "--format-version",
+        "1",
+        "--locked",
+        "--all-features",
+        "--filter-platform",
+        target,
+    ]
     out = subprocess.run(  # noqa: S603  # fixed arguments, no shell
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET],  # noqa: S607  # cargo from PATH
+        ["cargo", *args],  # noqa: S607  # cargo from PATH
         cwd=root,
         capture_output=True,
         text=True,
@@ -124,10 +137,10 @@ def texts(package):
     return found
 
 
-def render(found):
+def render(found, programs="trayward.exe is"):
     """The file: the crates with their licenses, then every different text once, with
     the crates it came from. `found` is [(package, [(file name, text)])]."""
-    out = [HEADER, "", "Crates", "------", ""]
+    out = [HEADER.format(programs=programs), "", "Crates", "------", ""]
     for package, _ in found:
         where = package.get("repository") or f"https://crates.io/crates/{package['name']}"
         out.append(
@@ -148,9 +161,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--root", default=ROOT, help="the repository (default: this one)")
     parser.add_argument("--out", help="write the file here (default: only check)")
+    parser.add_argument("--linux", action="store_true", help="the Linux programs, not the exe")
     args = parser.parse_args()
 
-    found = [(p, texts(p)) for p in crates(metadata(args.root))]
+    if args.linux:
+        meta, app, programs = (
+            metadata(args.root, LINUX_TARGET),
+            LINUX_APP,
+            "trayward and trayward-gtk are",
+        )
+    else:
+        meta, app, programs = metadata(args.root), APP, "trayward.exe is"
+    found = [(p, texts(p)) for p in crates(meta, app)]
     missing = [f"{p['name']} {p['version']}" for p, files in found if not files]
     if missing:
         sys.exit(
@@ -160,7 +182,7 @@ def main():
         )
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as f:
-            f.write(render(found))
+            f.write(render(found, programs))
     print(
         f"{len(found)} crates, each with its license text" + (f": {args.out}" if args.out else "")
     )

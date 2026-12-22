@@ -255,9 +255,10 @@ unsafe extern "C" {
 #[allow(clippy::useless_conversion, reason = "`time_t` is `i32` on 32-bit Linux")]
 fn local(unix: i64) -> Option<libc::tm> {
     let time = libc::time_t::try_from(unix).ok()?;
-    // SAFETY: tzset reads `TZ` through getenv, which only races with a setenv on another
-    // thread, and nothing in Trayward sets an environment variable (`std::env::set_var`
-    // is never called). It runs each time, so a change of zone shows at once.
+    // SAFETY: tzset reads `TZ` through getenv, which only races with a setenv or unsetenv on
+    // another thread. Trayward's own code sets none (`std::env::set_var` is never called); GTK
+    // unsets two of its own when it opens the display, at the start of `trayward-gtk`, before
+    // any of its windows asks for a time. It runs each time, so a change of zone shows at once.
     // localtime_r writes into our own `tm`, which is plain data: all zeroes is valid.
     unsafe {
         tzset();

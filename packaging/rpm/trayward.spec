@@ -3,7 +3,13 @@
 # fetches the crates Cargo.lock names (COPR: turn on the network for the project). Version: the
 # root Cargo.toml's.
 #
-#   rpmbuild -ba packaging/rpm/trayward.spec --define "_sourcedir $PWD/packaging/rpm"
+# By hand, from a checkout: the source tarball first (as CI makes it), then the packages.
+#
+#   v=$(python3 scripts/release.py current | sed 's/-/~/')
+#   git archive --prefix=Trayward-$v/ -o ~/rpmbuild/SOURCES/Trayward-$v.tar.gz HEAD
+#   rpmbuild -ba packaging/rpm/trayward.spec
+#
+# (Or `spectool -g -R packaging/rpm/trayward.spec` for a release's tarball from GitHub.)
 
 Name:           trayward
 Version:        0.4.0
@@ -23,7 +29,12 @@ BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.4
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
+# The crates' licenses (scripts/licenses.py)
+BuildRequires:  python3
 Requires:       hicolor-icon-theme
+# Loaded when needed, so rpm doesn't see them: VS Code's archived sessions, switching on X11.
+Requires:       sqlite-libs
+Recommends:     libX11
 # The tray icon needs a tray: GNOME's comes with the extension below.
 Recommends:     (%{name}-gnome-shell-extension if gnome-shell)
 
@@ -49,6 +60,7 @@ under Wayland. Turn it on in the Extensions app after logging in again.
 %build
 # The crates as Cargo.lock names them; the release build as the Linux docs describe it.
 cargo build --release --locked -p trayward-linux --features gtk
+python3 scripts/licenses.py --linux --out THIRD-PARTY-LICENSES.txt
 
 %install
 sh packaging/linux/install.sh --destdir %{buildroot} --prefix %{_prefix}
@@ -61,7 +73,7 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/io.github.thed
 cargo test --release --locked -p trayward-linux --features gtk
 
 %files
-%license LICENSE
+%license LICENSE THIRD-PARTY-LICENSES.txt
 %doc README.md docs/linux.md
 %{_bindir}/trayward
 %{_bindir}/trayward-gtk
@@ -73,7 +85,4 @@ cargo test --release --locked -p trayward-linux --features gtk
 %license LICENSE
 %{_datadir}/gnome-shell/extensions/trayward@thedelta.github.io/
 
-%changelog
-* Thu Dec 17 2026 Trayward - 0.3.0-1
-- Linux preview: the tray, Claude Code hooks, switching to a session, the GNOME Shell extension,
-  the settings and statistics windows
+# What changed is in CHANGELOG.md and the release's notes.
