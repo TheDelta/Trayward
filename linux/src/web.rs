@@ -381,7 +381,8 @@ mod tests {
     /// page nothing while off.
     #[test]
     fn runs_the_companion_as_the_window_asks() {
-        let store = std::env::temp_dir().join(format!("trayward-web-store-{}", std::process::id()));
+        let folder = crate::test_bus::Dir::new("web-store");
+        let store = folder.path().to_path_buf();
         std::fs::create_dir_all(&store).unwrap();
         let (reports, reported) = std::sync::mpsc::channel();
         let reports = Mutex::new(reports);
@@ -459,7 +460,6 @@ mod tests {
         let pin = Pin::new("a long enough pin 4711").ok();
         web.configure(false, 47100, pin, true);
         assert!(!web.on);
-        let _ = std::fs::remove_dir_all(&store);
         assert!(terminals().not_here.contains("tmux"));
     }
 }

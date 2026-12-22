@@ -2,16 +2,17 @@
 //! which KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and GNOME's AppIndicator extension
 //! show) with its menu as `com.canonical.dbusmenu`. It answers what the tray asks (the
 //! icon, the tooltip, the menu) from the current [`View`], says when something changed,
-//! and hands the menu's clicks to the app as [`Action`]s. Any program on the session's
-//! bus can call it: what it's sent is checked, so nothing it's sent can crash the app, but a
-//! menu click it sends (Quit, a switch) does what the click does, as the tray's own would.
+//! and hands the menu's clicks to the app as [`Action`]s, what its windows ask as
+//! [`Request`]s. Any program on the session's bus can call it: what it's sent is checked, so
+//! nothing it's sent can crash the app, but a menu click it sends (Quit, a switch) does what the
+//! click does, as the tray's own would.
 //!
 //! Trayward's GNOME Shell extension (`gnome-shell/`) reads the same view as JSON
 //! (`io.github.thedelta.Trayward.Panel1`) and draws it in the top bar; while it runs, the item
 //! says it's passive, so trays that also show items (the AppIndicator extension) hide it.
 
 use crate::icon;
-use crate::view::{Action, Entry, View};
+use crate::view::{Action, Entry, Request, View};
 use dbus::arg::{Append, Arg, ArgType, IterAppend, PropMap, RefArg, Variant};
 use dbus::blocking::LocalConnection;
 use dbus::channel::{MatchingReceiver, Sender};
@@ -66,6 +67,8 @@ pub struct ItemState {
     ids: HashMap<String, i32>,
     next_id: i32,
     clicks: Vec<Action>,
+    /// What Trayward's windows asked, not handled yet (only calls that passed their check).
+    requests: Vec<Request>,
     /// Trayward's GNOME Shell extension shows the view: the item steps back.
     shell: bool,
     /// How the web companion stands, as JSON for the settings window.
@@ -84,6 +87,7 @@ impl ItemState {
             ids: HashMap::new(),
             next_id: 1,
             clicks: Vec::new(),
+            requests: Vec::new(),
             shell: false,
             web: "{}".to_string(),
             state: "{}".to_string(),
@@ -171,13 +175,13 @@ impl ItemState {
             (WEB, _) if path == PANEL_PATH => self.web_call(msg, member),
             // The settings window saved them: read them again.
             (APP, "Reload") if path == PANEL_PATH => {
-                self.clicks.push(Action::Reload);
+                self.requests.push(Request::Reload);
                 Ok(msg.method_return())
             }
             (APP, "State") if path == PANEL_PATH => Ok(msg.method_return().append1(clean(&self.state))),
             // The live view of a session is open: its dialog is read while it waits.
             (APP, "Look") if path == PANEL_PATH => msg.read1::<&str>().map_err(bad).map(|id| {
-                self.clicks.push(Action::LiveLook(id.to_string()));
+                self.requests.push(Request::LiveLook(id.to_string()));
                 msg.method_return()
             }),
             // With the key of the dialog the window showed; an older window sends none.
@@ -187,12 +191,12 @@ impl ItemState {
                 .or_else(|_| msg.read2::<&str, u32>().map(|(id, number)| (id, number, None)))
                 .map_err(bad)
                 .map(|(id, number, key)| {
-                    self.clicks.push(Action::LiveAnswer(id.to_string(), number, key));
+                    self.requests.push(Request::LiveAnswer(id.to_string(), number, key));
                     msg.method_return()
                 }),
             // A token was kept or removed: GitLab and GitHub are asked again.
             (APP, "Recheck") if path == PANEL_PATH => {
-                self.clicks.push(Action::Recheck);
+                self.requests.push(Request::Recheck);
                 Ok(msg.method_return())
             }
             // Ping and the like, as the library answers them; everything else is unknown.
@@ -289,7 +293,7 @@ impl ItemState {
             "ClearLog" => Ask::ClearLog,
             _ => return Err(MethodErr::no_method(&member)),
         };
-        self.clicks.push(Action::Web(ask));
+        self.requests.push(Request::Web(ask));
         Ok(msg.method_return())
     }
 
@@ -742,6 +746,11 @@ impl Item {
         std::mem::take(&mut self.state.borrow_mut().clicks)
     }
 
+    /// What Trayward's windows asked since the last call.
+    pub fn requests(&self) -> Vec<Request> {
+        std::mem::take(&mut self.state.borrow_mut().requests)
+    }
+
     /// Shows `view`, telling the tray what changed.
     pub fn show(&self, conn: &LocalConnection, view: View) {
         let mut state = self.state.borrow_mut();
@@ -961,7 +970,7 @@ mod tests {
         assert_eq!(state.clicks, [Action::Quit, Action::Opened]);
         let reload = call(PANEL_PATH, APP, "Reload");
         assert_eq!(state.answer(&reload).unwrap().msg_type(), MessageType::MethodReturn);
-        assert_eq!(state.clicks.pop(), Some(Action::Reload));
+        assert_eq!(state.requests.pop(), Some(Request::Reload));
         // Nothing for an id that isn't there, an error for what isn't an id.
         state.answer(&call(PANEL_PATH, PANEL, "Activate").append1(9999));
         assert_eq!(state.clicks.len(), 2);
@@ -1025,19 +1034,20 @@ mod tests {
             Ask::Forget,
             Ask::ClearLog,
         ];
-        let mut want: Vec<Action> = asks.into_iter().map(Action::Web).collect();
+        let mut want: Vec<Request> = asks.into_iter().map(Request::Web).collect();
         want.extend([
-            Action::LiveLook("s1".into()),
-            Action::LiveAnswer("s1".into(), 2, Some("k".into())),
-            Action::LiveAnswer("s1".into(), 3, None),
-            Action::Recheck,
+            Request::LiveLook("s1".into()),
+            Request::LiveAnswer("s1".into(), 2, Some("k".into())),
+            Request::LiveAnswer("s1".into(), 3, None),
+            Request::Recheck,
         ]);
-        assert_eq!(state.clicks, want);
+        assert!(state.clicks.is_empty(), "no menu click");
+        assert_eq!(state.requests, want);
         // What isn't one of them, or has the wrong arguments: an error, no click.
         for m in [web("Explode"), web("Answer").append1("yes"), call(PANEL_PATH, PANEL, "Explode")] {
             assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::Error);
         }
-        assert_eq!(state.clicks.len(), want.len());
+        assert_eq!(state.requests.len(), want.len());
     }
 
     #[test]
@@ -1104,7 +1114,7 @@ mod tests {
         assert_eq!(title.unwrap(), "Trayward");
         assert_eq!(state.unwrap_err().as_deref(), Some("org.freedesktop.DBus.Error.AccessDenied"));
         assert!(web && status);
-        assert!(item.clicks().is_empty(), "refused calls click nothing");
+        assert!(item.clicks().is_empty() && item.requests().is_empty(), "refused calls ask nothing");
 
         // What changed is said by signals; the same view or state again says nothing.
         let listener = bus.connection();

@@ -154,6 +154,9 @@ fn sending(group: &adw::PreferencesGroup, s: &Settings) -> (adw::PasswordEntryRo
         |p, v| p.web_send = v,
     );
     group.add(&send);
+    group.add(&super::unknown_idle_row(t(
+        "This desktop doesn't say how long the PC has been idle, so phones can't type here: keys go only once nobody used it for a while",
+    )));
 
     let pin = adw::PasswordEntryRow::builder().title(t("PIN for typing")).show_apply_button(true).build();
     pin.set_sensitive(!demo::active());

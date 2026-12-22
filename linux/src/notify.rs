@@ -108,17 +108,19 @@ fn hints(sound: Sound) -> PropMap {
     hints
 }
 
+/// The desktop's `Notify` call: Trayward's, a new one (no id to replace), no icon; the summary
+/// plain text for every desktop, the body as the desktop reads it ([`body`]); `actions` as pairs
+/// of a key and its label; shown for the desktop's own time.
+fn notify_call(summary: &str, body: &str, actions: Vec<String>, sound: Sound) -> Option<Message> {
+    let call = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify").ok()?;
+    let text = (crate::tray::clean(summary), self::body(body), actions);
+    Some(call.append3("Trayward", 0u32, "").append3(text.0, text.1, text.2).append2(hints(sound), -1i32))
+}
+
 /// Shows a notification. Sent without waiting for the desktop's answer: the loop that
 /// sends it also answers the tray.
 pub fn show(conn: &LocalConnection, summary: &str, body: &str, sound: Sound) {
-    let call = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify");
-    let Ok(call) = call else { return };
-    // The summary is plain text for every desktop; the body is markup for most.
-    let mut call = call
-        .append3("Trayward", 0u32, "")
-        .append3(crate::tray::clean(summary), self::body(body), Vec::<String>::new())
-        // The desktop's own time.
-        .append2(hints(sound), -1i32);
+    let Some(mut call) = notify_call(summary, body, Vec::new(), sound) else { return };
     call.set_no_reply(true);
     let _ = conn.send(call);
 }
@@ -143,9 +145,7 @@ pub fn show_link(
 /// [`show_link`] on `conn`: shows it and waits for its click or its end (an hour at most).
 fn show_link_on(conn: &Connection, summary: &str, body: &str, sound: Sound, link: String, open: impl FnOnce(String)) {
     let actions = vec!["default".to_string(), crate::i18n::t("Open").to_string()];
-    let Ok(call) = Message::new_method_call(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify") else { return };
-    let text = (crate::tray::clean(summary), self::body(body), actions);
-    let call = call.append3("Trayward", 0u32, "").append3(text.0, text.1, text.2).append2(hints(sound), -1i32);
+    let Some(call) = notify_call(summary, body, actions, sound) else { return };
     let Ok(reply) = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5)) else { return };
     // Only the desktop's word counts, as the connection that answered: another program on the bus
     // could send the same signals, to have a link opened.

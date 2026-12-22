@@ -1230,7 +1230,7 @@ impl App {
             return;
         }
         // The server asked to wait (Retry-After): not before then, whoever asks.
-        if let Some(wait) = self.refresh.held_for(now()) {
+        if let Some(wait) = self.refresh.held_for() {
             self.schedule_fetch(wait.max(1));
             return;
         }

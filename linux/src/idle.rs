@@ -1,8 +1,10 @@
 //! How long nobody has used the PC (keyboard, mouse), for away mode and before keys go into a
 //! session for a phone: GNOME's own idle monitor (Mutter's), else the screensaver interface KDE
-//! Plasma and Xfce answer. When neither does, it isn't known: away mode doesn't count the user
-//! as away, and no keys go. Asked on a thread of its own (the tray's loop never waits for the
-//! desktop): [`Watch`]; for keys, on the job's thread, at each check ([`Pc`]).
+//! Plasma on X11 and Xfce answer. When neither does, it isn't known: away mode doesn't count the
+//! user as away, and no keys go. KDE Plasma on Wayland answers the screensaver interface but
+//! refuses that call ("not supported on this platform", tried with KWin 6), and sway or Hyprland
+//! have neither: there it isn't known. Asked on a thread of its own (the tray's loop never waits
+//! for the desktop): [`Watch`]; for keys, on the job's thread, at each check ([`Pc`]).
 
 use dbus::blocking::Connection;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -14,18 +16,23 @@ const CALL: Duration = Duration::from_millis(500);
 /// How often it's asked while away mode is on: what it says is at most this old.
 const EVERY: Duration = Duration::from_secs(2);
 
-/// The idle time as last asked, kept up to date on a thread while switched on.
+/// The idle time as last asked, kept up to date on a thread while switched on; and whether the
+/// desktop says it at all.
 pub struct Watch {
     switch: Sender<bool>,
     last: Arc<Mutex<Option<(u64, Instant)>>>,
+    /// Whether the desktop answered the last time it was asked: `None` until it was. Kept when
+    /// switched off (the desktop doesn't change), so the settings and the phone's page can say
+    /// where it isn't known.
+    known: Arc<Mutex<Option<bool>>>,
 }
 
 impl Watch {
     /// Starts the thread; it asks only while [`Watch::set`] says so.
     pub fn spawn() -> Watch {
         let (switch, switched) = mpsc::channel();
-        let last = Arc::new(Mutex::new(None));
-        let kept = last.clone();
+        let (last, known) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+        let (kept, answered) = (last.clone(), known.clone());
         std::thread::spawn(move || {
             let (mut on, mut conn) = (false, None);
             loop {
@@ -34,6 +41,7 @@ impl Watch {
                         conn = Connection::new_session().ok();
                     }
                     let read = conn.as_ref().and_then(idle).map(|d| (d.as_secs(), Instant::now()));
+                    store(&answered, Some(read.is_some()));
                     store(&kept, read);
                 }
                 match switched.recv_timeout(EVERY) {
@@ -49,7 +57,7 @@ impl Watch {
                 }
             }
         });
-        Watch { switch, last }
+        Watch { switch, last, known }
     }
 
     /// Asks (away mode is on, at once) or not (and forgets the last answer).
@@ -66,9 +74,20 @@ impl Watch {
         let last = self.last.lock().ok().and_then(|l| *l)?;
         Some(last.0 + last.1.elapsed().as_secs())
     }
+
+    /// Whether the desktop says how long the PC has been idle: `None` until it was asked.
+    pub fn known(&self) -> Option<bool> {
+        self.known.lock().ok().and_then(|k| *k)
+    }
+
+    /// A test's stand-in for what the desktop answered.
+    #[cfg(test)]
+    pub fn set_known(&self, known: Option<bool>) {
+        store(&self.known, known);
+    }
 }
 
-fn store(last: &Mutex<Option<(u64, Instant)>>, read: Option<(u64, Instant)>) {
+fn store<T>(last: &Mutex<Option<T>>, read: Option<T>) {
     if let Ok(mut l) = last.lock() {
         *l = read;
     }
@@ -128,6 +147,15 @@ mod tests {
     }
 
     #[test]
+    fn keeps_whether_the_desktop_says_it_when_switched_off() {
+        let watch = Watch::spawn();
+        assert_eq!(watch.known(), None, "not asked yet");
+        store(&watch.known, Some(false));
+        watch.set(false);
+        assert_eq!(watch.known(), Some(false), "the desktop doesn't change: still not known there");
+    }
+
+    #[test]
     fn kde_answers_in_milliseconds() {
         let secs = Duration::from_secs;
         assert_eq!(screensaver_idle(90_000, "KDE"), secs(90));
@@ -144,6 +172,13 @@ mod tests {
         let said = idle(&bus.connection()).unwrap();
         assert!(said == Duration::from_secs(4) || said == Duration::from_millis(4), "{said:?}");
         drop(saver);
+        // KDE Plasma on Wayland: the interface is there, the call refused (KWin 6's answer).
+        let plasma = bus.serve("org.freedesktop.ScreenSaver", |msg, _| {
+            let why = std::ffi::CString::new("GetSessionIdleTime is not supported on this platform").unwrap();
+            Some(msg.error(&"org.freedesktop.DBus.Error.NotSupported".into(), &why))
+        });
+        assert_eq!(idle(&bus.connection()), None, "refused: not known");
+        drop(plasma);
         let _mutter = bus.serve("org.gnome.Mutter.IdleMonitor", |msg, _| Some(msg.method_return().append1(1500u64)));
         assert_eq!(idle(&bus.connection()), Some(Duration::from_millis(1500)));
         let pc = Pc(Some(bus.connection()));

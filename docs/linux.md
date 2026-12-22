@@ -28,8 +28,8 @@ It draws what the running Trayward shows (it reads nothing else, and shows nothi
 Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
-`trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51). Until it's on GNOME's extensions
-website, install it from the source:
+`trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51).
+Until it's on GNOME's extensions website, install it from the source:
 
 ```sh
 packaging/linux/install.sh --prefix ~/.local --only-extension
@@ -164,9 +164,11 @@ Turn on **Start at login** in its menu to keep it: that writes
   or any address that takes JSON, as on Windows. Paste the push service's address in the
   settings; it's kept in your desktop's keyring (GNOME Keyring, KWallet), never in the settings
   file. How long the PC has been idle comes from GNOME (Mutter) or the screensaver interface KDE
-  Plasma and Xfce answer; where neither does, nobody counts as away. A waiting session's cache that
-  runs out goes too if you switch that on, and for ntfy and Gotify each kind of push can have its
-  priority.
+  Plasma on X11 and Xfce answer. KDE Plasma on Wayland refuses that question (KWin 6 answers "not
+  supported on this platform"), and sway, Hyprland and other Wayland compositors without either
+  don't say at all: there nobody counts as away, and the away settings say so. A waiting
+  session's cache that runs out goes too if you switch that on, and for ntfy and Gotify each kind
+  of push can have its priority.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
   10 minutes, a notification with its own sound, once, as on Windows.
 - **Codex and Copilot**: Codex CLI's limits (as of its last use) and sessions, and the sessions of
@@ -210,9 +212,10 @@ Turn on **Start at login** in its menu to keep it: that writes
   marker, then as it was. What can't be told from outside is whether a screen window is scrolled
   back (copy mode): keys that go then end copy mode and don't reach Claude Code, and the text
   isn't sent. A text never goes on a command line, which other programs could read. How long the
-  PC has been idle comes from GNOME or the
-  screensaver interface (KDE Plasma, Xfce); where neither says, nothing is typed. Each text, answer
-  and stop shows as a notification on the PC. The PIN is kept in your keyring, salted and hashed.
+  PC has been idle comes from GNOME or the screensaver interface (KDE Plasma on X11, Xfce); where
+  neither says (KDE Plasma on Wayland, sway, Hyprland), phones aren't offered typing at all, and
+  the web companion's settings say why. Each text, answer and stop shows as a notification on the
+  PC. The PIN is kept in your keyring, salted and hashed.
 
 - **Phone activity**, in the web companion's settings: what phones sent, answered and tried
   (wrong PINs, a right to type lost, requests to pair), as on Windows: kept only on this PC, in
@@ -299,10 +302,10 @@ to the next, each with what it used day by day against the day's budget, as on W
 keeps each week of the limit once it's over).
 
 A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
-Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session that runs, or
-with `trayward-gtk live <session id>`. While the session waits for you in one of those terminals
-(tmux, GNU screen, kitty, WezTerm), the dialog it shows
-comes under it with the options you can pick there (one-time Yes and No, a question's own), as on
+Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session
+that runs, or with `trayward-gtk live <session id>`. While the session waits for you in one of
+those terminals (tmux, GNU screen, kitty, WezTerm), the dialog it shows comes under it with the
+options you can pick there (one-time Yes and No, a question's own), as on
 Windows: the key is pressed only if the dialog is still the one read, and the one the window
 showed. Each live view open keeps its own session's dialog. While a session works, what's selected
 in its live view and where it's scrolled to stay as they are.
@@ -318,8 +321,8 @@ settings say the keyring is locked. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
 `~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
-network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike on Windows, there's no update check: your
-distribution's packages update it.
+network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike
+on Windows, there's no update check: your distribution's packages update it.
 
 **Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
 do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service over plain HTTP,
@@ -341,5 +344,8 @@ the authorities' revocation lists by itself.
   snoozing notifications for a while (they're on or off), keeping statistics after transcripts
   are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
   for "free again" and Fable's limit, and how often the sessions are checked.
+- **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,
+  memory) and its starting context, a session's own lists of tool calls and files, the
+  comparison with the period before, and the calls of one tool.
 
 What comes when is in the [roadmap](../ROADMAP.md).
