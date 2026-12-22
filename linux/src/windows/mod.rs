@@ -1,0 +1,127 @@
+//! The windows a menu can't hold, as `trayward-gtk` (GTK4 and libadwaita, GNOME's look, on any
+//! desktop): the settings (`settings.rs`) and the statistics (`statistics.rs`). The tray's
+//! menu starts the program with the window's name; a second start hands it to the one that
+//! runs (GApplication), which shows that window or brings it to the front.
+//!
+//! What they show is the core's (`trayward_core::stats`) and the settings file's
+//! (`prefs.rs`); after a change they save the file and ask the tray to read it again
+//! (`App1.Reload` over D-Bus).
+
+mod format;
+mod settings;
+mod statistics;
+
+use crate::prefs::Prefs;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use trayward_core::demo;
+
+const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
+/// The demo's, so it runs next to the real one.
+const DEMO_APP_ID: &str = "io.github.thedelta.Trayward.Windows.Demo";
+
+/// The windows, by the name the tray starts the program with.
+const SETTINGS: &str = "settings";
+const STATISTICS: &str = "statistics";
+
+/// Runs the windows' program; the exit code.
+pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let demo = args.iter().any(|a| a == "--demo");
+    if demo {
+        demo::start();
+    }
+    trayward_core::i18n::set(Prefs::load().language.choice());
+    let app = adw::Application::builder()
+        .application_id(if demo { DEMO_APP_ID } else { APP_ID })
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.connect_command_line(|app, line| {
+        let args: Vec<String> = line.arguments().iter().filter_map(|a| a.to_str().map(str::to_string)).collect();
+        show(app, which(&args));
+        glib::ExitCode::SUCCESS
+    });
+    // GApplication reads options it knows; ours are words it hands on as they are.
+    let which = which(&args);
+    let code = app.run_with_args(&[args.first().map_or("trayward-gtk", String::as_str), which]);
+    if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
+}
+
+/// Which window the arguments ask for: the settings unless it's the statistics.
+fn which(args: &[String]) -> &'static str {
+    if args.iter().skip(1).any(|a| a == STATISTICS) { STATISTICS } else { SETTINGS }
+}
+
+/// Shows the window `name`: the one that's open, or a new one.
+fn show(app: &adw::Application, name: &str) {
+    if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == name) {
+        open.present();
+        return;
+    }
+    let window = match name {
+        STATISTICS => statistics::window(app),
+        _ => settings::window(app),
+    };
+    window.set_widget_name(name);
+    window.present();
+}
+
+/// Asks the running tray to read the settings again; nothing when it doesn't run. Not in the
+/// demo, which saves nothing.
+fn tell_tray() {
+    if demo::active() {
+        return;
+    }
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    conn.call(
+        Some("io.github.thedelta.Trayward"),
+        "/io/github/thedelta/Trayward",
+        "io.github.thedelta.Trayward.App1",
+        "Reload",
+        None,
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        2000,
+        gio::Cancellable::NONE,
+        |_| {},
+    );
+}
+
+/// A window with a header bar over `content`, and room for short messages (toasts).
+fn frame(
+    app: &adw::Application,
+    title: &str,
+    size: (i32, i32),
+    header: &adw::HeaderBar,
+    content: &impl IsA<gtk::Widget>,
+) -> (adw::ApplicationWindow, adw::ToastOverlay) {
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(content));
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(header);
+    view.set_content(Some(&toasts));
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title(title)
+        .default_width(size.0)
+        .default_height(size.1)
+        .content(&view)
+        .build();
+    (window, toasts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_the_window_asked_for() {
+        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(which(&args(&["trayward-gtk", "statistics"])), STATISTICS);
+        assert_eq!(which(&args(&["trayward-gtk", "--demo", "statistics"])), STATISTICS);
+        assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
+        assert_eq!(which(&args(&["trayward-gtk"])), SETTINGS);
+        // The program's own name is no request.
+        assert_eq!(which(&args(&["statistics"])), SETTINGS);
+    }
+}

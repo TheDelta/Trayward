@@ -1,0 +1,224 @@
+//! The settings window: the Linux app's settings (`prefs.rs`), Claude Code hooks (Trayward's
+//! hooks in Claude Code's settings) and starting at login, in GNOME's preference rows. Each
+//! change is saved at once and the tray told; the demo changes nothing of the user's.
+
+use super::{frame, tell_tray};
+use crate::i18n::{f, t};
+use crate::prefs::{INTERVALS, Language, Prefs, WARN_FIVE_HOUR, WARN_WEEKLY};
+use crate::{autostart, hooks};
+use adw::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use trayward_core::{demo, tracking, usage};
+
+/// The settings window.
+pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
+    let header = adw::HeaderBar::new();
+    let page = adw::PreferencesPage::new();
+    let (window, toasts) = frame(app, t("Trayward settings"), (560, 680), &header, &page);
+    let prefs = Rc::new(RefCell::new(Prefs::load()));
+    fill(&page, &prefs, &toasts);
+    window
+}
+
+/// A percentage as a choice: `80 %`, or Off for 0.
+fn level(v: u8) -> String {
+    if v == 0 { t("Off").to_string() } else { format!("{v} %") }
+}
+
+/// A refresh interval as a choice.
+fn interval(secs: u32) -> String {
+    match secs / 60 {
+        1 => t("1 minute").to_string(),
+        m => f("{0} minutes", &[&m]),
+    }
+}
+
+/// The languages, as the choice offers them.
+const LANGUAGES: [Language; 3] = [Language::System, Language::English, Language::German];
+
+fn language(l: Language) -> &'static str {
+    match l {
+        Language::System => t("As the system"),
+        Language::English => "English",
+        Language::German => "Deutsch",
+    }
+}
+
+/// A row that picks one of `choices`, shown by `name`, the current one `now`; `pick` takes
+/// the new one.
+fn choice<T: Copy + PartialEq + 'static>(
+    title: &str,
+    subtitle: &str,
+    choices: &'static [T],
+    now: T,
+    name: impl Fn(T) -> String,
+    pick: impl Fn(T) + 'static,
+) -> adw::ComboRow {
+    let names: Vec<String> = choices.iter().map(|&c| name(c)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .model(&gtk::StringList::new(&refs))
+        .selected(choices.iter().position(|&c| c == now).and_then(|i| u32::try_from(i).ok()).unwrap_or(0))
+        .build();
+    row.connect_selected_notify(move |row| {
+        if let Some(&c) = usize::try_from(row.selected()).ok().and_then(|i| choices.get(i)) {
+            pick(c);
+        }
+    });
+    row
+}
+
+fn switch(title: &str, subtitle: &str, on: bool) -> adw::SwitchRow {
+    adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
+}
+
+/// Changes the settings with `change`, saves them and tells the tray; a toast says when they
+/// couldn't be saved.
+fn changed(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay, change: impl FnOnce(&mut Prefs)) {
+    change(&mut prefs.borrow_mut());
+    if demo::active() {
+        return;
+    }
+    match prefs.borrow().save() {
+        Ok(()) => tell_tray(),
+        Err(e) => toasts.add_toast(adw::Toast::new(&f("The settings couldn't be saved: {0}", &[&e]))),
+    }
+}
+
+/// The page's groups and rows, from the settings as they are.
+fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) {
+    let p = prefs.borrow().clone();
+
+    let alerts = adw::PreferencesGroup::builder().title(t("Notifications")).build();
+    let on =
+        switch(t("Notifications"), t("When a session needs you or is done, and the limit warnings"), p.notifications);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    on.connect_active_notify(move |row| changed(&pr, &to, |p| p.notifications = row.is_active()));
+    alerts.add(&on);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    alerts.add(&choice(
+        t("Weekly limit"),
+        t("A notification at this level, and again at 95 %"),
+        &WARN_WEEKLY,
+        p.warn_weekly,
+        level,
+        move |v| changed(&pr, &to, |p| p.warn_weekly = v),
+    ));
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    alerts.add(&choice(
+        t("5-hour limit"),
+        t("A notification at this level"),
+        &WARN_FIVE_HOUR,
+        p.warn_five_hour,
+        level,
+        move |v| changed(&pr, &to, |p| p.warn_five_hour = v),
+    ));
+    let pace =
+        switch(t("Pace"), t("A notification when your pace would use up the week before it resets"), p.warn_pace);
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    pace.connect_active_notify(move |row| changed(&pr, &to, |p| p.warn_pace = row.is_active()));
+    alerts.add(&pace);
+    page.add(&alerts);
+
+    let sessions = adw::PreferencesGroup::builder().title(t("Sessions")).build();
+    // Only where the tray can listen for them (the login's runtime folder).
+    if hooks::socket().is_some() {
+        sessions.add(&hooks(toasts));
+    }
+    let hide = switch(
+        t("Hide archived sessions"),
+        t("Sessions you archived in VS Code stay out of the menu"),
+        p.hide_archived,
+    );
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    hide.connect_active_notify(move |row| changed(&pr, &to, |p| p.hide_archived = row.is_active()));
+    sessions.add(&hide);
+    page.add(&sessions);
+
+    let general = adw::PreferencesGroup::builder().title(t("General")).build();
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    general.add(&choice(
+        t("Refresh usage every"),
+        t("The usage API is rate-limited"),
+        &INTERVALS,
+        p.interval_secs,
+        interval,
+        move |v| changed(&pr, &to, |p| p.interval_secs = v),
+    ));
+    general.add(&start_at_login(toasts));
+    let (pr, to) = (prefs.clone(), toasts.clone());
+    general.add(&choice(
+        t("Language"),
+        t("Takes effect in a window opened after the change"),
+        &LANGUAGES,
+        p.language,
+        |l| language(l).to_string(),
+        move |v| changed(&pr, &to, |p| p.language = v),
+    ));
+    page.add(&general);
+}
+
+/// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
+fn hooks(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
+    let dir = usage::config_dir();
+    // The demo reads nothing of the user's: it starts off.
+    let on = !demo::active() && tracking::current(&dir) == tracking::State::On;
+    let row = switch(
+        t("Claude Code hooks"),
+        t("Sessions show as working, needing you or done the moment they are, through hooks in Claude Code's settings"),
+        on,
+    );
+    let to = toasts.clone();
+    row.connect_active_notify(move |row| {
+        if demo::active() {
+            return;
+        }
+        if let Err(e) = tracking::set(&dir, row.is_active()) {
+            to.add_toast(adw::Toast::new(&f("Couldn't change the Claude Code hooks: {0}", &[&e])));
+        }
+        tell_tray();
+    });
+    row
+}
+
+/// Start at login: the XDG autostart entry.
+fn start_at_login(toasts: &adw::ToastOverlay) -> adw::SwitchRow {
+    let on = !demo::active() && autostart::enabled();
+    let row = switch(t("Start at login"), t("Starts Trayward when you log in"), on);
+    let to = toasts.clone();
+    row.connect_active_notify(move |row| {
+        if demo::active() {
+            return;
+        }
+        if let Err(e) = autostart::set(row.is_active()) {
+            to.add_toast(adw::Toast::new(&f("Start at login couldn't be changed: {0}", &[&e])));
+        }
+        tell_tray();
+    });
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trayward_core::i18n::{self, Choice};
+
+    #[test]
+    fn names_the_choices() {
+        i18n::set(Choice::English);
+        assert_eq!(level(0), "Off");
+        assert_eq!(level(80), "80 %");
+        assert_eq!(interval(60), "1 minute");
+        assert_eq!(interval(900), "15 minutes");
+        assert_eq!(language(Language::System), "As the system");
+        // A language's own name, in any language.
+        i18n::set(Choice::German);
+        assert_eq!(language(Language::English), "English");
+        assert_eq!(interval(120), "2 Minuten");
+        assert_eq!(level(0), "Aus");
+        i18n::set(Choice::English);
+    }
+}

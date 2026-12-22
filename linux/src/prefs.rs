@@ -1,0 +1,158 @@
+//! The Linux app's settings, in `~/.config/trayward/settings.json`: what its menu and its
+//! settings window (`trayward-gtk`) change. Both programs read and write the file; the tray
+//! reads it again when the window says it changed (`App1.Reload` over D-Bus). A setting
+//! that's missing, or not one of its choices, is its default, which is the Windows app's.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use trayward_core::alerts::Levels;
+use trayward_core::i18n::Choice;
+use trayward_core::os;
+
+/// How often the usage can be asked for (seconds), as on Windows.
+pub const INTERVALS: [u32; 5] = [60, 120, 300, 600, 900];
+/// The weekly limit's warning levels (0: none), as on Windows.
+pub const WARN_WEEKLY: [u8; 4] = [0, 70, 80, 90];
+/// The 5-hour limit's warning levels (0: none), as on Windows.
+pub const WARN_FIVE_HOUR: [u8; 4] = [0, 75, 90, 95];
+
+/// The language: the system's, or one of Trayward's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    German,
+}
+
+impl Language {
+    pub fn choice(self) -> Choice {
+        match self {
+            Language::System => Choice::System,
+            Language::English => Choice::English,
+            Language::German => Choice::German,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub notifications: bool,
+    /// How often the usage is asked for, in seconds: one of [`INTERVALS`].
+    pub interval_secs: u32,
+    /// When the limit warnings come (percent, 0: never): one of [`WARN_WEEKLY`].
+    pub warn_weekly: u8,
+    /// One of [`WARN_FIVE_HOUR`].
+    pub warn_five_hour: u8,
+    /// Whether the week's pace may warn that it would use the limit up early.
+    pub warn_pace: bool,
+    /// Sessions archived in VS Code stay out of the menu.
+    pub hide_archived: bool,
+    pub language: Language,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        let levels = Levels::default();
+        Prefs {
+            notifications: true,
+            interval_secs: 120,
+            warn_weekly: levels.weekly,
+            warn_five_hour: levels.five_hour,
+            warn_pace: levels.pace,
+            hide_archived: true,
+            language: Language::System,
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> Option<PathBuf> {
+        Some(os::config_home()?.join("trayward").join("settings.json"))
+    }
+
+    /// The saved settings; the defaults for what isn't there, can't be read or isn't a choice.
+    pub fn load() -> Prefs {
+        let text = Self::path().and_then(|p| std::fs::read(p).ok());
+        Self::from_json(text.as_deref().unwrap_or_default())
+    }
+
+    fn from_json(text: &[u8]) -> Prefs {
+        let read: Prefs = serde_json::from_slice(text).unwrap_or_default();
+        read.checked()
+    }
+
+    /// Each setting one of its choices: one that isn't is its default.
+    fn checked(self) -> Prefs {
+        let d = Prefs::default();
+        Prefs {
+            interval_secs: if INTERVALS.contains(&self.interval_secs) { self.interval_secs } else { d.interval_secs },
+            warn_weekly: if WARN_WEEKLY.contains(&self.warn_weekly) { self.warn_weekly } else { d.warn_weekly },
+            warn_five_hour: if WARN_FIVE_HOUR.contains(&self.warn_five_hour) {
+                self.warn_five_hour
+            } else {
+                d.warn_five_hour
+            },
+            ..self
+        }
+    }
+
+    /// The warnings' levels for the core's alerts.
+    pub fn levels(&self) -> Levels {
+        Levels { weekly: self.warn_weekly, five_hour: self.warn_five_hour, pace: self.warn_pace }
+    }
+
+    /// Best effort: a setting that wasn't saved only comes back as it was. Written beside
+    /// and moved over it, so an interrupted write leaves the old file whole.
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("no folder for settings (HOME isn't set)")?;
+        let dir = path.parent().ok_or("no folder for settings")?;
+        let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let new = path.with_extension("json.new");
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&new, text))
+            .and_then(|()| std::fs::rename(&new, &path))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_settings_are_the_windows_apps_defaults() {
+        let p = Prefs::from_json(b"");
+        assert_eq!(p, Prefs::default());
+        assert!(p.notifications && p.hide_archived && p.warn_pace);
+        assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
+        assert_eq!(p.language, Language::System);
+        // A file from before the window: only what the menu changed.
+        let old = Prefs::from_json(br#"{"notifications": false}"#);
+        assert_eq!(old, Prefs { notifications: false, ..Prefs::default() });
+    }
+
+    #[test]
+    fn a_setting_not_among_its_choices_is_its_default() {
+        let p = Prefs::from_json(
+            br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "elvish", "extra": 1}"#,
+        );
+        // The language can't be read: the whole file's defaults then, as serde reads it.
+        assert_eq!(p, Prefs::default());
+        let p =
+            Prefs::from_json(br#"{"interval_secs": 5, "warn_weekly": 99, "warn_five_hour": 0, "language": "german"}"#);
+        assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 0));
+        assert_eq!(p.language.choice(), Choice::German);
+        assert_eq!(p.levels(), Levels { weekly: 80, five_hour: 0, pace: true });
+    }
+
+    #[test]
+    fn written_as_it_is_read() {
+        let p = Prefs { interval_secs: 300, language: Language::English, ..Prefs::default() };
+        let text = serde_json::to_vec(&p).unwrap();
+        assert_eq!(Prefs::from_json(&text), p);
+        assert!(String::from_utf8(text).unwrap().contains("\"language\":\"english\""));
+    }
+}

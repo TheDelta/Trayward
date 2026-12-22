@@ -22,8 +22,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
-  Linux app (`linux/`, one program too) adds `dbus` (the system's libdbus) for its tray icon,
-  its menu and notifications. A new
+  Linux app (`linux/`) adds `dbus` (the system's libdbus) for its tray icon, its menu and
+  notifications, and its windows are a second program, `trayward-gtk`, with `gtk4` and
+  `libadwaita` (the system's GTK 4 and libadwaita), so the tray runs where GTK isn't installed. A new
   crate needs a good reason and an MIT or Apache-2.0 license. The one exception that isn't
   Rust: the GNOME Shell extension (`gnome-shell/`, JavaScript), because the GNOME Shell takes
   nothing else in its top bar and lets no other program bring a window to the front on Wayland.
@@ -220,8 +221,14 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
-linux/src/           the Linux app (a preview: docs/linux.md), built as `trayward-linux`, empty on other systems:
-  main.rs, app.rs    its entry; its state and loop (refreshing, sessions, notifications, the menu's clicks)
+linux/src/           the Linux app (a preview: docs/linux.md), a library and two programs, empty on other systems:
+  lib.rs             what the two share
+  main.rs, app.rs    `trayward-linux` (installed as `trayward`), the tray: its state and loop (refreshing,
+                     sessions, notifications, the menu's clicks)
+  prefs.rs           its settings (~/.config/trayward/settings.json), read and written by both programs
+  bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows, GTK4 and
+                     libadwaita (mod.rs: one instance, the tray told to reload; settings.rs; statistics.rs;
+                     format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
