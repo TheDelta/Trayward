@@ -87,7 +87,7 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   tests Linux and checks the fallbacks alone for FreeBSD). The Windows app (`src/`) has the rest: windows and
   drawing (`win.rs`, `gfx.rs`, the windows' procedures in `app/procs.rs`), the taskbar
   (`taskbars.rs`, `uia.rs`, `widget.rs`'s placing), settings in the registry
-  (`settings.rs`), DPAPI, VS Code and terminals. New logic goes into the core; another
+  (`settings.rs`), DPAPI, switching to VS Code and terminals. New logic goes into the core; another
   system gets its own `os/` module and its own app. Wording in the docs and the UI
   says "the taskbar", "your PC", not "Windows" where it isn't Windows-specific.
 
@@ -137,8 +137,7 @@ src/                 the Windows app
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
-  collector.rs       background reading: session lists, transcripts, window names
-  vscode.rs, vscode_state.rs  VS Code windows, switching to a session, archived sessions
+  vscode_switch.rs   switching to a session's VS Code window (which window, and its name: the core's)
   web_companion.rs   the web companion on the app's side: what the settings and the pairing window
                      show, the demo's made-up companion
   web_page.rs        the web companion's page: its files (assets/web/), its texts in the app's language,
@@ -157,8 +156,9 @@ src/                 the Windows app
 core/src/            the core (trayward-core): no UI, nothing Windows-only outside os/
   lib.rs             what's in it
   os/                what it asks of the system: mod.rs (the clock, running and finding programs,
-                     the user's folders),
-                     windows/ (processes, local time, language, folder changes, HTTPS over WinHTTP,
+                     the user's folders), sqlite.rs (a value from a database, with the system's SQLite),
+                     windows/ (processes and their windows' titles, local time, language, folder
+                     changes, HTTPS over WinHTTP,
                      TLS over SChannel as client and server, secrets in Credential Manager,
                      certificates, keys and signatures over CNG, an exclusive listening port,
                      randomness and SHA-256),
@@ -172,6 +172,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      reading a transcript goes on the next time
   sessions.rs        session states; how session lists and hook events change them
   registry.rs        Claude Code's session lists, on Windows and in WSL
+  collector.rs       background reading: session lists, transcripts, window names, archived sessions, the
+                     GPG key's cache; the app asks for a pass and gets a Snapshot
+  vscode.rs, vscode_state.rs  VS Code windows (which one holds a session, its name), archived sessions
   transcripts.rs     incremental transcript reading (title, model, tokens, agents, watchers)
   jsonl.rs           append-only JSON-lines files, read as they grow (transcripts, Copilot's events)
   live.rs            the live view's feed of one transcript, and the thread that reads it while it's open

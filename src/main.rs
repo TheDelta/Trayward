@@ -14,14 +14,14 @@
 // The logic, from the core crate: `crate::sessions`, `crate::usage` and so on
 // work in this crate as if they were its own modules.
 use trayward_core::{
-    alerts, codex, copilot, demo, extensions, forecast, forge, gpg, hook, keep, live, mailbox, mqtt, push, registry,
-    rich, sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage, web,
+    alerts, codex, collector, copilot, demo, extensions, forecast, forge, gpg, hook, keep, live, mailbox, mqtt, push,
+    registry, rich, sessions, setup, stats, store, timefmt, tracking, transcripts, update, usage, vscode, vscode_state,
+    web,
 };
 
 mod a11y;
 mod app;
 mod bubble;
-mod collector;
 mod edit;
 mod flyout;
 mod frame;
@@ -46,8 +46,7 @@ mod terminal;
 mod theme;
 mod tip;
 mod uia;
-mod vscode;
-mod vscode_state;
+mod vscode_switch;
 mod web_companion;
 mod web_page;
 mod widget;
