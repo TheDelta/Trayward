@@ -17,7 +17,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 
 ## Hard constraints
 
-- **One native exe.** On Windows 11, the one platform today: the `windows` crate,
+- **One native exe.** On Windows 11, the main platform: the `windows` crate,
   serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
@@ -86,8 +86,8 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   (on by default when the agent is found on the PC), its rows in the flyout and the
   tooltip, and MQTT keys that start with its name. Its parsing follows the rules for
   Claude Code's files below: defensive, with a sample line in a test.
-- **A platform** (an operating system): Windows is the one today; Linux has a preview, a tray
-  icon (`linux/`, docs/linux.md). The logic lives in
+- **A platform** (an operating system): Windows is the main one; Linux is experimental
+  (`linux/`, docs/linux.md: a tray icon, its windows in GTK, most features). The logic lives in
   the core crate (`core/`): providers, parsing, sessions, forecasts, alerts,
   statistics, MQTT, push, the update check. It calls no system API itself: what it
   needs from the system (processes, running programs, local time, the display
@@ -104,8 +104,9 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
 
 ## Layout
 
-Two crates in one Cargo workspace: the Windows app (the root package, `src/`) and the
-core (`core/`, the crate `trayward-core`), the logic without the UI. The app uses the
+Three crates in one Cargo workspace: the Windows app (the root package, `src/`), the
+core (`core/`, the crate `trayward-core`), the logic without the UI, and the Linux app
+(`linux/`, the crate `trayward-linux`, experimental; not a default member). The app uses the
 core's modules under their own names (`crate::sessions`, `crate::usage`: see `main.rs`).
 
 ```text
@@ -247,7 +248,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   demo.rs            demo mode: made-up sessions, transcripts, usage and history
   fuzzing.rs         the fuzzer's entry points (fuzz/): every parser of outside input
   timefmt.rs         time formats
-linux/src/           the Linux app (a preview: docs/linux.md), a library and two programs, empty on other systems:
+linux/src/           the Linux app (experimental: docs/linux.md), a library and two programs, empty on other systems:
   lib.rs             what the two share
   main.rs, app/      `trayward-linux` (installed as `trayward`), the tray: its state and what each event does
                      (app/mod.rs: refreshing, sessions, notifications, the menu's clicks, away mode, MQTT,
@@ -301,6 +302,7 @@ fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and th
 packaging/           the Linux packages' recipes: linux/ (install.sh, the launcher, AppStream), rpm/ (the
                      spec), arch/ (PKGBUILD), deb/ (build-deb.sh); release.py keeps their versions
 docs/                settings.md (the users' help), how-it-works.md, maintenance.md, mailbox.md, extensions.md,
+                     linux.md (the Linux app: install, what it shows, what's not there yet),
                      images/ (from the demo)
 .github/             workflows (see its README), issue forms, Dependabot
 ```
@@ -319,10 +321,12 @@ npm run demo -- --welcome               # the demo, opening on the Welcome page 
 In WSL (the repository on a Windows drive) `scripts/run.mjs` does the same with Windows' cargo and
 PowerShell; elsewhere it says the Windows app runs on Windows only, and how to build the Linux app.
 
-On Linux (the preview, docs/linux.md; OpenSSL's and D-Bus's headers to build):
+On Linux (experimental, docs/linux.md; OpenSSL's and D-Bus's headers to build, GTK 4's and
+libadwaita's for the windows):
 
 ```sh
-cargo build --release -p trayward-linux
+cargo build --release -p trayward-linux                  # the tray alone
+cargo build --release -p trayward-linux --features gtk   # and its windows, trayward-gtk
 ./target/release/trayward-linux          # one per login (its D-Bus name); installed as `trayward`
 ./target/release/trayward-linux --demo   # made-up data, a name of its own, saves nothing
 ```
@@ -582,9 +586,9 @@ without Claude Code.
 
 ## Known limitations
 
-- Windows 11, and Linux as a preview: a tray icon with a menu (docs/linux.md says what's not
-  there yet). There's no supported API for taskbar widgets: the widget is a
-  child window of Explorer's taskbar. The taskbar can be at any edge (Windows 11 has
+- Windows 11, and Linux as an experiment: tested in code and on desktops run for testing, not
+  yet used every day (docs/linux.md says what's not there yet). There's no supported API for
+  taskbar widgets: the widget is a child window of Explorer's taskbar. The taskbar can be at any edge (Windows 11 has
   allowed top, left and right since its 2026 updates); on the left or right the widget
   sits above the tray, two lines high on a wide taskbar when it fits, else stacked
   (`widget::column`), and popups open from the taskbar's edge
@@ -600,6 +604,7 @@ without Claude Code.
 | File                                                       | What's in it                                                                                                                        |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | [docs/extensions.md](docs/extensions.md)                   | The format of the user's own extensions (a contract, version 1)                                                                     |
+| [docs/linux.md](docs/linux.md)                             | The Linux app (experimental): installing it, what it shows, what's not there yet                                                    |
 | [docs/how-it-works.md](docs/how-it-works.md)               | Where every number comes from: limits, sessions, hooks, VS Code, statistics, forecast, GPG, sounds, taskbars; the source map        |
 | [docs/maintenance.md](docs/maintenance.md)                 | Versions, the changelog generator, the release flow and why it's built so, CI, Dependabot, SonarQube Cloud, rulesets, tool settings |
 | [ROADMAP.md](ROADMAP.md)                                   | What's next, what waits for later, what still needs a look on a real PC                                                             |

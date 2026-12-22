@@ -13,13 +13,14 @@
 <p align="center">
   <strong>Your coding agents' limits and sessions, right in the taskbar.</strong>
   <br>
-  Made for Claude Code on Windows 11. Codex CLI and GitHub Copilot are supported too, untested so far.
+  Made for Claude Code on Windows 11; on Linux, experimental. Codex CLI and GitHub Copilot are supported too, untested so far.
 </p>
 
 <p align="center">
   <a href="https://github.com/TheDelta/Trayward/actions/workflows/ci.yaml"><img alt="CI" src="https://github.com/TheDelta/Trayward/actions/workflows/ci.yaml/badge.svg"></a>
   <a href="https://github.com/TheDelta/Trayward/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/TheDelta/Trayward?include_prereleases&sort=semver"></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-0078d4">
+  <img alt="Linux: experimental" src="https://img.shields.io/badge/Linux-experimental-e95420">
   <img alt="Rust 1.85+" src="https://img.shields.io/badge/rust-1.85%2B-b7410e">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/github/license/TheDelta/Trayward"></a>
   <br>
@@ -58,11 +59,15 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
 >   something is wrong, a note in
 >   [Discussions](https://github.com/TheDelta/Trayward/discussions) when it works. Other
 >   Claude plans (Max, Team, Enterprise) haven't been tried either.
-> - **Linux:** a preview, a tray icon with the limits and sessions ([docs/linux.md](docs/linux.md)).
-> - **On the roadmap:** the rest of Linux, macOS, and a signed exe (today Windows warns about the
->   unsigned one). They are coming, sooner or later: there are no dates. More AI coding
->   agents can follow too. See [ROADMAP.md](ROADMAP.md), and say what you'd like in
->   [Ideas](https://github.com/TheDelta/Trayward/discussions/categories/ideas).
+> - **Linux, experimental:** a tray icon (in GNOME's top bar with Trayward's own extension),
+>   notifications, the settings and statistics windows, the live view and most optional features,
+>   with packages for Fedora, Ubuntu and Debian. Tested in code and on desktops run for testing,
+>   but nobody uses it every day yet: expect bugs, and please report them.
+>   [docs/linux.md](docs/linux.md) says what it does and what's not there yet.
+> - **On the roadmap:** Linux out of experimental and in package repositories, macOS, a signed
+>   exe (today Windows warns about the unsigned one) and Windows' package managers. They are
+>   coming, sooner or later: there are no dates. More AI coding agents can follow too. See
+>   [ROADMAP.md](ROADMAP.md), and say what you'd like in [Ideas](https://github.com/TheDelta/Trayward/discussions/categories/ideas).
 
 - **One small exe.** Native Windows, no runtime to install (the C runtime is linked in), no
   installer, no account. About
@@ -417,10 +422,11 @@ edges, and please report them.
 
 ## 📋 Requirements
 
-- **Windows 11** (Linux has a preview, a tray icon: [docs/linux.md](docs/linux.md); macOS is
-  on the [roadmap](ROADMAP.md)), with the taskbar at any edge: at the left or
-  right the widget sits above the tray: two lines on a taskbar with labels, a narrow
-  column on one without.
+- **Windows 11**, with the taskbar at any edge: at the left or right the widget sits above the
+  tray: two lines on a taskbar with labels, a narrow column on one without. Or **Linux**,
+  experimental: KDE Plasma, GNOME (with Trayward's own extension), Cinnamon, Xfce and other
+  desktops with a tray ([docs/linux.md](docs/linux.md)). macOS is on the
+  [roadmap](ROADMAP.md).
 - **An AI coding agent.** Claude Code, signed in with your Claude subscription, gets
   everything: Trayward reads the login Claude Code saved and needs no API key. Codex
   CLI and GitHub Copilot's agent are read from their own files, also without Claude
@@ -446,6 +452,12 @@ info → Run anyway**), and with **Smart App Control** on, Windows may refuse to
 it at all; then build it yourself (below). Each release lists the exe's SHA-256 sum
 and, with `gh attestation verify trayward.exe --owner TheDelta`, you can check that
 GitHub built it from this repository.
+
+### On Linux (experimental)
+
+Each release has packages for Fedora 45 (`.rpm`) and for Ubuntu 24.04 and newer and Debian 13
+(`.deb`), with Trayward's GNOME Shell extension as a package of its own; elsewhere, build it from
+source. How to install, run and remove it: [docs/linux.md](docs/linux.md).
 
 ### Try it first
 
@@ -575,6 +587,8 @@ number comes from.
    remove its certificate from your phones.
 4. If you used MQTT: delete the Trayward device in Home Assistant. Its last state stays
    on the broker (retained, under `trayward/`) until you clear it there.
+
+On Linux: [docs/linux.md](docs/linux.md#uninstall).
 
 ## ❓ FAQ
 

@@ -22,28 +22,36 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 - **Code signing:** a signed exe, so SmartScreen doesn't warn and Smart App Control doesn't block
   it.
+- **Published packages**, so Trayward installs and updates with the system's own tools (each
+  needs an account of the maintainer's):
+  - **Windows:** winget (a manifest in Microsoft's winget repository for each release, the exe as a
+    portable package), a Scoop manifest, perhaps the Microsoft Store. Easier with a signed exe
+    (above): unsigned, package managers' scanners and SmartScreen warn.
+  - **Linux:** a COPR project (Fedora) and the AUR's package (Arch) from the recipes in
+    `packaging/` (tried by hand; each release attaches the `.rpm` for Fedora 45 and the `.deb` for
+    Ubuntu 24.04 and newer and Debian 13 that CI builds, `linux-packages.yaml`), with the release
+    tarball's checksum in the PKGBUILD; `.deb`s through the openSUSE Build Service or an apt
+    repository (its builds have no network: the crates vendored, without the Windows ones);
+    Trayward's GNOME Shell extension on extensions.gnome.org; ARM64 builds and a plain archive for
+    immutable systems. Built per release, since OpenSSL's major version differs between them
+    (Fedora 45 has 4, Ubuntu and Debian 3). Not Flatpak: its sandbox would stand between Trayward
+    and the agents' files and tools.
 - **More providers:** more AI coding agents, such as Gemini CLI (see "Providers and platforms" in
   [AGENTS.md](AGENTS.md)).
 - **Other operating systems:** the logic is in its own crate (`core/`), and what it needs from the
-  system goes through `core/src/os/`. Linux has a preview (`linux/`, docs/linux.md): a tray icon
+  system goes through `core/src/os/`. Linux is experimental (`linux/`, docs/linux.md): a tray icon
   (StatusNotifierItem) that KDE Plasma, Cinnamon, Xfce, Budgie, Waybar and Ubuntu's GNOME show as
-  they come, and other GNOME with the AppIndicator extension. Next for Linux, each its own step:
-  - the GNOME Shell extension on GNOME Shell's extensions website (extensions.gnome.org), and
-    tried on the Shell versions it lists besides 51.
-  - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the Windows app's other settings
-    as the Linux app gets them.
+  they come, Trayward's own GNOME Shell extension, and the settings and statistics windows and
+  the live view in GTK 4 and libadwaita. Next for Linux, each its own step:
+  - out of experimental, once it has been used every day on real desktops (GNOME, KDE Plasma)
+    for a while (what still needs a look is under To investigate).
+  - the GNOME Shell extension tried on the Shell versions it lists besides 51.
+  - more in the windows (`trayward-gtk`): the Windows app's settings and statistics that
+    docs/linux.md lists under "What's not there yet".
   - a phone typing into sessions in other terminals than tmux, GNU screen, kitty and WezTerm
     (which work): the others take no keys from outside (Fedora's kernel turns off TIOCSTI);
     zellij's actions reach only the pane in focus, so it waits for a way to name one.
-  - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
-    from `build-deb.sh`), tried by hand; each release attaches the `.rpm` (Fedora 45) and `.deb`
-    (Ubuntu 24.04 and newer, Debian 13) CI builds (`linux-packages.yaml`). Still to do: a COPR project and the AUR's package
-    (accounts of their own), `.deb`s through the openSUSE Build Service or an apt repository
-    (its builds have no network: the crates vendored, without the Windows ones), the release's
-    tarball's checksum in the PKGBUILD, ARM64 builds, and a plain archive for immutable systems;
-    built per release, since OpenSSL's major version differs between them (Fedora 45 has 4,
-    Ubuntu and Debian 3). Not Flatpak: its sandbox would stand between Trayward and the agents'
-    files and tools.
+  - published packages (see Published packages, above).
   - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
     app; the drawing behind an interface the flyout, settings and statistics windows can share.
 - **More languages** than English and German.
@@ -97,6 +105,13 @@ Parts that are tested in code but haven't been seen working for real yet.
   Windows' Widgets button. Windows has no API that reserves taskbar space for another app, so a
   better way is still to be found.
 - **A PC without Claude Code** (no `~/.claude`), with only Codex or Copilot.
+- **Linux on a real desktop:** so far it was tried in code and on desktops run for testing (GNOME
+  Shell 51 without a screen, KWin on Wayland, X11 in Xvfb), not on a PC in daily use. To look at
+  there: the GNOME extension's menu and switching to sessions, two live views open at once and
+  scrolling in them, the settings' help opening the browser, a locked keyring (after an
+  automatic login), a proxy, a notification whose text has `<` or `&`, Claude Code in GNU screen,
+  kitty and WezTerm typed into from a phone, a package update while Trayward runs (the hooks and
+  Start at login stay on), and KDE Plasma on Wayland, whose idle time Trayward can't read.
 - **The live view with a real session:** how fast entries come (Windows' folder notifications for a
   file that's appended to), a session in WSL, and the notification texts Claude Code sends.
 - **Codex CLI, Copilot and other agents:** Trayward has only been used with Claude Code so far;

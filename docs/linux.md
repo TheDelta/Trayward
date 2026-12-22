@@ -1,9 +1,20 @@
-# Trayward on Linux (preview)
+# Trayward on Linux (experimental)
 
-Trayward on Linux is a tray icon: the two limits as bars (5-hour above, weekly below), their
-numbers next to it where the tray shows text, and a menu with the limits, your sessions and
-a few settings. It's a preview. It reads the same files as on Windows and does most of what the
-Windows app does; what it doesn't yet is under [What's not there yet](#whats-not-there-yet).
+> [!WARNING]
+> **Experimental.** Trayward on Linux is new. It's tested in code (with a D-Bus of its own and
+> real tmux, GNU screen, kitty and WezTerm) and was tried on Fedora 45 in desktops run for
+> testing (GNOME Shell 51, KDE's KWin, X11), but nobody uses it every day yet. Expect bugs and
+> rough edges, and please report them in an
+> [issue](https://github.com/TheDelta/Trayward/issues/new?template=bug_report.yaml), with your
+> distribution and desktop.
+
+Trayward on Linux shows what it shows on Windows, the desktop's way: the two limits as bars in
+the tray (5-hour above, weekly below; in GNOME's top bar with Trayward's own extension), their
+numbers next to them where the tray shows text, and a menu with the limits, your sessions and a
+few switches; notifications and sounds; and, as a second program, the settings and statistics
+windows and a session's live view (GTK 4 and libadwaita). It reads the same files as on Windows
+and does most of what the Windows app does; what it doesn't yet is under
+[What's not there yet](#whats-not-there-yet).
 
 ## Where it shows
 
@@ -331,6 +342,32 @@ do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service 
 address go to it as its login and are never shown. Each exchange has a minute at most. Unlike
 Windows, Trayward doesn't check whether a server's certificate was revoked: OpenSSL doesn't ask
 the authorities' revocation lists by itself.
+
+## Uninstall
+
+1. In the menu, turn **Claude Code hooks** off (removes them from `~/.claude/settings.json`)
+   and **Start at login** off (removes `~/.config/autostart/trayward.desktop`).
+2. Quit Trayward from its menu and remove it:
+
+   ```sh
+   sudo dnf remove trayward trayward-gnome-shell-extension      # Fedora
+   sudo apt remove trayward gnome-shell-extension-trayward      # Debian, Ubuntu
+   sudo pacman -R trayward trayward-gnome-shell-extension       # Arch
+   ```
+
+   Installed with `install.sh`, delete what it listed under its prefix: `bin/trayward`,
+   `bin/trayward-gtk`, `share/applications/io.github.thedelta.Trayward*.desktop`,
+   `share/metainfo/io.github.thedelta.Trayward.metainfo.xml`, the icon
+   `share/icons/hicolor/scalable/apps/io.github.thedelta.Trayward.svg`, `share/licenses/trayward`
+   and the extension's folder `share/gnome-shell/extensions/trayward@thedelta.github.io`.
+
+3. Optionally delete `~/.config/trayward` and `~/.local/share/trayward` (if you used the web
+   companion, first **Forget everything** on its page, and remove its certificate from your
+   phones). The secrets stay in your keyring until you remove them: the items named
+   "Trayward: …" in Passwords and Keys (Seahorse) or KWallet, or all at once with
+   `secret-tool clear application io.github.thedelta.Trayward`.
+4. If you used MQTT: delete the Trayward device in Home Assistant. Its last state stays on the
+   broker (retained, under `trayward/`) until you clear it there.
 
 ## What's not there yet
 
