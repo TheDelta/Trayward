@@ -175,7 +175,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
             X0 + 8.0,
             ry - 3.0,
             left_w - 16.0,
-            &trayward_core::lists::session_file_label(&u.label),
+            &trayward_core::lists::session_file_label(u),
             "",
             u.size,
             total,

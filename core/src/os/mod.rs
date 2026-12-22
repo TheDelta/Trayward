@@ -56,7 +56,7 @@ pub use platform::library;
 pub use platform::windows_of;
 pub use platform::{
     DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_ancestors,
-    process_environ, process_image, process_start_time, process_started, process_table, secret, started_by,
+    process_environ, process_image, process_start_time, process_started, process_table, secret, system,
     system_language_is_german, tls, trim_heap, utc_offset, window_titles,
 };
 
@@ -65,8 +65,9 @@ pub struct ProcEntry {
     pub parent: u32,
     /// Its name: on Windows the executable's file name (`claude.exe`), on Linux the
     /// kernel's name for it, cut to 15 bytes (`claude`, `bash`), which a program can
-    /// change and need not be its file's.
-    pub exe: String,
+    /// change and need not be its file's: compare it with a program's name only where that
+    /// name is short enough.
+    pub name: String,
 }
 
 /// One of the PC's own addresses, as its network adapters have it (see `net::addresses`).
@@ -97,8 +98,7 @@ pub enum NetworkKind {
 /// The user's home folder: `%USERPROFILE%` on Windows, `$HOME` elsewhere. The agents
 /// keep their files under it (`.claude`, `.codex`, `.copilot`).
 pub fn home() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var).filter(|h| !h.is_empty()).map(PathBuf::from)
+    std::env::var_os(system::HOME_VAR).filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
 /// The folder Trayward keeps its own files in (its state, kept statistics, the user's
@@ -110,13 +110,25 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// [`data_dir`] on Windows (`windows`) or elsewhere, with the environment `var` gives.
 fn data_dir_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let name = if windows { "Trayward" } else { "trayward" };
+    Some(user_dir(windows, ("LOCALAPPDATA", "XDG_DATA_HOME"), &[".local", "share"], var)?.join(name))
+}
+
+/// A folder of the user's: on Windows the variable `vars.0` names; elsewhere `vars.1` (an XDG
+/// Base Directory variable), else `under_home` in `$HOME`. A relative path in the XDG variable
+/// is no setting (the specification says so).
+fn user_dir(
+    windows: bool,
+    vars: (&str, &str),
+    under_home: &[&str],
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if windows {
-        return Some(set("LOCALAPPDATA")?.join("Trayward"));
+        return set(vars.0);
     }
-    // A relative path in it is no setting (the XDG Base Directory specification).
-    let xdg = set("XDG_DATA_HOME").filter(|d| d.is_absolute());
-    Some(xdg.or_else(|| Some(set("HOME")?.join(".local").join("share")))?.join("trayward"))
+    let xdg = set(vars.1).filter(|d| d.is_absolute());
+    xdg.or_else(|| Some(under_home.iter().fold(set("HOME")?, |dir, part| dir.join(part))))
 }
 
 /// Where programs keep the user's settings: `%APPDATA%` on Windows; elsewhere
@@ -128,25 +140,12 @@ pub fn config_home() -> Option<PathBuf> {
 
 /// [`config_home`] on Windows (`windows`) or elsewhere, with the environment `var` gives.
 fn config_home_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if windows {
-        return set("APPDATA");
-    }
-    // A relative path in it is no setting (the XDG Base Directory specification).
-    let xdg = set("XDG_CONFIG_HOME").filter(|d| d.is_absolute());
-    xdg.or_else(|| Some(set("HOME")?.join(".config")))
+    user_dir(windows, ("APPDATA", "XDG_CONFIG_HOME"), &[".config"], var)
 }
 
-/// The PC's name on the network, in lower case, if it has one. On Linux the kernel's (a
-/// program started from the desktop rarely has `HOSTNAME` set).
+/// The PC's name on the network, in lower case, if it has one.
 pub fn host_name() -> Option<String> {
-    let name = if cfg!(windows) {
-        std::env::var("COMPUTERNAME").ok()?
-    } else if cfg!(target_os = "linux") {
-        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::env::var("HOSTNAME")).ok()?
-    } else {
-        std::env::var("HOSTNAME").ok()?
-    };
+    let name = system::host_name()?;
     let name = name.trim().to_ascii_lowercase();
     (!name.is_empty()).then_some(name)
 }
@@ -159,11 +158,14 @@ pub struct Response {
     pub retry_after: Option<u32>,
 }
 
-/// What a program's name may end in, in the order they're tried.
-#[cfg(windows)]
-const PROGRAM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat"];
-#[cfg(not(windows))]
-const PROGRAM_EXTENSIONS: &[&str] = &[""];
+use system::PROGRAM_EXTENSIONS;
+
+/// Whether the process `pid` started no later than `unix_secs` (a few seconds of slack). A
+/// file that names a pid (a lock) was written by that process only if so: the systems reuse
+/// pids. Unknown counts as yes.
+pub fn started_by(pid: u32, unix_secs: i64) -> bool {
+    process_started(pid).is_none_or(|s| s <= unix_secs.saturating_add(5))
+}
 
 /// Current time as unix milliseconds.
 pub fn now_ms() -> i64 {
@@ -439,7 +441,7 @@ mod tests {
             // Not the ones other tests start themselves.
             table
                 .into_iter()
-                .filter(|(_, p)| p.exe.eq_ignore_ascii_case("ping.exe") && p.parent != std::process::id())
+                .filter(|(_, p)| p.name.eq_ignore_ascii_case("ping.exe") && p.parent != std::process::id())
                 .map(|(pid, _)| pid)
                 .collect()
         };

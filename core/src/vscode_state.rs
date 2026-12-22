@@ -17,7 +17,7 @@ const QUERY: &str = "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-c
 /// Global state databases of the installed VS Code flavours.
 fn databases() -> Vec<PathBuf> {
     let Some(config) = crate::os::config_home() else { return Vec::new() };
-    ["Code", "Code - Insiders"]
+    crate::vscode::PRODUCTS
         .iter()
         .map(|app| config.join(app).join("User").join("globalStorage").join("state.vscdb"))
         .filter(|p| p.is_file())

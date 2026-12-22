@@ -13,6 +13,7 @@ use super::{
     Action, DOWNLOAD, FOLDER, FileSort, Filter, GAP, Listing, Order, Page, ProjectSort, SessionSort, View, W, X0, memo,
 };
 
+use trayward_core::lists::Order as _;
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
 pub(super) use trayward_core::lists::storage_label;
 
@@ -28,7 +29,7 @@ pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32)
     ui.button(X0 + W, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let mut y = header(ui, y, W - 150.0, t("Projects"), &subtitle)?;
     let o = v.order;
-    let sorts = sort_items(&ProjectSort::ALL, o.projects, o.projects_desc, ProjectSort::label, Action::SortProjects);
+    let sorts = sort_items(ProjectSort::ORDERS, o.projects, o.projects_desc, ProjectSort::label, Action::SortProjects);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     let picked = memo(&("projects", format!("{:?}", v.order)), || indices(l, &project_rows(l, &v.order)));
     for p in picked.iter().filter_map(|i| l.get(*i)) {
@@ -480,7 +481,7 @@ pub(super) fn files_page(ui: &Ui, v: &View, l: &Listing<FileRow>, y: f32) -> Res
     let tools_w = list_tools(ui, y, v.search)?;
     let mut y = header(ui, y, W - tools_w, t("Files"), &subtitle)?;
     let o = v.order;
-    let sorts = sort_items(&FileSort::ALL, o.files, o.files_desc, FileSort::label, Action::SortFiles);
+    let sorts = sort_items(FileSort::ORDERS, o.files, o.files_desc, FileSort::label, Action::SortFiles);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     // Filtered and sorted once per data, search and order, not for every frame.
     let picked =
@@ -568,7 +569,7 @@ pub(super) fn sessions_page(ui: &Ui, v: &View, l: &[SessionInfo], archived: Opti
     ];
     y = ui.chips(X0, y, W, &chips)?;
     let o = v.order;
-    let sorts = sort_items(&SessionSort::ALL, o.sessions, o.sessions_desc, SessionSort::label, Action::SortSessions);
+    let sorts = sort_items(SessionSort::ORDERS, o.sessions, o.sessions_desc, SessionSort::label, Action::SortSessions);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     let picked = memo(&("sessions", archived, v.search, format!("{:?}", v.order)), || {
         indices(l, &session_rows(l, archived, v.search, &v.order))

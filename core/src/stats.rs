@@ -1288,17 +1288,52 @@ pub fn size_of(path: &Path) -> Size {
 /// A file or folder and its size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
+    /// Its name on disk, or for a part of a session (`part`) the part's English name.
     pub label: String,
     pub path: PathBuf,
     pub size: Size,
     /// A folder (looked up here, in the background, not while drawing).
     pub dir: bool,
+    /// Which part of a session it is, on a session's storage card: shown by its name in the
+    /// app's language (`lists::session_file_label`); `None` for a file shown by its own name.
+    pub part: Option<Part>,
+}
+
+/// The parts of a session's files its storage card names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Transcript,
+    SubagentTranscripts,
+    ToolOutput,
+    FileHistory,
+    Environment,
+    /// The kept statistics of a session whose transcript is gone.
+    Kept,
+}
+
+impl Part {
+    /// Its name in English (the key of its translation).
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::Transcript => "Transcript",
+            Self::SubagentTranscripts => "Subagent transcripts",
+            Self::ToolOutput => "Saved tool output",
+            Self::FileHistory => "File history",
+            Self::Environment => "Session environment",
+            Self::Kept => "Kept statistics",
+        }
+    }
 }
 
 impl Usage {
     fn new(label: impl Into<String>, path: PathBuf, size: Size) -> Self {
         let dir = path.is_dir();
-        Self { label: label.into(), path, size, dir }
+        Self { label: label.into(), path, size, dir, part: None }
+    }
+
+    /// A part of a session: named by `part`.
+    fn of(part: Part, path: PathBuf, size: Size) -> Self {
+        Self { part: Some(part), ..Self::new(part.english(), path, size) }
     }
 }
 
@@ -1452,7 +1487,7 @@ fn kept_session(roots: &[Source], id: &str) -> Option<SessionData> {
     let mut summary = stats.summary(i64::MIN, i64::MAX);
     (summary.agent_output, summary.agent_cost) = agent_work(&agents, i64::MIN, i64::MAX);
     let context = stats.replies.iter().map(|r| (r.at, r.tokens.context())).collect();
-    let storage = vec![Usage::new("Kept statistics", path.clone(), size_of(&path))];
+    let storage = vec![Usage::of(Part::Kept, path.clone(), size_of(&path))];
     Some(SessionData {
         id: id.to_string(),
         distro: source.distro.clone(),
@@ -1498,23 +1533,23 @@ pub fn session(roots: &[Source], id: &str) -> Option<SessionData> {
     let mut summary = stats.summary(i64::MIN, i64::MAX);
     (summary.agent_output, summary.agent_cost) = agent_work(&replies, i64::MIN, i64::MAX);
     let context = stats.replies.iter().map(|r| (r.at, r.tokens.context())).collect();
-    let mut storage = vec![Usage::new("Transcript", path.clone(), size_of(&path))];
+    let mut storage = vec![Usage::of(Part::Transcript, path.clone(), size_of(&path))];
     let dir = path.with_extension("");
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
-            let label = match e.file_name().to_string_lossy().as_ref() {
-                "subagents" => "Subagent transcripts".to_string(),
-                "tool-results" => "Saved tool output".to_string(),
-                other => other.to_string(),
-            };
-            storage.push(Usage::new(label, e.path(), walk(&e.path())));
+            let size = walk(&e.path());
+            storage.push(match e.file_name().to_string_lossy().as_ref() {
+                "subagents" => Usage::of(Part::SubagentTranscripts, e.path(), size),
+                "tool-results" => Usage::of(Part::ToolOutput, e.path(), size),
+                other => Usage::new(other, e.path(), size),
+            });
         }
     }
-    for (label, folder) in [("File history", "file-history"), ("Session environment", "session-env")] {
+    for (part, folder) in [(Part::FileHistory, "file-history"), (Part::Environment, "session-env")] {
         let p = source.config_dir.join(folder).join(id);
         let size = if p.is_dir() { walk(&p) } else { Size::default() };
         if size.files > 0 {
-            storage.push(Usage::new(label, p, size));
+            storage.push(Usage::of(part, p, size));
         }
     }
     // Copilot's sessions have none (that's Claude Code's project memory).
@@ -2302,7 +2337,7 @@ pub struct Storage {
 
 /// What this PC's own Claude Code folder is called next to WSL's: the system's name.
 fn this_system() -> String {
-    if cfg!(windows) { "Windows" } else { "Linux" }.to_string()
+    crate::os::system::name()
 }
 
 /// How much space Claude Code's files take in each of `roots`.

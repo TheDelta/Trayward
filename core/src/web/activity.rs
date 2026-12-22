@@ -267,12 +267,7 @@ pub fn rows(log: &Activity, now_ms: i64) -> Vec<Row> {
 pub fn row(e: &Entry, now_ms: i64) -> Row {
     let device = phone(&e.device);
     let headline = match (e.kind, e.done) {
-        (Kind::Sent, true) => f("{0} sent: {1}", &[&device, &e.what]),
-        (Kind::Sent, false) => f("{0}'s text wasn't sent: {1}", &[&device, &e.what]),
-        (Kind::Answered, true) => f("{0} answered: {1}", &[&device, &e.what]),
-        (Kind::Answered, false) => f("{0}'s answer wasn't given: {1}", &[&device, &e.what]),
-        (Kind::Stopped, true) => f("{0} stopped the turn", &[&device]),
-        (Kind::Stopped, false) => f("{0} couldn't stop the turn", &[&device]),
+        (Kind::Sent | Kind::Answered | Kind::Stopped, done) => job_headline(e.kind, done, &device, &e.what),
         (Kind::WrongPin, _) => match e.what.parse::<u32>() {
             Ok(1) => f("{0} sent a wrong PIN: 1 try left", &[&device]),
             Ok(left) => f("{0} sent a wrong PIN: {1} tries left", &[&device, &left]),
@@ -332,6 +327,20 @@ pub fn taken_notice(name: &str) -> (String, String) {
 }
 
 /// A device's name, or "A phone" when it gave none.
+/// What a phone's job did (`kind`: sent, answered or stopped; `done`: it went through), by
+/// `device` (its name, [`phone`]), with `what` (the text, the answer): the log's headline and
+/// the PC's notification alike.
+pub fn job_headline(kind: Kind, done: bool, device: &str, what: &str) -> String {
+    match (kind, done) {
+        (Kind::Sent, true) => f("{0} sent: {1}", &[&device, &what]),
+        (Kind::Sent, false) => f("{0}'s text wasn't sent: {1}", &[&device, &what]),
+        (Kind::Answered, true) => f("{0} answered: {1}", &[&device, &what]),
+        (Kind::Answered, false) => f("{0}'s answer wasn't given: {1}", &[&device, &what]),
+        (_, true) => f("{0} stopped the turn", &[&device]),
+        (_, false) => f("{0} couldn't stop the turn", &[&device]),
+    }
+}
+
 pub fn phone(name: &str) -> String {
     if name.is_empty() { t("A phone").to_string() } else { name.to_string() }
 }

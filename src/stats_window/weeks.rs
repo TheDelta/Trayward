@@ -13,6 +13,7 @@ use super::lists::{indices, sort_items};
 use super::ui::{Ui, duration, header, num, plural};
 use super::{Action, DOWNLOAD, LimitSort, Order, View, W, WeekSort, X0, memo};
 use trayward_core::lists;
+use trayward_core::lists::Order as _;
 
 /// Every week, the latest first: what the weekly summary says of it. This week
 /// is counted as far as it is; weeks that are over show as they were saved.
@@ -46,7 +47,7 @@ pub(super) fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
         return limit_weeks_list(ui, v, y);
     }
     let o = v.order;
-    let sorts = sort_items(&WeekSort::ALL, o.weeks, o.weeks_desc, WeekSort::label, Action::SortWeeks);
+    let sorts = sort_items(WeekSort::ORDERS, o.weeks, o.weeks_desc, WeekSort::label, Action::SortWeeks);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     let offsets = timefmt::offsets();
     let this_week = crate::alerts::week_of(v.m.now, &offsets);
@@ -63,7 +64,7 @@ pub(super) fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
 fn limit_weeks_list(ui: &Ui, v: &View, mut y: f32) -> Result<f32> {
     let l = &v.m.limit_weeks;
     let o = v.order;
-    let sorts = sort_items(&LimitSort::ALL, o.limits, o.limits_desc, LimitSort::label, Action::SortLimits);
+    let sorts = sort_items(LimitSort::ORDERS, o.limits, o.limits_desc, LimitSort::label, Action::SortLimits);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
     if l.is_empty() {
         let note = ui.text(t("No weekly limit data yet."), 12.0, false, None)?;

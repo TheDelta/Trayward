@@ -160,11 +160,6 @@ impl Dialogs {
     pub fn choices(&self, id: &str, waits: bool) -> (Vec<String>, Vec<(u32, String)>) {
         live_choices(self.read.as_ref(), id, waits)
     }
-
-    /// Forgets what was read.
-    pub fn forget(&mut self) {
-        self.read = None;
-    }
 }
 
 #[cfg(test)]
@@ -281,11 +276,8 @@ mod tests {
         assert_eq!(d.pick("s1", 2, true, false), Pick::Show);
         assert!(matches!(d.pick("s1", 1, true, false), Pick::Press(_)));
         assert_eq!(d.pick("s1", 1, true, false), Pick::Show);
-        // Forgotten, or the session doesn't wait any more.
+        // The session doesn't wait any more: forgotten.
         let started = d.start_look("s1", true, false, 20_000).unwrap();
-        d.read("s1".into(), Some(permission()), started, false, 20_000);
-        d.forget();
-        assert!(d.choices("s1", true).1.is_empty());
         d.read("s1".into(), Some(permission()), started, false, 20_000);
         assert_eq!(d.start_look("s1", false, false, 30_000), None);
         assert!(d.choices("s1", true).1.is_empty());

@@ -17,18 +17,14 @@ pub const PLAN_EVERY_SECS: i64 = 6 * 3600;
 pub const PLAN_RETRY_SECS: i64 = 15 * 60;
 /// A refresh by hand rests this long before the next: the usage API is rate-limited.
 pub const REST: Duration = Duration::from_secs(15);
-/// Right after the start, changes were there before it: the apps announce nothing yet
-/// (and a warning waits for the next reading rather than be lost at login, before the
-/// desktop's notifications are up).
-pub const STARTUP_QUIET: Duration = Duration::from_secs(10);
 
 /// When to ask for the usage next.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Refresh {
     /// Rate limits in a row, for the back-off.
     rate_limited: u32,
-    /// The server asked to wait until then (unix seconds).
-    not_before: Option<i64>,
+    /// The server asked to wait: from when, until when (unix seconds).
+    held: Option<(i64, i64)>,
     /// When the plan's name was last asked for (or when a failed check counts from).
     plan_checked: Option<i64>,
     /// When a refresh by hand last started (unix milliseconds).
@@ -51,7 +47,11 @@ impl Refresh {
 
     /// How long the server asked to wait still (seconds); `None` when a request may go now.
     pub fn held_for(&self, now: i64) -> Option<u32> {
-        let left = self.not_before? - now;
+        let (from, until) = self.held?;
+        // Never longer than the server asked for: a clock set back since (a time sync after
+        // sleep, another system booted) would otherwise hold the usage for as long as it went
+        // back, and refuse a refresh by hand too.
+        let left = (until - now).min(until - from);
         (left > 0).then(|| u32::try_from(left).unwrap_or(u32::MAX))
     }
 
@@ -107,7 +107,7 @@ impl Refresh {
             }
             Err(_) => self.rate_limited = 0,
         }
-        self.not_before = retry_after.map(|s| now + i64::from(s.min(usage::MAX_RETRY_AFTER_SECS)));
+        self.held = retry_after.map(|s| (now, now + i64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
         usage::fetch_wait(interval, self.rate_limited, retry_after)
     }
 }
@@ -128,6 +128,9 @@ mod tests {
         assert_eq!(r.fetched(&limited, Plan::NotAsked, &mut plan, &mut history, 120, 1000), 600);
         assert_eq!(r.held_for(1000), Some(600));
         assert_eq!(r.held_for(1600), None);
+        // The clock set back an hour meanwhile: still no longer than the server asked for.
+        assert_eq!(r.held_for(1000 - 3600), Some(600));
+        assert_eq!(r.held_for(1300), Some(300));
         // Doubled for each in a row.
         assert_eq!(
             r.fetched(&Err(FetchError::RateLimited(None)), Plan::NotAsked, &mut plan, &mut history, 120, 2000),

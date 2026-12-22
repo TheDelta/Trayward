@@ -4,7 +4,7 @@
 //! `default-cache-ttl` seconds, and after `max-cache-ttl` seconds from
 //! unlocking it is forgotten regardless. The agent tells whether the key is
 //! cached, but not how long is left, so the app estimates it from when it saw
-//! the key get unlocked and when commits were last signed (see `app/mod.rs`).
+//! the key get unlocked and when commits were last signed (see [`Timer`]).
 //!
 //! Everything runs GnuPG's own tools (the ones git is set up to use) with
 //! no window, on the collector thread, each with a time limit. Trayward
@@ -287,18 +287,9 @@ fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Where GnuPG is installed when git doesn't say: Gpg4win's folders on Windows, the system's
-/// elsewhere.
+/// Where GnuPG is installed when git doesn't say: the system's usual folders.
 fn usual_folders() -> Vec<PathBuf> {
-    if cfg!(windows) {
-        ["ProgramFiles", "ProgramFiles(x86)"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|p| PathBuf::from(p).join("GnuPG").join("bin"))
-            .collect()
-    } else {
-        ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].iter().map(PathBuf::from).collect()
-    }
+    crate::os::system::gpg_folders()
 }
 
 /// The first of `configured` and the usual install folders that has GnuPG's tools.

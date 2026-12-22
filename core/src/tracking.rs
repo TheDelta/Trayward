@@ -181,7 +181,9 @@ pub fn current_for(config_dir: &Path, program: &str) -> State {
 
 /// Turns tracking on or off by editing the settings file.
 pub fn set(config_dir: &Path, on: bool) -> Result<(), String> {
-    set_for(config_dir, on, &exe_path()?)
+    // Removing needs no program: off works also when this exe's path can't be found.
+    let program = if on { exe_path()? } else { String::new() };
+    set_for(config_dir, on, &program)
 }
 
 /// [`set`], with the hooks running `program` (the Linux app's tray, from its settings window).

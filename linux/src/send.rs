@@ -173,7 +173,7 @@ fn located(place: Place, until: Instant, keys: bool) -> Result<Pane<Sh>, Lost> {
         Resolved::Tmux(socket, pane) => {
             // tmux by its whole path, as the other terminals' programs.
             let tmux = os::find_program("tmux").map(|path| path.to_string_lossy().into_owned());
-            Ok(Pane::new(Sh, socket, pane, until).by(tmux))
+            Ok(Pane::tmux(Sh, socket, pane, until).by(tmux))
         }
         Resolved::Tty(tty) => reach::find(&Sh, place.pid, &tty, until).map_err(|missing| {
             let refused = if let Missing::Refused(why) = &missing { Some(why.clone()) } else { None };
@@ -284,7 +284,7 @@ impl Sending {
 
     /// A job's keys are through: the next one may go in its session.
     pub fn through(&mut self, job: &Job, typed: &Typed) {
-        self.jobs.release(job, typed);
+        self.jobs.release(job, typed, os::now_ms());
     }
 
     /// Whether keys go into session `id` right now.
