@@ -960,7 +960,7 @@ impl App {
             return;
         }
         let status = data::status_json(&self.web_status());
-        let texts = web_page::texts();
+        let texts = crate::web::site::texts();
         let both = serde_json::json!([status, texts]);
         if !self.web_throttle.due(&both, now_ms()) {
             return;

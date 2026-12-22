@@ -34,6 +34,8 @@ pub mod switch;
 pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod view;
+#[cfg(target_os = "linux")]
+pub mod web;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod windows;
 #[cfg(target_os = "linux")]

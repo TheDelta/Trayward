@@ -1,0 +1,304 @@
+//! The web companion on Linux (experimental, off until switched on): the core's companion and
+//! server (`trayward_core::web`) run by the tray, the page's status made from what the menu
+//! shows, a session's transcript read only while a phone follows its live view, and the paired
+//! devices kept in the state file. The settings window (`trayward-gtk`) shows how it stands and
+//! pairs phones through the tray's `Web1` interface on D-Bus (`tray.rs`), as JSON made here.
+//!
+//! Phones can only look here: typing into a session from a phone isn't on Linux yet.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
+use trayward_core::live;
+use trayward_core::web::companion::{self, Code, Command, Phase, Report, State, System};
+use trayward_core::web::data::{self, FeedJson};
+use trayward_core::web::events::Topic;
+use trayward_core::web::page::{Page, Throttle, Watches};
+use trayward_core::web::pairing::{Asking, Device};
+use trayward_core::web::{cert, site};
+
+/// Where a session's transcript is (looked up again as it's read: it can move).
+pub type Finder = Box<dyn Fn() -> Option<PathBuf> + Send>;
+
+/// What the settings window asks of the companion (over D-Bus).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// A pairing code for a phone (the window shows its QR code).
+    Pair,
+    /// The window closed: the code is no good any more.
+    CancelPair,
+    /// The PC's user allows the phone that asks to pair, or not.
+    Answer(bool),
+    /// Removes a paired device (by its id), or all of them.
+    Revoke(String),
+    RevokeAll,
+    /// A new certificate authority: every phone installs the new one.
+    Renew,
+    /// Removes every device and the certificates, and switches off.
+    Forget,
+}
+
+/// The companion as the tray runs it.
+pub struct Web {
+    commands: Sender<Command>,
+    page: Arc<Page>,
+    throttle: Throttle,
+    watches: Watches<live::Watch>,
+    state: State,
+    /// The pairing code the window shows, or why there's none.
+    code: Option<Result<Code, String>>,
+    /// A phone that sent the code and waits for the PC's user to allow it.
+    asking: Option<Asking>,
+    on: bool,
+}
+
+impl Web {
+    /// Starts the companion's thread with the `devices` paired before; its reports go to
+    /// `post`.
+    pub fn start(devices: Vec<Device>, post: impl Fn(Report) + Send + Sync + 'static) -> Web {
+        let page = Arc::new(Page::new(site::FILES));
+        let commands = companion::spawn(System::new(cert::STORE, page.clone()), devices, post);
+        Web {
+            commands,
+            page,
+            throttle: Throttle::default(),
+            watches: Watches::default(),
+            state: State::default(),
+            code: None,
+            asking: None,
+            on: false,
+        }
+    }
+
+    /// On or off, and the port: it starts, stops or starts again as needed.
+    pub fn configure(&mut self, on: bool, port: u16) {
+        self.on = on;
+        self.send(Command::Configure { on, port });
+        if !on {
+            self.code = None;
+            self.asking = None;
+        }
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// Does what the settings window asks.
+    pub fn ask(&mut self, ask: Ask) {
+        let command = match ask {
+            Ask::Pair => {
+                self.code = None;
+                Command::Pair
+            }
+            Ask::CancelPair => {
+                self.code = None;
+                self.asking = None;
+                Command::CancelPair
+            }
+            Ask::Answer(allow) => {
+                self.asking = None;
+                Command::Answer(allow)
+            }
+            Ask::Revoke(id) => Command::Revoke(id),
+            Ask::RevokeAll => Command::RevokeAll,
+            Ask::Renew => Command::Renew,
+            Ask::Forget => Command::Forget,
+        };
+        self.send(command);
+    }
+
+    /// What the companion reports: kept for the window; the devices it hands back (to save).
+    pub fn report(&mut self, report: Report) -> Option<Vec<Device>> {
+        match report {
+            Report::State(state) => {
+                if !matches!(state.phase, Phase::Listening(_)) {
+                    self.asking = None;
+                }
+                self.state = state;
+            }
+            Report::Devices(devices) => return Some(devices),
+            Report::Code(code) => self.code = Some(code),
+            Report::Asking(asking) => self.asking = asking,
+            Report::Answered { .. } | Report::WrongPin(..) | Report::SendTaken(_) => {}
+        }
+        None
+    }
+
+    /// Whether it listens (a phone can be paired).
+    pub fn listening(&self) -> bool {
+        matches!(self.state.phase, Phase::Listening(_))
+    }
+
+    /// A phone asks to pair: who, to say so.
+    pub fn asking(&self) -> Option<&Asking> {
+        self.asking.as_ref()
+    }
+
+    /// Hands the page the status when it changed (at most once a second), and sends it to
+    /// the phones that follow it, with the live views whose session changed.
+    pub fn publish(&mut self, status: &data::Status, now_ms: i64) {
+        if !self.on {
+            return;
+        }
+        let status = data::status_json(status);
+        let texts = site::texts();
+        if !self.throttle.due(&json!([status, texts]), now_ms) {
+            return;
+        }
+        let changed = self.page.set_status(status, texts);
+        self.page.publish(&Topic::Status);
+        let watched = self.watches.ids();
+        for id in changed.into_iter().filter(|id| watched.contains(id)) {
+            self.page.publish(&Topic::Live(id));
+        }
+    }
+
+    /// The sessions whose live view the page may show (a phone may follow one of them).
+    pub fn live_ids(&self) -> Vec<String> {
+        if self.on { self.page.live_ids() } else { Vec::new() }
+    }
+
+    /// Reads the transcripts of the sessions a phone follows the live view of, and no others:
+    /// started when one follows, ended when none does. `finders` say where those sessions'
+    /// transcripts are (of [`Web::live_ids`]); a feed goes to `post` with the session's id and
+    /// the watch's number.
+    pub fn follow(
+        &mut self,
+        mut finders: std::collections::HashMap<String, Finder>,
+        post: &(impl Fn(String, u64, Value) + Clone + Send + 'static),
+    ) {
+        let ids = self.live_ids();
+        let page = self.page.clone();
+        let changes = self.watches.update(
+            &ids,
+            |id| page.following(&Topic::Live(id.to_string())) > 0,
+            |id, number| {
+                let find = finders.remove(id);
+                let session = id.to_string();
+                let post = post.clone();
+                // The feed is made into JSON on the watch's thread, each entry's Markdown once.
+                let feeds = Mutex::new(FeedJson::default());
+                let deliver = move |snapshot| {
+                    let feed = feeds.lock().unwrap_or_else(PoisonError::into_inner).json(&snapshot);
+                    post(session.clone(), number, feed);
+                };
+                live::watch(id.to_string(), move || find.as_ref().and_then(|f| f()), deliver)
+            },
+        );
+        for id in changes.stopped {
+            self.page.set_feed(&id, None);
+        }
+    }
+
+    /// A feed from a watch: kept and sent, if that watch still runs.
+    pub fn feed(&mut self, id: &str, number: u64, feed: Value) {
+        if self.watches.current(id, number) {
+            self.page.set_feed(id, Some(feed));
+            self.page.publish(&Topic::Live(id.to_string()));
+        }
+    }
+
+    /// How it stands, for the settings window: its phase, the addresses, the certificates'
+    /// fingerprints, the paired `devices`, the pairing code and a phone that asks.
+    pub fn json(&self, devices: &[Device], now_ms: i64) -> String {
+        state_json(&self.state, self.code.as_ref(), self.asking.as_ref(), devices, now_ms).to_string()
+    }
+
+    /// Stops the server (the app ends).
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+}
+
+/// [`Web::json`]: what the settings window shows, never a device's key.
+fn state_json(
+    state: &State,
+    code: Option<&Result<Code, String>>,
+    asking: Option<&Asking>,
+    devices: &[Device],
+    now_ms: i64,
+) -> Value {
+    let (phase, listening, failure) = match &state.phase {
+        Phase::Off => ("off", Vec::new(), None),
+        Phase::Starting => ("starting", Vec::new(), None),
+        Phase::Listening(addresses) => ("listening", addresses.iter().map(ToString::to_string).collect(), None),
+        Phase::NoNetwork => ("no-network", Vec::new(), None),
+        Phase::Failed(why) => ("failed", Vec::new(), Some(format!("{why:?}"))),
+    };
+    let fingerprint = |sha: &[u8; 32]| cert::fingerprint_text(sha);
+    let cert = state.cert.as_ref().map(|c| {
+        json!({
+            "ca": fingerprint(&c.ca_sha256),
+            "ca_until": c.ca_not_after,
+            "server": fingerprint(&c.server_sha256),
+        })
+    });
+    let code = code.map(|c| match c {
+        Ok(code) => json!({
+            "url": code.url.expose(),
+            "address": code.address,
+            "seconds_left": (code.expires_at - now_ms).max(0) / 1000,
+        }),
+        Err(why) => json!({ "error": why }),
+    });
+    let asking = asking.map(|a| json!({ "name": a.name, "check": a.check, "from": a.from.to_string() }));
+    let devices: Vec<Value> = devices
+        .iter()
+        .map(|d| json!({ "id": d.id, "name": d.name, "paired_at": d.paired_at, "last_seen": d.last_seen }))
+        .collect();
+    json!({
+        "phase": phase,
+        "listening": listening,
+        "failure": failure,
+        "public": state.public.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "cert": cert,
+        "code": code,
+        "asking": asking,
+        "devices": devices,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trayward_core::web::companion::CertInfo;
+
+    #[test]
+    fn the_window_gets_how_it_stands_and_never_a_key() {
+        let state = State {
+            phase: Phase::Listening(vec!["192.168.1.20:47100".parse().unwrap()]),
+            public: vec!["203.0.113.7".parse().unwrap()],
+            cert: Some(CertInfo {
+                ca_sha256: [0xab; 32],
+                ca_not_after: 2,
+                server_sha256: [1; 32],
+                server_not_after: 3,
+            }),
+            ..State::default()
+        };
+        let device = Device {
+            id: "0011223344556677".into(),
+            name: "Pixel".into(),
+            key_hash: "secret-hash".into(),
+            paired_at: 5,
+            last_seen: 6,
+            ..Device::default()
+        };
+        let asking = Asking {
+            name: "iPhone".into(),
+            from: "192.168.1.30".parse().unwrap(),
+            expires: 9,
+            check: "482 913".into(),
+        };
+        let v = state_json(&state, Some(&Err("no server".into())), Some(&asking), &[device], 0);
+        assert_eq!(v["phase"], "listening");
+        assert_eq!(v["listening"], json!(["192.168.1.20:47100"]));
+        assert!(v["cert"]["ca"].as_str().unwrap().starts_with("AB:AB:"));
+        assert_eq!(v["code"]["error"], "no server");
+        assert_eq!(v["asking"]["check"], "482 913");
+        assert_eq!(v["devices"][0]["name"], "Pixel");
+        assert!(!v.to_string().contains("secret-hash"));
+    }
+}

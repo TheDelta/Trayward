@@ -158,7 +158,7 @@ pub fn run() {
         // The web companion's thread, off until configured; the demo has none: it never
         // listens on the network and never touches the certificate store. Its page is
         // shared: the server's threads read it, the app writes it.
-        let web_page = Arc::new(crate::web::page::Page::new(crate::web_page::FILES));
+        let web_page = Arc::new(crate::web::page::Page::new(crate::web::site::FILES));
         // What a phone sends a session goes to the UI thread, which has it typed (or not); the
         // request's thread waits for what became of it.
         let sent_ctl = SendHwnd::new(ctl);

@@ -12,13 +12,32 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use trayward_core::{demo, tracking, usage};
 
-/// The settings window.
-pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
+/// The settings' pages, by the name a window is opened on (`trayward-gtk web`).
+pub const PAGES: [&str; 4] = ["general", "away", "mqtt", "web"];
+
+/// The settings window, on the page `on` (one of [`PAGES`]).
+pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let header = adw::HeaderBar::new();
-    let page = adw::PreferencesPage::new();
-    let (window, toasts) = frame(app, t("Trayward settings"), (560, 680), &header, &page);
+    let stack = adw::ViewStack::new();
+    let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build();
+    header.set_title_widget(Some(&switcher));
+    let (window, toasts) = frame(app, t("Trayward settings"), (760, 720), &header, &stack);
     let prefs = Rc::new(RefCell::new(Prefs::load()));
+    let page = adw::PreferencesPage::new();
     fill(&page, &prefs, &toasts);
+    stack.add_titled_with_icon(&page, Some("general"), t("General"), "preferences-system-symbolic");
+    let one = |group: adw::PreferencesGroup| {
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        page
+    };
+    let away = one(super::away::group(&prefs, &toasts));
+    stack.add_titled_with_icon(&away, Some("away"), t("Away mode"), "phone-symbolic");
+    let mqtt = one(super::mqtt::group(&prefs, &toasts));
+    stack.add_titled_with_icon(&mqtt, Some("mqtt"), "MQTT", "network-transmit-receive-symbolic");
+    let web = one(super::web::group(&prefs, &toasts));
+    stack.add_titled_with_icon(&web, Some("web"), t("Web companion"), "web-browser-symbolic");
+    stack.set_visible_child_name(if PAGES.contains(&on) { on } else { "general" });
     window
 }
 
@@ -166,9 +185,6 @@ fn fill(page: &adw::PreferencesPage, prefs: &Rc<RefCell<Prefs>>, toasts: &adw::T
     copilot.bind_property("active", &limit, "sensitive").sync_create().build();
     agents.add(&limit);
     page.add(&agents);
-
-    page.add(&super::away::group(prefs, toasts));
-    page.add(&super::mqtt::group(prefs, toasts));
 
     let general = adw::PreferencesGroup::builder().title(t("General")).build();
     let (pr, to) = (prefs.clone(), toasts.clone());
