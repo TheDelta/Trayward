@@ -7,6 +7,7 @@
 //! with the options that can be picked here (the tray reads and answers it: `live.rs` in the
 //! tray).
 
+use super::feed;
 use crate::i18n::t;
 use crate::state::Dialog;
 use adw::prelude::*;
@@ -14,10 +15,9 @@ use gtk::glib;
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use std::time::Duration;
-use trayward_core::live::{self, Entry, Found, Snapshot, What};
-use trayward_core::registry::Source;
+use trayward_core::live::{self, Entry, Snapshot, What};
 use trayward_core::rich::{self, Kind, Marker, Span};
-use trayward_core::{os, stats, usage};
+use trayward_core::{os, stats};
 
 /// How often what the reading thread sent is shown.
 const SHOW_EVERY: Duration = Duration::from_millis(250);
@@ -69,7 +69,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
         gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&view).build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&scroll);
-    let (window, _toasts) = super::frame(app, t("Live view"), (760, 820), &header, &content);
+    let (window, _toasts) = super::frame(app, t("Live view"), (760, 820), &header, &content, true);
     window.set_widget_name(&format!("live:{id}"));
     if !trayward_core::hook::valid_session_id(id) {
         buffer.set_text(t("That isn't a session's id."));
@@ -78,7 +78,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
 
     // Read on a thread while the window is open; what it sends is shown a few times a second.
     let (sent, received) = channel();
-    let roots = [Source { distro: None, config_dir: usage::config_dir() }];
+    let roots = super::statistics::roots();
     let session = id.to_string();
     let find = move || stats::locate(&roots, &session).map(|(_, path)| path);
     // The title's subtitle is found here too, off the window's thread: once it says something.
@@ -94,6 +94,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
     let watch = RefCell::new(Some(watch));
     content.append(&dialog_bar(id, &scroll));
     let (view_alive, scroll_alive, title_alive) = (view.downgrade(), scroll.downgrade(), title.downgrade());
+    let shown = RefCell::new(Shown::default());
     glib::timeout_add_local(SHOW_EVERY, move || {
         let (Some(view), Some(scroll)) = (view_alive.upgrade(), scroll_alive.upgrade()) else {
             // The window closed: the reading ends with its watch.
@@ -106,7 +107,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
             name = named.or(name);
         }
         if let Some(snapshot) = latest {
-            show(&view, &scroll, &snapshot);
+            show(&view, &scroll, &snapshot, &mut shown.borrow_mut());
         }
         if let (Some(name), Some(title)) = (name, title_alive.upgrade()) {
             title.set_subtitle(&name);
@@ -116,9 +117,14 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
     window
 }
 
+/// How long a dialog's buttons stay greyed after a click: back then if the dialog still shows
+/// (its answer didn't go, and the tray said so in a notification).
+const ANSWER_WAIT: Duration = Duration::from_secs(4);
+
 /// The bar under the feed with the dialog session `id` shows while it waits for you, and the
-/// options that can be picked here; hidden while there's none. It asks the tray once a second
-/// while `alive` is shown.
+/// options that can be picked here; hidden while there's none. It tells the tray once a second,
+/// while `alive` is shown, that the live view is open (`App1.Look`), and follows what the tray
+/// read.
 fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
     let bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -134,11 +140,23 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
     bar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     bar.append(&asks);
     bar.append(&buttons);
+    let session = id.to_string();
+    let look = move || super::tray_call(super::TRAY_APP, "Look", Some(&(session.as_str(),).to_variant()));
+    look();
+    let watched = alive.upcast_ref::<gtk::Widget>().downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        let Some(widget) = watched.upgrade() else { return glib::ControlFlow::Break };
+        if widget.is_mapped() {
+            look();
+        }
+        glib::ControlFlow::Continue
+    });
     let shown: RefCell<Option<Dialog>> = RefCell::new(None);
-    let (session, shown_bar) = (id.to_string(), bar.clone());
+    let (session, shown_bar) = (id.to_string(), bar.downgrade());
+    let buttons_alive = buttons.downgrade();
     super::follow_state(alive, move |state| {
-        super::tray_call(super::TRAY_APP, "Look", Some(&(session.as_str(),).to_variant()));
-        let dialog = of_session(state.live.as_ref(), &session);
+        let (Some(bar), Some(buttons)) = (shown_bar.upgrade(), buttons_alive.upgrade()) else { return };
+        let dialog = state.dialog_of(&session).cloned();
         if *shown.borrow() == dialog {
             return;
         }
@@ -146,17 +164,28 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
         while let Some(child) = buttons.first_child() {
             buttons.remove(&child);
         }
-        let (text, options) = dialog.map(|d| (d.text, d.options)).unwrap_or_default();
-        shown_bar.set_visible(!options.is_empty());
-        asks.set_text(&text.join("\n"));
-        for (number, label) in options {
+        let Some(dialog) = dialog.filter(|d| !d.options.is_empty()) else {
+            bar.set_visible(false);
+            return;
+        };
+        bar.set_visible(true);
+        asks.set_text(&dialog.text.join("\n"));
+        for (number, label) in dialog.options {
             let button = gtk::Button::with_label(&label);
-            let session = session.clone();
-            let all = buttons.clone();
+            let (session, key, all) = (session.clone(), dialog.key.clone(), buttons.downgrade());
             button.connect_clicked(move |_| {
-                // Once: the tray reads the dialog again after its key went.
+                let Some(all) = all.upgrade() else { return };
+                // Once: the tray reads the dialog again after its key went. Back after a while if
+                // the dialog still shows (the key didn't go).
                 all.set_sensitive(false);
-                super::tray_call(super::TRAY_APP, "Answer", Some(&(session.as_str(), number).to_variant()));
+                let again = all.downgrade();
+                glib::timeout_add_local_once(ANSWER_WAIT, move || {
+                    if let Some(all) = again.upgrade() {
+                        all.set_sensitive(true);
+                    }
+                });
+                let answer = (session.as_str(), number, key.as_str());
+                super::tray_call(super::TRAY_APP, "Answer", Some(&answer.to_variant()));
             });
             buttons.append(&button);
         }
@@ -165,14 +194,9 @@ fn dialog_bar(id: &str, alive: &impl IsA<gtk::Widget>) -> gtk::Box {
     bar
 }
 
-/// The live view's dialog the tray sent, if it's session `id`'s.
-fn of_session(dialog: Option<&Dialog>, id: &str) -> Option<Dialog> {
-    dialog.filter(|d| d.id == id).cloned()
-}
-
 /// What the window's title says under "Live view": the session's project and title.
 fn subtitle(id: &str) -> String {
-    let roots = [Source { distro: None, config_dir: usage::config_dir() }];
+    let roots = super::statistics::roots();
     let Some(s) = stats::locate(&roots, id).and_then(|(_, path)| stats::of_file(&path)) else { return String::new() };
     let project = s.cwd.as_deref().map(stats::project_name).unwrap_or_default();
     match s.title.as_deref().or(s.first_prompt.as_deref()) {
@@ -181,32 +205,56 @@ fn subtitle(id: &str) -> String {
     }
 }
 
-/// Shows `snapshot` in `view`, following its end if it was at the end.
-fn show(view: &gtk::TextView, scroll: &gtk::ScrolledWindow, snapshot: &Snapshot) {
+/// What the view shows: what's above the entries, the entries, and where each starts (a mark
+/// that moves with the text).
+#[derive(Default)]
+struct Shown {
+    header: Option<String>,
+    entries: Vec<Entry>,
+    starts: Vec<gtk::TextMark>,
+}
+
+/// Shows `snapshot` in `view`, changing only what changed since what's `shown` (so what's
+/// selected and where it's scrolled to stay), following its end if it was at the end.
+fn show(view: &gtk::TextView, scroll: &gtk::ScrolledWindow, snapshot: &Snapshot, shown: &mut Shown) {
     let adj = scroll.vadjustment();
     let at_end = adj.value() + adj.page_size() >= adj.upper() - 4.0;
     let buffer = view.buffer();
-    buffer.set_text("");
-    let mut end = buffer.end_iter();
-    match snapshot.found {
-        Found::Looking => buffer.insert_with_tags_by_name(&mut end, t("Reading…"), &["note"]),
-        Found::Missing => buffer.insert_with_tags_by_name(
-            &mut end,
-            t("No transcript yet: it comes with the session's first prompt."),
-            &["note"],
-        ),
-        Found::Read if snapshot.entries.is_empty() => {
-            buffer.insert_with_tags_by_name(&mut end, t("Nothing written yet."), &["note"]);
+    let header = feed::header(snapshot);
+    if shown.header.as_deref() != Some(header.as_str()) {
+        buffer.set_text("");
+        for mark in shown.starts.drain(..) {
+            buffer.delete_mark(&mark);
         }
-        Found::Read => {}
+        shown.entries.clear();
+        let mut end = buffer.end_iter();
+        buffer.insert_with_tags_by_name(&mut end, &header, &["note"]);
+        shown.header = Some(header);
     }
-    if snapshot.earlier {
-        buffer.insert_with_tags_by_name(&mut end, t("Earlier entries aren't shown here."), &["note"]);
-        buffer.insert(&mut end, "\n\n");
+    let feed::Update { dropped, kept } = feed::update(&shown.entries, &snapshot.entries);
+    // What follows the entries that stay goes, then the ones before them.
+    if let Some(mark) = shown.starts.get(dropped + kept) {
+        let (mut from, mut to) = (buffer.iter_at_mark(mark), buffer.end_iter());
+        buffer.delete(&mut from, &mut to);
     }
-    for entry in &snapshot.entries {
+    for mark in shown.starts.drain((dropped + kept).min(shown.starts.len())..) {
+        buffer.delete_mark(&mark);
+    }
+    if dropped > 0 {
+        if let Some(first) = shown.starts.first() {
+            let mut from = buffer.iter_at_mark(first);
+            let mut to = shown.starts.get(dropped).map_or_else(|| buffer.end_iter(), |m| buffer.iter_at_mark(m));
+            buffer.delete(&mut from, &mut to);
+        }
+        for mark in shown.starts.drain(..dropped.min(shown.starts.len())) {
+            buffer.delete_mark(&mark);
+        }
+    }
+    for entry in snapshot.entries.iter().skip(kept) {
+        shown.starts.push(buffer.create_mark(None, &buffer.end_iter(), true));
         entry_text(&buffer, entry);
     }
+    shown.entries.clone_from(&snapshot.entries);
     if at_end {
         glib::idle_add_local_once(move || adj.set_value(adj.upper() - adj.page_size()));
     }

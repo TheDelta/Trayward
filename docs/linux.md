@@ -259,13 +259,18 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 
 ## Settings and statistics
 
-**Settings…** in the menu opens the settings: notifications and the limit warnings' levels (as
-on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, the weekly summary), sounds,
-Claude Code hooks, hiding the sessions archived in VS Code, the GPG key timer, Codex and Copilot, how often the usage
-is asked for, starting at login and the language; on pages of their own GitLab and GitHub (merge
-and pull requests, the tools' logins, Trayward's tokens), the system monitor, away mode and its push service, MQTT,
-the web companion, and the extensions (the session mailbox, with its folder and inboxes, and your own extensions,
-each file switched on by itself). A change applies at once.
+**Settings…** in the menu opens the settings, a page each in the sidebar, as on Windows. General
+has notifications and the limit warnings' levels (as on Windows: the weekly limit at 80 %, the
+5-hour one at 90 %, the pace, the weekly summary), sounds, Claude Code hooks, hiding the sessions
+archived in VS Code, Codex and Copilot, how often the usage is asked for, starting at login and the
+language. Extensions switches each optional feature on and off: the system monitor, merge and pull
+requests, the GPG key timer, away mode, MQTT, the session mailbox, the web companion and your own
+extensions. While one is on, its page shows in the sidebar: GitLab and GitHub (the tools' logins,
+Trayward's tokens), the system monitor's values, away mode and its push service, MQTT, the mailbox
+(its folder and inboxes), the web companion, and your own extensions (each file switched on by
+itself). The **?** in the header bar opens the page's help. A change applies at once; one that
+couldn't be saved says so, and its switch goes back. Without Trayward running, a bar says so: what
+the pages show of how things stand comes from it.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
@@ -288,7 +293,9 @@ Markdown drawn. It opens from the menu (Live view, then the session), from the p
 with `trayward-gtk live <session id>`. While the session waits for you in one of those terminals
 (tmux, GNU screen, kitty, WezTerm), the dialog it shows
 comes under it with the options you can pick there (one-time Yes and No, a question's own), as on
-Windows: the key is pressed only if the dialog is still the one read.
+Windows: the key is pressed only if the dialog is still the one read, and the one the window
+showed. Each live view open keeps its own session's dialog. While a session works, what's selected
+in its live view and where it's scrolled to stay as they are.
 
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in

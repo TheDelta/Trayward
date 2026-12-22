@@ -43,8 +43,11 @@ pub const DE: Table = &[
     ("{0} in {1} needs you", "{0} in {1} braucht dich"),
     ("{0} in {1} is done", "{0} in {1} ist fertig"),
     ("Claude Code hooks aren't available: {0}", "Claude-Code-Hooks gehen hier nicht: {0}"),
+    // From windows/mod.rs:
+    ("Trayward isn't running: start it to see how things stand here", "Trayward läuft nicht: starte es, um hier zu sehen, wie alles steht"),
     // From windows/settings.rs:
     ("Trayward settings", "Trayward-Einstellungen"),
+    ("Switched on, an extension adds its page to the list on the left, or its part of the menu.", "Eingeschaltet fügt eine Erweiterung ihre Seite links in die Liste ein, oder ihren Teil des Menüs."),
     ("1 minute", "1 Minute"),
     ("{0} minutes", "{0} Minuten"),
     ("As the system", "Wie das System"),
@@ -60,7 +63,7 @@ pub const DE: Table = &[
     ("Sounds", "Töne"),
     ("When a session needs you or is done, from the desktop's sound theme", "Wenn eine Sitzung dich braucht oder fertig ist, aus dem Klangthema des Desktops"),
     ("Weekly summary", "Wochenrückblick"),
-    // From windows/web.rs:
+    // From windows/web.rs and format.rs:
     ("Listening on https://{0}", "Lauscht auf https://{0}"),
     ("Listening", "Lauscht"),
     ("Starting…", "Startet…"),
@@ -119,7 +122,7 @@ pub const DE: Table = &[
     ("PIN saved: phones type with it from now on", "PIN gespeichert: Handys tippen ab jetzt damit"),
     ("Phones may answer dialogs", "Handys dürfen Dialoge beantworten"),
     ("A permission or a question the session asks, with its one-time options only", "Eine Berechtigung oder Frage der Sitzung, nur mit ihren einmaligen Optionen"),
-    // From windows/statistics.rs and windows/live.rs:
+    // From windows/statistics.rs, session.rs, feed.rs and live.rs:
     ("1 prompt", "1 Prompt"),
     ("{0} prompts", "{0} Prompts"),
     ("Claude worked {0}", "Claude hat {0} gearbeitet"),
@@ -146,6 +149,8 @@ pub const DE: Table = &[
     ("No transcript yet: it comes with the session's first prompt.", "Noch kein Protokoll: Es kommt mit dem ersten Prompt der Sitzung."),
     ("Earlier entries aren't shown here.", "Frühere Einträge werden hier nicht gezeigt."),
     // From windows/forge.rs and the menu's merge requests:
+    ("Remove the token?", "Das Token entfernen?"),
+    ("Not removed: {0}", "Nicht entfernt: {0}"),
     ("Merge and pull requests", "Merge- und Pull-Requests"),
     ("Paste token", "Token einfügen"),
     ("The demo keeps no tokens", "Die Demo speichert keine Tokens"),
@@ -171,7 +176,7 @@ pub const DE: Table = &[
     ("Your PC's load next to the limits (where the top bar or tray shows text) and in the tooltip", "Die Last deines PCs neben den Limits (wo die obere Leiste oder der Infobereich Text zeigt) und im Tooltip"),
     // From live.rs (the tray's live view):
     ("Not answered: {0}", "Nicht beantwortet: {0}"),
-    // From windows/charts.rs and windows/lists.rs:
+    // From windows/charts.rs, lists.rs and format.rs:
     ("Search", "Suchen"),
     ("archived", "archiviert"),
     ("Busiest hours", "Die geschäftigsten Stunden"),
@@ -206,7 +211,7 @@ pub const DE: Table = &[
     ("Alike errors grouped", "Ähnliche Fehler zusammengefasst"),
     ("The space Claude Code's own folders take", "Der Platz, den die Ordner von Claude Code belegen"),
     ("Largest first", "Die größten zuerst"),
-    // From windows/statistics.rs and export.rs (weeks by reset, CSV):
+    // From windows/weeks.rs and export.rs (weeks by reset, CSV):
     ("Monday to Sunday; a week's numbers are saved once it's over", "Montag bis Sonntag; die Zahlen einer Woche werden gespeichert, sobald sie vorbei ist"),
     ("Monday to Sunday", "Montag bis Sonntag"),
     ("Reset periods", "Reset-Zeiträume"),
@@ -271,7 +276,7 @@ pub const DE: Table = &[
     ("Couldn't change the Claude Code hooks: {0}", "Die Claude-Code-Hooks ließen sich nicht ändern: {0}"),
     ("Starts Trayward when you log in", "Startet Trayward, wenn du dich anmeldest"),
     ("Start at login couldn't be changed: {0}", "„Beim Anmelden starten“ ließ sich nicht ändern: {0}"),
-    // From windows/statistics.rs:
+    // From windows/statistics.rs, session.rs and weeks.rs:
     ("Trayward statistics", "Trayward-Statistik"),
     ("Today", "Heute"),
     ("7 days", "7 Tage"),
@@ -296,7 +301,7 @@ pub const DE: Table = &[
     ("Sessions that wrote the most", "Sitzungen, die am meisten erzeugt haben"),
     // From windows/format.rs:
     ("{0}d {1}h", "{0}T {1}h"),
-    // From windows/extensions.rs:
+    // From windows/extensions.rs and format.rs:
     ("For sessions that can't message each other: they leave Markdown messages in each other's inbox folders. The menu shows what's unread and what was handled; Trayward only reads the folder.", "Für Sitzungen, die sich keine Nachrichten schicken können: Sie legen einander Markdown-Nachrichten in die Postfach-Ordner. Das Menü zeigt, was ungelesen ist und was erledigt wurde; Trayward liest den Ordner nur."),
     ("Inboxes", "Postfächer"),
     ("{0} handled, the last {1} ago", "{0} erledigt, zuletzt vor {1}"),

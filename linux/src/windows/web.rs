@@ -4,14 +4,15 @@
 //! the paired devices, each with its right to type, and what phones did and tried (the activity
 //! log, kept by the tray, with Clear log). The tray runs the companion: what this shows
 //! and does goes over the tray's `Web1` interface on D-Bus (`web.rs` in the tray), asked again
-//! once a second while the window is open.
+//! whenever the tray says it changed.
 
-use super::settings::{changed, switch};
+use super::format;
+use super::settings::Settings;
 use crate::i18n::{f, t};
-use crate::prefs::{PIN_SECRET, Prefs};
+use crate::prefs::PIN_SECRET;
+use crate::state::{Device, Web, WebPhase};
 use adw::prelude::*;
-use gtk::{gio, glib};
-use serde_json::Value;
+use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
 use trayward_core::status::Status;
@@ -26,61 +27,49 @@ fn call(method: &str, args: Option<&glib::Variant>) {
     super::tray_call(WEB, method, args);
 }
 
-/// How the companion stands (null when the tray doesn't run or has none), to `then`.
-fn state(then: impl FnOnce(Value) + 'static) {
-    super::tray_state(WEB, then);
+/// Follows how the companion stands for `widget` (`None`: the tray doesn't run), as the tray
+/// says it changed.
+fn follow(widget: &impl IsA<gtk::Widget>, then: impl Fn(Option<&Web>) + 'static) {
+    super::follow(widget, WEB, then);
 }
 
-/// What the status row says of `s`.
-fn phase_text(s: &Value) -> String {
-    let first = s["listening"].as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string);
-    match s["phase"].as_str() {
-        Some("listening") => match first {
-            Some(at) => f("Listening on https://{0}", &[&at]),
-            None => t("Listening").to_string(),
-        },
-        Some("starting") => t("Starting…").to_string(),
-        Some("no-network") => t("No private network: it listens once there is one").to_string(),
-        Some("failed") => s["failure"].as_str().unwrap_or_default().to_string(),
-        Some(_) => t("Off").to_string(),
-        None if demo::active() => t("Not in the demo: it doesn't listen").to_string(),
-        None => t("Trayward isn't running").to_string(),
-    }
-}
-
-/// The web companion group.
-pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::PreferencesGroup {
-    let p = prefs.borrow().clone();
+/// The web companion group (it shows while the companion is on: its switch is on the Extensions
+/// page).
+pub fn group(s: &Settings) -> adw::PreferencesGroup {
+    let p = s.get();
     let group = adw::PreferencesGroup::builder()
         .title(t("Web companion (experimental)"))
         .description(t(
             "Limits, sessions and live views on your phone, over your local network, from phones you pair. On Linux it listens on the PC's local addresses on Ethernet and Wi-Fi: switch it off on networks you don't trust.",
         ))
         .build();
-    let on = switch(t("Web companion"), t("A page for your phone, over HTTPS with Trayward's own certificate"), p.web);
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    on.connect_active_notify(move |row| changed(&pr, &to, |p| p.web = row.is_active()));
-    group.add(&on);
 
     let port = adw::SpinRow::with_range(1024.0, 65535.0, 1.0);
     port.set_title(t("Port"));
     port.set_subtitle(t("No other program may use it"));
     port.set_value(f64::from(p.web_port));
-    let (pr, to) = (prefs.clone(), toasts.clone());
+    let me = s.clone();
     let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     port.connect_value_notify(move |row| {
         let Ok(v) = format!("{:.0}", row.value()).parse::<u16>() else { return };
         if let Some(earlier) = pending.borrow_mut().take() {
             earlier.remove();
         }
-        let (pr, to, done) = (pr.clone(), to.clone(), pending.clone());
+        let (me, done, back) = (me.clone(), pending.clone(), row.downgrade());
         let id = glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
             done.borrow_mut().take();
-            changed(&pr, &to, |p| p.web_port = v);
+            let was = me.get().web_port;
+            me.change(
+                |p| p.web_port = v,
+                move || {
+                    if let Some(row) = back.upgrade() {
+                        row.set_value(f64::from(was));
+                    }
+                },
+            );
         });
         *pending.borrow_mut() = Some(id);
     });
-    on.bind_property("active", &port, "sensitive").sync_create().build();
     group.add(&port);
 
     let status = adw::ActionRow::builder().title(t("Status")).use_markup(false).build();
@@ -99,65 +88,47 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
     pair_row.add_suffix(&pair);
     group.add(&pair_row);
 
-    let (pin, send) = sending(&group, &on, prefs, toasts);
+    let (pin, send) = sending(&group, s);
 
     let devices = adw::ExpanderRow::builder().title(t("Paired devices")).build();
     group.add(&devices);
-    let device_rows: Rc<super::Rows<Value, adw::ActionRow>> = Rc::default();
-    let log = Rc::new(Log::new(&group));
+    let device_rows: super::Rows<Vec<Device>, adw::ActionRow> = super::Rows::default();
+    let log = Log::new(&group);
 
-    // How it stands, again once a second while the group is shown.
-    let refresh = {
-        let (status, ca, pair_row, devices, rows, pin, send) = (
-            status.downgrade(),
-            ca.downgrade(),
-            pair_row.downgrade(),
-            devices.downgrade(),
-            device_rows.clone(),
-            pin.downgrade(),
-            send.downgrade(),
+    // How it stands, again whenever the tray says it changed.
+    let (status_shown, ca_shown, pair_shown, devices_shown, pin_shown, send_shown) = (
+        status.downgrade(),
+        ca.downgrade(),
+        pair_row.downgrade(),
+        devices.downgrade(),
+        pin.downgrade(),
+        send.downgrade(),
+    );
+    follow(&status, move |web| {
+        let (Some(status), Some(ca), Some(pair_row), Some(devices), Some(pin), Some(send)) = (
+            status_shown.upgrade(),
+            ca_shown.upgrade(),
+            pair_shown.upgrade(),
+            devices_shown.upgrade(),
+            pin_shown.upgrade(),
+            send_shown.upgrade(),
+        ) else {
+            return;
+        };
+        let none = Web::default();
+        let shown = web.unwrap_or(&none);
+        pin.set_title(if shown.pin { t("PIN for typing: set") } else { t("PIN for typing: none yet") });
+        status.set_subtitle(&format::web_phase(web, demo::active()));
+        let fingerprint = shown.cert.as_ref().map(|c| c.ca.clone()).unwrap_or_default();
+        ca.set_subtitle(&fingerprint);
+        ca.set_visible(!fingerprint.is_empty());
+        pair_row.set_sensitive(shown.phase == Some(WebPhase::Listening));
+        device_rows.renew(
+            &shown.devices,
+            |old| devices.remove(old),
+            || device_rows_of(&devices, &shown.devices, &send),
         );
-        move || {
-            let log = log.clone();
-            let (status, ca, pair_row, devices, rows, pin, send) = (
-                status.clone(),
-                ca.clone(),
-                pair_row.clone(),
-                devices.clone(),
-                rows.clone(),
-                pin.clone(),
-                send.clone(),
-            );
-            state(move |s: Value| {
-                let (Some(status), Some(ca), Some(pair_row), Some(devices), Some(pin), Some(send)) = (
-                    status.upgrade(),
-                    ca.upgrade(),
-                    pair_row.upgrade(),
-                    devices.upgrade(),
-                    pin.upgrade(),
-                    send.upgrade(),
-                ) else {
-                    return;
-                };
-                pin.set_title(if s["pin"] == true { t("PIN for typing: set") } else { t("PIN for typing: none yet") });
-                status.set_subtitle(&phase_text(&s));
-                let fingerprint = s["cert"]["ca"].as_str().unwrap_or_default().to_string();
-                ca.set_subtitle(&fingerprint);
-                ca.set_visible(!fingerprint.is_empty());
-                pair_row.set_sensitive(s["phase"] == "listening");
-                rows.renew(&s["devices"], |old| devices.remove(old), || device_rows_of(&devices, &s["devices"], &send));
-                log.show(&s["activity"]);
-            });
-        }
-    };
-    refresh();
-    let alive = status.downgrade();
-    glib::timeout_add_seconds_local(1, move || {
-        if alive.upgrade().is_none() {
-            return glib::ControlFlow::Break;
-        }
-        refresh();
-        glib::ControlFlow::Continue
+        log.show(&shown.activity);
     });
     pair.connect_clicked(|button| {
         let parent = button.root().and_downcast::<gtk::Window>();
@@ -173,91 +144,69 @@ pub fn group(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pre
 
 /// Typing from phones: on or off, the PIN they send (kept in the keyring, salted and hashed),
 /// answering dialogs; the PIN's row, whose title the state says, and the switch.
-fn sending(
-    group: &adw::PreferencesGroup,
-    on: &adw::SwitchRow,
-    prefs: &Rc<RefCell<Prefs>>,
-    toasts: &adw::ToastOverlay,
-) -> (adw::PasswordEntryRow, adw::SwitchRow) {
-    let p = prefs.borrow().clone();
-    let send = switch(
+fn sending(group: &adw::PreferencesGroup, s: &Settings) -> (adw::PasswordEntryRow, adw::SwitchRow) {
+    let send = s.switch(
         t("Phones may type"),
         t(
             "Into a session that runs in tmux, GNU screen, kitty or WezTerm, after the PIN; each text shows here as a notification",
         ),
-        p.web_send,
+        |p| p.web_send,
+        |p, v| p.web_send = v,
     );
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    send.connect_active_notify(move |row| changed(&pr, &to, |p| p.web_send = row.is_active()));
-    on.bind_property("active", &send, "sensitive").sync_create().build();
     group.add(&send);
 
     let pin = adw::PasswordEntryRow::builder().title(t("PIN for typing")).show_apply_button(true).build();
     pin.set_sensitive(!demo::active());
-    let to = toasts.clone();
+    let me = s.clone();
     pin.connect_apply(move |entry| {
         let kept = match Pin::new(&entry.text()) {
             Ok(pin) => pin.to_text(),
             Err(BadPin::Failed) => {
-                super::toast(&to, t("No PIN could be made: the system gave no random numbers"));
+                me.toast(t("No PIN could be made: the system gave no random numbers"));
                 return;
             }
             Err(_) => {
-                super::toast(&to, &f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX]));
+                me.toast(&f("A PIN of {0} to {1} characters", &[&PIN_MIN, &PIN_MAX]));
                 return;
             }
         };
         entry.set_text("");
-        let to = to.clone();
-        glib::spawn_future_local(async move {
-            match gio::spawn_blocking(move || os::secret::write(PIN_SECRET, "", &kept)).await {
-                Ok(Ok(())) => {
-                    super::toast(&to, t("PIN saved: phones type with it from now on"));
-                    super::tell_tray();
-                }
-                Ok(Err(e)) => super::toast(&to, &f("The keyring didn't keep it: {0}", &[&e])),
-                Err(_) => super::toast(&to, t("The keyring couldn't be reached")),
-            }
-        });
+        let said = me.clone();
+        let failed = |e: &str| f("The keyring didn't keep it: {0}", &[&e]);
+        me.keyring(
+            move || os::secret::write(PIN_SECRET, "", &kept),
+            failed,
+            move || {
+                said.toast(t("PIN saved: phones type with it from now on"));
+                super::tell_tray();
+            },
+        );
     });
     send.bind_property("active", &pin, "visible").sync_create().build();
     group.add(&pin);
 
-    let answer = switch(
+    let answer = s.switch(
         t("Phones may answer dialogs"),
         t("A permission or a question the session asks, with its one-time options only"),
-        p.web_answer,
+        |p| p.web_answer,
+        |p, v| p.web_answer = v,
     );
-    let (pr, to) = (prefs.clone(), toasts.clone());
-    answer.connect_active_notify(move |row| changed(&pr, &to, |p| p.web_answer = row.is_active()));
     send.bind_property("active", &answer, "visible").sync_create().build();
     group.add(&answer);
     (pin, send)
 }
 
-/// The paired devices' rows: each with Remove, and its right to type while typing from phones
-/// is on (`send`). `rows`: those added before, taken out first.
-fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::SwitchRow) -> Vec<adw::ActionRow> {
+/// The paired devices' rows, added to `expander`: each with Remove, and its right to type while
+/// typing from phones is on (`send`).
+fn device_rows_of(expander: &adw::ExpanderRow, list: &[Device], send: &adw::SwitchRow) -> Vec<adw::ActionRow> {
     let mut rows = Vec::new();
-    let list = devices.as_array().cloned().unwrap_or_default();
-    expander.set_subtitle(&match list.len() {
-        0 => t("None yet").to_string(),
-        1 => t("1 phone").to_string(),
-        n => f("{0} phones", &[&n]),
-    });
-    for d in &list {
-        let row = adw::ActionRow::builder().title(d["name"].as_str().unwrap_or("?")).use_markup(false).build();
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text(t("Remove"))
-            .valign(gtk::Align::Center)
-            .build();
-        remove.add_css_class("destructive-action");
-        let id = d["id"].as_str().unwrap_or_default().to_string();
-        let name = d["name"].as_str().unwrap_or("?").to_string();
+    expander.set_subtitle(&format::phones(list.len()));
+    for d in list {
+        let row = adw::ActionRow::builder().title(d.name.as_str()).use_markup(false).build();
+        let (id, name) = (d.id.clone(), d.name.clone());
         // Its right to type, shown while typing from phones is on (as on Windows).
         let may = gtk::Switch::builder()
-            .active(d["may_send"] == true)
+            .active(d.may_send)
             .valign(gtk::Align::Center)
             .tooltip_text(t("May type into sessions"))
             .build();
@@ -265,16 +214,11 @@ fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::Swit
         let who = id.clone();
         may.connect_active_notify(move |may| call("MaySend", Some(&(who.as_str(), may.is_active()).to_variant())));
         row.add_suffix(&may);
-        remove.connect_clicked(move |button| {
-            let id = id.clone();
-            super::confirm(
-                button,
-                &f("Remove {0}?", &[&name]),
-                t("It can't see this PC's sessions any more; to use it again, pair it again."),
-                t("Remove"),
-                move || call("Revoke", Some(&(id.as_str(),).to_variant())),
-            );
-        });
+        let remove = super::remove_button(
+            &f("Remove {0}?", &[&name]),
+            t("It can't see this PC's sessions any more; to use it again, pair it again."),
+            move || call("Revoke", Some(&(id.as_str(),).to_variant())),
+        );
         row.add_suffix(&remove);
         expander.add_row(&row);
         rows.push(row);
@@ -301,7 +245,7 @@ fn device_rows_of(expander: &adw::ExpanderRow, devices: &Value, send: &adw::Swit
 /// core's rows), with Clear log; filled again only when it changed.
 struct Log {
     expander: adw::ExpanderRow,
-    rows: super::Rows<Value, adw::ActionRow>,
+    rows: super::Rows<Vec<Row>, adw::ActionRow>,
 }
 
 impl Log {
@@ -317,14 +261,13 @@ impl Log {
     }
 
     /// Shows `activity` (the tray's rows), unless it's what shows already.
-    fn show(&self, activity: &Value) {
-        self.rows.renew(activity, |old| self.expander.remove(old), || self.rows_of(activity));
+    fn show(&self, activity: &[Row]) {
+        self.rows.renew(&activity.to_vec(), |old| self.expander.remove(old), || self.rows_of(activity));
     }
 
-    /// The rows of `activity`, added to the list: one per entry and Clear log, or that there's
+    /// The rows of `entries`, added to the list: one per entry and Clear log, or that there's
     /// nothing yet.
-    fn rows_of(&self, activity: &Value) -> Vec<adw::ActionRow> {
-        let entries: Vec<Row> = serde_json::from_value(activity.clone()).unwrap_or_default();
+    fn rows_of(&self, entries: &[Row]) -> Vec<adw::ActionRow> {
         let mut rows = Vec::new();
         if entries.is_empty() {
             let none = adw::ActionRow::builder()
@@ -334,7 +277,7 @@ impl Log {
             self.expander.add_row(&none);
             return vec![none];
         }
-        for entry in &entries {
+        for entry in entries {
             let row = adw::ActionRow::builder().title(&entry.headline).use_markup(false).build();
             let icon = gtk::Image::new();
             row.add_prefix(&icon);
@@ -441,49 +384,37 @@ pub fn pairing_window(app: &adw::Application, parent: Option<&gtk::Window>) -> a
     call("Pair", None);
     let devices_before: Rc<RefCell<Option<usize>>> = Rc::default();
     let weak = window.downgrade();
-    glib::timeout_add_seconds_local(1, move || {
-        let Some(window) = weak.upgrade() else { return glib::ControlFlow::Break };
-        let (qr, url, address, fingerprint, left, asking, question, before, shown) = (
-            qr.clone(),
-            url.clone(),
-            address.clone(),
-            fingerprint.clone(),
-            left.clone(),
-            asking.clone(),
-            question.clone(),
-            devices_before.clone(),
-            shown_check.clone(),
-        );
-        state(move |s| {
-            let count = s["devices"].as_array().map_or(0, Vec::len);
-            let first = *before.borrow();
-            if first.is_none() {
-                *before.borrow_mut() = Some(count);
-            } else if first.is_some_and(|n| count > n) {
-                // A phone paired: done.
-                window.close();
-                return;
-            }
-            let code = &s["code"];
-            let now = code["url"].as_str().unwrap_or_default().to_string();
-            if *url.borrow() != now {
-                *url.borrow_mut() = now;
-                qr.queue_draw();
-            }
-            address.set_label(code["address"].as_str().unwrap_or_else(|| code["error"].as_str().unwrap_or("…")));
-            let ca = s["cert"]["ca"].as_str().unwrap_or_default();
-            fingerprint.set_label(&f("Certificate: {0}", &[&ca]));
-            let secs = code["seconds_left"].as_i64().unwrap_or(0);
-            left.set_label(&if secs > 0 { f("The code runs out in {0} s", &[&secs]) } else { String::new() });
-            let ask = &s["asking"];
-            asking.set_visible(ask.is_object());
-            if ask.is_object() {
-                let (name, check) = (ask["name"].as_str().unwrap_or("?"), ask["check"].as_str().unwrap_or("?"));
-                question.set_label(&f("{0} asks to pair. Does it show {1}?", &[&name, &check]));
-                *shown.borrow_mut() = check.to_string();
-            }
-        });
-        glib::ControlFlow::Continue
+    follow(&content, move |web| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(web) = web else {
+            address.set_label(t("Trayward isn't running"));
+            return;
+        };
+        let count = web.devices.len();
+        let first = *devices_before.borrow();
+        if first.is_none() {
+            *devices_before.borrow_mut() = Some(count);
+        } else if first.is_some_and(|n| count > n) {
+            // A phone paired: done.
+            window.close();
+            return;
+        }
+        let code = web.code.clone().unwrap_or_default();
+        if *url.borrow() != code.url {
+            *url.borrow_mut() = code.url.clone();
+            qr.queue_draw();
+        }
+        let error = code.error.as_deref().unwrap_or("…");
+        address.set_label(if code.address.is_empty() { error } else { &code.address });
+        let ca = web.cert.as_ref().map(|c| c.ca.as_str()).unwrap_or_default();
+        fingerprint.set_label(&f("Certificate: {0}", &[&ca]));
+        let secs = code.seconds_left;
+        left.set_label(&if secs > 0 { f("The code runs out in {0} s", &[&secs]) } else { String::new() });
+        asking.set_visible(web.asking.is_some());
+        if let Some(ask) = &web.asking {
+            question.set_label(&f("{0} asks to pair. Does it show {1}?", &[&ask.name, &ask.check]));
+            *shown_check.borrow_mut() = ask.check.clone();
+        }
     });
     window.connect_close_request(|_| {
         call("CancelPair", None);
@@ -513,20 +444,4 @@ fn draw_qr(cr: &gtk::cairo::Context, width: i32, height: i32, text: &str) {
         }
     }
     let _ = cr.fill();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn says_how_the_companion_stands() {
-        assert_eq!(
-            phase_text(&json!({"phase": "listening", "listening": ["192.168.1.20:47832"]})),
-            "Listening on https://192.168.1.20:47832"
-        );
-        assert_eq!(phase_text(&json!({"phase": "off"})), "Off");
-        assert_eq!(phase_text(&json!({"phase": "failed", "failure": "Port 1 is taken"})), "Port 1 is taken");
-    }
 }

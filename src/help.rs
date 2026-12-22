@@ -324,26 +324,13 @@ pub fn tip(title: &str) -> Option<&'static str> {
 
 /// Where the help of the card titled `title` is: its section of the help page.
 pub fn url(title: &str) -> String {
-    format!("{}/blob/main/{PAGE}#{}", crate::update::REPO_URL, anchor(title))
-}
-
-/// A heading's anchor as GitHub makes it: lower case, spaces as hyphens,
-/// letters, digits, hyphens and underscores kept, everything else dropped.
-pub fn anchor(heading: &str) -> String {
-    heading
-        .to_lowercase()
-        .chars()
-        .filter_map(|c| match c {
-            ' ' => Some('-'),
-            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
-            _ => None,
-        })
-        .collect()
+    trayward_core::docs::url(PAGE, title)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trayward_core::docs::anchor;
 
     const DOC: &str = include_str!("../docs/settings.md");
 

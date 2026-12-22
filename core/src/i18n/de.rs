@@ -438,4 +438,10 @@ pub const DE: Table = &[
     ("Clear log", "Protokoll leeren"),
     ("Nothing yet: what phones send, answer or try shows here.", "Noch nichts: Was Handys senden, beantworten oder versuchen, steht hier."),
     ("What phones sent, answered and tried here: wrong PINs, requests to pair. Only on this PC, for 30 days, a text's start only.", "Was Handys hier gesendet, beantwortet und versucht haben: falsche PINs, Kopplungsanfragen. Nur auf diesem PC, 30 Tage lang, von einem Text nur der Anfang."),
+    ("Your PC's load next to the limits", "Die Last deines PCs neben den Limits"),
+    ("Limits, sessions and events to your broker", "Limits, Sitzungen und Ereignisse an deinen Broker"),
+    ("On: your paired phones see your sessions and what agents write", "An: Gekoppelte Handys sehen Sitzungen und Agenten-Texte"),
+    ("Limits, sessions and live views on your phone; early, for a secured network only", "Limits, Sitzungen und Live-Ansichten auf dem Handy; früh, nur für ein gesichertes Netz"),
+    ("Custom extensions", "Eigene Erweiterungen"),
+    ("Help", "Hilfe"),
 ];
