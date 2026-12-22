@@ -120,6 +120,28 @@ pub fn week_text(w: &Week) -> Option<(String, String)> {
     })
 }
 
+/// Copilot's monthly limit's warnings that are due at `t`: at the weekly limit's warning
+/// level (`level`, 0: none) and at 95 %, once per month each (with [`take_fresh`]). `reset`:
+/// when the month ends.
+pub fn copilot_warnings(limit: Limit, reset: i64, level: u8, t: i64) -> Vec<Warning> {
+    let used = limit.used_at(t);
+    let steps: &[u8] = match level {
+        0 => &[],
+        l if l < 95 => &[95, l],
+        _ => &[95],
+    };
+    steps
+        .iter()
+        .filter(|th| used >= f64::from(**th))
+        .map(|th| Warning {
+            key: format!("copilot{th}"),
+            reset,
+            headline: i18n::f("Copilot's monthly limit at {0} %", &[&format!("{used:.0}")]),
+            detail: i18n::f("Resets {0}", &[&timefmt::local_time(reset, true)]),
+        })
+        .collect()
+}
+
 /// When on Monday the weekly summary comes (local time).
 const SUMMARY_AT: i64 = 8 * 3600;
 /// When the demo's summary comes, after its start.
@@ -506,6 +528,19 @@ mod tests {
         let (head, detail) = week_text(&w).unwrap();
         assert_eq!(head, "Your week: 74 prompts, 843k tokens");
         assert!(detail.contains("$50.55") && detail.ends_with("7h 48m"), "{detail}");
+    }
+
+    #[test]
+    fn copilot_warns_at_the_weekly_level_and_95() {
+        let reset = T + 10 * 86_400;
+        let at = |used: f64| Limit { used, resets_at: Some(reset) };
+        assert!(copilot_warnings(at(70.0), reset, 80, T).is_empty());
+        let keys = |w: Vec<Warning>| w.into_iter().map(|w| w.key).collect::<Vec<_>>();
+        assert_eq!(keys(copilot_warnings(at(81.0), reset, 80, T)), ["copilot80"]);
+        // The higher one first: it's the one shown.
+        assert_eq!(keys(copilot_warnings(at(96.0), reset, 80, T)), ["copilot95", "copilot80"]);
+        assert!(copilot_warnings(at(96.0), reset, 0, T).is_empty());
+        assert_eq!(copilot_warnings(at(96.0), reset, 80, T)[0].headline, "Copilot's monthly limit at 96 %");
     }
 
     #[test]

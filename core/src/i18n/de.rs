@@ -13,6 +13,7 @@ pub const DE: Table = &[
     ("On", "An"),
     ("Off", "Aus"),
     // From alerts.rs:
+    ("Copilot's monthly limit at {0} %", "Monatslimit von Copilot bei {0} %"),
     ("Your week: {0} prompts, {1} tokens", "Deine Woche: {0} Prompts, {1} Token"),
     ("Your week: 1 prompt, {0} tokens", "Deine Woche: 1 Prompt, {0} Token"),
     ("Weekly limit at {0} %", "Wochenlimit bei {0} %"),
