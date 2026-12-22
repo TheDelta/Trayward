@@ -114,7 +114,8 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(id: &str, status: Status, at: i64) -> Session {
+    /// A session known by its id alone, in `status` since `at` (unix ms).
+    pub fn new(id: &str, status: Status, at: i64) -> Session {
         Session {
             id: id.to_string(),
             cwd: String::new(),

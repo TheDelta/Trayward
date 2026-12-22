@@ -481,16 +481,15 @@ struct App {
     web_state: crate::web::companion::State,
     web_devices: Vec<crate::web::pairing::Device>,
     web_note: Option<String>,
-    /// When a phone's text was last typed into each session (unix ms), for the gap to the next.
-    web_sent_at: HashMap<String, i64>,
     /// The dialog the live view's session showed in its terminal when last read: its id, the
     /// dialog (none found), when (unix ms); and whether a read is under way.
     live_dialog: Option<(String, Option<crate::web::screen::Dialog>, i64)>,
     live_looking: bool,
     /// Counts the times keys were pressed in a session: a dialog read started before is dropped.
     live_reads: u64,
-    /// The sessions a helper presses keys in now (a text, an answer, a stop): one at a time.
-    pressing: std::collections::HashSet<String>,
+    /// The sessions a helper presses keys in now (a text, an answer, a stop): one at a time; and
+    /// when a phone's text was last typed into each, for the gap to the next.
+    jobs: trayward_core::terminal::jobs::Jobs,
     /// What phones did and tried (kept in the state file), the phone asking to pair now, and
     /// the one the user answered until the companion says whether that counted, and the
     /// dialogs read for phones lately (by their keys), for the log.

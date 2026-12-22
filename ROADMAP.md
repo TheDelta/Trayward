@@ -33,9 +33,9 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   - more in the windows (`trayward-gtk`, GTK4 and libadwaita): the statistics' pages of a session,
     a project and the weeks, the lists of tool calls and files, the live view, and the Windows
     app's other settings as the Linux app gets them.
-  - a phone typing into and answering sessions in tmux (the web companion itself runs on Linux),
-    with the web companion's tmux code (Fedora's kernel turns off TIOCSTI, so a terminal can't be
-    typed into otherwise), to be extended later.
+  - a phone typing into sessions in other terminals than tmux: none takes keys from outside
+    (Fedora's kernel turns off TIOCSTI); a terminal's own interface would be needed (Kitty's
+    remote control, WezTerm's CLI), each opted into. Typing into tmux works.
   - published packages: the recipes are in `packaging/` (`.rpm`, the AUR's PKGBUILD, `.deb`
     from `build-deb.sh`), tried by hand; each release attaches the `.rpm` (Fedora 45) and `.deb`
     (Ubuntu 24.04 and newer, Debian 13) CI builds (`linux-packages.yaml`). Still to do: a COPR project and the AUR's package
