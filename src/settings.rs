@@ -680,42 +680,8 @@ pub struct Prefs {
     pub monitor: Monitor,
 }
 
-/// The system monitor's switches: on or off as a whole, each value, how it
-/// shows, and graphs behind them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Monitor {
-    /// The monitor as a whole; off keeps which values were chosen.
-    pub on: bool,
-    pub cpu: bool,
-    pub ram: bool,
-    pub gpu: bool,
-    pub net: bool,
-    pub disk: bool,
-    pub graphs: bool,
-    /// Memory in GB instead of percent.
-    pub ram_gb: bool,
-    /// The GPU's video memory in GB instead of how busy it is.
-    pub gpu_memory: bool,
-    /// The disks' read and write rates instead of how busy they are.
-    pub disk_rates: bool,
-}
-
-impl Monitor {
-    /// The values shown, as `sysmon` bits: none while the monitor is off.
-    pub fn bits(&self) -> u8 {
-        if self.on { self.chosen() } else { 0 }
-    }
-
-    /// The values chosen, as `sysmon` bits, whether the monitor is on or not.
-    pub fn chosen(&self) -> u8 {
-        self.values().bits()
-    }
-
-    /// The values chosen, whether the monitor is on or not.
-    pub fn values(&self) -> trayward_core::sysmon::Values {
-        trayward_core::sysmon::Values { cpu: self.cpu, ram: self.ram, gpu: self.gpu, net: self.net, disk: self.disk }
-    }
-}
+/// The system monitor's switches (the core's, shared with Linux).
+pub use trayward_core::sysmon::Monitor;
 
 /// The choices for how long without input counts as away (minutes).
 pub const AWAY_MINUTES: [u32; 4] = [5, 10, 15, 30];

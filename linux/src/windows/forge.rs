@@ -6,9 +6,9 @@
 use super::settings::{changed, switch};
 use crate::i18n::{f, t};
 use crate::prefs::Prefs;
+use crate::state::Host;
 use adw::prelude::*;
 use gtk::{gio, glib};
-use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 use trayward_core::{demo, forge};
@@ -61,71 +61,63 @@ pub fn page(prefs: &Rc<RefCell<Prefs>>, toasts: &adw::ToastOverlay) -> adw::Pref
 
     let toasts = toasts.clone();
     super::follow_state(&page, move |state| {
-        let forge = &state["forge"];
-        super::show_status(&on, &icon, &forge["line"]);
-        for ((row, icon), tool) in tool_rows.iter().zip(forge["tools"].as_array().into_iter().flatten()) {
-            super::show_status(row, icon, &tool["line"]);
+        let forge = &state.forge;
+        super::show_status(&on, &icon, &forge.line);
+        for ((row, icon), tool) in tool_rows.iter().zip(&forge.tools) {
+            super::show_status(row, icon, &tool.line);
         }
-        let listed: Vec<&Value> = forge["hosts"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-        let keys: Vec<(String, String, bool)> = listed.iter().filter_map(|h| host_key(h)).collect();
+        let keys: Vec<_> = forge.hosts.iter().map(Host::key).collect();
         // The rows change only when the hosts or their tokens do: their lines every time.
         if shown.borrow().iter().map(|r| r.key.clone()).collect::<Vec<_>>() != keys {
             for old in shown.borrow_mut().drain(..) {
                 hosts.remove(&old.row);
             }
-            for (key, host) in keys.iter().zip(&listed) {
-                let row = host_row(key, &toasts);
+            for host in &forge.hosts {
+                let row = host_row(host, &toasts);
                 hosts.add(&row.row);
-                super::show_status(&row.row, &row.icon, &host["line"]);
+                super::show_status(&row.row, &row.icon, &host.line);
                 shown.borrow_mut().push(row);
             }
         } else {
-            for (row, host) in shown.borrow().iter().zip(&listed) {
-                super::show_status(&row.row, &row.icon, &host["line"]);
+            for (row, host) in shown.borrow().iter().zip(&forge.hosts) {
+                super::show_status(&row.row, &row.icon, &host.line);
             }
         }
     });
     page
 }
 
-/// A host as the tray lists it: its forge, its name, whether Trayward keeps a token for it.
-fn host_key(host: &Value) -> Option<(String, String, bool)> {
-    let forge = host["forge"].as_str()?.to_string();
-    Some((forge, host["name"].as_str()?.to_string(), host["token"].as_bool().unwrap_or(false)))
-}
-
-/// A host's row: its name, how its login stands, and its buttons.
+/// A host's row: what it's made of ([`Host::key`]), how its login stands, and its buttons.
 struct HostRow {
-    key: (String, String, bool),
+    key: (forge::Forge, String, bool),
     row: adw::ActionRow,
     icon: gtk::Image,
 }
 
-/// The row of a host (`key`): Paste token, and Remove while Trayward keeps one.
-fn host_row(key: &(String, String, bool), toasts: &adw::ToastOverlay) -> HostRow {
-    let (kind, name, token) = key;
-    let forge = if kind == "gitlab" { forge::Forge::GitLab } else { forge::Forge::GitHub };
+/// The row of a host: Paste token, and Remove while Trayward keeps one.
+fn host_row(host: &Host, toasts: &adw::ToastOverlay) -> HostRow {
+    let (forge, name) = (host.forge, &host.name);
     // A host's name is the tool's word: never read as markup.
     let row = adw::ActionRow::builder().title(name.as_str()).use_markup(false).build();
     let icon = gtk::Image::new();
     row.add_suffix(&icon);
     let content = adw::ButtonContent::builder().label(t("Paste token")).icon_name("edit-paste-symbolic").build();
     let paste = gtk::Button::builder().child(&content).valign(gtk::Align::Center).build();
-    let (host, to) = (name.clone(), toasts.clone());
-    paste.connect_clicked(move |button| paste_token(button, forge, &host, &to));
+    let (named, to) = (name.clone(), toasts.clone());
+    paste.connect_clicked(move |button| paste_token(button, forge, &named, &to));
     row.add_suffix(&paste);
-    if *token {
+    if host.token {
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
             .tooltip_text(t("Remove"))
             .valign(gtk::Align::Center)
             .css_classes(["destructive-action"])
             .build();
-        let (host, to) = (name.clone(), toasts.clone());
-        remove.connect_clicked(move |button| remove_token(button, forge, &host, &to));
+        let (named, to) = (name.clone(), toasts.clone());
+        remove.connect_clicked(move |button| remove_token(button, forge, &named, &to));
         row.add_suffix(&remove);
     }
-    HostRow { key: key.clone(), row, icon }
+    HostRow { key: host.key(), row, icon }
 }
 
 /// Takes the token from the clipboard, keeps it in the keyring and empties the clipboard; the

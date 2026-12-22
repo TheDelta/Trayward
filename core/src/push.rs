@@ -48,6 +48,30 @@ impl Service {
             Service::Discord | Service::Slack | Service::Webhook => None,
         }
     }
+
+    /// Priority `n` as the settings' list names it, in English (the app translates it): ntfy's 1
+    /// to 5 by name (its 3, "default" in ntfy, is Normal here: Default is sending none); none for
+    /// the rest, shown as numbers (Gotify's).
+    pub fn priority_name(self, n: u8) -> Option<&'static str> {
+        match (self, n) {
+            (Service::Ntfy, 1) => Some("Min"),
+            (Service::Ntfy, 2) => Some("Low"),
+            (Service::Ntfy, 3) => Some("Normal"),
+            (Service::Ntfy, 4) => Some("High"),
+            (Service::Ntfy, 5) => Some("Urgent"),
+            _ => None,
+        }
+    }
+
+    /// The name of its priority's setting: `ntfy priority` (as ntfy writes its name), `Gotify
+    /// priority`; none for one that takes none.
+    pub fn priority_title(self) -> Option<&'static str> {
+        match self {
+            Service::Ntfy => Some("ntfy priority"),
+            Service::Gotify => Some("Gotify priority"),
+            Service::Discord | Service::Slack | Service::Webhook => None,
+        }
+    }
 }
 
 /// Where pushes go: the service and what it needs. Tokens, topics and webhook

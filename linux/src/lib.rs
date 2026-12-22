@@ -35,6 +35,8 @@ pub mod send;
 #[cfg(target_os = "linux")]
 pub mod signals;
 #[cfg(target_os = "linux")]
+pub mod state;
+#[cfg(target_os = "linux")]
 pub mod switch;
 #[cfg(target_os = "linux")]
 pub mod sysmon;

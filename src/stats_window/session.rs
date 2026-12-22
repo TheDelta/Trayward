@@ -170,7 +170,17 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
     let mut ry = cy;
     for u in &d.storage {
         let action = if u.dir { Action::Open(u.path.clone()) } else { Action::Reveal(u.path.clone()) };
-        storage_row(ui, X0 + 8.0, ry - 3.0, left_w - 16.0, &crate::i18n::tr(&u.label), "", u.size, total, action)?;
+        storage_row(
+            ui,
+            X0 + 8.0,
+            ry - 3.0,
+            left_w - 16.0,
+            &trayward_core::lists::session_file_label(&u.label),
+            "",
+            u.size,
+            total,
+            action,
+        )?;
         ry += 26.0;
     }
     let changed = &tallies.changed;
