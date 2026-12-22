@@ -42,6 +42,8 @@ pub enum Action {
     Open(String),
     Notifications,
     Autostart,
+    /// Claude Code's hooks on or off ("Claude Code hooks").
+    Hooks,
     Quit,
     /// Not a click: the menu was opened, so what's done counts as seen.
     Opened,
@@ -68,6 +70,8 @@ pub struct State<'a> {
     pub now: i64,
     pub notifications: bool,
     pub autostart: bool,
+    /// Whether Claude Code's hooks report sessions as they change; `None` where they can't.
+    pub instant: Option<bool>,
 }
 
 /// The view of `s`.
@@ -100,6 +104,9 @@ pub fn build(s: &State) -> View {
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
     menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
+    if let Some(on) = s.instant {
+        menu.push(Entry::Toggle(t("Claude Code hooks").to_string(), Action::Hooks, on));
+    }
     menu.push(Entry::Toggle(t("Start at login").to_string(), Action::Autostart, s.autostart));
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Quit").to_string(), Action::Quit));
@@ -165,8 +172,15 @@ mod tests {
         let now = 1_794_398_400;
         let u = usage(now);
         let rows = [row("shop", Status::NeedsInput, true), row("api", Status::Working, false)];
-        let v =
-            build(&State { usage: Some(&u), problem: None, rows: &rows, now, notifications: true, autostart: false });
+        let v = build(&State {
+            usage: Some(&u),
+            problem: None,
+            rows: &rows,
+            now,
+            notifications: true,
+            autostart: false,
+            instant: None,
+        });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
         assert!(v.attention);
@@ -194,13 +208,21 @@ mod tests {
             now: 0,
             notifications: false,
             autostart: true,
+            instant: None,
         });
         assert_eq!(v.bars, [None, None]);
         assert!(v.label.is_empty() && !v.attention);
         assert_eq!(v.menu[0], Entry::Info("No login".into()));
         assert_eq!(v.menu[2], Entry::Info("No sessions right now".into()));
-        let nothing =
-            build(&State { usage: None, problem: None, rows: &[], now: 0, notifications: true, autostart: true });
+        let nothing = build(&State {
+            usage: None,
+            problem: None,
+            rows: &[],
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+        });
         assert_eq!(nothing.menu[0], Entry::Info("No data yet".into()));
     }
 
@@ -208,10 +230,41 @@ mod tests {
     fn a_reset_that_passed_shows_no_time() {
         let now = 1_794_398_400;
         let u = Usage { five_hour: Some(Limit { used: 80.0, resets_at: Some(now - 1) }), ..Default::default() };
-        let v = build(&State { usage: Some(&u), problem: None, rows: &[], now, notifications: true, autostart: true });
+        let v = build(&State {
+            usage: Some(&u),
+            problem: None,
+            rows: &[],
+            now,
+            notifications: true,
+            autostart: true,
+            instant: None,
+        });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
         assert_eq!(v.label, "0%");
+    }
+
+    #[test]
+    fn instant_updates_show_where_they_can_be_had() {
+        let state = |instant| State {
+            usage: None,
+            problem: None,
+            rows: &[],
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant,
+        };
+        let toggle = |v: &View| v.menu.iter().find(|e| matches!(e, Entry::Toggle(_, Action::Hooks, _))).cloned();
+        assert_eq!(toggle(&build(&state(None))), None);
+        assert_eq!(
+            toggle(&build(&state(Some(false)))),
+            Some(Entry::Toggle("Claude Code hooks".into(), Action::Hooks, false))
+        );
+        assert_eq!(
+            toggle(&build(&state(Some(true)))),
+            Some(Entry::Toggle("Claude Code hooks".into(), Action::Hooks, true))
+        );
     }
 
     #[test]
@@ -225,7 +278,15 @@ mod tests {
     fn speaks_german() {
         i18n::set(Choice::German);
         let rows = [row("shop", Status::Done, false)];
-        let v = build(&State { usage: None, problem: None, rows: &rows, now: 0, notifications: true, autostart: true });
+        let v = build(&State {
+            usage: None,
+            problem: None,
+            rows: &rows,
+            now: 0,
+            notifications: true,
+            autostart: true,
+            instant: None,
+        });
         assert_eq!(v.menu[0], Entry::Info("Noch keine Daten".into()));
         assert_eq!(v.menu[2], Entry::Info("shop · Fertig · Fix the login".into()));
         assert_eq!(v.menu.last(), Some(&Entry::Action("Beenden".into(), Action::Quit)));

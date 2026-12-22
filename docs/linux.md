@@ -66,6 +66,14 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
   and when a nearly used-up limit is free again. Turn them off in the menu.
+- **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
+  (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
+  needing you or done the moment it does, as on Windows. Without them the states come from
+  Claude Code's session lists, a little later. Switching it off removes exactly these entries.
+  Sessions already open pick the hooks up when they start again. The hooks name the program as it
+  runs (`~/.local/bin/trayward`): if you move it, start it once from the new place and it updates
+  them. It needs the login's runtime folder (`$XDG_RUNTIME_DIR`), which every desktop session has;
+  without it the switch isn't in the menu.
 
 The menu's settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
@@ -74,8 +82,6 @@ Windows.
 
 ## What's not there yet
 
-- **Hooks**: sessions' states come from Claude Code's session lists, a little later than
-  on Windows, where Claude Code's hooks report them as they change.
 - **Switching to a session in a terminal**, and the windows of the Windows app: settings,
   statistics, the live view, the web companion's pairing (a GTK4 app is planned).
 - **Codex and Copilot**, MQTT, away mode, merge requests, the GPG timer, the system monitor.
