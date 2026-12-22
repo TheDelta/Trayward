@@ -35,6 +35,8 @@ pub mod signals;
 #[cfg(target_os = "linux")]
 pub mod switch;
 #[cfg(target_os = "linux")]
+pub mod sysmon;
+#[cfg(target_os = "linux")]
 pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod view;

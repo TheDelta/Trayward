@@ -708,11 +708,12 @@ impl Monitor {
 
     /// The values chosen, as `sysmon` bits, whether the monitor is on or not.
     pub fn chosen(&self) -> u8 {
-        use crate::sysmon::{CPU, DISK, GPU, NET, RAM};
-        [(self.cpu, CPU), (self.ram, RAM), (self.gpu, GPU), (self.net, NET), (self.disk, DISK)]
-            .iter()
-            .filter(|(on, _)| *on)
-            .fold(0, |bits, (_, bit)| bits | bit)
+        self.values().bits()
+    }
+
+    /// The values chosen, whether the monitor is on or not.
+    pub fn values(&self) -> trayward_core::sysmon::Values {
+        trayward_core::sysmon::Values { cpu: self.cpu, ram: self.ram, gpu: self.gpu, net: self.net, disk: self.disk }
     }
 }
 

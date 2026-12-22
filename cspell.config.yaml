@@ -94,6 +94,7 @@ words:
   - destdir
   - Diller
   - discordapp
+  - diskstats
   - dlclose
   - dlopen
   - dlsym
@@ -147,6 +148,7 @@ words:
   - halign
   - hashbrown
   - hexdigit
+  - hexpand
   - hicon
   - HICON
   - hidepid
@@ -187,6 +189,7 @@ words:
   - libc
   - libdbus
   - libfuzzer
+  - libnvidia
   - libsecret
   - libsqlite
   - libuv
@@ -206,6 +209,7 @@ words:
   - maxlength
   - mccabe
   - mday
+  - meistgeänderten
   - messageitem
   - metainfo
   - metainfodir
@@ -223,6 +227,7 @@ words:
   - mypy
   - Nayuki
   - ncols
+  - ncpu
   - Ndis
   - noarch
   - nocapture
@@ -237,6 +242,8 @@ words:
   - ntdll
   - ntfy
   - Ntfy
+  - nvme
+  - nvml
   - onclick
   - oneline
   - openpgp
@@ -341,6 +348,7 @@ words:
   - stylesheet
   - subsec
   - sysconf
+  - sysfs
   - taiki
   - tailscale
   - tamasfe
@@ -394,6 +402,7 @@ words:
   - worktrees
   - wslenv
   - wslpath
+  - xalign
   - xlib
   - Xlib
   - xlink

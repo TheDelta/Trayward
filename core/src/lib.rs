@@ -38,6 +38,7 @@ pub mod sounds;
 pub mod stats;
 pub mod status;
 pub mod store;
+pub mod sysmon;
 pub mod terminal;
 pub mod timefmt;
 pub mod tracking;

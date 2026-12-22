@@ -287,54 +287,11 @@ impl App {
     }
 
     /// The system monitor's last second in detail, for the tooltip: each
-    /// value switched on, with both its amount and its share.
+    /// value switched on, with both its amount and its share (the core's words).
     fn monitor_rows(&self) -> Vec<(String, String)> {
-        use crate::sysmon::{gb, rate};
         let m = self.prefs.monitor;
         let Some(s) = self.monitor.back().filter(|_| m.bits() != 0) else { return Vec::new() };
-        let pct = |v: f32| format!("{v:.0} %");
-        let of = |used: f64, size: f64| {
-            i18n::f("{0} of {1} · {2}", &[&gb(used), &gb(size), &pct((used / size * 100.0) as f32)])
-        };
-        let mut rows = Vec::new();
-        if let Some(v) = s.cpu.filter(|_| m.cpu) {
-            rows.push(("CPU".to_string(), pct(v)));
-        }
-        if let Some((used, size)) = s.ram_bytes.filter(|_| m.ram) {
-            rows.push(("RAM".to_string(), of(used, size)));
-        }
-        if m.gpu {
-            if let Some(v) = s.gpu {
-                rows.push(("GPU".to_string(), i18n::f("{0} (busiest engine)", &[&pct(v)])));
-            }
-            match s.vram {
-                Some((used, Some(size))) => rows.push((i18n::t("Video memory").to_string(), of(used, size))),
-                Some((used, None)) => rows.push((i18n::t("Video memory").to_string(), gb(used))),
-                None => {}
-            }
-        }
-        if let (true, Some(up), Some(down)) = (m.net, s.up, s.down) {
-            rows.push((
-                i18n::t("Network").to_string(),
-                i18n::f("↑ {0} sent · ↓ {1} received", &[&rate(up), &rate(down)]),
-            ));
-        }
-        if m.disk {
-            let mut parts = Vec::new();
-            if let Some(v) = s.disk {
-                parts.push(i18n::f("{0} busy", &[&pct(v)]));
-            }
-            if let Some(r) = s.disk_read {
-                parts.push(i18n::f("read {0}", &[&rate(r)]));
-            }
-            if let Some(w) = s.disk_write {
-                parts.push(i18n::f("write {0}", &[&rate(w)]));
-            }
-            if !parts.is_empty() {
-                rows.push((i18n::t("Disk").to_string(), parts.join(" · ")));
-            }
-        }
-        rows
+        trayward_core::sysmon::rows(m.values(), s)
     }
 
     pub(super) fn hide_tip(&mut self) {
