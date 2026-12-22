@@ -18,44 +18,6 @@ use super::ui::{
 };
 use super::{Action, CHART_H, CHECK, COPY, EYE, FOLDER, Filter, GAP, Page, View, W, X0, memo};
 
-/// `text` as one word of a command to paste into a shell: in single quotes,
-/// where a shell expands nothing (in double quotes, a folder called `$(…)` would
-/// run). A quote in it is written the shell's way: doubled for PowerShell, closed
-/// and escaped for the shell in a WSL distribution (`wsl`). A word of plain characters stays as it is.
-/// The command that continues session `id` in its folder `cwd`: for PowerShell, or
-/// for a WSL session's shell there (`wsl`).
-fn resume_command(id: &str, cwd: &str, wsl: bool) -> String {
-    // PowerShell's `cd` reads `[ ]` as wildcards, quoted or not: such a folder by its
-    // literal path. (Quoted, a Linux shell doesn't.)
-    let cd = if !wsl && cwd.contains(['[', ']']) { "cd -LiteralPath" } else { "cd" };
-    let word = |text: &str| shell_word(text, wsl);
-    match id.strip_prefix(crate::copilot::ID_PREFIX) {
-        Some(id) => format!("{cd} {}; copilot --resume {}", word(cwd), word(id)),
-        None => format!("{cd} {}; claude --resume {}", word(cwd), word(id)),
-    }
-}
-
-fn shell_word(text: &str, wsl: bool) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c) || (!wsl && (c == ':' || c == '\\'));
-    if !text.is_empty() && text.chars().all(plain) {
-        return text.to_string();
-    }
-    let mut out = String::from("'");
-    for c in text.chars() {
-        match c {
-            '\'' if wsl => out.push_str(r"'\''"),
-            // PowerShell reads the typographic quotes as quotes too.
-            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' if !wsl => {
-                out.push(c);
-                out.push(c);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
 pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result<f32> {
     let pal = ui.pal;
     let s = &d.stats;
@@ -85,7 +47,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         sub.push(t("transcript deleted, statistics kept").to_string());
     }
     if let Some(cwd) = s.cwd.as_ref().filter(|_| !d.kept) {
-        let resume = resume_command(&d.id, cwd, d.distro.is_some());
+        let resume = trayward_core::resume::command(&d.id, cwd, d.distro.is_some());
         let done = v.copied == Some(resume.as_str());
         let (glyph, label) = if done { (CHECK, t("Copied")) } else { (COPY, t("Resume command")) };
         right -= ui.button(right, y + 2.0, glyph, label, Action::Copy(resume))? + 8.0;
@@ -598,36 +560,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quotes_a_folder_for_the_shell_it_is_pasted_into() {
-        assert_eq!(shell_word(r"C:\dev\app", false), r"C:\dev\app");
-        assert_eq!(shell_word("/home/me/app", true), "/home/me/app");
-        // Nothing in it is expanded or run.
-        assert_eq!(shell_word(r"C:\dev\my app $(calc)", false), r"'C:\dev\my app $(calc)'");
-        assert_eq!(shell_word("/home/me/$(reboot) `x`", true), "'/home/me/$(reboot) `x`'");
-        assert_eq!(shell_word(r"C:\dev\it's", false), r"'C:\dev\it''s'");
-        assert_eq!(shell_word("/home/me/it's", true), r"'/home/me/it'\''s'");
-        assert_eq!(shell_word(r"C:\dev\a;b", false), r"'C:\dev\a;b'");
-        assert_eq!(shell_word("", false), "''");
-    }
-
-    #[test]
     fn tells_files_of_the_same_name_apart() {
         let names = distinct_names(&[r"C:\p\src\ui\mod.rs", r"C:\p\src\core\mod.rs", "/home/u/p/README.md", "a.rs"]);
         assert_eq!(names, ["ui/mod.rs", "core/mod.rs", "README.md", "a.rs"]);
         // The same path twice can't be told apart: as far as it goes, and no endless loop.
         assert_eq!(distinct_names(&["x/a.rs", "x/a.rs"]), ["x/a.rs", "x/a.rs"]);
         assert!(distinct_names(&[]).is_empty());
-    }
-
-    #[test]
-    fn resumes_in_a_folder_with_brackets() {
-        let windows = resume_command("s1", r"C:\dev\app [old]", false);
-        assert_eq!(windows, r"cd -LiteralPath 'C:\dev\app [old]'; claude --resume s1");
-        assert_eq!(resume_command("s1", r"C:\dev\shop", false), r"cd C:\dev\shop; claude --resume s1");
-        assert_eq!(resume_command("s1", "/home/me/app [old]", true), "cd '/home/me/app [old]'; claude --resume s1");
-        assert_eq!(
-            resume_command("copilot:abc", r"C:\x [1]", false),
-            r"cd -LiteralPath 'C:\x [1]'; copilot --resume abc"
-        );
     }
 }

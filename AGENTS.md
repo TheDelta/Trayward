@@ -188,6 +188,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      reading a transcript goes on the next time
   sessions.rs        session states; how session lists and hook events change them
   registry.rs        Claude Code's session lists, on Windows and in WSL
+  resume.rs          the command that continues a session in its folder, quoted for its shell
   collector.rs       background reading: session lists, transcripts, window names, archived sessions, the
                      GPG key's cache; the app asks for a pass and gets a Snapshot
   vscode.rs, vscode_state.rs  VS Code windows (which one holds a session, its name), archived sessions
@@ -244,8 +245,8 @@ linux/src/           the Linux app (a preview: docs/linux.md), a library and two
                      whether a session's terminal is tmux (found out on the side)
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, the tray told to reload; settings.rs,
-                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs;
-                     format.rs)
+                     its pages; away.rs, mqtt.rs, web.rs, their groups and the pairing window; statistics.rs,
+                     a period, a project, a session, the weeks; live.rs, a session's live view; format.rs)
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars

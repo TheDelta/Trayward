@@ -203,7 +203,11 @@ service, MQTT and the web companion. A change applies at once.
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
 worked, tool calls and errors), the projects, the models, the tools and commands used most, and
 the sessions that wrote the most. They're counted from Claude Code's transcripts on this PC, as on
-Windows.
+Windows. A project opens its own numbers for the period, a session its page (when it ran, its
+models and subagents, the space its files take, the command that resumes it in its folder), and
+the calendar button the weeks, Monday to Sunday. The page of a session that runs opens its **live
+view**: its prompts, replies and tool calls as they come, the replies' Markdown drawn (`trayward-gtk live <session id>` opens
+it too).
 
 The settings are kept in `~/.config/trayward/settings.json`, the rest (the usage's
 history for the forecast, the sessions, the warnings given) in
@@ -215,8 +219,8 @@ distribution's packages update it.
 
 ## What's not there yet
 
-- **More of the Windows app's windows**: the statistics' pages of a session, a project and the
-  weeks, the live view (on the phone, the web companion has it).
+- **More of the Windows app's windows**: the statistics' lists of tool calls, files and
+  sessions, its charts; answering a dialog from the live view.
 - Merge requests, the GPG timer, the system monitor.
 - **Package repositories** (COPR, the AUR, an apt repository), so updates come with the
   system's, and packages for ARM.

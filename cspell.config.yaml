@@ -78,8 +78,8 @@ words:
   - codegen
   - commitlint
   - commondir
-  - Connack
   - connack
+  - Connack
   - Consolas
   - creds
   - cscotun
@@ -147,8 +147,8 @@ words:
   - halign
   - hashbrown
   - hexdigit
-  - HICON
   - hicon
+  - HICON
   - hidepid
   - Hinnant
   - homeassistant
@@ -156,8 +156,8 @@ words:
   - hovercards
   - hresult
   - huggingface
-  - Hwnd
   - hwnd
+  - Hwnd
   - hwnds
   - Idletime # Mutter's GetIdletime
   - IDXGI
@@ -175,8 +175,8 @@ words:
   - katex
   - keepends
   - keygrip
-  - KEYINFO
   - keyinfo
+  - KEYINFO
   - killpg
   - kube
   - kwin
@@ -211,8 +211,8 @@ words:
   - metainfodir
   - Monday
   - monday
-  - Mosquitto
   - mosquitto
+  - Mosquitto
   - mozilla
   - MQTT
   - Mqtt
@@ -235,8 +235,8 @@ words:
   - npkgrel
   - npkgver
   - ntdll
-  - Ntfy
   - ntfy
+  - Ntfy
   - onclick
   - oneline
   - openpgp
@@ -244,6 +244,7 @@ words:
   - optdepends
   - ossf
   - pacman
+  - pango
   - pathlib
   - PBGRA
   - peekable
@@ -260,6 +261,7 @@ words:
   - pollfd
   - Polybar
   - popd
+  - posix
   - ppid
   - premajor
   - preminor
@@ -298,8 +300,8 @@ words:
   - rustup
   - sarif
   - SChannel
-  - Schannel
   - schannel
+  - Schannel
   - seerr
   - Segoe
   - segs
@@ -327,15 +329,15 @@ words:
   - sourceforge
   - spectool
   - splitlines
-  - Sqlite
   - sqlite
+  - Sqlite
   - startswith
   - statsig
   - stdcall
   - stdintf
   - stdlib
-  - strikethrough
   - Strg # Ctrl on German keyboards
+  - strikethrough
   - stylesheet
   - subsec
   - sysconf
@@ -356,8 +358,8 @@ words:
   - Toolhelp
   - toolu
   - tostring
-  - Trayward
   - trayward
+  - Trayward
   - Traywards
   - tzset
   - ucred
@@ -371,10 +373,12 @@ words:
   - userinfo
   - utun
   - uuid
+  - vadjustment
   - vboxnet
   - venv
   - Verbindet
   - veth
+  - vexpand
   - virbr
   - vivaxy
   - vmnet
@@ -390,8 +394,8 @@ words:
   - worktrees
   - wslenv
   - wslpath
-  - Xlib
   - xlib
+  - Xlib
   - xlink
   - Xorg
   - zizmor

@@ -320,10 +320,10 @@ to your Downloads folder, with commas between the columns whatever the PC's regi
 that expects `;` imports it as comma-separated).
 
 **Resume command** on a session's page copies `cd <folder>; claude --resume <id>`
-(`copilot --resume <id>` for a Copilot session), which
-continues the session in a terminal: PowerShell for a Windows session, the shell in the
-distribution for a WSL one. A folder with spaces or other special characters is put in single
-quotes, so nothing in its name is expanded or run when the command is pasted.
+(`copilot --resume <id>` for a Copilot session), which continues the session in a terminal:
+PowerShell for a Windows session, the shell in the distribution for a WSL one, the shell on Linux
+(`resume.rs`). A folder with spaces or other special characters is put in single quotes, so
+nothing in its name is expanded or run when the command is pasted.
 
 **API value** prices every reply with Anthropic's API prices for its model: input, output, cache
 reads, and cache writes at 1.25× input for 5 minutes or 2× for an hour (the transcript says which).
@@ -1726,6 +1726,7 @@ The core, in `core/src/`:
 | `usage.rs`        | Reading the login, fetching usage                                                                                     |
 | `sessions.rs`     | Session states and how the session list and hook events change them                                                   |
 | `registry.rs`     | Claude Code's session lists on Windows and in WSL                                                                     |
+| `resume.rs`       | The command that continues a session in its folder, quoted for its shell                                              |
 | `transcripts.rs`  | Incremental transcript reading: title, model, tokens, agents, background work                                         |
 | `jsonl.rs`        | Append-only JSON-lines files read as they grow (transcripts, Copilot's events)                                        |
 | `live.rs`         | The live view's feed of one transcript, and the thread that reads it as it grows                                      |
@@ -1761,7 +1762,7 @@ The Linux app (a preview, [linux.md](linux.md)), in `linux/src/`:
 | `main.rs`      | The program `trayward`, the tray                                                        |
 | `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write   |
 | `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows         |
-| `windows/`     | Those windows in GTK 4 and libadwaita: one instance, the settings, the statistics       |
+| `windows/`     | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view        |
 | `app.rs`       | Its state and loop, running the core's decisions: refreshing, sessions, notifications   |
 | `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                         |
 | `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)  |
