@@ -34,20 +34,8 @@ const PROGRAMS: [&str; 2] = ["Code.exe", "Code - Insiders.exe"];
 #[cfg(not(windows))]
 const PROGRAMS: [&str; 2] = ["code", "code-insiders"];
 
-fn normalize(p: &str) -> String {
-    if cfg!(windows) {
-        p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
-    } else {
-        p.replace('\\', "/").trim_end_matches('/').to_string()
-    }
-}
-
-/// Whether `dir` is `folder` or inside it.
-fn contains(folder: &str, dir: &str) -> bool {
-    let (f, d) = (normalize(folder), normalize(dir));
-    let separator = if cfg!(windows) { '\\' } else { '/' };
-    !f.is_empty() && (d == f || d.strip_prefix(&f).is_some_and(|rest| rest.starts_with(separator)))
-}
+/// How this system compares paths (case, separators).
+const PATHS: os::PathRules = os::PathRules::HERE;
 
 /// The window (by its lock) and folder holding `cwd`: the deepest matching
 /// workspace folder wins. With `single_only`, multi-root windows are skipped
@@ -57,14 +45,14 @@ pub fn find_folder<'a>(locks: &'a [IdeLock], cwd: &str, single_only: bool) -> Re
     let mut multi_root = false;
     for lock in locks {
         for folder in &lock.workspace_folders {
-            if !contains(folder, cwd) {
+            if !PATHS.contains(folder, cwd) {
                 continue;
             }
             if single_only && lock.workspace_folders.len() > 1 {
                 multi_root = true;
                 continue;
             }
-            if best.is_none_or(|(_, f)| normalize(folder).len() > normalize(f).len()) {
+            if best.is_none_or(|(_, f)| PATHS.normalize(folder).len() > PATHS.normalize(f).len()) {
                 best = Some((lock, folder));
             }
         }
@@ -104,7 +92,7 @@ pub fn workspace_folder(locks: &[IdeLock], cwd: &str) -> Option<String> {
 
 /// Whether any lock names a folder holding `cwd`.
 pub fn locked(locks: &[IdeLock], cwd: &str) -> bool {
-    locks.iter().any(|l| l.workspace_folders.iter().any(|f| contains(f, cwd)))
+    locks.iter().any(|l| l.workspace_folders.iter().any(|f| PATHS.contains(f, cwd)))
 }
 
 /// `cwd`, or the nearest folder above it, that is open in a VS Code window:
@@ -118,7 +106,7 @@ fn folder_by_title(cwd: &str, titles: &[String], open: &[String], name_of: impl 
     let mut dir = Some(Path::new(cwd));
     while let Some(d) = dir.filter(|d| d.file_name().is_some()) {
         let path = d.to_string_lossy();
-        if open.iter().any(|f| normalize(f) == normalize(&path)) {
+        if open.iter().any(|f| PATHS.same(f, &path)) {
             let name = name_of(d);
             if titles.iter().any(|t| title_is(t, &name)) {
                 return Some(path.into_owned());
@@ -171,7 +159,7 @@ fn file_uri_path(uri: &str) -> Option<String> {
         }
     }
     let path = String::from_utf8(out).ok()?;
-    Some(if cfg!(windows) { path.replace('/', "\\") } else { format!("/{path}") })
+    Some(PATHS.from_file_uri(&path))
 }
 
 /// The folder of the open VS Code window holding `cwd` on this PC, found by the
@@ -366,15 +354,6 @@ mod tests {
         assert_eq!(l.pid, 1);
         let linux = [lock(4, &["/home/user/dev/infrastructure"])];
         assert!(find_folder(&linux, "/home/user/dev/infrastructure/terraform", true).is_ok());
-    }
-
-    /// Windows' paths don't care about case; Linux's do.
-    #[test]
-    fn compares_paths_as_the_system_does() {
-        assert_eq!(contains("C:/Dev/App", "c:\\dev\\app\\src"), cfg!(windows));
-        assert_eq!(contains("/home/u/App", "/home/u/app"), cfg!(windows));
-        assert!(contains("/home/u/app/", "/home/u/app"));
-        assert!(!contains("", "/home"));
     }
 
     #[test]

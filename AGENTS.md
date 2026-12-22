@@ -169,6 +169,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   os/                what it asks of the system: mod.rs (the clock, running and finding programs,
                      the user's folders), sqlite.rs (a value from a database, with the system's SQLite),
                      proc_stat.rs (Linux's /proc/<pid>/stat, read on Linux and for WSL's sessions),
+                     paths.rs (how a system compares paths: case, separators),
                      windows/ (processes and their windows' titles, local time, language, folder
                      changes, HTTPS over WinHTTP,
                      TLS over SChannel as client and server, secrets in Credential Manager,
