@@ -2,7 +2,7 @@
 //! reading files (some of them over the slow WSL share): the session lists of
 //! this PC and of running WSL distributions, transcripts, and the names of
 //! VS Code windows. The app asks for a pass ([`Request`]) and gets a [`Snapshot`].
-//! WSL is read on a thread of its own ([`Wsl`]): its share can hang, and the sessions on
+//! WSL is read on a thread of its own (`Wsl`): its share can hang, and the sessions on
 //! this PC don't wait for it.
 
 use crate::registry::{self, Source};
