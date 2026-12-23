@@ -619,11 +619,15 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
                 &[&host, &forge::program(forge)],
             );
             if message(&ask, MB_YESNO | MB_ICONWARNING) == IDYES {
-                let status = match forge::remove_token(forge, &host) {
-                    Ok(()) => {
-                        settings_window::Status::new(settings_window::Tone::Busy, i18n::t("Token removed, checking…"))
+                use settings_window::{Status, Tone};
+                // The demo's host is made up, but a token saved for one of that name would be real.
+                let status = if crate::demo::active() {
+                    Status::new(Tone::Plain, i18n::t("The demo keeps no tokens"))
+                } else {
+                    match forge::remove_token(forge, &host) {
+                        Ok(()) => Status::new(Tone::Busy, i18n::t("Token removed, checking…")),
+                        Err(e) => Status::new(Tone::Bad, e),
                     }
-                    Err(e) => settings_window::Status::new(settings_window::Tone::Bad, e),
                 };
                 dispatch(Event::ForgeNote(Some((host, status))));
             }
