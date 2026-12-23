@@ -228,6 +228,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      PIN, each device's right, the text's rules), screen.rs (Claude Code's input line
                      and dialogs as a terminal shows them: typed only when empty, answered only as shown), router.rs (routes; the app's `Site`),
                      rows.rs (the page's limits and sessions from what the app read, by the list's rules),
+                     ranges.rs (the local networks' address ranges, the only ones it listens on and answers),
                      events.rs (server-sent events), server.rs (listening, threads, limits, stop),
                      companion.rs (where and when it runs: private networks only, its lifecycle on a
                      thread of its own, the paired devices the app keeps), data.rs (the status and

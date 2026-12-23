@@ -231,7 +231,7 @@ fn save(saved: &Saved) {
     let Some(path) = path() else { return };
     let Ok(bytes) = serde_json::to_vec(saved) else { return };
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::os::create_private_dir(dir);
     }
     let tmp = path.with_extension("json.tmp");
     let written = crate::os::replace_file(&path, &tmp, &bytes).map_err(|e| format!("state.json not saved: {e}"));

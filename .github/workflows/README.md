@@ -101,7 +101,8 @@ the resulting version and links the pull request.
   - Adds a line to `[Unreleased]` in `CHANGELOG.md` for every pull request merged
     since the last release, from its title, with its author and the issues it
     fixes (`scripts/changelog.py`; the token reads them from GitHub).
-  - Sets the version in `Cargo.toml` and `Cargo.lock` and, for a final version, in the
+  - Sets the version in `Cargo.toml` and `Cargo.lock` (the app's and those of the add-on
+    `trayward-ci`) and, for a final version, in the
     packages' recipes (`packaging/`), and turns
     `[Unreleased]` into the version's section (`scripts/release.py`).
   - Commits it as the bot, through the API, so GitHub signs it (Verified: `main` takes
@@ -169,8 +170,8 @@ why.
 
 The last job of CI (`ci.yaml`), for `main` and for pull requests from this repository.
 A fork's pull request isn't analyzed (its run gets no secrets); its code is, once
-merged. It takes the coverage reports of the same run (`coverage-rust`, `coverage-python`,
-`coverage-js`) and sends the
+merged. It takes the coverage reports of the same run (`coverage-rust`, `coverage-rust-linux` with
+the add-on's, `coverage-python`, `coverage-js`) and sends the
 analysis to SonarQube Cloud, which comments on the pull request and adds its quality
 gate check: new issues, and how much of the new code the tests cover. Not a required
 check.

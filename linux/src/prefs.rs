@@ -4,7 +4,8 @@
 //! that's missing, or not one of its choices, is its default, which is the Windows app's.
 //!
 //! Each change is made to the file as it is then ([`Prefs::save_change`]): what the other
-//! program saved meanwhile stays. A file that isn't JSON is set aside (`settings.bad.json`)
+//! program saved meanwhile stays, and so does what this version doesn't know (a newer one's
+//! settings window can save while the older tray still runs, right after an update). A file that isn't JSON is set aside (`settings.bad.json`)
 //! rather than written over; one that can't be read is left alone, and nothing is saved over it.
 
 use crate::sounds::SoundChoice;
@@ -234,23 +235,26 @@ impl Prefs {
 
     /// The settings saved at `path`, as [`Prefs::read`] reads them.
     fn read_from(path: &Path) -> Result<Prefs, String> {
+        Self::raw(path).map(Self::understood)
+    }
+
+    /// What the file at `path` has, whether this version knows it or not.
+    fn raw(path: &Path) -> Result<Settings, String> {
         let text = match std::fs::read(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Prefs::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::new()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        match Self::parse(&text) {
-            Some(prefs) => Ok(prefs),
-            None => {
-                // Not JSON (a typo by hand, a cut-off write): kept for the user to look at, not
-                // written over by the next save.
-                // (The demo changes nothing of the user's: it leaves the file where it is.)
-                if !trayward_core::demo::active() {
-                    let _ = std::fs::rename(path, path.with_extension("bad.json"));
-                }
-                Ok(Prefs::default())
-            }
+        if let Ok(serde_json::Value::Object(read)) = serde_json::from_slice(&text) {
+            return Ok(read);
         }
+        // Not JSON (a typo by hand, a cut-off write): kept for the user to look at, not
+        // written over by the next save.
+        // (The demo changes nothing of the user's: it leaves the file where it is.)
+        if !trayward_core::demo::active() {
+            let _ = std::fs::rename(path, path.with_extension("bad.json"));
+        }
+        Ok(Settings::new())
     }
 
     /// [`Prefs::read_from`], the defaults when it can't be read.
@@ -259,18 +263,16 @@ impl Prefs {
         Self::read_from(path).unwrap_or_default()
     }
 
-    /// The settings in `text` (the defaults when it isn't JSON), as [`Prefs::parse`] reads them.
+    /// The settings in `text` (the defaults when it isn't JSON), as they're read from the file.
     #[cfg(test)]
     fn from_json(text: &[u8]) -> Prefs {
-        Self::parse(text).unwrap_or_default()
+        serde_json::from_slice(text).map(Self::understood).unwrap_or_default()
     }
 
-    /// The settings in `text`: each one that can't be read (another version's choice, a typo) is
-    /// its default, and the others are kept: the next save doesn't lose them. `None` when `text`
-    /// isn't a JSON object at all.
-    fn parse(text: &[u8]) -> Option<Prefs> {
-        let Ok(serde_json::Value::Object(read)) = serde_json::from_slice(text) else { return None };
-        let mut kept = serde_json::Map::new();
+    /// The settings in `read`: each one that can't be read (another version's choice, a typo) is
+    /// its default, and the others are kept.
+    fn understood(read: Settings) -> Prefs {
+        let mut kept = Settings::new();
         for (key, value) in read {
             let mut one = kept.clone();
             one.insert(key.clone(), value.clone());
@@ -278,7 +280,7 @@ impl Prefs {
                 kept.insert(key, value);
             }
         }
-        Some(serde_json::from_value::<Prefs>(serde_json::Value::Object(kept)).unwrap_or_default().checked())
+        serde_json::from_value::<Prefs>(serde_json::Value::Object(kept)).unwrap_or_default().checked()
     }
 
     /// Each setting one of its choices: one that isn't is its default.
@@ -359,56 +361,56 @@ impl Prefs {
         // other's save.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let saved = Self::read_from(path)?;
-        let merged = after.changes_from(before).apply_to(&saved)?;
-        merged.save_to(path)?;
+        let mut file = Self::raw(path)?;
+        let changes = after.changes_from(before);
+        let mut merged = Self::understood(file.clone()).by_name()?;
+        merged.extend(changes.clone());
+        let merged = serde_json::from_value::<Prefs>(serde_json::Value::Object(merged)).map_err(|e| e.to_string())?;
+        let merged = merged.checked();
+        // What didn't change stays as it is in the file, also what this version doesn't understand.
+        for (key, value) in merged.by_name()? {
+            if changes.contains_key(&key) || !file.contains_key(&key) {
+                file.insert(key, value);
+            }
+        }
+        write(path, &file)?;
         Ok(merged)
     }
 
-    /// The settings that differ from `before`, by their names in the file.
-    fn changes_from(&self, before: &Prefs) -> Changes {
-        let (Ok(serde_json::Value::Object(now)), Ok(serde_json::Value::Object(then))) =
-            (serde_json::to_value(self), serde_json::to_value(before))
-        else {
-            return Changes(serde_json::Map::new());
-        };
-        Changes(now.into_iter().filter(|(key, value)| then.get(key) != Some(value)).collect())
+    /// The settings by their names in the file.
+    fn by_name(&self) -> Result<Settings, String> {
+        match serde_json::to_value(self).map_err(|e| e.to_string())? {
+            serde_json::Value::Object(all) => Ok(all),
+            _ => Ok(Settings::new()),
+        }
     }
 
-    /// Written beside the file and moved over it once on the disk, so an interrupted write (a
-    /// power cut) leaves the old file whole.
+    /// The settings that differ from `before`, by their names in the file.
+    fn changes_from(&self, before: &Prefs) -> Settings {
+        let (Ok(now), Ok(then)) = (self.by_name(), before.by_name()) else { return Settings::new() };
+        now.into_iter().filter(|(key, value)| then.get(key) != Some(value)).collect()
+    }
+
+    /// The file at `path` with these settings alone.
+    #[cfg(test)]
     fn save_to(&self, path: &Path) -> Result<(), String> {
-        let dir = path.parent().ok_or_else(no_folder)?;
-        let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        // A file of this program's own: the tray and the settings window may both save.
-        let new = path.with_extension(format!("json.{}.new", std::process::id()));
-        let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(dir)?;
-            let mut file = std::fs::File::create(&new)?;
-            std::io::Write::write_all(&mut file, &text)?;
-            file.sync_all()?;
-            std::fs::rename(&new, path)
-        };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&new);
-            format!("{}: {e}", path.display())
-        })
+        write(path, &self.by_name()?)
     }
 }
 
-/// Settings by their names in the file, with their new values.
-struct Changes(serde_json::Map<String, serde_json::Value>);
+/// Settings by their names in the file.
+type Settings = serde_json::Map<String, serde_json::Value>;
 
-impl Changes {
-    /// `saved` with these changes made.
-    fn apply_to(self, saved: &Prefs) -> Result<Prefs, String> {
-        let mut all = match serde_json::to_value(saved).map_err(|e| e.to_string())? {
-            serde_json::Value::Object(all) => all,
-            _ => serde_json::Map::new(),
-        };
-        all.extend(self.0);
-        serde_json::from_value::<Prefs>(serde_json::Value::Object(all)).map(Prefs::checked).map_err(|e| e.to_string())
-    }
+/// Written beside the file and moved over it once on the disk, so an interrupted write (a
+/// power cut) leaves the old file whole.
+fn write(path: &Path, settings: &Settings) -> Result<(), String> {
+    let dir = path.parent().ok_or_else(no_folder)?;
+    let text = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    // A file of this program's own: the tray and the settings window may both save.
+    let new = path.with_extension(format!("json.{}.new", std::process::id()));
+    os::create_private_dir(dir)
+        .and_then(|()| os::replace_file(path, &new, &text))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Why there's no settings file to read or write.
@@ -532,6 +534,27 @@ mod tests {
         assert_eq!(Prefs::load_from(&path), saved);
         // Nothing changed: nothing written but what's there.
         assert_eq!(Prefs::save_change_at(&path, &saved, &saved).unwrap(), saved);
+    }
+
+    /// After an update the older tray still runs while the new settings window saves: what the
+    /// tray saves then leaves what it doesn't know as it is.
+    #[test]
+    fn a_change_keeps_what_a_newer_version_saved() {
+        let folder = crate::test_bus::Dir::new("newer");
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, br#"{"new_switch": true, "language": "elvish", "sounds": false, "interval_secs": 45}"#)
+            .unwrap();
+        let before = Prefs::load_from(&path);
+        let after = Prefs { notifications: false, ..before.clone() };
+        assert_eq!(Prefs::save_change_at(&path, &before, &after).unwrap(), after);
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["new_switch"], true);
+        assert_eq!((&saved["language"], &saved["interval_secs"]), (&"elvish".into(), &45.into()));
+        assert_eq!((&saved["notifications"], &saved["sounds"]), (&false.into(), &false.into()));
+        // Chosen anew, it's this version's choice.
+        let german = Prefs { language: Language::German, ..after.clone() };
+        Prefs::save_change_at(&path, &after, &german).unwrap();
+        assert_eq!(Prefs::load_from(&path).language, Language::German);
     }
 
     /// A file that isn't JSON is set aside, not written over; the defaults until it's fixed.

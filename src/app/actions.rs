@@ -51,6 +51,13 @@ impl App {
         // view checks the switch): switched on again before their readers
         // noticed, they'd have nothing new to say.
         self.monitor_on.store(p.monitor.bits(), Ordering::Relaxed);
+        crate::sysmon::forget_off(p.monitor.bits());
+        // Switched off, they neither fail nor work.
+        for (on, area) in [(p.away && p.push.is_some(), "push"), (p.update_check, "update")] {
+            if !on {
+                crate::log::forget(area);
+            }
+        }
         if p.monitor.bits() == 0 {
             self.monitor.clear();
         }

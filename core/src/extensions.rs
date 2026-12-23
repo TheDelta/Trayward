@@ -502,7 +502,8 @@ fn read(dir: &Path, known: &mut HashMap<PathBuf, Known>) -> Snapshot {
         }
         // What was picked for it, in a file of its own beside it.
         if let Some(e) = read.as_mut().ok().filter(|e| !e.options.is_empty()) {
-            e.told = options::load(dir, &e.id, &mut e.options);
+            // One that can't be read now says nothing (and is written into, not over: `options`).
+            e.told = options::load(&options::path(dir, &e.id), &mut e.options).unwrap_or(None);
         }
         files.push(File { name, read });
     }
@@ -528,8 +529,15 @@ pub fn spawn(send: impl Fn(Snapshot) + Send + 'static, on: Arc<AtomicBool>, poke
     std::thread::spawn(move || {
         crate::os::background_thread();
         let mut reader = Reader::default();
+        let mut said_anew: Option<std::time::Instant> = None;
         loop {
-            let asked = poke.swap(false, Ordering::Relaxed);
+            // A pick that couldn't be saved shows as it was, and is tried again if it's still to be
+            // told: after a minute, not at once (that could fail again and again).
+            let anew = said_anew.is_none_or(|at| at.elapsed() >= EVERY) && options::take_failed();
+            if anew {
+                said_anew = Some(std::time::Instant::now());
+            }
+            let asked = poke.swap(false, Ordering::Relaxed) || anew;
             let snap = reader.snapshot(dir().filter(|_| on.load(Ordering::Relaxed)), asked);
             if asked || reader.last.as_ref() != Some(&snap) {
                 reader.last = Some(snap.clone());
@@ -568,7 +576,7 @@ impl Reader {
             return Snapshot::default();
         };
         if self.watch.is_none() {
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::os::create_private_dir(&dir);
             self.watch = DirWatch::new(&dir);
         }
         let every = if self.watch.is_some() { EVERY } else { EVERY_UNWATCHED };

@@ -58,8 +58,10 @@ npm run build    # builds the release only
 ```
 
 In WSL, with the repository on a Windows drive (`/mnt/w/…`), the same commands build and start it
-on Windows: Windows' cargo and PowerShell, reached from WSL. On other systems Trayward can't run,
-and they say so; there the core builds and its tests run (`cargo test -p trayward-core`).
+on Windows: Windows' cargo and PowerShell, reached from WSL. On other systems they only say
+that they start the Windows app; on Linux, build the Linux app
+(`cargo build --release -p trayward-linux`, [docs/linux.md](docs/linux.md)) and run its tests and the
+core's (`cargo test -p trayward-core -p trayward-linux`).
 
 The tools are found in `node_modules` and `.venv` automatically; nothing needs to be
 activated. In VS Code, accept the recommended extensions (`.vscode/extensions.json`)
@@ -108,7 +110,7 @@ before you start.
 ```powershell
 npm run check      # everything CI checks, then the tests
 npm run format     # only fix what can be fixed automatically (formatting, simple lint)
-npm test           # only the tests (Rust, the release scripts, the web companion's page)
+npm test           # only the tests (Rust, the add-on, the release scripts, the web page, the GNOME extension)
 npm run test:web   # only the page's tests, with their coverage
 npm run web-preview  # the web companion's page with made-up data on 127.0.0.1, for a browser
 ```
@@ -116,8 +118,8 @@ npm run web-preview  # the web companion's page with made-up data on 127.0.0.1, 
 `npm run check` runs rustfmt, Clippy (warnings are errors), the Rust docs (broken
 links in doc comments), cargo-deny (known vulnerabilities, licenses and sources of the
 crates), that every crate ships its license text, Prettier, markdownlint, CSpell, Ruff (lint and format), actionlint and zizmor
-(GitHub Actions), a line-ending check, the Rust tests, the release scripts' tests and the
-web companion's page's tests (Node's `node --test`)
+(GitHub Actions), a line-ending check, the Rust tests, the add-on's, the release scripts' tests and
+those of the web companion's page and the GNOME Shell extension (Node's `node --test`)
 (`scripts/check.mjs`). CI runs the same, with Rust on Windows on the oldest supported and
 the newest Rust, and Clippy on the core and the Linux app on Linux. What each
 workflow does, and what to do when one fails:

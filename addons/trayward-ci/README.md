@@ -29,9 +29,8 @@ queued and started, how long it waited, and how long it has been running.
 
 ## Setting it up
 
-It takes a Trayward newer than 0.4.0 (that one shows an error instead of so many rows) and has the
-version of the Trayward it was released with: take both from the same release. Release 0.4.0 has no
-download of it yet, the next one will.
+It needs Trayward 0.5.0 or newer (0.4.0 shows an error instead of so many rows) and has the version of
+the Trayward it was released with: take both from the same release.
 
 1. Download it from the [latest release](https://github.com/TheDelta/Trayward/releases/latest) and put it where
    you like:

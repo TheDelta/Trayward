@@ -51,7 +51,7 @@ fn set_at(path: &Path, on: bool, exe: impl FnOnce() -> Result<PathBuf, String>) 
 
 /// Points the entry, if there is one, at the tray's program as it is now: it moved (a package
 /// installed after a build), or the entry is from an older install. `Ok(true)` when it was
-/// changed. Only its `Exec` line: what the user changed in it by hand stays.
+/// changed. Only its `Exec` and `TryExec` lines: what the user changed in it by hand stays.
 pub fn renew() -> Result<bool, String> {
     let Some(path) = path() else { return Ok(false) };
     renew_at(&path, &PathBuf::from(crate::program::tray()?))
@@ -61,6 +61,7 @@ pub fn renew() -> Result<bool, String> {
 fn renew_at(path: &Path, exe: &Path) -> Result<bool, String> {
     let Ok(text) = std::fs::read_to_string(path) else { return Ok(false) };
     let exec = format!("Exec={}", quoted(&exe.to_string_lossy()));
+    let try_exec = try_exec(exe);
     let mut changed = false;
     let lines: Vec<&str> = text
         .lines()
@@ -68,6 +69,9 @@ fn renew_at(path: &Path, exe: &Path) -> Result<bool, String> {
             if line.starts_with("Exec=") && line != exec {
                 changed = true;
                 exec.as_str()
+            } else if line.starts_with("TryExec=") && line != try_exec {
+                changed = true;
+                try_exec.as_str()
             } else {
                 line
             }
@@ -84,9 +88,15 @@ fn entry(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName=Trayward\n\
          Comment=Your AI coding agents' usage limits and sessions\n\
-         Exec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        quoted(&exe.to_string_lossy())
+         Exec={}\n{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        quoted(&exe.to_string_lossy()),
+        try_exec(exe)
     )
+}
+
+/// The line that has the desktop pass the entry over once the program is gone (its package removed).
+fn try_exec(exe: &Path) -> String {
+    format!("TryExec={}", exe.to_string_lossy().replace('\\', "\\\\"))
 }
 
 /// An `Exec` argument as the Desktop Entry specification wants it: in double quotes,
@@ -133,7 +143,8 @@ mod tests {
         let path = dir.join("autostart").join("trayward.desktop");
         let exe = || Ok(PathBuf::from("/usr/bin/trayward"));
         set_at(&path, true, exe).unwrap();
-        assert!(std::fs::read_to_string(&path).unwrap().contains("Exec=\"/usr/bin/trayward\""));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nExec=\"/usr/bin/trayward\"\nTryExec=/usr/bin/trayward\n"), "{text}");
         set_at(&path, false, exe).unwrap();
         assert!(!path.exists());
         // Off twice is still off; no program found: nothing written, and why.
