@@ -103,8 +103,6 @@ const POSTED_WEB_TYPED: u32 = 24;
 const POSTED_LIVE_DIALOG: u32 = 25;
 const POSTED_LIVE_ANSWERED: u32 = 26;
 const POSTED_WEB_DIALOG: u32 = 27;
-/// How often the update check asks GitHub.
-const UPDATE_EVERY_SECS: i64 = 24 * 3600;
 /// Kept statistics are saved this long after start, then this often.
 const KEEP_AFTER: Duration = Duration::from_secs(60);
 const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -407,6 +405,8 @@ struct App {
     /// The update check is asking right now; or why it couldn't.
     update_checking: bool,
     update_error: Option<String>,
+    /// Limits free again while it was quiet, told afterwards.
+    free_held: crate::alerts::Held,
     /// Codex's limits and sessions, while Codex is on.
     codex: codex::Snapshot,
     /// The Codex reader looks only while this is set.

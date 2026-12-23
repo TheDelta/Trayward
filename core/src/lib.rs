@@ -39,6 +39,7 @@ pub mod resume;
 pub mod rich;
 pub mod sessions;
 pub mod setup;
+pub mod snooze;
 pub mod sounds;
 pub mod stats;
 pub mod status;

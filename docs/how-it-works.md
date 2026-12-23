@@ -1636,6 +1636,10 @@ restart the release shows again only while it's newer than the running version, 
 switched off it doesn't show at all. The bubble waits for the first seconds after a start. The demo
 never asks: it makes up a newer release, to show where one appears.
 
+On Linux it's the same check (`core/src/update.rs`: when it's due, what it says), switched off on
+the General page. There the release shows as the flyout's last lines, in the tooltip and in the menu,
+and a notification tells about it once per version.
+
 ## Taskbar placement
 
 Windows 11 has no supported way to add things to the taskbar. The widget is a small transparent
@@ -1799,6 +1803,7 @@ The core, in `core/src/`:
 | `web/site.rs`      | The page's files, built in, and its texts in the app's language                                                                                       |
 | `terminal/`        | Keys in a session's terminal: the checks before and after each key, tmux, screen, kitty and WezTerm panes, jobs                                       |
 | `alerts.rs`        | When limit warnings, "free again", the countdown and the weekly summary come                                                                          |
+| `snooze.rs`        | Notifications held back for a while: the menus' choices, until when                                                                                   |
 | `sounds.rs`        | Which notifications play a sound, one for several of a moment                                                                                         |
 | `gpg.rs`           | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                                                   |
 | `status.rs`        | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                                                     |

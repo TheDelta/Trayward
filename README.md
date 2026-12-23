@@ -573,7 +573,8 @@ of its own.
 
 **On Linux** (experimental) the same goes, but for:
 
-- **No update check:** your distribution's packages update it, so `api.github.com` isn't asked.
+- **Update check:** switched off on the General page of the settings; it's asked in the same way, and
+  your distribution's tools or a downloaded package install the new version.
 - **Network:** through the proxy your environment names (`https_proxy`, `no_proxy`), if it does.
 - **Writes** its preferences to `~/.config/trayward`, the rest to `~/.local/share/trayward` (the
   state, kept statistics, your extensions' folder, and the web companion's certificates and keys, as

@@ -554,6 +554,7 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
         |p, v| p.interval_secs = v,
     ));
     general.add(&start_at_login(s));
+    general.add(&update_check(s));
     general.add(&language_choice(s));
     // What the first start showed; the window takes this one's place (`show`).
     let again = adw::ActionRow::builder()
@@ -671,6 +672,19 @@ fn show_quietly(row: &adw::SwitchRow, quiet: &Rc<Cell<bool>>, on: bool) {
     quiet.set(true);
     row.set_active(on);
     quiet.set(false);
+}
+
+/// The update check: once a day, and now with its button; how it stands as the tray last looked.
+fn update_check(s: &Settings) -> adw::SwitchRow {
+    let row = s.switch(t("Check for updates"), "", |p| p.update_check, |p, v| p.update_check = v);
+    let button = gtk::Button::builder().label(t("Check now")).valign(gtk::Align::Center).build();
+    button.connect_clicked(|_| super::tray_call(super::TRAY_APP, "CheckUpdate", None));
+    let icon = gtk::Image::new();
+    row.add_suffix(&icon);
+    row.add_suffix(&button);
+    let shown = row.clone();
+    super::follow_state(&row, move |state| super::show_status(&shown, &icon, &state.update));
+    row
 }
 
 /// Start at login: the XDG autostart entry.

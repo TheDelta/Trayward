@@ -41,6 +41,7 @@ impl Test {
             switch: None,
             // Nothing of VS Code's on this PC is read.
             archived: || None,
+            ask_update: |_| Ok(None),
             keyring: false,
             mqtt: mqtt::Publisher::new(mqtt),
             readers: Readers { codex: flag(), copilot: flag(), quota: flag(), poke: flag() },
@@ -819,4 +820,57 @@ fn last_weeks_summary_is_counted_once_when_due() {
     t.app.prefs.week_summary = false;
     t.app.summarize_week_at(this_monday + 7 * 86_400 + 10 * 3600);
     assert_eq!(t.app.week_pending, None);
+}
+
+#[test]
+fn a_snooze_holds_back_and_ends() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.act(Action::Snooze(30));
+    assert!(t.app.snoozed().is_some_and(|until| until > now() + 1700));
+    assert_eq!(t.app.sound(Kind::Done), Sound::Silent);
+    // The 5-hour limit resets while it's snoozed, and fresh numbers come.
+    let limit = |used, resets_at| Usage {
+        five_hour: Some(usage::Limit { used, resets_at: Some(resets_at) }),
+        ..Usage::default()
+    };
+    t.app.saved.usage = Some(limit(95.0, now() - 5));
+    t.app.announce_freed(&t.conn);
+    t.app.saved.usage = Some(limit(3.0, now() + 5 * 3600));
+    t.app.announce_freed(&t.conn);
+    assert!(t.shown.lock().unwrap().is_empty());
+    // Resumed: told then, as it's still free.
+    t.app.act(Action::Resume);
+    assert_eq!(t.app.snoozed(), None);
+    t.app.announce_freed(&t.conn);
+    assert!(t.shown(1).iter().any(|s| s.contains("The 5-hour limit is free again")));
+    // One that ran out is forgotten.
+    t.app.saved.snoozed_until = Some(now() - 1);
+    t.app.end_snooze();
+    assert_eq!(t.app.saved.snoozed_until, None);
+}
+
+#[test]
+fn asks_for_a_newer_release_once_a_day() {
+    let release = || Release { version: "99.0.0".into(), url: format!("{}/releases/tag/v99.0.0", update::REPO_URL) };
+    // Notifications off: what's told with one is tried in `notify.rs`.
+    let Some(mut t) = Test::new(Prefs { notifications: false, ..Prefs::default() }) else { return };
+    t.app.ask_update = |_| Err("no network".into());
+    t.app.check_update(false);
+    assert!(t.app.update_checking);
+    let answer = t.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    t.app.handle(answer, &t.conn);
+    assert_eq!(t.app.update_error.as_deref(), Some("no network"));
+    // Asked a moment ago: not again by itself, but when the user asks.
+    t.app.check_update(false);
+    assert!(!t.app.update_checking);
+    t.app.check_update(true);
+    assert!(t.app.update_checking);
+    let _ = t.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    t.app.handle(Event::Update(Box::new(Ok(Some(release())))), &t.conn);
+    assert_eq!((t.app.new_update(), t.app.update_error.as_ref()), (Some(&release()), None));
+    // Skipped: only shown; switched off: not even that, but kept.
+    t.app.act(Action::SkipUpdate("99.0.0".into()));
+    assert!(t.app.new_update().is_none() && t.app.shown_update().is_some());
+    t.app.prefs.update_check = false;
+    assert!(t.app.shown_update().is_none() && t.app.saved.update.is_some());
 }

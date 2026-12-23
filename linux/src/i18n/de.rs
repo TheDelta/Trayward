@@ -25,6 +25,8 @@ pub const DE: Table = &[
     ("Trayward is running already.", "Trayward läuft schon."),
     ("No tray found yet. The icon shows once there is one; on GNOME, turn on Trayward's extension (docs/linux.md).", "Noch kein Tray gefunden. Das Symbol erscheint, sobald es eins gibt; unter GNOME die Erweiterung von Trayward einschalten (docs/linux.md)."),
     // From autostart.rs:
+    ("Check for updates", "Nach Updates suchen"),
+    ("Check now", "Jetzt prüfen"),
     ("Start at login", "Beim Anmelden starten"),
     ("There's no folder for settings (HOME isn't set)", "Es gibt keinen Ordner für Einstellungen (HOME ist nicht gesetzt)"),
     // From hooks.rs:

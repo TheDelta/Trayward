@@ -248,6 +248,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   export.rs          the statistics' lists as CSV, the same in both apps: the file's name, text kept from
                      running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
+  snooze.rs          notifications held back for a while: the menus' choices, until when
   sounds.rs          which notifications play a sound, one for several of a moment
   percent.rs         percent-encoded addresses (%20) undone
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked

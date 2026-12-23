@@ -897,10 +897,10 @@ pub fn render<'a>(
         y += 6.0;
     }
     if let Some(u) = &m.update {
-        let label = f("Trayward {0} is out: what's new", &[&u.version]);
+        let label = u.flyout_line();
         let h = link(&g, &mut hits, pal, &label, Some(DOWNLOAD), y, Action::Open(u.url.clone()))?;
         hits.help(t("Opens its page on GitHub: what's new and the download"));
-        dismiss(&g, &mut hits, pal, y, h, Action::SkipUpdate(u.version.clone()), t("Skip this version"))?;
+        dismiss(&g, &mut hits, pal, y, h, Action::SkipUpdate(u.version.clone()), crate::update::skip())?;
         hits.help(t("Hides it until a newer one is out; Settings → About still has it"));
         y += h;
     }

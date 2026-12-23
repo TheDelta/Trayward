@@ -41,7 +41,7 @@ and pull requests, the mailbox, your own extensions and the GPG key, in Windows'
 colours as your desktop's style says. Pointing at a day says what it used of its budget, and at a
 session shows the button for its live view. Pointing at
 Trayward in the top bar shows the tooltip Windows' widget has: the limits, today's budget, the
-sessions. **More** at the bottom has the switches (Notifications,
+sessions. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
 Claude Code hooks, Start at login), Pair a phone and Quit. It also brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
@@ -170,7 +170,9 @@ Turn on **Start at login** in its menu to keep it: that writes
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
   and when a nearly used-up limit is free again; on Monday from 08:00, last week's summary
   (prompts, tokens written, API value, the time Claude worked), as on Windows. Turn them off in
-  the menu.
+  the menu, or **Snooze notifications** there for 30 minutes, 1 or 2 hours or until 08:00: no
+  notifications, sounds or pushes until then. Limit warnings, a new version and a limit that got
+  free again (if it still is) come afterwards.
 - **Sounds** with them: when a session needs you or is done, and when a limit is free again,
   from your desktop's sound theme (`message-new-instant`, `complete`), which the desktop plays.
   One sound for several sessions at once, as on Windows; a switch in the settings turns them
@@ -338,8 +340,14 @@ with **Unlock…** to ask for its password again. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
 `~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
-network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`. Unlike
-on Windows, there's no update check: your distribution's packages update it.
+network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`; and, once a
+day, GitHub for a newer Trayward:
+
+**A newer version** shows in the flyout, the tooltip and the menu, and once in a notification, whose
+click opens its page on GitHub. Nothing is downloaded or installed: that stays with your package
+manager or the package on that page. **Skip this version** hides it until a newer one is out (the
+menu still has it). **Check for updates** on the General page switches the check off and says how it
+stands; **Check now** asks at once.
 
 **Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
 do: `https_proxy` (or `HTTPS_PROXY`) for HTTPS, `http_proxy` for a push service over plain HTTP,
@@ -394,8 +402,7 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
 - **Some of Windows' settings**: the daily budget and each day's own (a week is always split
-  over the days to come), simulating a 5-hour limit, the countdown before a limit resets,
-  snoozing notifications for a while (they're on or off), keeping statistics after transcripts
+  over the days to come), simulating a 5-hour limit, the countdown before a limit resets, keeping statistics after transcripts
   are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
   for "free again" and Fable's limit, and how often the sessions are checked.
 - **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,

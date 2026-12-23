@@ -115,6 +115,8 @@ pub struct Prefs {
     pub own_extensions: bool,
     /// The extensions switched on, by their id (a new one is off).
     pub extensions_on: Vec<String>,
+    /// Once a day, GitHub is asked for a newer Trayward (nothing is downloaded).
+    pub update_check: bool,
     pub language: Language,
     /// What these settings have been through ([`trayward_core::welcome::SETTINGS_VERSION`]); 0: a first
     /// start, or a Trayward from before it was kept.
@@ -156,6 +158,7 @@ impl Default for Prefs {
             mailbox_dir: None,
             own_extensions: false,
             extensions_on: Vec::new(),
+            update_check: true,
             language: Language::System,
             settings_version: 0,
         }
@@ -342,7 +345,7 @@ mod tests {
     fn missing_settings_are_the_windows_apps_defaults() {
         let p = Prefs::from_json(b"");
         assert_eq!(p, Prefs::default());
-        assert!(p.notifications && p.hide_archived && p.warn_pace && p.week_summary && p.sounds);
+        assert!(p.update_check && p.notifications && p.hide_archived && p.warn_pace && p.week_summary && p.sounds);
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 90));
         // Away mode is off until switched on, and sends no replies.
         assert!(!p.away && p.away_done && !p.away_reply && !p.away_cache && p.away_minutes == 10);

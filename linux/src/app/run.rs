@@ -189,7 +189,9 @@ impl App {
         }));
         let prefs = Prefs::load();
         let readers = Readers::spawn(&prefs, &events);
-        let saved = store::load();
+        let mut saved = store::load();
+        // Found before an update to it: nothing to point at any more.
+        saved.update = saved.update.filter(|r| update::still_newer(r, VERSION));
         let forges = Forges::spawn(prefs.forge, &events);
         // The mailbox is looked for above the sessions' folders, as merge requests are asked for.
         let mail = files::Mail::spawn(&prefs, forges.folders.clone(), saved.mailbox_found.clone(), &events);
@@ -226,6 +228,7 @@ impl App {
             // Not in the demo, whose sessions' processes are made up.
             switch: if demo::active() { None } else { switch::way() },
             archived: vscode_state::archived_sessions,
+            ask_update: update::check,
             keyring: true,
             saved,
             prefs,

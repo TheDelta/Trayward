@@ -122,29 +122,17 @@ impl App {
     /// widget's and the sidebar's dots, the tooltip and the bubble; About and the menu
     /// keep a skipped one ([`shown_update`](Self::shown_update)).
     pub(super) fn new_update(&self) -> Option<&crate::update::Release> {
-        self.shown_update().filter(|u| self.update_skipped.as_deref() != Some(u.version.as_str()))
+        crate::update::to_tell(self.shown_update(), self.update_skipped.as_deref())
     }
 
     /// What Settings → About says about updates.
     fn update_status(&self) -> settings_window::Status {
-        use settings_window::{Status, Tone};
-        if self.update_checking {
-            return Status::new(Tone::Busy, i18n::t("Checking…"));
-        }
-        // Worth knowing, nothing wrong: blue, like the sidebar's dot.
-        if let Some(u) = self.shown_update() {
-            return Status::new(Tone::Info, i18n::f("Version {0} is out", &[&u.version]));
-        }
-        if crate::demo::active() {
-            return Status::new(Tone::Plain, i18n::t("The demo doesn't check"));
-        }
-        if let Some(e) = &self.update_error {
-            return Status::new(Tone::Warn, i18n::f("Couldn't check: {0}", &[e]));
-        }
-        match self.update_checked {
-            Some(t) => Status::new(Tone::Good, i18n::f("Up to date · checked {0}", &[&timefmt::local_time(t, true)])),
-            None => Status::new(Tone::Plain, i18n::t("Not checked yet")),
-        }
+        crate::update::status(
+            self.update_checking,
+            self.shown_update(),
+            self.update_error.as_deref(),
+            self.update_checked,
+        )
     }
 
     /// The widget's tooltip: limits with reset times, plan and sessions.
@@ -226,7 +214,8 @@ impl App {
         let sessions = if parts.is_empty() { i18n::t("None active").to_string() } else { parts.join(" · ") };
         rows.push((i18n::t("Sessions").to_string(), sessions));
         if let Some(until) = self.snoozed_until.filter(|u| *u > t) {
-            rows.push((i18n::t("Snoozed").to_string(), i18n::f("until {0}", &[&timefmt::local_time(until, true)])));
+            let (label, line) = crate::snooze::row(until);
+            rows.push((label.to_string(), line));
         } else if self.prefs.muted {
             rows.push((i18n::t("Sounds").to_string(), i18n::t("Muted").to_string()));
         }
@@ -236,7 +225,7 @@ impl App {
         }
         // A newer release: what the widget's dot is.
         if let Some(u) = self.new_update() {
-            rows.push(("Trayward".to_string(), i18n::f("Version {0} is out", &[&u.version])));
+            rows.push(("Trayward".to_string(), u.line()));
         }
         // The user's own extensions, each under a line and its label, as in the flyout;
         // out of date, the label says so and the rows are left out.

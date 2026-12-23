@@ -223,6 +223,30 @@ pub const DE: Table = &[
     ("Gotify priority", "Gotify-Priorität"),
     // From sessions.rs:
     ("{0} is done", "{0} ist fertig"),
+    // From snooze.rs:
+    ("Snoozed", "Pausiert"),
+    ("until {0}", "bis {0}"),
+    ("Snooze notifications", "Benachrichtigungen pausieren"),
+    ("Snoozed until {0}: resume", "Pausiert bis {0}: fortsetzen"),
+    ("30 minutes", "30 Minuten"),
+    ("1 hour", "1 Stunde"),
+    ("2 hours", "2 Stunden"),
+    ("Until tomorrow morning", "Bis morgen früh"),
+    // From update.rs:
+    ("Trayward {0} is out", "Trayward {0} ist da"),
+    ("Click for what's new and the download", "Klick für Neuigkeiten und den Download"),
+    ("The demo doesn't check", "Die Demo prüft nicht"),
+    ("Couldn't check: {0}", "Prüfen ging nicht: {0}"),
+    ("Up to date · checked {0}", "Aktuell · geprüft {0}"),
+    ("Not checked yet", "Noch nicht geprüft"),
+    ("Trayward {0} is out: what's new", "Trayward {0} ist da: was ist neu"),
+    ("Skip this version", "Diese Version überspringen"),
+    ("Version {0} is out: download", "Version {0} ist da: herunterladen"),
+    ("Version {0} is out", "Version {0} ist da"),
+    (
+        "Opens its page on GitHub: what's new and the download",
+        "Öffnet ihre Seite auf GitHub: Neuigkeiten und der Download",
+    ),
     // From status.rs:
     (
         "Your keyring is locked: what Trayward keeps there is used once it's unlocked",

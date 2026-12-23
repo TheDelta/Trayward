@@ -13,9 +13,10 @@ use trayward_core::forge::{self, Checks};
 use trayward_core::gpg::Countdown;
 use trayward_core::sessions::{self, Status};
 use trayward_core::transcripts::Fill;
+use trayward_core::update::{self, Release};
 use trayward_core::usage::Limit;
 use trayward_core::web::data::{self, Provider};
-use trayward_core::{mailbox, timefmt};
+use trayward_core::{mailbox, snooze, timefmt};
 
 /// The rows shown of the user's own merge and pull requests, as on Windows.
 const MAX_MINE: usize = 6;
@@ -84,6 +85,10 @@ pub struct State<'a> {
     /// The system monitor's values: name and value.
     pub monitor: Vec<(String, String)>,
     pub gpg: Option<Countdown>,
+    /// Until when notifications are snoozed, while they are.
+    pub snoozed_until: Option<i64>,
+    /// A newer release to point at.
+    pub update: Option<&'a Release>,
     /// The settings and statistics windows can be opened.
     pub windows: bool,
 }
@@ -152,12 +157,24 @@ pub fn build(s: &State) -> Flyout {
     let statuses = s.sessions.iter().map(|r| r.row.state);
     let sessions: Vec<Value> = s.sessions.iter().map(|r| session(r, s.now, &mut clicks)).collect();
     let mut sections = Vec::new();
+    if let Some(until) = s.snoozed_until {
+        let line = json!({ "label": snooze::resume_line(until), CLICK: clicks.add(Action::Resume) });
+        sections.push(json!({ "rows": [line] }));
+    }
     if !s.mine.is_empty() {
         sections.push(mine(s.mine, &mut clicks));
     }
     sections.extend(s.mailbox.filter(|m| m.root.is_some()).map(|m| inboxes(m, s.now, &mut clicks)));
     sections.extend(s.extensions.iter().filter(|e| !e.flyout.is_empty()).map(|e| extension(e, s.now)));
     sections.extend(s.gpg.as_ref().map(gpg));
+    // As on Windows a newer release comes last: what's new, and the way to pass it over.
+    if let Some(release) = s.update {
+        let new = json!({
+            "label": release.flyout_line(), "strong": true, CLICK: clicks.add(Action::Link(release.url.clone())),
+        });
+        let skip = clicks.add(Action::SkipUpdate(release.version.clone()));
+        sections.push(json!({ "rows": [new, { "about": update::skip(), CLICK: skip }] }));
+    }
     let body = json!({
         "title": t("Usage"),
         "more": t("More"),
@@ -216,6 +233,13 @@ fn tip(s: &State) -> Vec<Value> {
     if let (Some(_), Some(at)) = (&s.error, s.updated_at) {
         let when = timefmt::local_time(at, true);
         rows.push(row(t("Updated"), f("{0} (refresh failed)", &[&when]), "warn"));
+    }
+    if let Some(until) = s.snoozed_until {
+        let (label, line) = snooze::row(until);
+        rows.push(row(label, line, "plain"));
+    }
+    if let Some(release) = s.update {
+        rows.push(row("Trayward", release.line(), "plain"));
     }
     for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
         rows.push(json!({ "rule": true }));
@@ -544,6 +568,8 @@ mod tests {
             mailbox: None,
             extensions: &[],
             monitor: Vec::new(),
+            snoozed_until: None,
+            update: None,
             gpg: None,
             windows: true,
         }
@@ -583,6 +609,20 @@ mod tests {
     }
 
     /// The weekly limit with its days and forecast; the others with a plain bar.
+    #[test]
+    fn shows_a_newer_release_last_and_a_snooze_first() {
+        lang::set(Choice::English);
+        let release = Release { version: "0.5.0".into(), url: "https://github.com/x".into() };
+        let flyout = build(&State { update: Some(&release), snoozed_until: Some(NOW + 60), ..empty() });
+        let v = flyout.json(|a| Some(if matches!(a, Action::SkipUpdate(_)) { 7 } else { 8 }));
+        let sections = v["sections"].as_array().unwrap();
+        assert_eq!(sections[0]["rows"][0]["id"], 8);
+        let last = &sections[sections.len() - 1]["rows"];
+        assert_eq!(last[0]["label"], "Trayward 0.5.0 is out: what's new");
+        assert_eq!((&last[1]["about"], &last[1]["id"]), (&"Skip this version".into(), &7.into()));
+        assert!(v["tip"].as_array().unwrap().iter().any(|r| r["value"] == "Version 0.5.0 is out"));
+    }
+
     #[test]
     fn limits_show_as_on_windows() {
         lang::set(Choice::English);

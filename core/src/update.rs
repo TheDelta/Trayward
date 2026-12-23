@@ -1,6 +1,9 @@
 //! The update check: once a day (Settings → About), the newest release of
 //! Trayward on GitHub. It only reads: nothing is downloaded or installed.
 
+use crate::i18n::{f, t};
+use crate::status::{Status, Tone};
+use crate::timefmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -8,6 +11,14 @@ use serde_json::Value;
 /// test of the app checks it): this crate's own `Cargo.toml` has neither that nor
 /// the app's version, so neither is read from it.
 pub const REPO_URL: &str = "https://github.com/TheDelta/Trayward";
+
+/// How often GitHub is asked.
+const EVERY_SECS: i64 = 24 * 3600;
+
+/// Whether GitHub is to be asked again at `now`: a day after it was `checked`.
+pub fn due(checked: Option<i64>, now: i64) -> bool {
+    timefmt::due(checked, EVERY_SECS, now)
+}
 
 /// The licenses of the crates a version is built from: a file of its release
 /// (`scripts/licenses.py` makes it, the Release workflow attaches it).
@@ -24,6 +35,66 @@ pub struct Release {
     pub version: String,
     /// Its page on GitHub: what's new and the download.
     pub url: String,
+}
+
+impl Release {
+    /// The notification's headline.
+    pub fn headline(&self) -> String {
+        f("Trayward {0} is out", &[&self.version])
+    }
+
+    /// The flyout's line, which opens its page.
+    pub fn flyout_line(&self) -> String {
+        f("Trayward {0} is out: what's new", &[&self.version])
+    }
+
+    /// The menu's line, which opens its page.
+    pub fn menu_line(&self) -> String {
+        f("Version {0} is out: download", &[&self.version])
+    }
+
+    /// A short line under Trayward's name (the tooltip, the settings).
+    pub fn line(&self) -> String {
+        f("Version {0} is out", &[&self.version])
+    }
+}
+
+/// The notification's second line: what a click on it does.
+pub fn detail() -> &'static str {
+    t("Click for what's new and the download")
+}
+
+/// The flyout's and the menu's word for [`Release`]s passed over: the version isn't pointed at
+/// again, a newer one is.
+pub fn skip() -> &'static str {
+    t("Skip this version")
+}
+
+/// The release to point at: the one `shown`, unless the user `skipped` it.
+pub fn to_tell<'a>(shown: Option<&'a Release>, skipped: Option<&str>) -> Option<&'a Release> {
+    shown.filter(|u| skipped != Some(u.version.as_str()))
+}
+
+/// How the update check stands, for the settings: under way, the release `shown`, why the last
+/// one failed (`error`), or when it was last `checked`.
+pub fn status(checking: bool, shown: Option<&Release>, error: Option<&str>, checked: Option<i64>) -> Status {
+    if checking {
+        return Status::new(Tone::Busy, t("Checking…"));
+    }
+    // Worth knowing, nothing wrong: blue.
+    if let Some(u) = shown {
+        return Status::new(Tone::Info, u.line());
+    }
+    if crate::demo::active() {
+        return Status::new(Tone::Plain, t("The demo doesn't check"));
+    }
+    if let Some(e) = error {
+        return Status::new(Tone::Warn, f("Couldn't check: {0}", &[&e]));
+    }
+    match checked {
+        Some(at) => Status::new(Tone::Good, f("Up to date · checked {0}", &[&timefmt::local_time(at, true)])),
+        None => Status::new(Tone::Plain, t("Not checked yet")),
+    }
 }
 
 /// `1.2.3` or `v1.2.3`; pre-releases (`1.2.3-rc.1`) don't count.
@@ -78,7 +149,7 @@ pub fn check(current: &str) -> Result<Option<Release>, String> {
         // Nothing released yet; or the project moved (a redirect, which isn't
         // followed): nothing to tell rather than an error every day.
         404 | 301 | 302 | 307 | 308 => Ok(None),
-        s => Err(crate::i18n::f("GitHub answered {0}", &[&s])),
+        s => Err(f("GitHub answered {0}", &[&s])),
     }
 }
 
@@ -94,6 +165,26 @@ mod tests {
             assert_eq!(version(bad), None, "{bad}");
         }
         assert!(version("0.10.0") > version("0.9.9"));
+    }
+
+    #[test]
+    fn says_how_it_stands_and_leaves_a_skipped_one_out() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let r = Release { version: "0.5.0".into(), url: format!("{REPO_URL}/releases/tag/v0.5.0") };
+        assert_eq!(to_tell(Some(&r), None), Some(&r));
+        assert_eq!(to_tell(Some(&r), Some("0.4.9")), Some(&r));
+        assert_eq!(to_tell(Some(&r), Some("0.5.0")), None);
+        let tone = |s: Status| s.tone;
+        assert_eq!(tone(status(true, Some(&r), None, None)), Tone::Busy);
+        assert_eq!(status(false, Some(&r), Some("no network"), None), Status::new(Tone::Info, "Version 0.5.0 is out"));
+        assert_eq!(status(false, None, Some("no network"), Some(1)).text, "Couldn't check: no network");
+        assert_eq!(tone(status(false, None, None, Some(1_794_490_000))), Tone::Good);
+        assert_eq!(tone(status(false, None, None, None)), Tone::Plain);
+        assert!(due(None, 1_794_490_000) && !due(Some(1_794_490_000), 1_794_490_000 + 3600));
+        assert!(due(Some(1_794_490_000), 1_794_490_000 + EVERY_SECS));
+        assert_eq!(r.headline(), "Trayward 0.5.0 is out");
+        assert!(r.flyout_line().starts_with(&r.headline()) && r.menu_line().starts_with(&r.line()));
+        assert!(!detail().is_empty() && !skip().is_empty());
     }
 
     #[test]
