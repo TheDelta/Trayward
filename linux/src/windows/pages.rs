@@ -92,21 +92,27 @@ pub fn opens_on(asked: &str, p: &Prefs) -> &'static str {
     }
 }
 
-/// Where page `name`'s help is.
+/// The Welcome window's help.
+const WELCOME_HELP: (&str, &str) = ("docs/linux.md", "The Welcome window");
+
+/// Where page `name`'s help is (or the Welcome window's).
 pub fn help_url(name: &str) -> Option<String> {
-    page(name).map(|p| trayward_core::docs::url(p.help.0, p.help.1))
+    let (file, heading) = if name == WELCOME { WELCOME_HELP } else { page(name)?.help };
+    Some(trayward_core::docs::url(file, heading))
 }
 
 /// The windows, by the name the tray starts the program with.
 pub const SETTINGS: &str = "settings";
 pub const STATISTICS: &str = "statistics";
+/// The Welcome window.
+pub const WELCOME: &str = "welcome";
 /// Pairing a phone with the web companion.
 pub const PAIR: &str = "pair";
 /// A session's live view: `live <session id>`.
 pub const LIVE: &str = "live";
 
-/// Which window the arguments ask for: the settings unless it's the statistics, a live view or
-/// pairing; a page of the settings by its name (`web`) opens them on it. The first argument is
+/// Which window the arguments ask for: the settings unless it's the statistics, a live view, pairing
+/// or Welcome; a page of the settings by its name (`web`) opens them on it. The first argument is
 /// the program's own name.
 pub fn which(args: &[String]) -> &'static str {
     let asks = |name: &str| args.iter().skip(1).any(|a| a == name);
@@ -116,6 +122,8 @@ pub fn which(args: &[String]) -> &'static str {
         LIVE
     } else if asks(PAIR) {
         PAIR
+    } else if asks(WELCOME) {
+        WELCOME
     } else {
         PAGES.iter().map(|p| p.name).find(|p| asks(p)).unwrap_or(SETTINGS)
     }
@@ -167,12 +175,12 @@ mod tests {
         );
         assert_eq!(help_url("nonsense"), None);
         // Each heading is there, in the file it names.
-        for page in PAGES {
-            let doc = match page.help.0 {
+        for (file, heading) in PAGES.iter().map(|p| p.help).chain([WELCOME_HELP]) {
+            let doc = match file {
                 "docs/linux.md" => include_str!("../../../docs/linux.md"),
                 _ => include_str!("../../../docs/settings.md"),
             };
-            assert!(doc.lines().any(|l| l.trim_start_matches('#').trim() == page.help.1), "{}", page.help.1);
+            assert!(doc.lines().any(|l| l.trim_start_matches('#').trim() == heading), "{heading}");
         }
     }
 
@@ -183,6 +191,7 @@ mod tests {
         assert_eq!(which(&args(&["trayward-gtk", "--demo", "statistics"])), STATISTICS);
         assert_eq!(which(&args(&["trayward-gtk", "settings"])), SETTINGS);
         assert_eq!(which(&args(&["trayward-gtk", "pair"])), PAIR);
+        assert_eq!(which(&args(&["trayward-gtk", "welcome", "--demo"])), WELCOME);
         assert_eq!(which(&args(&["trayward-gtk", "web"])), "web");
         assert_eq!(which(&args(&["trayward-gtk", "extensions"])), "extensions");
         assert_eq!(which(&args(&["trayward-gtk", "custom"])), "custom");

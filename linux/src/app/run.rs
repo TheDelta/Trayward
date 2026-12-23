@@ -160,6 +160,7 @@ fn run(demo: bool) -> Result<(), String> {
             "No tray found yet. The icon shows once there is one; on GNOME, turn on Trayward's extension (docs/linux.md).",
         ));
     }
+    app.greet(trayward_core::welcome::asked(std::env::args().skip(1)));
     let ended = app.run(&conn, &item, &received);
     // However it ended (Quit, a signal, the session's bus gone at logout): saved now.
     app.save();

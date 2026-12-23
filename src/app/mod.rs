@@ -1043,14 +1043,7 @@ impl App {
                 self.flyout.hide();
                 // The folders may be on a slow drive: looked up on a thread, shown when known.
                 let ctl = SendHwnd::new(self.ctl);
-                std::thread::spawn(move || {
-                    let agents = settings_window::Agents {
-                        claude: usage::config_dir().is_dir(),
-                        codex: codex::home().is_some(),
-                        copilot: copilot::home().is_some(),
-                    };
-                    post_boxed(ctl, POSTED_PROVIDERS, agents)
-                });
+                std::thread::spawn(move || post_boxed(ctl, POSTED_PROVIDERS, crate::welcome::Agents::find()));
                 self.autostart = settings::autostart();
                 let model = self.settings_model();
                 let (anchor, dpi) = self.widgets.anchor().unwrap_or((RECT::default(), 96));

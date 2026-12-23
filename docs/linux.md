@@ -350,6 +350,16 @@ address go to it as its login and are never shown. Each exchange has a minute at
 Windows, Trayward doesn't check whether a server's certificate was revoked: OpenSSL doesn't ask
 the authorities' revocation lists by itself.
 
+### The Welcome window
+
+On its first start, and once after an update from a Trayward without it, Trayward opens its Welcome
+window, as on Windows: what it does, which AI coding agents it found on your PC, and the settings
+worth a look on day one: **Start at login**, **Claude Code hooks** (where Claude Code is used),
+**Notifications**, **Sounds** and **Language**. They're the same settings as on the General page, and
+nothing is switched on unless you click it. **Get started** closes the window, **All settings** goes
+on to the settings. **Show** under Welcome on the General page opens it again, and so does
+`trayward --welcome` on start (with `--demo` too). It needs `trayward-gtk`, as every window does.
+
 ## Uninstall
 
 1. In the menu, turn **Claude Code hooks** off (removes them from `~/.claude/settings.json`)

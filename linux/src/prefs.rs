@@ -116,6 +116,9 @@ pub struct Prefs {
     /// The extensions switched on, by their id (a new one is off).
     pub extensions_on: Vec<String>,
     pub language: Language,
+    /// What these settings have been through ([`trayward_core::welcome::SETTINGS_VERSION`]); 0: a first
+    /// start, or a Trayward from before it was kept.
+    pub settings_version: u32,
 }
 
 impl Default for Prefs {
@@ -154,6 +157,7 @@ impl Default for Prefs {
             own_extensions: false,
             extensions_on: Vec::new(),
             language: Language::System,
+            settings_version: 0,
         }
     }
 }

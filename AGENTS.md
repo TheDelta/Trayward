@@ -217,6 +217,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
+  welcome.rs         the Welcome page as both apps have it: when it shows, the agents found
   web/               the web companion's server (off by default): mod.rs (what it is), activity.rs (what
                      phones did and tried, for the settings' log: kept short and for 30 days), cert.rs (its
                      local CA and server certificate, as DER), http.rs (strict HTTP/1.1), checks.rs (Host, Origin, Sec-Fetch-Site),
@@ -279,7 +280,7 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      the window, General and Extensions; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
-                     charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
+                     welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
                      session's live view and its dialog, feed.rs what changes in it; format.rs, its texts)
   flyout.rs          the GNOME extension's flyout as JSON: what Windows' flyout shows, worded here; its clicks
                      are the menu's entries
@@ -424,8 +425,8 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   (`store.rs`). Every settings card has help: a `### <card title>` section in
   `docs/settings.md` and its short text in `help.rs` (its German in `i18n/de.rs`); a test
   checks that both match. New settings get a default that keeps today's behaviour. `SettingsVersion` says what the settings on a PC went through
-  (`settings::SETTINGS_VERSION`, none before it was kept): raise it for a step every user should go
-  through once more, also who updates, as the Welcome page does (`settings::WELCOME_SINCE`). The state
+  (`welcome::SETTINGS_VERSION` in the core, none before it was kept; on Linux `settings_version` in its settings file): raise it for a step every user should go
+  through once more, also who updates, as the Welcome page does (`welcome::SINCE`). The state
   file is written by its own thread (`store::Writer`), half a minute after a change (and at once
   on exit and shutdown): `App::save` only hands it over.
 - **Other programs** (`gh`, `glab`, `git`, `gpg`, `wsl`) are started through `os::run`: no

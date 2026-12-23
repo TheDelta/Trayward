@@ -53,3 +53,4 @@ pub mod usage;
 pub mod vscode;
 pub mod vscode_state;
 pub mod web;
+pub mod welcome;

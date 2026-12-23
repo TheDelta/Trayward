@@ -32,7 +32,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn new(toasts: &adw::ToastOverlay) -> Settings {
+    pub(super) fn new(toasts: &adw::ToastOverlay) -> Settings {
         Settings { prefs: Rc::new(RefCell::new(Prefs::load())), switches: Rc::default(), toasts: toasts.downgrade() }
     }
 
@@ -431,9 +431,8 @@ pub(super) fn switch(title: &str, subtitle: &str, on: bool) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
 }
 
-/// The General page's groups and rows, from the settings as they are.
-fn fill(page: &adw::PreferencesPage, s: &Settings) {
-    let alerts = adw::PreferencesGroup::builder().title(t("Notifications")).build();
+/// The switch for notifications: the menu has it too.
+pub(super) fn notifications(s: &Settings) -> adw::SwitchRow {
     let on = s.switch(
         t("Notifications"),
         t("When a session needs you or is done, and the limit warnings"),
@@ -449,13 +448,39 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
             row.set_active(now);
         }
     });
-    alerts.add(&on);
-    alerts.add(&s.switch(
+    on
+}
+
+/// The switch for the desktop's sounds.
+pub(super) fn sounds(s: &Settings) -> adw::SwitchRow {
+    s.switch(
         t("Sounds"),
         t("When a session needs you or is done, from the desktop's sound theme"),
         |p| p.sounds,
         |p, v| p.sounds = v,
-    ));
+    )
+}
+
+/// The choice of the language.
+pub(super) fn language_choice(s: &Settings) -> adw::ComboRow {
+    s.choice(
+        t("Language"),
+        t("Takes effect in a window opened after the change"),
+        &LANGUAGES,
+        |p| p.language,
+        |l| language(l).to_string(),
+        |p, v| {
+            p.language = v;
+            trayward_core::i18n::set(v.choice());
+        },
+    )
+}
+
+/// The General page's groups and rows, from the settings as they are.
+fn fill(page: &adw::PreferencesPage, s: &Settings) {
+    let alerts = adw::PreferencesGroup::builder().title(t("Notifications")).build();
+    alerts.add(&notifications(s));
+    alerts.add(&sounds(s));
     alerts.add(&s.choice(
         t("Weekly limit"),
         t("A notification at this level, and again at 95 %"),
@@ -526,17 +551,21 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
         |p, v| p.interval_secs = v,
     ));
     general.add(&start_at_login(s));
-    general.add(&s.choice(
-        t("Language"),
-        t("Takes effect in a window opened after the change"),
-        &LANGUAGES,
-        |p| p.language,
-        |l| language(l).to_string(),
-        |p, v| {
-            p.language = v;
-            trayward_core::i18n::set(v.choice());
-        },
-    ));
+    general.add(&language_choice(s));
+    // What the first start showed; the window takes this one's place (`show`).
+    let again = adw::ActionRow::builder()
+        .title(t("Welcome"))
+        .subtitle(t("What Trayward does, and the settings to start with"))
+        .build();
+    let button = gtk::Button::builder().label(t("Show")).valign(gtk::Align::Center).build();
+    button.connect_clicked(|_| {
+        if let Some(app) = gio::Application::default().and_downcast::<adw::Application>() {
+            super::show(&app, super::WELCOME, None);
+        }
+    });
+    again.add_suffix(&button);
+    again.set_activatable_widget(Some(&button));
+    general.add(&again);
     page.add(&general);
 }
 
@@ -559,7 +588,7 @@ fn gpg_timer(s: &Settings) -> adw::SwitchRow {
 }
 
 /// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
-fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
+pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
     let dir = usage::config_dir();
     // The demo reads nothing of the user's: it starts off.
     let on = !demo::active() && crate::hooks::state(&dir) == tracking::State::On;
@@ -617,7 +646,7 @@ fn flip_back(row: &adw::SwitchRow, back: &Rc<Cell<bool>>) {
 }
 
 /// Start at login: the XDG autostart entry.
-fn start_at_login(s: &Settings) -> adw::SwitchRow {
+pub(super) fn start_at_login(s: &Settings) -> adw::SwitchRow {
     let on = !demo::active() && autostart::enabled();
     let row = switch(t("Start at login"), t("Starts Trayward when you log in"), on);
     let me = s.clone();

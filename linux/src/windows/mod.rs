@@ -1,5 +1,5 @@
 //! The windows a menu can't hold, as `trayward-gtk` (GTK4 and libadwaita, GNOME's look, on any
-//! desktop): the settings (`settings.rs`), the statistics (`statistics.rs`) and a session's live
+//! desktop): the settings (`settings.rs`), Welcome on the first start (`welcome.rs`), the statistics (`statistics.rs`) and a session's live
 //! view (`live.rs`, `trayward-gtk live <session>`). The tray's
 //! menu starts the program with the window's name; a second start hands it to the one that
 //! runs (GApplication), which shows that window or brings it to the front.
@@ -26,6 +26,7 @@ mod settings;
 mod statistics;
 mod web;
 mod weeks;
+mod welcome;
 
 use crate::prefs::Prefs;
 use crate::state::State;
@@ -40,7 +41,7 @@ const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
 /// The demo's, so it runs next to the real one.
 const DEMO_APP_ID: &str = "io.github.thedelta.Trayward.Windows.Demo";
 
-use pages::{LIVE, PAIR, SETTINGS, STATISTICS, live_id, which};
+use pages::{LIVE, PAIR, SETTINGS, STATISTICS, WELCOME, live_id, which};
 
 /// Runs the windows' program; the exit code.
 pub fn main() -> i32 {
@@ -105,6 +106,18 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
         window.present();
         return;
     }
+    // Welcome and the settings have the same switches: one of them at a time, so neither shows what
+    // the other changed. The new one is there first: the program ends with its last window.
+    let instead_of = |other: &str| {
+        for window in app.windows().into_iter().filter(|w| w.widget_name() == other) {
+            window.close();
+        }
+    };
+    if name == WELCOME {
+        welcome::window(app).present();
+        instead_of(SETTINGS);
+        return;
+    }
     // The settings, on the page asked for (one window for all its pages).
     if let Some(open) = app.windows().into_iter().find(|w| w.widget_name() == SETTINGS) {
         if let Some(pages) = settings::pages_of(&open).filter(|_| pages::page(name).is_some()) {
@@ -116,6 +129,7 @@ fn show(app: &adw::Application, name: &str, id: Option<String>) {
     let window = settings::window(app, name);
     window.set_widget_name(SETTINGS);
     window.present();
+    instead_of(WELCOME);
 }
 
 /// The tray's object on the bus.

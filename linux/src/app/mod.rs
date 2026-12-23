@@ -833,6 +833,24 @@ impl App {
         self.run_windows(vec![which.to_string()]);
     }
 
+    /// The Welcome window, on the first start and after an update from a Trayward without it, or
+    /// `asked` for (`--welcome`). Without the windows' program there's none to show: it's kept for
+    /// the start that has it. The demo shows it only when asked, and keeps nothing.
+    pub(super) fn greet(&mut self, asked: bool) {
+        if self.windows.is_none() {
+            return;
+        }
+        let due = trayward_core::welcome::welcome(self.prefs.settings_version);
+        if asked || (due.show && !demo::active()) {
+            self.open_window("welcome");
+        }
+        if due.mark && !demo::active() {
+            let before = self.prefs.clone();
+            self.prefs.settings_version = trayward_core::welcome::SETTINGS_VERSION;
+            self.save_prefs(before);
+        }
+    }
+
     /// Starts the windows' program with `args` (and `--demo` in the demo).
     fn run_windows(&self, mut args: Vec<String>) {
         let Some(program) = self.windows.clone() else { return };
@@ -1941,6 +1959,19 @@ mod tests {
         t.app.prefs.notifications = false;
         t.hook("a", "Stop", None);
         assert_eq!(t.shown(3).len(), 2);
+    }
+
+    /// Without the windows' program there's no Welcome to show: it's kept for the start that has it.
+    #[test]
+    fn welcome_waits_for_the_windows_program() {
+        let Some(mut t) = Test::new(Prefs::default()) else { return };
+        t.app.greet(true);
+        assert_eq!(t.app.prefs.settings_version, 0);
+        // Seen already: nothing is kept again.
+        t.app.windows = Some(PathBuf::from("/bin/true"));
+        t.app.prefs.settings_version = trayward_core::welcome::SETTINGS_VERSION;
+        t.app.greet(false);
+        assert_eq!(t.app.settings.saving, 0);
     }
 
     #[test]

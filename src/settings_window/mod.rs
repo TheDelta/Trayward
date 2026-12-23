@@ -186,23 +186,8 @@ pub struct Model {
     pub web: Web,
 }
 
-/// The agents whose folders are on this PC.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Agents {
-    pub claude: bool,
-    pub codex: bool,
-    pub copilot: bool,
-}
-
-impl Agents {
-    /// Their names, of those found.
-    pub fn names(self) -> Vec<&'static str> {
-        [(self.claude, "Claude Code"), (self.codex, "Codex"), (self.copilot, "Copilot")]
-            .into_iter()
-            .filter_map(|(found, name)| found.then_some(name))
-            .collect()
-    }
-}
+/// The agents whose folders are on this PC (the core's).
+pub use crate::welcome::Agents;
 
 /// The web companion's page.
 #[derive(Clone, Debug, Default, PartialEq)]
