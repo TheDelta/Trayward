@@ -284,6 +284,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Location",
         "The folder trayward.exe is in. To replace it with a newer one, exit Trayward first. Moved? Start it once from there: Start with Windows and the hooks follow.",
     ),
+    (
+        "Log",
+        "What went wrong: Errors has failures and crashes, Info also what works again, Debug also the tools it runs. No tokens, sessions' names, projects or texts. Open shows the file.",
+    ),
     // END TOPICS
 ];
 

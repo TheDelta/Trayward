@@ -23,6 +23,7 @@ impl App {
     pub(super) fn set_prefs(&mut self, p: settings::Prefs) {
         settings::set_prefs(&p);
         crate::i18n::set(p.language);
+        crate::log::set_level(p.log);
         let poll_changed = p.session_poll_secs != self.prefs.session_poll_secs;
         self.codex_on.store(p.codex, Ordering::Relaxed);
         self.copilot_on.store(p.copilot, Ordering::Relaxed);
@@ -196,7 +197,11 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
-    let url = HSTRING::from(url);
+    shell_open(HSTRING::from(url));
+}
+
+/// Opens an address, or a file of Trayward's own, with the program Windows has for it.
+fn shell_open(url: HSTRING) {
     // On a thread: starting the browser can take seconds, and can show a dialog of its own.
     std::thread::spawn(move || {
         use windows::Win32::System::Com::CoUninitialize;
@@ -936,6 +941,23 @@ Switch on answering from the phone?",
             set(p);
         }
         Action::CheckNow => dispatch(Event::CheckUpdate),
+        Action::LogLevel(level) => {
+            p.log = level;
+            set(p);
+        }
+        Action::OpenLog => {
+            if let Some(log) = crate::log::path() {
+                // On a thread: it waits for the disk.
+                std::thread::spawn(move || {
+                    crate::log::flush();
+                    // None yet (it was never on): the folder it would be in.
+                    match log.exists() {
+                        true => shell_open(HSTRING::from(log.as_path())),
+                        false => stats_window::show_in_explorer(&log, true),
+                    }
+                });
+            }
+        }
         Action::KeepStats => {
             // Switching it off deletes what can't be made again: asked first.
             let ask = i18n::t(

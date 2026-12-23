@@ -95,7 +95,7 @@ body:
     id: details
     attributes:
       label: More details
-      description: Your taskbar setup (several displays, alignment, scaling), anything else that may matter. **Leave out project names, paths and tokens you don't want to share.**
+      description: Your taskbar setup (several displays, alignment, scaling), anything else that may matter. On Windows, the lines of the log around the time it happened help (Settings → About → Log → Open). **Leave out project names, paths and tokens you don't want to share.**
 
   - type: checkboxes
     id: checks

@@ -232,7 +232,22 @@ pub fn run_env(
     env: &[(&str, &str)],
     timeout: std::time::Duration,
 ) -> Result<Output, String> {
-    run_started(program, args, env, timeout, |_| {})
+    let started = std::time::Instant::now();
+    let output = run_started(program, args, env, timeout, |_| {});
+    // Only which program: its arguments can name projects.
+    let name = || std::path::Path::new(program).file_stem().unwrap_or(program).to_string_lossy().into_owned();
+    let took = started.elapsed().as_millis();
+    // A tool that can't be started or watched, until it can: each on its own.
+    crate::log::outcome(&format!("programs ({})", name()), &output);
+    match &output {
+        Err(_) => {}
+        // It took too long, wrote too much, or what it started still holds its output.
+        Ok(out) if !out.complete => {
+            crate::log::info("programs", &format!("{} didn't finish: given up after {took} ms", name()));
+        }
+        Ok(_) => crate::log::debug("programs", || format!("{} took {took} ms", name())),
+    }
+    output
 }
 
 /// [`run_env`], telling `started` the program's process id as soon as it runs (to let

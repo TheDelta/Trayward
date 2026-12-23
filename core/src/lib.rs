@@ -28,6 +28,7 @@ pub mod jsonl;
 pub mod keep;
 pub mod lists;
 pub mod live;
+pub mod log;
 pub mod mailbox;
 pub mod markdown;
 pub mod mqtt;

@@ -132,6 +132,8 @@ pub struct Model {
     pub fit: Option<crate::widget::Fit>,
     /// The folder trayward.exe is in (the demo shows a made-up one: nothing of the user's).
     pub exe_dir: String,
+    /// The log file's path (the demo's is made up); none when no folder for it can be written to.
+    pub log_file: Option<String>,
     /// The plan has a limit of its own for Fable (the usage endpoint reports one).
     pub fable_found: bool,
     /// Claude Code is used on this PC (its folder exists).
@@ -258,6 +260,8 @@ pub enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Select {
     Language,
+    /// How much is logged.
+    Log,
     /// The sound for a kind of notification.
     Sound(Kind),
     /// A push service's priority for a kind of push (ntfy's, Gotify's).
@@ -402,6 +406,9 @@ pub enum Action {
     RemoveBroker,
     UpdateCheck,
     CheckNow,
+    LogLevel(crate::log::Level),
+    /// Show the log file (About → Log).
+    OpenLog,
     KeepStats,
     Mqtt,
     TestMqtt,
@@ -1011,6 +1018,7 @@ mod tests {
             widgets_button: false,
             fit: None,
             exe_dir: r"C:\Users\you\AppData\Local\Programs\Trayward".into(),
+            log_file: Some(r"C:\Users\you\AppData\Local\Programs\Trayward\trayward.log".into()),
             taskbars: Taskbars::Chosen,
             chosen: vec!["a".into()],
             displays: vec![

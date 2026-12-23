@@ -208,8 +208,19 @@ pub trait Sampler: Default {
 /// reading, but a reading that hangs doesn't leave an old number standing.
 const SLOW_KEPT: Duration = Duration::from_secs(60);
 
-/// A slow value's last reading, and when it was made.
-type Slow = Arc<Mutex<Option<(Instant, Sample)>>>;
+/// A slow value whose reading takes longer than this is worth a line in the log.
+const SLOW_FROM: Duration = Duration::from_secs(3);
+
+/// How the reading of a slow value stands.
+#[derive(Default)]
+struct Reading {
+    /// The last one, and when it was made.
+    last: Option<(Instant, Sample)>,
+    /// When the one under way began.
+    began: Option<Instant>,
+}
+
+type Slow = Arc<Mutex<Reading>>;
 
 /// Starts sampling with `S` on threads of its own. Values switched on in the returned bits are
 /// sampled once a second and handed to `report`; nothing is read while they're all off. The
@@ -234,13 +245,20 @@ pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> 
         return on;
     }
     let slow: Vec<(u8, Slow)> = S::SLOW.iter().map(|bits| (*bits, Slow::default())).collect();
-    for (mask, last) in slow.clone() {
+    for (mask, reading) in slow.clone() {
         let on = on.clone();
         std::thread::spawn(move || {
             let mut s = S::default();
             every_second(&on, mask, |bits| {
-                let read = sample_or_reset(&mut s, bits).map(|sample| (Instant::now(), sample));
-                *lock(&last) = read;
+                let began = Instant::now();
+                lock(&reading).began = (bits != 0).then_some(began);
+                let last = sample_or_reset(&mut s, bits).map(|sample| (Instant::now(), sample));
+                *lock(&reading) = Reading { last, began: None };
+                if bits == 0 {
+                    crate::log::forget(slow_area(mask));
+                } else if began.elapsed() < SLOW_FROM {
+                    crate::log::state(slow_area(mask), None);
+                }
             });
         });
     }
@@ -250,9 +268,14 @@ pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> 
         every_second(&shared, u8::MAX, |bits| {
             // With only slow values on, this still reports them (or that there are none yet).
             let mut sample = sample_or_reset(&mut s, bits & quick).unwrap_or_default();
-            for (mask, last) in &slow {
-                if let Some((_, read)) = lock(last).filter(|(at, _)| at.elapsed() < SLOW_KEPT) {
+            for (mask, reading) in &slow {
+                let reading = lock(reading);
+                if let Some((_, read)) = reading.last.filter(|(at, _)| at.elapsed() < SLOW_KEPT) {
                     sample.take(&read, bits & mask);
+                }
+                // Said from here, while it's still being read: one that hangs is said too.
+                if reading.began.is_some_and(|at| at.elapsed() >= SLOW_FROM) {
+                    crate::log::state(slow_area(*mask), Some("reading it takes over 3 s"));
                 }
             }
             if bits != 0 {
@@ -282,7 +305,16 @@ fn sample_or_reset<S: Sampler>(s: &mut S, bits: u8) -> Option<Sample> {
     Some(s.sample(bits))
 }
 
-fn lock(slow: &Slow) -> std::sync::MutexGuard<'_, Option<(Instant, Sample)>> {
+/// What the log calls a slow value's readings.
+fn slow_area(mask: u8) -> &'static str {
+    match mask {
+        GPU => "monitor (GPU)",
+        DISK => "monitor (disk)",
+        _ => "monitor",
+    }
+}
+
+fn lock(slow: &Slow) -> std::sync::MutexGuard<'_, Reading> {
     slow.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
