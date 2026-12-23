@@ -516,14 +516,13 @@ pub fn render<'a>(
     let note = match (m.refresh, refresh_hovered) {
         (Refresh::Busy(_), _) => t("Updating usage and sessions…").to_string(),
         (Refresh::Resting, true) => t("Just updated").to_string(),
-        (Refresh::Ready, true) => t("Update usage and sessions now").to_string(),
+        (Refresh::Ready, true) => t("Update now").to_string(),
         _ => match m.updated_at {
             Some(at) => f("Updated {0}", &[&timefmt::local_time(at, false)]),
             None => t("Not updated yet").into(),
         },
     };
     let note_text = note;
-    let note = g.text(&note_text, 12.0, NORMAL, None)?;
     let glyph = g.text("↻", 15.0, NORMAL, None)?;
     let gear = g.glyph('\u{E713}', 14.0)?;
     let (rw, rh) = (glyph.width + 12.0, title.height + 6.0);
@@ -533,6 +532,15 @@ pub fn render<'a>(
     let chart_w = chart.width + 12.0;
     let sx = gx - chart_w;
     let rx = sx - rw;
+    // Muted or snoozed: its sign after the plan, where the note, which changes as the refresh
+    // button is pointed at, doesn't move it. The note has what's left up to the button.
+    let plan_end = PAD
+        + title.width
+        + plan.as_ref().map_or(0.0, |(p, name)| 8.0 + 2.0 * crate::plan::margin(name) + p.width)
+        + 6.0;
+    let sign = m.hush.glyph().map(|glyph| g.glyph(glyph, 13.0)).transpose()?;
+    let sign_w = sign.as_ref().map_or(0.0, |s| s.width + 12.0);
+    let note = g.text(&note_text, 12.0, NORMAL, Some((rx - 4.0 - plan_end - sign_w - 4.0).max(20.0)))?;
     if let Some(c) = c {
         c.text(&note, rx - 4.0 - note.width, y + (title.height - note.height) / 2.0, pal.text_dim);
         if refresh_hovered && m.refresh == Refresh::Ready {
@@ -592,11 +600,9 @@ pub fn render<'a>(
     };
     hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()), usage);
     hits.help(t("Opens your usage on claude.ai"));
-    // Muted or snoozed: its sign before "Updated …"; a click ends it.
-    if let Some(glyph) = m.hush.glyph() {
-        let sign = g.glyph(glyph, 13.0)?;
-        let hw = sign.width + 12.0;
-        let hx = rx - 4.0 - note.width - 4.0 - hw;
+    // The sign: a click ends it.
+    if let Some(sign) = sign {
+        let (hw, hx) = (sign_w, plan_end);
         let hovered = hits.next_hovered();
         let (name, line) = match m.hush {
             crate::settings::Hush::Snoozed => (
@@ -2561,6 +2567,23 @@ mod tests {
                 drawn(&m, Some((0, 0)), &View::default());
             }
         }
+        // In both languages next to a long plan name and the mute sign: nothing cut, and the
+        // sign stays where it is while the refresh button is pointed at.
+        for lang in [i18n::Choice::English, i18n::Choice::German] {
+            i18n::set(lang);
+            gfx::take_cut();
+            for refresh in [Refresh::Ready, Refresh::Busy(90), Refresh::Resting] {
+                let hush = crate::settings::Hush::Muted;
+                let m = Model { refresh, plan: Some("Max 20x".into()), hush, ..base.clone() };
+                let sign = |l: &Layout| l.hits.iter().find(|h| h.action == Action::EndHush).map(|h| h.x);
+                let at = sign(&drawn(&m, None, &View::default()));
+                assert_eq!(at, sign(&drawn(&m, Some((0, 0)), &View::default())));
+            }
+            // (The model's request has a title too long for its row.)
+            let cut: Vec<String> = gfx::take_cut().into_iter().filter(|t| !t.starts_with("shop · ")).collect();
+            assert_eq!(cut, Vec::<String>::new());
+        }
+        i18n::set(i18n::Choice::English);
         assert!(Refresh::Busy(0).is_busy() && !Refresh::Ready.is_busy() && !Refresh::Resting.is_busy());
         // Each plan's look, and none.
         for plan in [Some("Max 20x"), Some("Pro"), Some("Ultra"), None] {

@@ -636,7 +636,7 @@ pub const DE: Table = &[
     ("of {0}% even pace", "von {0}% Soll"),
     ("(Today: {0})", "(Heute: {0})"),
     ("Not updated yet", "Noch nicht aktualisiert"),
-    ("Updating usage and sessions…", "Nutzung und Sitzungen werden aktualisiert…"),
+    ("Updating usage and sessions…", "Wird aktualisiert…"),
     ("Update usage and sessions now", "Nutzung und Sitzungen jetzt aktualisieren"),
     ("No 5-hour limit on this plan", "Kein 5-Stunden-Limit in diesem Plan"),
     ("Your MRs and PRs", "Deine MRs und PRs"),
