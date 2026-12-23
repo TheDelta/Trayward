@@ -1,6 +1,6 @@
 //! The optional system monitor (Settings → System monitor, off by default):
-//! CPU, memory, GPU, network and disk use, sampled once a second on a
-//! background thread and shown in the widget.
+//! CPU, memory, GPU, network and disk use, sampled once a second on
+//! threads of their own and shown in the widget.
 //!
 //! - CPU: `GetSystemTimes`, busy time against all time since the last sample.
 //! - Memory: `GlobalMemoryStatusEx`, used against total physical memory.
@@ -13,6 +13,9 @@
 //!   one per process and engine; summed per engine, the busiest engine, like
 //!   Task Manager. Video memory: `\GPU Adapter Memory(*)\Dedicated Usage` of
 //!   the graphics card with the most memory, its size from DXGI.
+//!
+//! The performance counters can take long on a busy PC: the GPU's and the disk's are each read on
+//! a thread of their own, and no other value waits for them.
 //!
 //! Nothing is sampled while every value is off. The demo shows made-up values.
 
@@ -85,6 +88,10 @@ struct Sampler {
 }
 
 impl trayward_core::sysmon::Sampler for Sampler {
+    /// The performance counters: with many processes on a busy PC, collecting the GPU's took over
+    /// 20 seconds.
+    const SLOW: &'static [u8] = &[GPU, DISK];
+
     fn sample(&mut self, bits: u8) -> Sample {
         let mut out = Sample::default();
         if bits & CPU != 0 {

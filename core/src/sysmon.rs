@@ -3,8 +3,8 @@
 //! Windows' counters in the Windows app, `/proc` and `/sys` in the Linux app); the loop that
 //! samples only what's switched on, the demo's made-up values and the words are here.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::i18n::{f, t};
@@ -33,6 +33,27 @@ pub struct Sample {
     pub down: Option<f64>,
     pub disk_read: Option<f64>,
     pub disk_write: Option<f64>,
+}
+
+impl Sample {
+    /// Takes the values in `bits` from `other`.
+    fn take(&mut self, other: &Sample, bits: u8) {
+        if bits & CPU != 0 {
+            self.cpu = other.cpu;
+        }
+        if bits & RAM != 0 {
+            (self.ram, self.ram_bytes) = (other.ram, other.ram_bytes);
+        }
+        if bits & GPU != 0 {
+            (self.gpu, self.vram) = (other.gpu, other.vram);
+        }
+        if bits & NET != 0 {
+            (self.up, self.down) = (other.up, other.down);
+        }
+        if bits & DISK != 0 {
+            (self.disk, self.disk_read, self.disk_write) = (other.disk, other.disk_read, other.disk_write);
+        }
+    }
 }
 
 /// Memory in use and, when known, in all, in bytes.
@@ -176,39 +197,93 @@ pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
 /// What reads a system's numbers: the values in `bits`, once a second. Made anew (`Default`)
 /// when everything was switched off, so it lets go of what it held.
 pub trait Sampler: Default {
+    /// The values that can take long to read on a busy PC, as bits: each entry is read on a thread
+    /// (and with a sampler) of its own, so no other value waits for it.
+    const SLOW: &'static [u8];
+
     fn sample(&mut self, bits: u8) -> Sample;
 }
 
-/// Starts sampling with `S` on a thread of its own. Values switched on in the returned bits are
+/// How long a slow value still shows when no newer one comes: longer than a busy PC takes for one
+/// reading, but a reading that hangs doesn't leave an old number standing.
+const SLOW_KEPT: Duration = Duration::from_secs(60);
+
+/// A slow value's last reading, and when it was made.
+type Slow = Arc<Mutex<Option<(Instant, Sample)>>>;
+
+/// Starts sampling with `S` on threads of its own. Values switched on in the returned bits are
 /// sampled once a second and handed to `report`; nothing is read while they're all off. The
 /// demo's values are made up.
+///
+/// The slow values (`S::SLOW`) join the others once they're read. None of the threads runs in the
+/// background: with every core busy it would hardly get to run, just when the numbers matter,
+/// and a reading takes little.
 pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> Arc<AtomicU8> {
     let on = Arc::new(AtomicU8::new(0));
     let shared = on.clone();
-    std::thread::spawn(move || {
-        crate::os::background_thread();
-        let mut s = S::default();
+    if crate::demo::active() {
         let mut tick = 0;
-        loop {
-            let bits = shared.load(Ordering::Relaxed);
-            if bits == 0 {
-                // Release what the sampler holds; start afresh when switched on again.
-                s = S::default();
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
+        std::thread::spawn(move || {
+            every_second(&shared, u8::MAX, |bits| {
+                if bits != 0 {
+                    tick += 1;
+                    report(made_up(tick, bits));
+                }
+            });
+        });
+        return on;
+    }
+    let slow: Vec<(u8, Slow)> = S::SLOW.iter().map(|bits| (*bits, Slow::default())).collect();
+    for (mask, last) in slow.clone() {
+        let on = on.clone();
+        std::thread::spawn(move || {
+            let mut s = S::default();
+            every_second(&on, mask, |bits| {
+                let read = sample_or_reset(&mut s, bits).map(|sample| (Instant::now(), sample));
+                *lock(&last) = read;
+            });
+        });
+    }
+    std::thread::spawn(move || {
+        let quick = !slow.iter().fold(0, |all, (mask, _)| all | mask);
+        let mut s = S::default();
+        every_second(&shared, u8::MAX, |bits| {
+            // With only slow values on, this still reports them (or that there are none yet).
+            let mut sample = sample_or_reset(&mut s, bits & quick).unwrap_or_default();
+            for (mask, last) in &slow {
+                if let Some((_, read)) = lock(last).filter(|(at, _)| at.elapsed() < SLOW_KEPT) {
+                    sample.take(&read, bits & mask);
+                }
             }
-            let started = Instant::now();
-            let sample = if crate::demo::active() {
-                tick += 1;
-                made_up(tick, bits)
-            } else {
-                s.sample(bits)
-            };
-            report(sample);
-            std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
-        }
+            if bits != 0 {
+                report(sample);
+            }
+        });
     });
     on
+}
+
+/// Calls `tick` once a second with the values of `mask` that are switched on.
+fn every_second(on: &AtomicU8, mask: u8, mut tick: impl FnMut(u8)) {
+    loop {
+        let started = Instant::now();
+        tick(on.load(Ordering::Relaxed) & mask);
+        std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
+    }
+}
+
+/// The values in `bits`; with none, lets go of what the sampler holds, to start afresh when
+/// they're switched on again.
+fn sample_or_reset<S: Sampler>(s: &mut S, bits: u8) -> Option<Sample> {
+    if bits == 0 {
+        *s = S::default();
+        return None;
+    }
+    Some(s.sample(bits))
+}
+
+fn lock(slow: &Slow) -> std::sync::MutexGuard<'_, Option<(Instant, Sample)>> {
+    slow.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Smooth made-up values for the demo, the `tick`th second.
@@ -339,6 +414,7 @@ mod tests {
         #[derive(Default)]
         struct Fake;
         impl Sampler for Fake {
+            const SLOW: &'static [u8] = &[GPU];
             fn sample(&mut self, bits: u8) -> Sample {
                 Sample { ram: (bits & RAM != 0).then_some(50.0), ..Sample::default() }
             }
@@ -352,5 +428,58 @@ mod tests {
         let sample = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(sample.ram.is_some() && sample.cpu.is_none());
         on.store(0, Ordering::Relaxed);
+    }
+
+    /// A slow value that hangs holds nothing up: the others come every second without it.
+    #[test]
+    fn slow_values_hold_nothing_up() {
+        #[derive(Default)]
+        struct Busy;
+        impl Sampler for Busy {
+            const SLOW: &'static [u8] = &[GPU, DISK];
+            fn sample(&mut self, bits: u8) -> Sample {
+                if bits & DISK != 0 {
+                    assert_eq!(bits, DISK, "each slow value is read apart");
+                    return Sample { disk: Some(9.0), ..Sample::default() };
+                }
+                if bits & GPU != 0 {
+                    assert_eq!(bits, GPU, "each slow value is read apart");
+                    std::thread::sleep(Duration::from_secs(3));
+                    return Sample { gpu: Some(40.0), ..Sample::default() };
+                }
+                Sample { cpu: Some(100.0), ..Sample::default() }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let on = spawn::<Busy>(move |sample| {
+            let _ = tx.send(sample);
+        });
+        on.store(CPU | GPU | DISK, Ordering::Relaxed);
+        let first = rx.recv_timeout(Duration::from_millis(2500)).unwrap();
+        assert_eq!((first.cpu, first.gpu), (Some(100.0), None), "without the GPU's yet");
+        // The disk's joins while the GPU's still isn't there (the first report had it, or one of the
+        // next: each thread keeps its own seconds).
+        let disk = std::iter::once(first).chain((0..3).map_while(|_| rx.recv_timeout(Duration::from_secs(5)).ok()));
+        let joined = disk.take_while(|s| s.gpu.is_none()).any(|s| s.disk == Some(9.0));
+        assert!(joined, "the disk's value waits for nothing");
+        let joined = (0..10).any(|_| rx.recv_timeout(Duration::from_secs(5)).is_ok_and(|s| s.gpu == Some(40.0)));
+        assert!(joined, "the GPU's value joins once it's read");
+        on.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_sample_takes_only_the_values_asked_for() {
+        let slow = Sample { gpu: Some(40.0), vram: Some((GIB, None)), disk: Some(9.0), ..Sample::default() };
+        let mut s = Sample { cpu: Some(5.0), ..Sample::default() };
+        s.take(&slow, 0);
+        assert_eq!(s, Sample { cpu: Some(5.0), ..Sample::default() });
+        s.take(&slow, GPU);
+        assert_eq!((s.cpu, s.gpu, s.vram, s.disk), (Some(5.0), Some(40.0), Some((GIB, None)), None));
+        s.take(&slow, DISK);
+        assert_eq!(s.disk, Some(9.0));
+        // Any value may be a slow one on some system.
+        let all = Sample { cpu: Some(1.0), ram: Some(2.0), up: Some(3.0), ..Sample::default() };
+        s.take(&all, CPU | RAM | NET);
+        assert_eq!((s.cpu, s.ram, s.up, s.gpu), (Some(1.0), Some(2.0), Some(3.0), Some(40.0)));
     }
 }
