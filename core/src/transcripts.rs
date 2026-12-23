@@ -303,8 +303,11 @@ impl Parser {
                 self.assistant(&v);
             }
         } else if line.contains("<task-notification>") {
-            let at = line_time(line).unwrap_or(self.latest);
-            self.notification(line, at);
+            // (A prompt of the user's that quotes one is a prompt.)
+            if !(line.contains("\"type\":\"user\"") && self.prompt_line(line)) {
+                let at = line_time(line).unwrap_or(self.latest);
+                self.notification(line, at);
+            }
         } else if line.contains("\"type\":\"user\"") && !line.contains("\"tool_use_id\"") {
             // Prompts; tool results (also "user" lines, often huge) are skipped unparsed.
             self.prompt_line(line);
@@ -325,19 +328,21 @@ impl Parser {
         }
     }
 
-    /// A prompt: when the last one came.
-    fn prompt_line(&mut self, line: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        if user_prompt(&v).is_some() {
-            let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
-            // The latest: a prompt written again later is an earlier one.
-            self.last_prompt_at = self.last_prompt_at.max(at);
-            // A new turn: what the agent said before answered the turn before it.
-            // (Not for an earlier prompt written again.)
-            if self.reply.as_ref().is_some_and(|r| at.is_none() || r.at.is_none_or(|t| at >= Some(t))) {
-                self.reply = None;
-            }
+    /// A prompt: when the last one came. Returns whether the line is one.
+    fn prompt_line(&mut self, line: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        if user_prompt(&v).is_none() {
+            return false;
         }
+        let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
+        // The latest: a prompt written again later is an earlier one.
+        self.last_prompt_at = self.last_prompt_at.max(at);
+        // A new turn: what the agent said before answered the turn before it.
+        // (Not for an earlier prompt written again.)
+        if self.reply.as_ref().is_some_and(|r| at.is_none() || r.at.is_none_or(|t| at >= Some(t))) {
+            self.reply = None;
+        }
+        true
     }
 
     /// A reply's text blocks: the agent's last words. A line with none (a tool
@@ -896,6 +901,27 @@ mod tests {
         // TaskStop by task id, and a cancelled wake-up.
         p.line(&tool("t6", "TaskStop", r#"{"task_id":"b2"}"#));
         p.line(&tool("t7", "ScheduleWakeup", r#"{"stop":true}"#));
+        assert!(p.stats().watchers.is_empty());
+    }
+
+    /// The user's words about a notification aren't one: a prompt, and nothing ends.
+    #[test]
+    fn a_prompt_that_quotes_a_notification_is_a_prompt() {
+        let mut p = Parser::default();
+        p.line(&tool("t1", "Bash", r#"{"command":"sleep 99","run_in_background":true}"#));
+        p.line(&result("t1", "Command running in background with ID: b1.", false));
+        let quote =
+            "<task-notification>\\n<tool-use-id>t1</tool-use-id>\\n<status>completed</status>\\n</task-notification>";
+        let user = |text: &str| {
+            format!(
+                r#"{{"type":"user","timestamp":"2026-11-11T15:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+            )
+        };
+        p.line(&user(&format!("What does this mean? {quote}")));
+        assert_eq!(p.stats().last_prompt_at, Some(1_794_409_200));
+        assert_eq!(p.stats().watchers.len(), 1);
+        // The notification itself, as a message of its own.
+        p.line(&user(quote));
         assert!(p.stats().watchers.is_empty());
     }
 
