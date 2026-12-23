@@ -90,7 +90,7 @@ struct Sampler {
 impl trayward_core::sysmon::Sampler for Sampler {
     /// The performance counters: with many processes on a busy PC, collecting the GPU's took over
     /// 20 seconds.
-    const SLOW: &'static [u8] = &[GPU, DISK];
+    const SLOW: &[u8] = &[GPU, DISK];
 
     fn sample(&mut self, bits: u8) -> Sample {
         let mut out = Sample::default();

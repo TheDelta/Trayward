@@ -49,9 +49,10 @@ count=0
 
 # install -Dm<mode> <from> <to>, with a line saying where it went (without the staging folder)
 put() {
-  install -Dm"$1" "$2" "$3"
+  mode=$1 from=$2 into=$3
+  install -Dm"$mode" "$from" "$into"
   count=$((count + 1))
-  printf '  %s✓%s %s\n' "$green" "$off" "${3#"$destdir"}"
+  printf '  %s✓%s %s\n' "$green" "$off" "${into#"$destdir"}"
 }
 
 printf '📦 Trayward → %s%s%s\n' "$bold" "$to" "$off"

@@ -73,17 +73,7 @@ pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<
     // every project's pipelines: one is enough then.
     let probe = !of_all && server.pipelines == Pipelines::Auto;
     if server.runners != Runners::None || probe {
-        let mut query = String::new();
-        if of_all || probe {
-            let first = if of_all { MAX_RUNNERS } else { 1 };
-            query += &format!("runners(first:{first}){{{RUNNER}}} ");
-            if server.runners != Runners::None {
-                query +=
-                    &format!("jobs(statuses:RUNNING,first:100){{nodes{{{JOB} pipeline{{iid}} project{{fullPath}}}}}} ");
-            }
-        }
-        let first = if server.runners == Runners::None { 1 } else { MAX_RUNNERS };
-        let data = ask.ask(&format!("{{{query}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}"))?;
+        let data = ask.ask(&runners_query(server.runners != Runners::None, of_all, probe))?;
         if data["currentUser"].is_null() {
             return Err(other(format!("not logged in to {}", server.host)));
         }
@@ -144,6 +134,22 @@ pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<
     out.runners = without_ids(runners);
     (out.projects, out.first_projects) = (Some(list), first);
     Ok(out)
+}
+
+/// The question for the runners. `wanted`: to show, with what they run, not only to see what the
+/// login may; `of_all`, `probe`: the server's too, all of them or one.
+fn runners_query(wanted: bool, of_all: bool, probe: bool) -> String {
+    let mut query = String::new();
+    if of_all || probe {
+        let first = if of_all { MAX_RUNNERS } else { 1 };
+        query += &format!("runners(first:{first}){{{RUNNER}}} ");
+        if wanted {
+            query +=
+                &format!("jobs(statuses:RUNNING,first:100){{nodes{{{JOB} pipeline{{iid}} project{{fullPath}}}}}} ");
+        }
+    }
+    let first = if wanted { MAX_RUNNERS } else { 1 };
+    format!("{{{query}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}")
 }
 
 /// Gives each job to the runner that runs it, the longest running first.

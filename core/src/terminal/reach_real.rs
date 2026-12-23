@@ -5,7 +5,7 @@
 //! sockets of the test's own; where the environment names a terminal as one that's here
 //! (`TRAYWARD_REAL_TERMINALS`, see [`real_terminal`]), its test fails rather than checks nothing.
 
-use super::*;
+use super::{Instant, Kind, Missing, Pane, Typed, find, gnu_screen};
 use crate::terminal::pane::Sh;
 use crate::terminal::{PART, answer_checked, dialog_of, named_real, real_terminal, stop_checked, type_checked};
 use crate::web::router::Answer;

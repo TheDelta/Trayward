@@ -122,28 +122,7 @@ export function answer(state, method, path, body = "") {
     headers,
   });
   if (method === "POST" && path !== "/pair") return send(state, path, body, json);
-  if (method === "POST") {
-    let asked;
-    try {
-      asked = JSON.parse(body);
-    } catch {
-      return json(400, null);
-    }
-    // The ticket: the "PC" answers at its second look (denied for "denied-code").
-    if (typeof asked?.ticket === "string") {
-      if (asked.ticket === "denied-ticket") return json(403, null);
-      state.looks = (state.looks ?? 0) + 1;
-      if (state.looks < 2) return json(200, { waiting: true });
-      state.paired = true;
-      return json(200, { device: "preview", name: "Preview" });
-    }
-    const code = String(asked?.code ?? "");
-    if (code === "wrong-code") return json(403, null);
-    if (code === "locked-code") return json(429, null, { "Retry-After": "600" });
-    state.looks = 0;
-    const ticket = code === "denied-code" ? "denied-ticket" : "preview-ticket";
-    return json(200, { waiting: true, ticket, check: "482 913" });
-  }
+  if (method === "POST") return pair(state, body, json);
   if (method !== "GET") return json(405, null);
   if (path === "/text.json") return json(200, { lang: state.status.lang, text: state.status.text });
   if (FILES[path]) return { status: 200, file: FILES[path][0], type: FILES[path][1] };
@@ -158,6 +137,11 @@ export function answer(state, method, path, body = "") {
         ? { send: "open", until: 0, answer: true }
         : { send: state.send ?? "pin", answer: true },
     );
+  return live(state, path, json);
+}
+
+/** A session's live view, its events, or the dialog it shows. */
+function live(state, path, json) {
   const [, asked] = path.match(/^\/api\/live\/([\w-]{1,64})\/choices$/) ?? [];
   if (asked) {
     if (state.send !== "open") return json(403, { error: "pin" });
@@ -167,6 +151,36 @@ export function answer(state, method, path, body = "") {
   const [, id, events] = path.match(/^\/api\/live\/([\w-]{1,64})(\/events)?$/) ?? [];
   if (!id || !state.live[id]) return json(404, null);
   return events ? { status: 200, stream: id } : json(200, state.live[id]);
+}
+
+/** The body of a request, or null for one that isn't JSON. */
+function parsed(body) {
+  try {
+    return { asked: JSON.parse(body) };
+  } catch {
+    return null;
+  }
+}
+
+/** Pairing: the code asked for, then the ticket until the "PC" answered. */
+function pair(state, body, json) {
+  const read = parsed(body);
+  if (!read) return json(400, null);
+  const { asked } = read;
+  // The ticket: the "PC" answers at its second look (denied for "denied-code").
+  if (typeof asked?.ticket === "string") {
+    if (asked.ticket === "denied-ticket") return json(403, null);
+    state.looks = (state.looks ?? 0) + 1;
+    if (state.looks < 2) return json(200, { waiting: true });
+    state.paired = true;
+    return json(200, { device: "preview", name: "Preview" });
+  }
+  const code = String(asked?.code ?? "");
+  if (code === "wrong-code") return json(403, null);
+  if (code === "locked-code") return json(429, null, { "Retry-After": "600" });
+  state.looks = 0;
+  const ticket = code === "denied-code" ? "denied-ticket" : "preview-ticket";
+  return json(200, { waiting: true, ticket, check: "482 913" });
 }
 
 /** The dialogs a session that needs you shows in the preview (`--dialog <name>`), as
@@ -222,47 +236,49 @@ export const DIALOGS = {
 function send(state, path, body, json) {
   if (!path.startsWith("/api/")) return json(405, null);
   if (!state.paired) return json(401, null);
-  let asked;
-  try {
-    asked = JSON.parse(body);
-  } catch {
-    return json(400, null);
-  }
+  const read = parsed(body);
+  if (!read) return json(400, null);
+  const { asked } = read;
   if (path === "/api/unlock") {
     if (asked?.pin !== "1234") return json(403, { error: "pin", left: 4 });
     state.send = "open";
     // As Trayward's server says it (`GET /api/me` too): answering is on.
     return json(200, { send: "open", until: 0, answer: true });
   }
-  const [, answered] = path.match(/^\/api\/live\/([\w-]{1,64})\/answer$/) ?? [];
-  if (answered) {
-    if (state.send !== "open") return json(403, { error: "pin" });
-    const live = state.live[answered];
-    if (live?.state !== "needs_you") return json(409, { error: "none" });
-    const dialog = DIALOGS[state.dialog];
-    const option = dialog.options.find((o) => o.number === asked?.number);
-    const tab = dialog.tabs?.[asked?.tab];
-    if (asked?.key !== dialog.key || (tab ?? option)?.label !== asked?.label) {
-      return json(409, { error: "changed" });
-    }
-    // A tab gone to, an option ticked: the session still waits; else it works on the answer.
-    const ticks = !tab && String(option.label).startsWith("[");
-    if (!tab && !ticks) state.live[answered] = { ...live, state: "working" };
-    return json(200, { answered: true });
-  }
-  const [, stopped] = path.match(/^\/api\/live\/([\w-]{1,64})\/stop$/) ?? [];
-  if (stopped) {
-    if (state.send !== "open") return json(403, { error: "pin" });
-    const live = state.live[stopped];
-    if (live?.state !== "working") return json(409, { error: "idle" });
-    state.live[stopped] = { ...live, state: "idle" };
-    return json(200, { stopped: true });
-  }
-  const [, id] = path.match(/^\/api\/live\/([\w-]{1,64})\/send$/) ?? [];
+  const [, id, what] = path.match(/^\/api\/live\/([\w-]{1,64})\/(answer|stop|send)$/) ?? [];
   if (!id) return json(405, null);
-  const live = state.live[id];
-  if (!live) return json(404, { error: "gone" });
+  if (what === "send" && !state.live[id]) return json(404, { error: "gone" });
   if (state.send !== "open") return json(403, { error: "pin" });
+  return { answer: answered, stop: stopped, send: sent }[what](state, id, asked, json);
+}
+
+/** An answer to the preview's dialog. */
+function answered(state, id, asked, json) {
+  const session = state.live[id];
+  if (session?.state !== "needs_you") return json(409, { error: "none" });
+  const dialog = DIALOGS[state.dialog];
+  const option = dialog.options.find((o) => o.number === asked?.number);
+  const tab = dialog.tabs?.[asked?.tab];
+  if (asked?.key !== dialog.key || (tab ?? option)?.label !== asked?.label) {
+    return json(409, { error: "changed" });
+  }
+  // A tab gone to, an option ticked: the session still waits; else it works on the answer.
+  const ticks = !tab && String(option.label).startsWith("[");
+  if (!tab && !ticks) state.live[id] = { ...session, state: "working" };
+  return json(200, { answered: true });
+}
+
+/** The turn a session works on, stopped. */
+function stopped(state, id, _asked, json) {
+  const session = state.live[id];
+  if (session?.state !== "working") return json(409, { error: "idle" });
+  state.live[id] = { ...session, state: "idle" };
+  return json(200, { stopped: true });
+}
+
+/** A text sent to a session. */
+function sent(state, id, asked, json) {
+  const session = state.live[id];
   const text = String(asked?.text ?? "")
     .split("\n")
     .map((line) => line.split(/\s+/).filter(Boolean).join(" "))
@@ -270,12 +286,10 @@ function send(state, path, body, json) {
     .trim();
   if (!text) return json(400, { error: "empty" });
   if (/^[!/#]/.test(text)) return json(400, { error: "command" });
-  const seq = (live.entries.at(-1)?.seq ?? 0) + 1;
+  const seq = (session.entries.at(-1)?.seq ?? 0) + 1;
   const doc = { blocks: [{ type: "text", spans: [{ text }] }] };
-  state.live[id] = {
-    ...live,
-    entries: [...live.entries, { kind: "prompt", seq, at: live.now, doc }],
-  };
+  const entry = { kind: "prompt", seq, at: session.now, doc };
+  state.live[id] = { ...session, entries: [...session.entries, entry] };
   return json(200, { sent: true });
 }
 
@@ -343,15 +357,15 @@ function main() {
     log: (method, path, status) =>
       console.log(color(status < 400 ? "dim" : "yellow", `${status} ${method} ${path}`)),
   }).on("listening", () => {
-    console.log(
-      `${color("bold", "📱 Trayward web companion: preview")} ${color("dim", "(made-up data, 127.0.0.1 only)")}`,
-    );
-    console.log(`   Status     ${color("green", `${base}/`)}`);
-    console.log(`   Live view  ${color("green", `${base}/#live/demo-1`)}`);
-    console.log(`   Pairing    ${color("green", `${base}/#pair=preview-code&ca=${ca}`)}`);
-    console.log(
-      `   Refused    ${color("yellow", `${base}/#pair=wrong-code&ca=${ca}`)} · ${color("yellow", "locked-code")}`,
-    );
+    const link = (style, hash) => color(style, `${base}/${hash}`);
+    const title = color("bold", "📱 Trayward web companion: preview");
+    console.log(`${title} ${color("dim", "(made-up data, 127.0.0.1 only)")}`);
+    console.log(`   Status     ${link("green", "")}`);
+    console.log(`   Live view  ${link("green", "#live/demo-1")}`);
+    const pairing = link("green", `#pair=preview-code&ca=${ca}`);
+    console.log(`   Pairing    ${pairing}`);
+    const refused = link("yellow", `#pair=wrong-code&ca=${ca}`);
+    console.log(`   Refused    ${refused} · ${color("yellow", "locked-code")}`);
     console.log(
       color(
         "dim",

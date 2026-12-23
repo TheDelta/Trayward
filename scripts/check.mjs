@@ -190,7 +190,7 @@ for (const [n, [name, check, fixCmd]] of steps.entries()) {
     if (ci) console.log(`::error::${name} failed`);
   }
   const mark = ok ? styleText("green", "✓") : styleText("red", "✗ failed");
-  console.log(`${mark} ${ci ? `${name} ` : ""}${seconds(started)}`);
+  console.log([mark, ...(ci ? [name] : []), seconds(started)].join(" "));
 }
 
 const what = fix ? "fixers" : "checks";

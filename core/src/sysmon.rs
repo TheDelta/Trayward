@@ -199,7 +199,7 @@ pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
 pub trait Sampler: Default {
     /// The values that can take long to read on a busy PC, as bits: each entry is read on a thread
     /// (and with a sampler) of its own, so no other value waits for it.
-    const SLOW: &'static [u8];
+    const SLOW: &[u8];
 
     fn sample(&mut self, bits: u8) -> Sample;
 }
@@ -446,7 +446,7 @@ mod tests {
         #[derive(Default)]
         struct Fake;
         impl Sampler for Fake {
-            const SLOW: &'static [u8] = &[GPU];
+            const SLOW: &[u8] = &[GPU];
             fn sample(&mut self, bits: u8) -> Sample {
                 Sample { ram: (bits & RAM != 0).then_some(50.0), ..Sample::default() }
             }
@@ -468,7 +468,7 @@ mod tests {
         #[derive(Default)]
         struct Busy;
         impl Sampler for Busy {
-            const SLOW: &'static [u8] = &[GPU, DISK];
+            const SLOW: &[u8] = &[GPU, DISK];
             fn sample(&mut self, bits: u8) -> Sample {
                 if bits & DISK != 0 {
                     assert_eq!(bits, DISK, "each slow value is read apart");

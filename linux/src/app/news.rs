@@ -1,7 +1,10 @@
 //! What the app tells the user: sessions that need them or are done, limit warnings, the week's
 //! summary, a cache running out; as notifications, to the phone in away mode, and to MQTT.
 
-use super::*;
+use super::{
+    Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Release, Sound, Source, Status,
+    VERSION, alerts, away, codex, demo, f, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
+};
 
 impl App {
     /// A notification, with a sound, when a session of another agent (`name`: Codex,

@@ -95,7 +95,7 @@ pub fn session_file_label(u: &crate::stats::Usage) -> String {
 /// (picked again, it turns): names and titles start A to Z, numbers and times the most first.
 pub trait Order: Copy + PartialEq + 'static {
     /// Every order, as a list offers them.
-    const ORDERS: &'static [Self];
+    const ORDERS: &[Self];
     /// Whether each can be turned around (the orders of [`CallSort`] are each other's).
     const TURNS: bool = true;
     /// Its name, in the app's language.
@@ -105,7 +105,7 @@ pub trait Order: Copy + PartialEq + 'static {
 }
 
 impl Order for SessionSort {
-    const ORDERS: &'static [SessionSort] = &[
+    const ORDERS: &[SessionSort] = &[
         SessionSort::Recent,
         SessionSort::Prompts,
         SessionSort::Tokens,
@@ -133,8 +133,7 @@ impl Order for SessionSort {
 }
 
 impl Order for FileSort {
-    const ORDERS: &'static [FileSort] =
-        &[FileSort::Edits, FileSort::Lines, FileSort::Reads, FileSort::Recent, FileSort::Name];
+    const ORDERS: &[FileSort] = &[FileSort::Edits, FileSort::Lines, FileSort::Reads, FileSort::Recent, FileSort::Name];
     fn label(self) -> &'static str {
         t(match self {
             FileSort::Edits => "Edits",
@@ -150,7 +149,7 @@ impl Order for FileSort {
 }
 
 impl Order for ProjectSort {
-    const ORDERS: &'static [ProjectSort] = &[
+    const ORDERS: &[ProjectSort] = &[
         ProjectSort::Recent,
         ProjectSort::Sessions,
         ProjectSort::Prompts,
@@ -176,7 +175,7 @@ impl Order for ProjectSort {
 }
 
 impl Order for CallSort {
-    const ORDERS: &'static [CallSort] = &[CallSort::Newest, CallSort::Oldest];
+    const ORDERS: &[CallSort] = &[CallSort::Newest, CallSort::Oldest];
     const TURNS: bool = false;
     fn label(self) -> &'static str {
         t(match self {
@@ -239,7 +238,7 @@ pub enum ProjectSort {
 }
 
 impl Order for WeekSort {
-    const ORDERS: &'static [WeekSort] =
+    const ORDERS: &[WeekSort] =
         &[WeekSort::Recent, WeekSort::Sessions, WeekSort::Prompts, WeekSort::Tokens, WeekSort::Cost, WeekSort::Working];
     fn label(self) -> &'static str {
         t(match self {
@@ -258,7 +257,7 @@ impl Order for WeekSort {
 }
 
 impl Order for LimitSort {
-    const ORDERS: &'static [LimitSort] = &[LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
+    const ORDERS: &[LimitSort] = &[LimitSort::Recent, LimitSort::Used, LimitSort::Busiest, LimitSort::DaysOver];
     fn label(self) -> &'static str {
         t(match self {
             LimitSort::Recent => "Recent",

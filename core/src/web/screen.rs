@@ -390,54 +390,89 @@ fn tab_list(row: &str) -> Vec<Tab> {
         .collect()
 }
 
+/// The rows of a dialog's options, as they're read.
+#[derive(Default)]
+struct Listed {
+    options: Vec<Choice>,
+    /// The option the cursor is at.
+    cursor: Option<u32>,
+    /// The last option's rows: its label and the rows it wrapped onto, up to an empty one.
+    last: Vec<String>,
+    /// The row that sends what's ticked, and what it says (`Submit`, `Next`).
+    submit: Option<String>,
+}
+
+/// The options in `rows`, numbered from 1, all in one column; none if anything there is in the way.
+fn listed(rows: &[String]) -> Option<Listed> {
+    let mut found = Listed::default();
+    let mut at_column = None;
+    let mut last_open = false;
+    for row in rows {
+        if let Some((choice, at)) = option_at(row) {
+            let twice = found.options.iter().any(|c| c.label == choice.label);
+            if *at_column.get_or_insert(at) != at || twice || found.submit.is_some() {
+                return None;
+            }
+            if has_cursor(row) {
+                found.cursor = Some(choice.number);
+            }
+            found.last = vec![unboxed(&choice.label).to_string()];
+            last_open = true;
+            found.options.push(choice);
+            continue;
+        }
+        let text = row.trim().trim_start_matches('❯').trim();
+        if text.is_empty() {
+            last_open = false;
+        } else if found.submit.is_some() {
+            // Nothing but the end after Submit.
+            return None;
+        } else if [SUBMIT_LABEL, NEXT_LABEL].contains(&text) && at_column.is_some_and(|at| column(row) == Some(at + 3))
+        {
+            found.submit = Some(text.to_string());
+            last_open = false;
+            if has_cursor(row) {
+                found.cursor = Some(SUBMIT);
+            }
+        } else if last_open {
+            found.last.push(text.to_string());
+        }
+    }
+    let in_order = found.options.iter().enumerate().all(|(at, c)| c.number as usize == at + 1);
+    in_order.then_some(found)
+}
+
+/// Which of a question's extras an option is.
+fn extra(c: &Choice) -> Option<usize> {
+    QUESTION_EXTRAS.iter().position(|e| unboxed(&c.label).starts_with(e))
+}
+
+/// Whether `options` are a question's (else a permission's); none if they're neither's. `asks_more`:
+/// it asks several, or ticks several.
+///
+/// A question ends with Claude Code's extras, in their order (the second only in some
+/// versions), and has them nowhere else. Without them, it's a question if it asks several
+/// (its tabs; the last shows the answers) or ticks several (its field filled in), unless it
+/// starts with Yes: a permission does, and what decides its kind is never only a row of
+/// text (the dialog's first, which shows tabs) the model may have written.
+fn is_question(options: &[Choice], asks_more: bool) -> Option<bool> {
+    let extras: Vec<Option<usize>> = options.iter().map(extra).collect();
+    match extras.as_slice() {
+        [own @ .., Some(0), Some(1)] | [own @ .., Some(0)] if !own.is_empty() && own.iter().all(Option::is_none) => {
+            Some(true)
+        }
+        all if all.iter().all(Option::is_none) => Some(asks_more && options.first().is_some_and(|c| c.label != "Yes")),
+        _ => None,
+    }
+}
+
 fn read(rows: &[String]) -> Option<Reading> {
     let end = rows.iter().rposition(|r| !r.trim().is_empty())?;
     if !rows.get(end)?.to_lowercase().contains(DIALOG_END) {
         return None;
     }
     let first = (0..end).rev().find(|&at| rows.get(at).and_then(|r| option(r)).is_some_and(|c| c.number == 1))?;
-    let mut options: Vec<Choice> = Vec::new();
-    let mut at_column = None;
-    let mut cursor = None;
-    // The last option's rows: its label and the rows it wrapped onto, up to an empty one.
-    let mut last: Vec<String> = Vec::new();
-    let mut last_open = false;
-    // The row that sends what's ticked, and what it says (`Submit`, `Next`).
-    let mut submit: Option<String> = None;
-    for row in rows.get(first..end)? {
-        if let Some((choice, at)) = option_at(row) {
-            if *at_column.get_or_insert(at) != at || options.iter().any(|c| c.label == choice.label) || submit.is_some()
-            {
-                return None;
-            }
-            if has_cursor(row) {
-                cursor = Some(choice.number);
-            }
-            last = vec![unboxed(&choice.label).to_string()];
-            last_open = true;
-            options.push(choice);
-            continue;
-        }
-        let text = row.trim().trim_start_matches('❯').trim();
-        if text.is_empty() {
-            last_open = false;
-        } else if submit.is_some() {
-            // Nothing but the end after Submit.
-            return None;
-        } else if [SUBMIT_LABEL, NEXT_LABEL].contains(&text) && at_column.is_some_and(|at| column(row) == Some(at + 3))
-        {
-            submit = Some(text.to_string());
-            last_open = false;
-            if has_cursor(row) {
-                cursor = Some(SUBMIT);
-            }
-        } else if last_open {
-            last.push(text.to_string());
-        }
-    }
-    if options.iter().enumerate().any(|(at, c)| c.number as usize != at + 1) {
-        return None;
-    }
+    let Listed { mut options, cursor, last, submit } = listed(rows.get(first..end)?)?;
     let top = (0..first).rev().find(|&at| rows.get(at).is_some_and(|r| rule(r)))?;
     let asks = rows.get(top + 1..first)?;
     if !across(rows, top, false) || asks.iter().any(|r| rule_like(r)) {
@@ -445,31 +480,13 @@ fn read(rows: &[String]) -> Option<Reading> {
     }
     let text: Vec<String> =
         asks.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty() && !r.chars().all(|c| c == '╌')).collect();
-    if text.is_empty() {
-        return None;
-    }
-    let several = text.first().is_some_and(|r| tabs(r));
+    let several = tabs(text.first()?);
     let boxes = options.iter().any(|c| BOXES.iter().any(|b| c.label.starts_with(b)));
     // Submit only ends a question that ticks several.
     if submit.is_some() && !boxes {
         return None;
     }
-    // A question ends with Claude Code's extras, in their order (the second only in some
-    // versions), and has them nowhere else. Without them, it's a question if it asks several
-    // (its tabs; the last shows the answers) or ticks several (its field filled in), unless it
-    // starts with Yes: a permission does, and what decides its kind is never only a row of
-    // text (the dialog's first, which shows tabs) the model may have written.
-    let extra = |c: &Choice| QUESTION_EXTRAS.iter().position(|e| unboxed(&c.label).starts_with(e));
-    let extras: Vec<Option<usize>> = options.iter().map(extra).collect();
-    let question = match extras.as_slice() {
-        [own @ .., Some(0), Some(1)] | [own @ .., Some(0)] if !own.is_empty() && own.iter().all(Option::is_none) => {
-            true
-        }
-        all if all.iter().all(Option::is_none) => {
-            (several || boxes) && options.first().is_some_and(|c| c.label != "Yes")
-        }
-        _ => return None,
-    };
+    let question = is_question(&options, several || boxes)?;
     let kind = if question { DialogKind::Question } else { DialogKind::Permission };
     // The field: a question's last option, while it says what it's for (empty).
     if let Some(field) = options.last_mut().filter(|c| question && extra(c) == Some(0)) {

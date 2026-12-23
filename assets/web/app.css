@@ -566,8 +566,10 @@ button.session::after {
   background: var(--idle);
 }
 
+/* A working session's dot breathes. */
 .dot.state-working {
   background: var(--working);
+  animation: breathing 1.6s ease-in-out infinite;
 }
 
 .dot.state-needs_you {
@@ -885,6 +887,7 @@ button.steps-line:hover {
 .answer-options.list > button {
   width: 100%;
   overflow-wrap: anywhere;
+  text-align: left;
 }
 
 .live-bar.folded .compose {
@@ -1070,10 +1073,6 @@ button.stop.busy::after {
   align-items: stretch;
 }
 
-.answer-options.list > button {
-  text-align: left;
-}
-
 .answer-options.list > button.primary {
   text-align: center;
 }
@@ -1186,11 +1185,6 @@ button.stop.busy::after {
   to {
     transform: translateX(340%);
   }
-}
-
-/* A working session's dot breathes. */
-.dot.state-working {
-  animation: breathing 1.6s ease-in-out infinite;
 }
 
 @keyframes breathing {

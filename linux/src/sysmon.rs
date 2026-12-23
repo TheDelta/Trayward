@@ -31,7 +31,7 @@ pub struct Sampler {
 
 impl sysmon::Sampler for Sampler {
     /// NVIDIA's numbers come from its driver's own library, which can take its time.
-    const SLOW: &'static [u8] = &[GPU];
+    const SLOW: &[u8] = &[GPU];
 
     fn sample(&mut self, bits: u8) -> Sample {
         let mut out = Sample::default();

@@ -194,20 +194,7 @@ pub fn build(s: &State) -> View {
             label = [label, load].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" │ ");
         }
     }
-    let mut limits: Vec<String> =
-        [(if s.simulated { t("5-hour (simulated)") } else { t("5-hour") }, five), (t("Weekly"), weekly)]
-            .into_iter()
-            .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
-            .collect();
-    if let Some(fable) = s.usage.and_then(|u| u.fable) {
-        limits.push(limit_line("Fable", fable.limit, s.now));
-    }
-    limits.extend(s.others.iter().map(|(name, l)| limit_line(name, *l, s.now)));
-    if limits.is_empty() && s.problem.is_none() {
-        limits.push(t("No data yet").to_string());
-    }
-    limits.extend(s.problem.clone());
-
+    let limits = limit_lines(s);
     let mut menu: Vec<Entry> = limits.iter().cloned().map(Entry::Info).collect();
     menu.push(Entry::Separator);
     if s.rows.is_empty() {
@@ -232,16 +219,7 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Separator);
         menu.push(Entry::Info(gpg_line(key)));
     }
-    // A session's live view, from a submenu: a click on the session itself switches to it.
-    let live: Vec<Entry> = s
-        .rows
-        .iter()
-        .filter(|r| r.live && s.windows)
-        .map(|r| {
-            let line = [Some(r.name.clone()), r.about.as_deref().map(|a| short(a, 40))].into_iter().flatten();
-            Entry::Action(line.collect::<Vec<_>>().join(" · "), Action::Live(r.id.clone()))
-        })
-        .collect();
+    let live = live_views(s);
     if !live.is_empty() {
         menu.push(Entry::Submenu(t("Live view").to_string(), live));
     }
@@ -278,9 +256,73 @@ pub fn build(s: &State) -> View {
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Quit").to_string(), Action::Quit));
 
+    let mut tooltip = tooltip_lines(s, limits);
+    // The extensions' tooltip rows, each under its label; out of date, the label says so and the
+    // rows are left out, as on Windows.
+    let mut details = Vec::new();
+    for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
+        details.push(extension_heading(e, s.now));
+        if e.stale(s.now).is_none() {
+            details.extend(e.tooltip.iter().map(|row| format!("  {}", extension_line(row, s.now))));
+        }
+    }
+    if let Some((m, sample)) = &s.monitor {
+        details.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
+    }
+    tooltip.extend(details.iter().cloned());
+    View {
+        bars,
+        label,
+        tooltip,
+        details,
+        attention: sessions_that(s, Status::NeedsInput) > 0,
+        menu,
+        flyout: crate::flyout::Flyout::default(),
+    }
+}
+
+/// The limits' lines, and what's wrong with reading them.
+fn limit_lines(s: &State) -> Vec<String> {
+    let five = s.usage.and_then(|u| u.five_hour);
+    let weekly = s.usage.and_then(|u| u.weekly);
+    let mut limits: Vec<String> =
+        [(if s.simulated { t("5-hour (simulated)") } else { t("5-hour") }, five), (t("Weekly"), weekly)]
+            .into_iter()
+            .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
+            .collect();
+    if let Some(fable) = s.usage.and_then(|u| u.fable) {
+        limits.push(limit_line("Fable", fable.limit, s.now));
+    }
+    limits.extend(s.others.iter().map(|(name, l)| limit_line(name, *l, s.now)));
+    if limits.is_empty() && s.problem.is_none() {
+        limits.push(t("No data yet").to_string());
+    }
+    limits.extend(s.problem.clone());
+    limits
+}
+
+/// Each session's live view.
+fn live_views(s: &State) -> Vec<Entry> {
+    // A session's live view, from a submenu: a click on the session itself switches to it.
+    s.rows
+        .iter()
+        .filter(|r| r.live && s.windows)
+        .map(|r| {
+            let line = [Some(r.name.clone()), r.about.as_deref().map(|a| short(a, 40))].into_iter().flatten();
+            Entry::Action(line.collect::<Vec<_>>().join(" · "), Action::Live(r.id.clone()))
+        })
+        .collect()
+}
+
+/// How many sessions stand so.
+fn sessions_that(s: &State, status: Status) -> usize {
+    s.rows.iter().filter(|r| r.status == status).count()
+}
+
+/// The tooltip's lines: the limits', the sessions counted, what else is on.
+fn tooltip_lines(s: &State, limits: Vec<String>) -> Vec<String> {
     let mut tooltip = limits;
-    let needs = s.rows.iter().filter(|r| r.status == Status::NeedsInput).count();
-    let working = s.rows.iter().filter(|r| r.status == Status::Working).count();
+    let (needs, working) = (sessions_that(s, Status::NeedsInput), sessions_that(s, Status::Working));
     if needs > 0 {
         tooltip.push(f("Sessions that need you: {0}", &[&needs]));
     }
@@ -298,20 +340,7 @@ pub fn build(s: &State) -> View {
     if let Some((release, false)) = s.update {
         tooltip.push(format!("Trayward: {}", release.line()));
     }
-    // The extensions' tooltip rows, each under its label; out of date, the label says so and the
-    // rows are left out, as on Windows.
-    let mut details = Vec::new();
-    for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
-        details.push(extension_heading(e, s.now));
-        if e.stale(s.now).is_none() {
-            details.extend(e.tooltip.iter().map(|row| format!("  {}", extension_line(row, s.now))));
-        }
-    }
-    if let Some((m, sample)) = &s.monitor {
-        details.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
-    }
-    tooltip.extend(details.iter().cloned());
-    View { bars, label, tooltip, details, attention: needs > 0, menu, flyout: crate::flyout::Flyout::default() }
+    tooltip
 }
 
 /// `5-hour: 42 % · resets 14:10`: the time alone within a day, with the weekday after.

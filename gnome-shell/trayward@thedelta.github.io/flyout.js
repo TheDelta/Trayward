@@ -576,8 +576,8 @@ export class Flyout {
     return all;
   }
 
-  _row(r) {
-    const one = box({ x_expand: true }, true);
+  /** A row's first line: what stands in front, what it's called, its values at the right. */
+  _line(r) {
     const line = box();
     if (r.dot) {
       const style_class = `trayward-dot trayward-b-${r.dot}`;
@@ -598,7 +598,12 @@ export class Flyout {
     const values = r.counts.length > 0 ? r.counts : [{ text: r.value, tone: r.tone }];
     for (const v of values)
       if (v.text) line.add_child(fixed(v.text, `trayward-small trayward-gap trayward-t-${v.tone}`));
-    one.add_child(line);
+    return line;
+  }
+
+  _row(r) {
+    const one = box({ x_expand: true }, true);
+    one.add_child(this._line(r));
     if (r.below) one.add_child(label(r.below, "trayward-small trayward-under trayward-t-dim"));
     if (r.bar) one.add_child(bar(r.bar.fill, r.bar.tone));
     const name = [r.label, r.about, r.value, r.below].filter(Boolean).join(", ");

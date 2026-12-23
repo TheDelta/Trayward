@@ -219,6 +219,27 @@ const ATTRIBUTES = new Set([
   "aria-pressed",
 ]);
 
+/** Sets one of `PROPS` on `el`. */
+function setProp(el, key, value) {
+  switch (key) {
+    case "text":
+      el.textContent = String(value);
+      break;
+    case "class":
+      el.className = value;
+      break;
+    case "value":
+      el.value = String(value);
+      break;
+    case "data":
+      for (const [k, v] of Object.entries(value)) el.dataset[k] = String(v);
+      break;
+    default:
+      // hidden, disabled
+      el[key] = true;
+  }
+}
+
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
  * the attributes in `ATTRIBUTES`) and `children` (nodes or text). Never event handlers,
  * styles or addresses: those can't be set here. */
@@ -227,12 +248,7 @@ export function h(d, tag, props = {}, children = []) {
   for (const [key, value] of Object.entries(props)) {
     if (!PROPS.has(key) && !ATTRIBUTES.has(key)) throw new Error(`not allowed: ${key}`);
     if (value === undefined || value === null || value === false) continue;
-    if (key === "text") el.textContent = String(value);
-    else if (key === "class") el.className = value;
-    else if (key === "hidden") el.hidden = true;
-    else if (key === "disabled") el.disabled = true;
-    else if (key === "value") el.value = String(value);
-    else if (key === "data") for (const [k, v] of Object.entries(value)) el.dataset[k] = String(v);
+    if (PROPS.has(key)) setProp(el, key, value);
     else el.setAttribute(key, value === true ? "" : String(value));
   }
   for (const child of [children].flat(Infinity)) {
@@ -384,9 +400,10 @@ const STATES = new Set(["working", "needs_you", "done", "idle"]);
 /** The dot of a state, and its name for screen readers. */
 function stateDot(d, state, texts) {
   const s = STATES.has(state) ? state : "idle";
+  const name = tr(texts, `state_${s}`);
   return [
     h(d, "span", { class: `dot state-${s}`, "aria-hidden": "true" }),
-    h(d, "span", { class: "sr", text: `${tr(texts, `state_${s}`)}: ` }),
+    h(d, "span", { class: "sr", text: `${name}: ` }),
   ];
 }
 
@@ -528,7 +545,10 @@ export function renderEntry(d, entry, live, texts, opened = new Set()) {
     const [mark, name, kind] = callState(entry, waitsOn(live, entry), texts);
     const long = longCall(entry);
     const open = () => opened.has(entry.seq);
-    const look = () => `entry call ${kind}${long ? (open() ? " long open" : " long") : ""}`;
+    const look = () => {
+      const size = open() ? " long open" : " long";
+      return `entry call ${kind}${long ? size : ""}`;
+    };
     let more = null;
     if (long) {
       more = h(d, "button", { type: "button", class: "more-button" });
@@ -620,11 +640,13 @@ export function sameJson(a, b) {
  * it stays so. */
 export function placeChildren(parent, nodes) {
   const wanted = new Set(nodes);
-  for (const old of [...parent.children]) if (!wanted.has(old)) parent.removeChild(old);
+  // (A copy: the children change while they're gone through.)
+  for (const old of Array.from(parent.children)) if (!wanted.has(old)) old.remove();
   let at = parent.firstChild;
   for (const node of nodes) {
     if (node === at) at = node.nextSibling;
-    else parent.insertBefore(node, at);
+    else if (at) at.before(node);
+    else parent.append(node);
   }
 }
 
@@ -644,69 +666,70 @@ export function findBy(root, test) {
  * `document`, `window`, `fetch`, `EventSource`, `now`, `setTimeout`, `clearTimeout`,
  * `userAgent`. */
 export class Page {
+  texts = { lang: "en", text: {} };
+  /** Whether the banner and the alerts button are set up (`start`), and how the connection
+   * stands (`setConnection`'s arguments): said again in texts that come later. */
+  ready = false;
+  connection = null;
+  /** While offline, when the next try comes (the phone's clock, ms); the timers of the cover
+   * that comes up when the connection stays down, and of its countdown. */
+  retryAt = 0;
+  coverTimer = null;
+  countTimer = null;
+  /** When the cover came up (the phone's clock, ms), and the timer that offers to load anew. */
+  coveredAt = 0;
+  stuckTimer = null;
+  view = null;
+  stream = null;
+  /** The status's stream beside a live view's (for the alerts). */
+  side = null;
+  timer = null;
+  attempt = 0;
+  /** Counts the views asked for: a load that ends after another was asked for is dropped. */
+  nav = 0;
+  skew = 0;
+  status = null;
+  live = null;
+  entries = new Map();
+  opened = new Set();
+  /** The live view as a chat (prompts and replies; the calls between them one line each),
+   * the runs of calls opened in it (by their key) and their lines as made. */
+  chat = true;
+  openSteps = new Set();
+  steps = new Map();
+  newBelow = false;
+  dismissed = false;
+  /** The sheet at the bottom folded in, to its head. */
+  folded = false;
+  /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
+  me = { send: "off" };
+  sendNote = null;
+  /** A text (or an answer, the PIN, a stop) is on its way: the PC types it. The button
+   * pressed for it, which spins meanwhile. */
+  sending = false;
+  pressing = null;
+  /** A dialog that couldn't be read is read again a while later: the tries since it was
+   * read last, and the timer of the next. */
+  lookTries = 0;
+  lookTimer = null;
+  /** The dialog the session shows (`GET …/choices`), what the session waited on when it was
+   * read (`waitKey`), the key of the one the box shows, and the note reading it left (gone
+   * when the session waits no more). */
+  dialog = null;
+  looked = null;
+  shownKey = null;
+  dialogNote = null;
+  /** Whether a session that starts needing you makes the phone buzz and beep (while this page
+   * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
+   * needed you at the last status (none yet: the first status alerts nobody). The sound,
+   * once a tap on the page allowed it (browsers play none before). */
+  alerts = true;
+  asking = null;
+  audio = null;
+
   constructor(env) {
     this.env = env;
     this.d = env.document;
-    this.texts = { lang: "en", text: {} };
-    /** Whether the banner and the alerts button are set up (`start`), and how the connection
-     * stands (`setConnection`'s arguments): said again in texts that come later. */
-    this.ready = false;
-    this.connection = null;
-    /** While offline, when the next try comes (the phone's clock, ms); the timers of the cover
-     * that comes up when the connection stays down, and of its countdown. */
-    this.retryAt = 0;
-    this.coverTimer = null;
-    this.countTimer = null;
-    /** When the cover came up (the phone's clock, ms), and the timer that offers to load anew. */
-    this.coveredAt = 0;
-    this.stuckTimer = null;
-    this.view = null;
-    this.stream = null;
-    /** The status's stream beside a live view's (for the alerts). */
-    this.side = null;
-    this.timer = null;
-    this.attempt = 0;
-    /** Counts the views asked for: a load that ends after another was asked for is dropped. */
-    this.nav = 0;
-    this.skew = 0;
-    this.status = null;
-    this.live = null;
-    this.entries = new Map();
-    this.opened = new Set();
-    /** The live view as a chat (prompts and replies; the calls between them one line each),
-     * the runs of calls opened in it (by their key) and their lines as made. */
-    this.chat = true;
-    this.openSteps = new Set();
-    this.steps = new Map();
-    this.newBelow = false;
-    this.dismissed = false;
-    /** The sheet at the bottom folded in, to its head. */
-    this.folded = false;
-    /** What this phone may do with sending (`GET /api/me`), and what the box last said. */
-    this.me = { send: "off" };
-    this.sendNote = null;
-    /** A text (or an answer, the PIN, a stop) is on its way: the PC types it. The button
-     * pressed for it, which spins meanwhile. */
-    this.sending = false;
-    this.pressing = null;
-    /** A dialog that couldn't be read is read again a while later: the tries since it was
-     * read last, and the timer of the next. */
-    this.lookTries = 0;
-    this.lookTimer = null;
-    /** The dialog the session shows (`GET …/choices`), what the session waited on when it was
-     * read (`waitKey`), the key of the one the box shows, and the note reading it left (gone
-     * when the session waits no more). */
-    this.dialog = null;
-    this.looked = null;
-    this.shownKey = null;
-    this.dialogNote = null;
-    /** Whether a session that starts needing you makes the phone buzz and beep (while this page
-     * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
-     * needed you at the last status (none yet: the first status alerts nobody). The sound,
-     * once a tap on the page allowed it (browsers play none before). */
-    this.alerts = true;
-    this.asking = null;
-    this.audio = null;
   }
 
   el(id) {
@@ -853,10 +876,8 @@ export class Page {
   showConnection() {
     const [state] = this.connection ?? ["connecting"];
     const secs = Math.max(0, Math.ceil((this.retryAt - this.env.now()) / 1000));
-    const text =
-      state === "offline"
-        ? this.t("offline", `${secs}s`)
-        : this.t(state === "connected" ? "connected" : "connecting");
+    const word = state === "connected" ? "connected" : "connecting";
+    const text = state === "offline" ? this.t("offline", `${secs}s`) : this.t(word);
     const head = this.setText("connection", text);
     if (head) head.className = `connection conn-${state}`;
     const cover = this.el("cover");
@@ -1389,19 +1410,22 @@ export class Page {
     this.el("send-form").hidden = !open || !takes;
     this.el("stop-row").hidden = !open || state !== "working";
     this.el("pin-form").hidden = send !== "pin" || !here;
-    let note = this.sendNote;
-    if (!here) note = ["send_not_here"];
-    if (!note && send === "no") note = ["send_no"];
-    // The PIN asked for: what it is, until there's something else to say.
-    if (!note && send === "pin") note = ["send_pin_how"];
-    if (!note && open) {
-      // What each does, until there's something else to say (a dialog this phone may
-      // answer says it itself).
-      if (takes) note = ["send_how"];
-      else if (state === "working") note = ["stop_how"];
-      else if (!this.asks()) note = [state === "needs_you" ? "send_waits" : "send_busy"];
-    }
+    const note = here ? (this.sendNote ?? this.sendHint(send)) : ["send_not_here"];
     this.setText("send-note", note ? this.t(...note) : "").hidden = !note;
+  }
+
+  /** What the box says while there's nothing else to say: what this phone may do, and what each
+   * button does. */
+  sendHint(send) {
+    if (send === "no") return ["send_no"];
+    if (send === "pin") return ["send_pin_how"];
+    if (send !== "open") return null;
+    const state = this.live.state;
+    if (TAKES_TEXT.has(state)) return ["send_how"];
+    if (state === "working") return ["stop_how"];
+    // A dialog this phone may answer says it itself.
+    if (this.asks()) return null;
+    return [state === "needs_you" ? "send_waits" : "send_busy"];
   }
 
   /** The live view leaves room below its entries for the bar at the bottom (fixed, as high
@@ -1465,7 +1489,11 @@ export class Page {
     this.shownKey = this.dialog?.key ?? null;
     // A dialog that comes up unfolds the sheet: it waits for an answer.
     if (this.dialog) this.folded = false;
-    const d = this.d;
+    this.showDialog();
+  }
+
+  /** The dialog as it was read (or none): what it is, its tabs, what it asks, its options. */
+  showDialog() {
     // What it is, from the PC's reading: a question the session asks can't pass for a permission.
     const permission = this.dialog?.kind === "permission";
     this.el("answer-kind").textContent = this.t(
@@ -1473,21 +1501,35 @@ export class Page {
     );
     // Several questions at once: their tabs as buttons (the row that shows them isn't text).
     const tabs = Array.isArray(this.dialog?.tabs) ? this.dialog.tabs : [];
-    const tabButtons = tabs.map((tab, at) => {
-      const label = String(tab.label);
-      const button = h(d, "button", {
-        type: "button",
-        class: tab.done === true ? "tab done" : "tab",
-        text: tab.done === true ? `${label} ✓` : label,
-      });
-      button.addEventListener("click", () =>
-        this.answer({ number: SUBMIT, label }, { tab: at }, button),
-      );
-      return button;
-    });
-    this.el("answer-tabs").replaceChildren(...tabButtons);
+    this.el("answer-tabs").replaceChildren(...tabs.map((tab, at) => this.answerTab(tab, at)));
     this.el("answer-tabs").hidden = !tabs.length;
     const lines = (this.dialog?.text ?? []).slice(tabs.length ? 1 : 0).map(String);
+    this.answerText(lines, permission);
+    // A permission's Yes and No side by side; a question's options one below the other, as
+    // the terminal lists them (a box ticked or not), its field and Submit (or Next) last.
+    const options = (this.dialog?.options ?? []).map((o) => this.answerOption(o, permission));
+    const list = this.el("answer-options");
+    list.className = permission ? "answer-options" : "answer-options list";
+    list.replaceChildren(...options);
+  }
+
+  /** The button of one of several questions, which goes to it. */
+  answerTab(tab, at) {
+    const label = String(tab.label);
+    const button = h(this.d, "button", {
+      type: "button",
+      class: tab.done === true ? "tab done" : "tab",
+      text: tab.done === true ? `${label} ✓` : label,
+    });
+    button.addEventListener("click", () =>
+      this.answer({ number: SUBMIT, label }, { tab: at }, button),
+    );
+    return button;
+  }
+
+  /** What a dialog asks, line by line. */
+  answerText(lines, permission) {
+    const d = this.d;
     // A question's own header (`Ask · Layout`): a small line above what it asks, which reads
     // as text; a permission's command as the terminal shows it.
     const header = !permission && lines[0]?.startsWith("Ask · ") ? lines.shift().slice(6) : null;
@@ -1499,22 +1541,19 @@ export class Page {
     );
     // A long one scrolls in its box, from its start: what it runs is at the top.
     text.scrollTop = 0;
-    // A permission's Yes and No side by side; a question's options one below the other, as
-    // the terminal lists them (a box ticked or not), its field and Submit (or Next) last.
-    const options = (this.dialog?.options ?? []).map((o) => {
-      if (o.typed === true) return this.answerField(o);
-      const submit = Number(o.number) === SUBMIT;
-      const button = h(d, "button", {
-        type: "button",
-        class: submit || (permission && o.label === "Yes") ? "primary" : "",
-        text: shownLabel(o.label),
-      });
-      button.addEventListener("click", () => this.answer(o, {}, button));
-      return button;
+  }
+
+  /** An option of a dialog: a button that picks it, or its field. */
+  answerOption(option, permission) {
+    if (option.typed === true) return this.answerField(option);
+    const first = Number(option.number) === SUBMIT || (permission && option.label === "Yes");
+    const button = h(this.d, "button", {
+      type: "button",
+      class: first ? "primary" : "",
+      text: shownLabel(option.label),
     });
-    const list = this.el("answer-options");
-    list.className = permission ? "answer-options" : "answer-options list";
-    list.replaceChildren(...options);
+    button.addEventListener("click", () => this.answer(option, {}, button));
+    return button;
   }
 
   /** A question's field (`option`, "Type something else"): a line of text and Answer, which
@@ -1547,6 +1586,19 @@ export class Page {
     return form;
   }
 
+  /** The PC's answer to `GET …/choices` and what it says; neither when it can't be reached. */
+  async askChoices(id) {
+    try {
+      const r = await this.env.fetch(`/api/live/${id}/choices`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      return [r, await r.json().catch(() => null)];
+    } catch {
+      return [null, null];
+    }
+  }
+
   /** Reads the dialog the session shows (`GET …/choices`); says why when it can't. */
   async loadChoices() {
     const id = this.live?.id;
@@ -1558,16 +1610,7 @@ export class Page {
     const answered = () => this.sendNote?.[0] === "answer_given";
     if (!this.lookTries && !answered()) this.dialogNote = this.sendNote = ["answer_looking"];
     this.compose();
-    let r = null;
-    try {
-      r = await this.env.fetch(`/api/live/${id}/choices`, {
-        cache: "no-store",
-        credentials: "same-origin",
-      });
-    } catch {
-      // Offline: said below.
-    }
-    const said = r ? await r.json().catch(() => null) : null;
+    const [r, said] = await this.askChoices(id);
     // Another view, or the session waits on something else or no more: not this reading's.
     if (this.live?.id !== id || this.looked !== key || !this.asks()) return;
     if (r?.ok && Array.isArray(said?.options)) {
@@ -1928,11 +1971,8 @@ export class Page {
     const sig = JSON.stringify([calls.length, failed, doing, working, open, this.texts.lang]);
     const was = this.steps.get(key);
     if (was?.sig === sig) return was.node;
-    const detail = working
-      ? [doing, calls.length ? count : ""].filter(Boolean).join(" · ")
-      : failed
-        ? this.t("calls_failed", failed)
-        : "";
+    let detail = failed ? this.t("calls_failed", failed) : "";
+    if (working) detail = [doing, calls.length ? count : ""].filter(Boolean).join(" · ");
     const parts = [
       working
         ? h(d, "span", { class: "throbber", "aria-hidden": "true" })
@@ -1941,28 +1981,27 @@ export class Page {
       detail ? h(d, "span", { class: "steps-detail", text: detail }) : null,
       calls.length ? h(d, "span", { class: "chevron", "aria-hidden": "true", text: "›" }) : null,
     ];
-    let line;
-    if (calls.length) {
-      line = h(
-        d,
-        "button",
-        { type: "button", class: "steps-line", "aria-expanded": String(open) },
-        parts,
-      );
-      line.addEventListener("click", () => {
-        if (this.openSteps.has(key)) this.openSteps.delete(key);
-        else this.openSteps.add(key);
-        this.liveFeed();
-        this.placeJump();
-        this.steps.get(key)?.node.children[0]?.focus();
-      });
-    } else {
-      line = h(d, "div", { class: "steps-line" }, parts);
-    }
+    const line = calls.length
+      ? this.stepsButton(key, open, parts)
+      : h(d, "div", { class: "steps-line" }, parts);
     const look = `entry steps${working ? " working" : ""}${failed ? " failed" : ""}${open ? " open" : ""}`;
     const node = h(d, "li", { class: look }, [line]);
     this.steps.set(key, { sig, node });
     return node;
+  }
+
+  /** The line of a run of calls that opens and closes it. */
+  stepsButton(key, open, parts) {
+    const props = { type: "button", class: "steps-line", "aria-expanded": String(open) };
+    const line = h(this.d, "button", props, parts);
+    line.addEventListener("click", () => {
+      if (this.openSteps.has(key)) this.openSteps.delete(key);
+      else this.openSteps.add(key);
+      this.liveFeed();
+      this.placeJump();
+      this.steps.get(key)?.node.children[0]?.focus();
+    });
+    return line;
   }
 
   /** The box to send a text (and the PIN), hidden until `compose` shows it. */
@@ -2130,7 +2169,7 @@ export class Page {
     jump.className = this.newBelow ? "jump new" : "jump";
     jump.setAttribute("aria-label", this.t(this.newBelow ? "new_below" : "to_end"));
     const top = this.el("to-top");
-    if (top) top.hidden = !(Number(view?.scrollTop) >= screen);
+    if (top) top.hidden = Number(view?.scrollTop ?? 0) < screen;
   }
 
   /** The sheet's class: the session's state (a line that runs while it works), folded. */

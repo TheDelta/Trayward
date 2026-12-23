@@ -338,12 +338,13 @@ const Indicator = GObject.registerClass(
  * the bus, its indicator is in the top bar, showing its status whenever it changes.
  */
 class Source {
+  /** Its connection's unique name while it runs: only it may ask for a window (`Raise`). */
+  owner = null;
+
   constructor(name, role, icons) {
     this._name = name;
     this._icons = icons;
     this._role = role;
-    /** Its connection's unique name while it runs: only it may ask for a window (`Raise`). */
-    this.owner = null;
     this._watch = Gio.bus_watch_name(
       Gio.BusType.SESSION,
       name,

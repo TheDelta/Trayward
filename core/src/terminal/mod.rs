@@ -450,118 +450,150 @@ pub fn type_checked(term: &impl Term, text: &str, at_pc: Option<&dyn Pc>) -> Typ
     if at_pc.is_some_and(in_use) {
         return Typed::InUse;
     }
+    let sent = held_line(term).and_then(|held| {
+        // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
+        // A line that holds something: a key and Backspace more, each looked at ([`Typing::replace`]).
+        let cost = typing_cost(text);
+        let cost = if held.is_some() { cost.and(2, LINE_LOOK.saturating_mul(2)) } else { cost };
+        if !term.in_time(cost) {
+            let why = crate::i18n::t("it would take too long to type, so nothing was typed");
+            return Err(Typed::Failed(why.to_string()));
+        }
+        let typing = Typing { term, at_pc, before: Instant::now() };
+        let replaced = match held {
+            Some(held) => typing.replace(&held, text)?,
+            None => 0,
+        };
+        let shown = typing.lines(text, replaced)?;
+        typing.send(&shown, text)
+    });
+    sent.map_or_else(|why| why, |()| Typed::Sent)
+}
+
+/// What Claude Code's input line in `term` holds before anything is typed (none: it's empty), or
+/// why nothing may be.
+fn held_line(term: &impl Term) -> Result<Option<String>, Typed> {
     // A turn that runs can bring up a dialog any moment, which would take the rest of the
     // keys (a digit picks an option): none typed then, whatever the session list said. A
     // screen that can't be read says why, not that something else showed.
-    let rows = match term.screen() {
-        Ok(rows) => rows,
-        Err(e) => return Typed::Failed(e.to_string()),
-    };
+    let rows = term.screen().map_err(|e| Typed::Failed(e.to_string()))?;
     if screen::working(&rows) {
-        return Typed::Busy;
+        return Err(Typed::Busy);
     }
     // A dialog on the screen takes the keys (a digit picks an option), whatever else shows.
     if screen::dialog(&rows).is_some() {
-        return Typed::Unseen;
+        return Err(Typed::Unseen);
     }
-    let held = match screen::input_line(&rows) {
-        Line::Empty => None,
-        Line::Holds(held) => Some(held),
-        Line::Unseen => return Typed::Unseen,
-    };
-    // All of it in the time it has, or nothing: cut off by its end, it would wait half typed.
-    // A line that holds something: a key and Backspace more, each looked at (below).
-    let cost = typing_cost(text);
-    let cost = if held.is_some() { cost.and(2, LINE_LOOK.saturating_mul(2)) } else { cost };
-    if !term.in_time(cost) {
-        return Typed::Failed(crate::i18n::t("it would take too long to type, so nothing was typed").to_string());
+    match screen::input_line(&rows) {
+        Line::Empty => Ok(None),
+        Line::Holds(held) => Ok(Some(held)),
+        Line::Unseen => Err(Typed::Unseen),
     }
-    let before = Instant::now();
-    let used = || at_pc.is_some_and(|pc| used_since(pc, before));
-    let shows = |rows: &[String], text: &str| screen::dialog(rows).is_none() && screen::shows(rows, text);
-    // A run of keys that failed: before any key went in, why; after, what was typed waits in
-    // the input line, unsent (whatever the failed run says of its own keys).
-    // Stopped by its time limit, some may have gone in as well.
-    let failed = |e: std::io::Error, keyed: bool| {
-        if keyed || e.kind() == std::io::ErrorKind::TimedOut { Typed::Unsent } else { Typed::Failed(e.to_string()) }
-    };
-    // What the line holds may be the prompt Claude Code suggests after a turn, drawn faint (which a
-    // console's screen doesn't tell from text): a key typed replaces it whole. A draft gets the
-    // key where its cursor is, taken back with Backspace: nothing typed, as the draft says.
-    let mut skip = 0;
-    if let Some(held) = held {
-        let Some(first) = text.chars().next().map(String::from) else { return Typed::Draft };
-        match term.press_look(&[Key::Text(&first)], LINE_LOOK) {
-            Ok(rows) if shows(&rows, &first) && !used() => skip = 1,
-            Ok(rows) if shows(&rows, &first) => return Typed::Unsent,
-            Ok(_) => {
-                return match term.press_look(&[Key::Backspace], LINE_LOOK) {
-                    Ok(rows) if screen::shows(&rows, &held) => Typed::Draft,
-                    _ => Typed::Unsent,
-                };
-            }
-            Err(e) => return failed(e, false),
+}
+
+/// Whether the input line shows `text`, and no dialog came up.
+fn line_shows(rows: &[String], text: &str) -> bool {
+    screen::dialog(rows).is_none() && screen::shows(rows, text)
+}
+
+/// A run of keys that failed: before any key went in (`keyed`), why; after, what was typed waits in
+/// the input line, unsent (whatever the failed run says of its own keys).
+/// Stopped by its time limit, some may have gone in as well.
+fn keys_failed(e: &std::io::Error, keyed: bool) -> Typed {
+    if keyed || e.kind() == std::io::ErrorKind::TimedOut { Typed::Unsent } else { Typed::Failed(e.to_string()) }
+}
+
+/// A text on its way into a terminal: each step presses keys and looks at what they did; the first
+/// that isn't as expected ends it, saying how things stand then.
+struct Typing<'a, T: Term> {
+    term: &'a T,
+    at_pc: Option<&'a dyn Pc>,
+    /// When it began: the PC used since then ends it.
+    before: Instant,
+}
+
+impl<T: Term> Typing<'_, T> {
+    fn used(&self) -> bool {
+        self.at_pc.is_some_and(|pc| used_since(pc, self.before))
+    }
+
+    /// Types the text's first character into a line that holds something; how many went in.
+    ///
+    /// What the line holds may be the prompt Claude Code suggests after a turn, drawn faint (which a
+    /// console's screen doesn't tell from text): a key typed replaces it whole. A draft gets the
+    /// key where its cursor is, taken back with Backspace: nothing typed, as the draft says.
+    fn replace(&self, held: &str, text: &str) -> Result<usize, Typed> {
+        let first = text.chars().next().map(String::from).ok_or(Typed::Draft)?;
+        let rows = self.term.press_look(&[Key::Text(&first)], LINE_LOOK).map_err(|e| keys_failed(&e, false))?;
+        if line_shows(&rows, &first) {
+            return if self.used() { Err(Typed::Unsent) } else { Ok(1) };
         }
+        Err(match self.term.press_look(&[Key::Backspace], LINE_LOOK) {
+            Ok(rows) if screen::shows(&rows, held) => Typed::Draft,
+            _ => Typed::Unsent,
+        })
     }
-    // Line by line. A line break as Claude Code takes one typed: a backslash, then Enter;
-    // that Enter checked as the last one is (no dialog came up, the line shows what was typed,
-    // the PC wasn't used), and afterwards the line must still hold it: broken, not sent.
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len().saturating_sub(1);
-    let mut typed = String::new();
-    let mut shown = Vec::new();
-    for (n, line) in lines.iter().enumerate() {
-        if n > 0 {
-            match term.press_look(&[Key::Enter], LINE_LOOK) {
-                Ok(rows) if shows(&rows, &typed) => {}
-                // The line is empty again: that Enter sent what was typed before it as a prompt.
-                Ok(rows) if screen::dialog(&rows).is_none() && screen::input_line(&rows) == Line::Empty => {
-                    return Typed::Failed(
-                        crate::i18n::t(
-                            "Enter for a line break sent the text before it as a prompt, so the rest wasn't typed",
-                        )
-                        .to_string(),
-                    );
-                }
-                Ok(_) => return Typed::Unsent,
-                Err(e) => return failed(e, true),
+
+    /// Types `text` line by line, without the `replaced` characters that are in already; the
+    /// screen after the last one.
+    ///
+    /// A line break as Claude Code takes one typed: a backslash, then Enter; that Enter checked as
+    /// the last one is (no dialog came up, the line shows what was typed, the PC wasn't used), and
+    /// afterwards the line must still hold it: broken, not sent.
+    fn lines(&self, text: &str, replaced: usize) -> Result<Vec<String>, Typed> {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let last = lines.len().saturating_sub(1);
+        let mut typed = String::new();
+        let mut shown = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            if n > 0 {
+                self.break_line(&typed)?;
+                typed.push('\n');
             }
-            typed.push('\n');
-        }
-        typed.push_str(line);
-        // The first line without what replaced a suggestion. The first run of keys is the
-        // first line's: any later one comes after keys went in.
-        let keys: String = line.chars().skip(if n == 0 { skip } else { 0 }).collect();
-        let keyed_before = n > 0 || skip > 0;
-        if n < last {
+            typed.push_str(line);
+            // The first line without what replaced a suggestion. The first run of keys is the
+            // first line's: any later one comes after keys went in.
+            let keys: String = line.chars().skip(if n == 0 { replaced } else { 0 }).collect();
+            let failed = |e: std::io::Error| keys_failed(&e, n > 0 || replaced > 0);
+            if n == last {
+                shown = self.term.press_look(&[Key::Text(&keys)], ENTER_AFTER).map_err(failed)?;
+                continue;
+            }
             let keyed = format!("{keys}\\");
-            match term.press_look(&[Key::Text(&keyed)], LINE_LOOK) {
-                Ok(rows) if shows(&rows, &format!("{typed}\\")) && !used() => {}
-                Ok(_) => return Typed::Unsent,
-                Err(e) => return failed(e, keyed_before),
-            }
-        } else {
-            match term.press_look(&[Key::Text(&keys)], ENTER_AFTER) {
-                Ok(rows) => shown = rows,
-                Err(e) => return failed(e, keyed_before),
+            let rows = self.term.press_look(&[Key::Text(&keyed)], LINE_LOOK).map_err(failed)?;
+            if !line_shows(&rows, &format!("{typed}\\")) || self.used() {
+                return Err(Typed::Unsent);
             }
         }
+        Ok(shown)
     }
-    // Still no dialog: one that came up meanwhile would take Enter as its first option.
-    if !shows(&shown, text) || used() {
-        return Typed::Unsent;
+
+    /// Enter for a line break, after `typed` and its backslash.
+    fn break_line(&self, typed: &str) -> Result<(), Typed> {
+        let rows = self.term.press_look(&[Key::Enter], LINE_LOOK).map_err(|e| keys_failed(&e, true))?;
+        if line_shows(&rows, typed) {
+            return Ok(());
+        }
+        // The line is empty again: that Enter sent what was typed before it as a prompt.
+        if screen::dialog(&rows).is_none() && screen::input_line(&rows) == Line::Empty {
+            let why = "Enter for a line break sent the text before it as a prompt, so the rest wasn't typed";
+            return Err(Typed::Failed(crate::i18n::t(why).to_string()));
+        }
+        Err(Typed::Unsent)
     }
-    // Sent, the line is empty again (or the session shows something else now). The text
-    // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
-    if let Err(e) = term.press(&[Key::Enter]) {
-        return failed(e, true);
-    }
-    std::thread::sleep(ENTER_AFTER);
-    // Another text there is no draft of the text's: a suggestion for the next prompt.
-    match screen_after(term) {
-        Ok(rows) if screen::shows(&rows, text) => Typed::Unsent,
-        Ok(_) => Typed::Sent,
-        Err(unread) => unread,
+
+    /// Presses the Enter that sends `text`, when the line (`shown`) has it whole.
+    fn send(&self, shown: &[String], text: &str) -> Result<(), Typed> {
+        // Still no dialog: one that came up meanwhile would take Enter as its first option.
+        if !line_shows(shown, text) || self.used() {
+            return Err(Typed::Unsent);
+        }
+        // Sent, the line is empty again (or the session shows something else now). The text
+        // still there: Enter went elsewhere (a suggestion list took it), it waits unsent.
+        self.term.press(&[Key::Enter]).map_err(|e| keys_failed(&e, true))?;
+        std::thread::sleep(ENTER_AFTER);
+        // Another text there is no draft of the text's: a suggestion for the next prompt.
+        if screen::shows(&screen_after(self.term)?, text) { Err(Typed::Unsent) } else { Ok(()) }
     }
 }
 

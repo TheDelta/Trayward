@@ -2,7 +2,12 @@
 //! hands their results to the app. What the app does with them is in `mod.rs`, tested there;
 //! this needs a desktop's session bus and starts the readers, so it runs only as the program.
 
-use super::*;
+use super::{
+    App, Arc, AtomicBool, AtomicU64, Duration, Event, Forges, Instant, Item, LocalConnection, Mutex, Ordering, Parts,
+    PathBuf, Prefs, Readers, Receiver, RequestNameReply, Sender, VERSION, VIEW_EVERY, autostart, channel, codex,
+    collector, copilot, demo, f, files, forge, jobs, mqtt, os, say, signals, store, switch, t, update, usage,
+    vscode_state, web,
+};
 
 /// One Trayward per login: the name it takes on the session's bus.
 const BUS_NAME: &str = "io.github.thedelta.Trayward";
