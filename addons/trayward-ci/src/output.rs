@@ -2,10 +2,11 @@
 //! this program keeps in it for the next time (how long to wait after a rate limit, the last rows
 //! that were right). Trayward ignores fields it doesn't know.
 
-use crate::config::{Auth, Server};
-use crate::gitlab::{Failure, Job, MAX_RUNNERS, Runner, RunnerState, Status};
+use crate::config::{Auth, Server, forge_name, forge_named};
+use crate::status::{Failure, Job, MAX_RUNNERS, Project, Runner, RunnerState, Status};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use trayward_core::forge::Forge;
 use trayward_core::{extensions, os, timefmt};
 
 /// Most runners and projects listed; the rest is counted. With the headings, the lines for "more"
@@ -22,9 +23,10 @@ const WAIT_LIMIT: u64 = 24 * 3600;
 const OWN: &str = "trayward_ci";
 
 /// What's kept from one update to the next, in the file itself: so it holds with `--once` too.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
     /// The server this file is for, and the logins found for it.
+    pub forge: Forge,
     pub host: String,
     pub logins: Vec<Auth>,
     /// The rows of the last update that worked, and when it was (unix seconds).
@@ -37,14 +39,58 @@ pub struct Notes {
     step: u64,
 }
 
+impl Default for Notes {
+    fn default() -> Notes {
+        Notes::read("")
+    }
+}
+
+/// What a kind of server calls its things.
+struct Words {
+    pipelines: &'static str,
+    /// One of them, over a job's.
+    pipeline: &'static str,
+    pending: &'static str,
+    projects: &'static str,
+    /// The first ones, of too many.
+    first: &'static str,
+}
+
+fn words(forge: Forge) -> Words {
+    match forge {
+        Forge::GitLab => Words {
+            pipelines: "Pipelines",
+            pipeline: "Pipeline",
+            pending: "pending",
+            projects: "projects",
+            first: "the first",
+        },
+        Forge::GitHub => Words {
+            pipelines: "Workflow runs",
+            pipeline: "Workflow",
+            pending: "queued",
+            projects: "repositories",
+            first: "the latest",
+        },
+    }
+}
+
+/// What it calls those that don't run yet.
+pub fn pending(forge: Forge) -> &'static str {
+    words(forge).pending
+}
+
 impl Notes {
     /// The notes in the extension file `text`; none when it has none.
     pub fn read(text: &str) -> Notes {
         let v: Value = serde_json::from_str(text).unwrap_or_default();
         let own = &v[OWN];
         let rows = |key: &str| own[key].as_array().cloned().unwrap_or_default();
-        let logins = own["logins"].as_array().into_iter().flatten().filter_map(|l| Auth::named(l.as_str()?));
+        // Files from before there was another kind don't say it.
+        let forge = own["forge"].as_str().and_then(forge_named).unwrap_or(Forge::GitLab);
+        let logins = own["logins"].as_array().into_iter().flatten().filter_map(|l| Auth::named(l.as_str()?, forge));
         Notes {
+            forge,
             host: own["host"].as_str().unwrap_or_default().to_string(),
             logins: logins.collect(),
             flyout: rows("flyout"),
@@ -71,13 +117,19 @@ impl Notes {
         let mut full = None;
         match outcome {
             Ok(status) => {
-                let (mut flyout, tooltip) = rows(status, now);
-                full = Some(flyout.clone());
+                let (mut flyout, tooltip) = rows(server.forge, status, now);
+                // Nor when the next update is far off: by then it isn't true any more.
+                full = status.rest.is_none().then(|| flyout.clone());
                 for row in flyout.iter_mut().filter_map(Value::as_object_mut) {
                     row.remove("details");
                 }
                 (self.flyout, self.tooltip, self.at) = (flyout, tooltip, now);
                 (self.wait_until, self.step) = (0, 0);
+                if let Some(rest) = status.rest {
+                    self.wait_until = now + i64::try_from(rest.clamp(every.min(WAIT_LIMIT), WAIT_LIMIT)).unwrap_or(0);
+                    problem.push(json!({ "label": "Few requests left, next update", "type": "time",
+                        "value": timefmt::rfc3339(self.wait_until), "state": "warn" }));
+                }
             }
             Err(Failure::Limited(asked)) => {
                 self.step = if self.step == 0 { every } else { self.step * 2 }.clamp(every.min(WAIT_MAX), WAIT_MAX);
@@ -107,8 +159,9 @@ impl Notes {
     }
 
     fn whole(&self, server: &Server, flyout: &[&Value], tooltip: &[&Value], stale_after: Option<u64>) -> Value {
-        let logins: Vec<&str> = self.logins.iter().map(|l| l.name()).collect();
+        let logins: Vec<&str> = self.logins.iter().map(|l| l.name(self.forge)).collect();
         let own = json!({
+            "forge": forge_name(self.forge),
             "host": self.host,
             "logins": logins,
             "flyout": self.flyout,
@@ -117,12 +170,13 @@ impl Notes {
             "wait_until": self.wait_until,
             "step": self.step,
         });
+        let words = words(server.forge);
         json!({
             "version": extensions::VERSION,
-            "id": id(&server.host),
+            "id": id(server.forge, &server.host),
             "label": server.label,
-            "description": format!("Runners and pipelines of {}, from trayward-ci", server.host),
-            "icon": "gitlab",
+            "description": format!("Runners and {} of {}, from trayward-ci", words.pipelines.to_lowercase(), server.host),
+            "icon": forge_name(server.forge),
             "position": "after-changes",
             "tooltip": tooltip,
             "flyout": flyout,
@@ -134,8 +188,8 @@ impl Notes {
 
 /// An extension's id for a host: `gitlab-gitlab-example-com`; a long one is cut, with a hash that
 /// keeps it apart from another.
-pub fn id(host: &str) -> String {
-    let id: String = format!("gitlab-{host}")
+pub fn id(forge: Forge, host: &str) -> String {
+    let id: String = format!("{}-{host}", forge_name(forge))
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
         .collect();
@@ -163,9 +217,9 @@ fn word_and_state(state: RunnerState) -> (&'static str, &'static str) {
     }
 }
 
-fn counts(label: &str, pending: u64, running: u64) -> Value {
+fn counts(forge: Forge, label: &str, pending: u64, running: u64) -> Value {
     json!({ "label": label, "type": "counts", "value": [
-        { "label": "pending", "value": pending, "state": "warn" },
+        { "label": words(forge).pending, "value": pending, "state": "warn" },
         { "label": "running", "value": running, "state": "busy" },
     ] })
 }
@@ -179,17 +233,16 @@ pub fn tally(runners: &[Runner]) -> Vec<(RunnerState, usize)> {
 
 /// What a runner works on, for its row's tooltip: a job's name and project, its pipeline, when it was
 /// queued and started, and how long it has been running.
-fn details(jobs: &[Job], now: i64) -> Vec<Value> {
+fn details(forge: Forge, jobs: &[Job], now: i64) -> Vec<Value> {
     let line = |label: &str, value: String| json!({ "label": label, "type": "text", "value": value });
     // The time alone when it's today's.
     let clock = |at: i64| timefmt::local_time(at, timefmt::local_date(at) != timefmt::local_date(now));
     let mut out = Vec::new();
     for job in jobs.iter().take(JOBS) {
         out.push(json!({ "label": job.name, "type": "group", "value": short(&job.project) }));
-        let pipeline = job.pipeline.iter().map(|n| format!("#{n}")).chain(job.branch.clone());
-        let pipeline: Vec<String> = pipeline.collect();
+        let pipeline: Vec<&str> = job.pipeline.iter().chain(&job.branch).map(String::as_str).collect();
         if !pipeline.is_empty() {
-            out.push(line("Pipeline", pipeline.join(" · ")));
+            out.push(line(words(forge).pipeline, pipeline.join(" · ")));
         }
         if let Some(queued) = job.queued {
             let waited = job.started.map(|s| format!(", waited {}", timefmt::elapsed(s - queued)));
@@ -207,14 +260,14 @@ fn details(jobs: &[Job], now: i64) -> Vec<Value> {
     out
 }
 
-fn runner_row(r: &Runner, now: i64) -> Value {
+fn runner_row(forge: Forge, r: &Runner, now: i64) -> Value {
     let (word, state) = word_and_state(r.state);
     let mut row = json!({ "label": r.name, "type": "status", "value": word, "state": state });
     if !r.jobs.is_empty() {
         if r.state == RunnerState::Active {
             row["detail"] = many(r.jobs.len(), "job").into();
         }
-        row["details"] = details(&r.jobs, now).into();
+        row["details"] = details(forge, &r.jobs, now).into();
     }
     // Since when it's gone; a time Trayward couldn't read would cost the whole file.
     let seen = r.seen.as_deref().and_then(timefmt::parse_rfc3339).filter(|_| r.state == RunnerState::Offline);
@@ -224,44 +277,54 @@ fn runner_row(r: &Runner, now: i64) -> Value {
     row
 }
 
+/// `text` with its first letter large.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 fn text(label: String) -> Value {
     json!({ "label": label, "type": "text", "value": "" })
 }
 
 /// A server's rows for the flyout and for the tooltip.
-fn rows(s: &Status, now: i64) -> (Vec<Value>, Vec<Value>) {
+fn rows(forge: Forge, s: &Status, now: i64) -> (Vec<Value>, Vec<Value>) {
+    let words = words(forge);
     let (mut flyout, mut tooltip) = (Vec::new(), Vec::new());
     if s.projects.is_none() && s.runners.is_none() {
-        flyout.push(text("Neither runners nor pipelines picked".into()));
+        flyout.push(text(format!("Neither runners nor {} picked", words.pipelines.to_lowercase())));
     }
     if let Some(projects) = &s.projects {
-        let sum = |f: fn(&crate::gitlab::Project) -> u64| projects.iter().map(f).sum::<u64>();
-        let total = counts("Pipelines", sum(|p| p.pending), sum(|p| p.running));
+        let sum = |f: fn(&Project) -> u64| projects.iter().map(f).sum::<u64>();
+        let total = counts(forge, words.pipelines, sum(|p| p.pending), sum(|p| p.running));
         tooltip.push(total.clone());
         flyout.push(total);
     }
     if let Some(runners) = &s.runners {
         let title = if s.own_runners { "Your runners" } else { "Runners" };
         let tally = tally(runners);
-        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", word_and_state(*s).0)).collect();
-        // None there are, or none the login may see: GitLab doesn't say which.
-        let mut summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        let states: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", word_and_state(*s).0)).collect();
+        let mut summary = match states.is_empty() {
+            true if s.hidden_runners => "none visible".to_string(),
+            true => "none".into(),
+            false => states.join(" · "),
+        };
         if s.more_runners {
             summary += &format!(" (of the first {MAX_RUNNERS})");
         }
         flyout.push(json!({ "label": title, "type": "group", "value": summary }));
         tooltip.push(json!({ "label": title, "type": "text", "value": summary }));
-        flyout.extend(runners.iter().take(RUNNERS).map(|r| runner_row(r, now)));
+        flyout.extend(runners.iter().take(RUNNERS).map(|r| runner_row(forge, r, now)));
         if runners.len() > RUNNERS {
             flyout.push(text(format!("+{} more", runners.len() - RUNNERS)));
         }
     }
     if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.first_projects.is_some()) {
-        let title = if s.own_projects { "Your projects" } else { "Projects" };
+        let title = if s.own_projects { format!("Your {}", words.projects) } else { capital(words.projects) };
         // Not all of them were asked about: said, not passed over.
-        let note = s.first_projects.map(|n| format!("the first {n} only")).unwrap_or_default();
+        let note = s.first_projects.map(|n| format!("{} {n} only", words.first)).unwrap_or_default();
         flyout.push(json!({ "label": title, "type": "group", "value": note }));
-        flyout.extend(projects.iter().take(PROJECTS).map(|p| counts(&short(&p.path), p.pending, p.running)));
+        flyout.extend(projects.iter().take(PROJECTS).map(|p| counts(forge, &short(&p.path), p.pending, p.running)));
         if projects.len() > PROJECTS {
             flyout.push(text(format!("+{} more", projects.len() - PROJECTS)));
         }
@@ -279,8 +342,8 @@ fn short(path: &str) -> String {
 }
 
 /// Where a server's file goes in Trayward's folder.
-pub fn path(dir: &Path, host: &str) -> PathBuf {
-    dir.join(format!("trayward-ci-{}.json", id(host)))
+pub fn path(dir: &Path, forge: Forge, host: &str) -> PathBuf {
+    dir.join(format!("trayward-ci-{}.json", id(forge, host)))
 }
 
 /// Writes the file whole: to a temporary name first, then renamed over the old one. First it's
@@ -298,7 +361,6 @@ pub fn write(path: &Path, file: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gitlab::Project;
     use crate::gitlab::tests::server;
 
     const NOW: i64 = 1_798_000_000;
@@ -311,7 +373,7 @@ mod tests {
         Job {
             name: name.into(),
             project: "group/sub/web".into(),
-            pipeline: Some("1234".into()),
+            pipeline: Some("#1234".into()),
             branch: Some("main".into()),
             queued: Some(NOW - 317),
             started: Some(NOW - 245),
@@ -409,7 +471,7 @@ mod tests {
         let e = shown(&notes.file(&server(""), &Ok(runs(vec![little])), 60, NOW));
         assert_eq!(lines(&e.flyout[1].details), ["test: "]);
         let old = Job { queued: Some(NOW - 3 * 86_400), started: None, ..Job::default() };
-        let queued = details(&[old], NOW)[1]["value"].as_str().unwrap().to_string();
+        let queued = details(Forge::GitLab, &[old], NOW)[1]["value"].as_str().unwrap().to_string();
         assert!(queued.contains(&timefmt::weekday(NOW - 3 * 86_400)), "{queued}");
     }
 
@@ -432,6 +494,7 @@ mod tests {
         let own = Status {
             runners: Some(Vec::new()),
             own_runners: true,
+            hidden_runners: true,
             projects: Some(Vec::new()),
             own_projects: true,
             ..Status::default()
@@ -440,7 +503,41 @@ mod tests {
         assert_eq!(lines(&e.flyout), ["Pipelines: 0 pending · 0 running", "Your runners: none visible"]);
         let e =
             shown(&notes.file(&server(""), &Ok(Status { runners: Some(Vec::new()), ..Status::default() }), 60, NOW));
-        assert_eq!(e.flyout.len(), 1);
+        assert_eq!(lines(&e.flyout), ["Runners: none"]);
+    }
+
+    #[test]
+    fn github_is_shown_in_its_own_words() {
+        let github = Server::new(Forge::GitHub, "github.com");
+        let ran = Job { pipeline: Some("CI #12".into()), project: "me/app".into(), ..job("test") };
+        let status = Status {
+            runners: Some(vec![Runner { jobs: vec![ran], ..runner("build", RunnerState::Active) }]),
+            projects: Some(vec![Project { path: "me/app".into(), pending: 1, running: 2 }]),
+            first_projects: Some(20),
+            ..Status::default()
+        };
+        let mut notes = Notes { forge: Forge::GitHub, logins: vec![Auth::Tool], ..Notes::default() };
+        let file = notes.file(&github, &Ok(status.clone()), 60, NOW);
+        assert_eq!(Notes::read(&file.to_string()), notes);
+        let e = shown(&file);
+        assert_eq!((e.id.as_str(), e.icon), ("github-github-com", Some(Forge::GitHub)));
+        assert_eq!(
+            lines(&e.flyout),
+            [
+                "Workflow runs: 1 queued · 2 running",
+                "Runners: 1 active",
+                "build: active · 1 job",
+                "Repositories: the latest 20 only",
+                "me/app: 1 queued · 2 running",
+            ]
+        );
+        assert_eq!(lines(&e.flyout[2].details)[1], "Workflow: CI #12 · main");
+        // Few requests are left: that's said, and nothing that won't be true for long.
+        let e = shown(&notes.file(&github, &Ok(Status { rest: Some(1800), ..status }), 60, NOW));
+        assert_eq!(lines(&e.flyout)[0], "Few requests left, next update: in 30m");
+        assert_eq!((e.flyout[1].label.as_str(), e.flyout[2].label.as_str()), ("As of", "Workflow runs"));
+        assert!(e.flyout.iter().all(|r| r.details.is_empty()) && notes.waits(NOW + 1799) && !notes.waits(NOW + 1800));
+        assert_eq!(e.stale_after, Some(1800 + 180));
     }
 
     /// As much as there can be, after a failed update too: within what Trayward takes.
@@ -522,9 +619,9 @@ mod tests {
     fn what_was_left_out_is_said() {
         let runners = vec![runner("a", RunnerState::Idle)];
         let s = Status { runners: Some(runners), more_runners: true, ..Status::default() };
-        assert_eq!(rows(&s, NOW).0[0]["value"], "1 idle (of the first 100)");
+        assert_eq!(rows(Forge::GitLab, &s, NOW).0[0]["value"], "1 idle (of the first 100)");
         let s = Status { projects: Some(Vec::new()), first_projects: Some(200), ..Status::default() };
-        assert_eq!(rows(&s, NOW).0[1]["value"], "the first 200 only");
+        assert_eq!(rows(Forge::GitLab, &s, NOW).0[1]["value"], "the first 200 only");
     }
 
     #[test]
@@ -535,8 +632,8 @@ mod tests {
 
     #[test]
     fn long_hosts_have_ids_of_their_own() {
-        assert_eq!(id("git.example.com:8443"), "gitlab-git-example-com-8443");
-        let long = |end: &str| id(&format!("{}.{end}", "a-long-name-of-a-server".repeat(3)));
+        assert_eq!(id(Forge::GitLab, "git.example.com:8443"), "gitlab-git-example-com-8443");
+        let long = |end: &str| id(Forge::GitLab, &format!("{}.{end}", "a-long-name-of-a-server".repeat(3)));
         assert_ne!(long("one"), long("two"));
         assert!(long("one").len() <= extensions::MAX_NAME);
     }
@@ -545,7 +642,7 @@ mod tests {
     fn writes_only_what_trayward_reads() {
         let dir = std::env::temp_dir().join(format!("trayward-ci-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let file = path(&dir.join("extensions"), "gitlab.example.com");
+        let file = path(&dir.join("extensions"), Forge::GitLab, "gitlab.example.com");
         let v = Notes::default().file(&server(""), &Ok(full(2, 2)), 60, NOW);
         write(&file, &v).unwrap();
         write(&file, &v).unwrap();
