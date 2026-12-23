@@ -209,6 +209,9 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str) {
             p.turn_open = false;
             p.open_tools.clear();
             p.permission = None;
+            if p.last_prompt.is_some() {
+                p.ended.get_or_insert(at);
+            }
         }
         "session.shutdown" => {
             p.closed = true;
@@ -593,6 +596,12 @@ mod tests {
         let p = parse(&[start(), prompt.clone(), turn.clone(), tool("ask_user"), stop]);
         assert_eq!(at(&p, "10:01:40", "10:02:00").status, Status::Done);
         assert!(p.open_tools.is_empty());
+
+        // Its terminal closed in the middle of a turn, then resumed: nothing works on it.
+        let resume = line("10:10:00", "session.resume", r#"{"context":{"cwd":"C:\\work\\shop"}}"#);
+        let p = parse(&[start(), prompt.clone(), turn.clone(), tool("powershell"), resume]);
+        assert_eq!(at(&p, "10:10:00", "10:11:00").status, Status::Done);
+        assert_eq!(at(&p, "10:10:00", "11:30:00").status, Status::Idle);
 
         // Shut down: not listed; resumed: listed again.
         let mut lines = vec![start(), prompt, turn, line("10:03:00", "session.shutdown", "{}")];
