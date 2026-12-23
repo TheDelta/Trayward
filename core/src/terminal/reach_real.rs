@@ -82,10 +82,11 @@ impl Drop for Dir {
     }
 }
 
-/// Waits for the fake to read its keys: its pid.
+/// Waits for the fake to read its keys: its pid. Long enough for a terminal that draws in software
+/// to start on a PC busy with builds.
 fn ready(log: &str) -> u32 {
     let ready = format!("{log}.ready");
-    for _ in 0..150 {
+    for _ in 0..450 {
         if let Some(pid) = std::fs::read_to_string(&ready).ok().and_then(|p| p.trim().parse().ok()) {
             std::thread::sleep(Duration::from_millis(300));
             return pid;
