@@ -1,10 +1,12 @@
 //! What GitLab says about runners and pipelines, asked with `glab api graphql`: one request for
 //! the runners and one per hundred projects. Read only: no query changes anything.
 
-use crate::config::{Auth, Pipelines, Runners, Server};
+use crate::config::{Auth, Pipelines, Runners, Server, valid_project};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::time::Duration;
 use trayward_core::forge::{self, Forge};
+use trayward_core::os;
 
 /// A request that takes longer is given up.
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -40,10 +42,24 @@ pub enum RunnerState {
 pub struct Runner {
     pub name: String,
     pub state: RunnerState,
-    /// The jobs it runs, where the login may see them.
-    pub jobs: Option<usize>,
+    /// The jobs it runs, as far as the login may see them.
+    pub jobs: Vec<Job>,
     /// Its last contact, as the server wrote it.
     pub seen: Option<String>,
+}
+
+/// A job that runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Job {
+    pub name: String,
+    pub project: String,
+    /// Its pipeline's number in the project.
+    pub pipeline: Option<String>,
+    /// Its branch or tag, or a merge request's (`!12`).
+    pub branch: Option<String>,
+    /// When it began to wait for a runner, and when one took it (unix seconds).
+    pub queued: Option<i64>,
+    pub started: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,46 +89,46 @@ pub trait Ask {
 
 /// [`Ask`] through `glab`.
 pub struct Glab<'a> {
-    server: &'a Server,
+    host: &'a str,
+    /// The program and its first arguments; none of its own: `glab` from PATH.
+    command: &'a [String],
     token: Option<String>,
 }
 
 impl<'a> Glab<'a> {
-    pub fn new(server: &'a Server) -> Result<Glab<'a>, Failure> {
-        let token = match server.auth {
-            Auth::Tool => None,
+    pub fn new(host: &'a str, auth: Auth, command: &'a [String]) -> Result<Glab<'a>, Failure> {
+        match auth {
+            Auth::Tool => Ok(Glab { host, command, token: None }),
+            // The token goes to glab itself, and to no other program.
             Auth::Trayward => {
-                let token = trayward_core::os::secret::read(&forge::token_target(Forge::GitLab, &server.host));
-                let missing =
-                    || other(format!("Trayward has no token for {} (Settings → GitLab and GitHub)", server.host));
-                Some(token.ok_or_else(missing)?)
+                let token = os::secret::read(&forge::token_target(Forge::GitLab, host));
+                let missing = || other(format!("Trayward has no token for {host} (Settings → GitLab and GitHub)"));
+                Ok(Glab { host, command: &[], token: Some(token.ok_or_else(missing)?) })
             }
-        };
-        Ok(Glab { server, token })
+        }
     }
+}
+
+/// The program `command` names, and its first arguments; without one `glab` from PATH.
+pub fn program(command: &[String]) -> Result<(PathBuf, Vec<&str>), String> {
+    let (name, first) = match command.split_first() {
+        Some((name, first)) => (name.as_str(), first),
+        None => ("glab", Default::default()),
+    };
+    let path = os::find_program(name.strip_suffix(".exe").unwrap_or(name));
+    Ok((path.ok_or_else(|| format!("{name}: program not found"))?, first.iter().map(String::as_str).collect()))
 }
 
 impl Ask for Glab<'_> {
     fn ask(&mut self, query: &str) -> Result<Value, Failure> {
-        let (program, first) = match self.server.command.split_first() {
-            Some((program, first)) => (
-                trayward_core::os::find_program(program.strip_suffix(".exe").unwrap_or(program))
-                    .ok_or_else(|| other(format!("{program}: program not found")))?,
-                first,
-            ),
-            None => (
-                trayward_core::os::find_program("glab").ok_or_else(|| other("glab: program not found"))?,
-                Default::default(),
-            ),
-        };
+        let (program, mut args) = program(self.command).map_err(other)?;
         let field = format!("query={query}");
-        let mut args: Vec<&str> = first.iter().map(String::as_str).collect();
         // --include: the answer's status and headers come first (a rate limit says how long).
-        args.extend(["api", "graphql", "--hostname", &self.server.host, "--include", "-f", &field]);
+        args.extend(["api", "graphql", "--hostname", self.host, "--include", "-f", &field]);
         let token = self.token.as_deref();
-        let env = token.map(|t| forge::token_env(Forge::GitLab, &self.server.host, t)).unwrap_or_default();
+        let env = token.map(|t| forge::token_env(Forge::GitLab, self.host, t)).unwrap_or_default();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let out = trayward_core::os::run_env(program.as_os_str(), &args, &env, TIMEOUT);
+        let out = os::run_env(program.as_os_str(), &args, &env, TIMEOUT);
         let hide = |f| match f {
             Failure::Other(text) => Failure::Other(forge::redact(&text, token)),
             limited @ Failure::Limited(_) => limited,
@@ -121,7 +137,7 @@ impl Ask for Glab<'_> {
         if !out.complete {
             return Err(other("no answer in time"));
         }
-        let now = trayward_core::os::now_ms() / 1000;
+        let now = os::now_ms() / 1000;
         answer(&out.stdout_text(), &out.stderr_text(), now).map_err(hide)
     }
 }
@@ -170,17 +186,29 @@ fn wait(head: &str, now: i64) -> Option<u64> {
 /// The runners' fields in a query.
 const RUNNER: &str = "nodes{id description shortSha status paused jobExecutionStatus contactedAt}";
 
+/// A running job's fields in a query; its project and pipeline come with it, or from around it.
+const JOB: &str = "name refName queuedAt startedAt runner{id}";
+/// Projects whose running jobs are asked for one by one, for who isn't an administrator.
+const BUSY: usize = 10;
+
 /// The server as it is now.
 pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
     let mut out = Status::default();
     // Whether the login sees all of the server's runners: an administrator's.
     let mut admin = false;
+    // With their ids, until their jobs are known.
+    let mut runners: Vec<(String, Runner)> = Vec::new();
+    let without_ids = |list: Vec<(String, Runner)>| {
+        (server.runners != Runners::None).then(|| list.into_iter().map(|(_, r)| r).collect())
+    };
     let probe = server.runners == Runners::None && server.pipelines == Pipelines::Auto;
     if server.runners != Runners::None || probe {
         let all = matches!(server.runners, Runners::Auto | Runners::All) || probe;
         let first = if probe { 1 } else { 100 };
-        let everything =
-            format!("runners(first:{first}){{{RUNNER}}} jobs(statuses:RUNNING,first:100){{nodes{{runner{{id}}}}}} ");
+        let everything = format!(
+            "runners(first:{first}){{{RUNNER}}} \
+             jobs(statuses:RUNNING,first:100){{nodes{{{JOB} pipeline{{iid}} project{{fullPath}}}}}} "
+        );
         let all = if all { everything.as_str() } else { "" };
         let data = ask.ask(&format!("{{{all}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}"))?;
         if data["currentUser"].is_null() {
@@ -198,14 +226,23 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
             let mine = data["currentUser"]["runners"]["nodes"].as_array();
             let list = everyone.or(mine).ok_or_else(|| other("the runners can't be read with this login"))?;
             let jobs = data["jobs"]["nodes"].as_array();
-            let mut list: Vec<Runner> = list.iter().map(|r| runner(r, jobs)).collect();
-            list.sort_by(|a, b| a.state.cmp(&b.state).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-            out.runners = Some(list);
+            let jobs = jobs.into_iter().flatten().filter_map(|j| {
+                job(j, j["project"]["fullPath"].as_str().unwrap_or_default(), j["pipeline"]["iid"].as_str())
+            });
+            let mut list: Vec<(String, Runner)> = list.iter().map(runner).collect();
+            list.sort_by(|(_, a), (_, b)| {
+                a.state.cmp(&b.state).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+            give(&mut list, jobs);
+            runners = list;
             out.own_runners = !admin;
         }
     }
     let filter = match &server.pipelines {
-        Pipelines::None => return Ok(out),
+        Pipelines::None => {
+            out.runners = without_ids(runners);
+            return Ok(out);
+        }
         Pipelines::All => String::new(),
         Pipelines::Auto if admin => String::new(),
         Pipelines::Auto | Pipelines::Member => {
@@ -219,8 +256,75 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
         }
     };
     let (list, more) = projects(&filter, ask)?;
+    // The server's list of jobs is for administrators: the others' come from their projects.
+    if !admin && runners.iter().any(|(_, r)| r.state == RunnerState::Active) {
+        let found = jobs_of(&list, ask)?;
+        give(&mut runners, found.into_iter());
+    }
+    out.runners = without_ids(runners);
     (out.projects, out.more_projects) = (Some(list), more);
     Ok(out)
+}
+
+/// Gives each job to the runner that runs it, the longest running first.
+fn give(runners: &mut [(String, Runner)], jobs: impl Iterator<Item = (String, Job)>) {
+    for (id, job) in jobs {
+        if let Some((_, r)) = runners.iter_mut().find(|(known, _)| !id.is_empty() && *known == id) {
+            r.jobs.push(job);
+        }
+    }
+    for (_, r) in runners {
+        r.jobs.sort_by_key(|j| j.started);
+    }
+}
+
+/// The jobs that run in the busiest of `list`, each with its runner's id. Only more about what's
+/// known already, so none when the server won't say; but a rate limit counts.
+fn jobs_of(list: &[Project], ask: &mut impl Ask) -> Result<Vec<(String, Job)>, Failure> {
+    // As the server wrote them, back into a query: only what a path is made of.
+    let busy = list.iter().filter(|p| p.running > 0 && valid_project(&p.path)).take(BUSY);
+    let busy: Vec<String> = busy.map(|p| format!("\"{}\"", p.path)).collect();
+    if busy.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = format!(
+        "{{projects(fullPaths:[{}],first:{BUSY}){{nodes{{fullPath pipelines(status:RUNNING,first:5){{nodes{{iid \
+         jobs(statuses:[RUNNING],first:20){{nodes{{{JOB}}}}}}}}}}}}}}}",
+        busy.join(",")
+    );
+    let data = match ask.ask(&query) {
+        Ok(data) => data,
+        Err(Failure::Other(_)) => return Ok(Vec::new()),
+        Err(limited @ Failure::Limited(_)) => return Err(limited),
+    };
+    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for project in nodes(&data["projects"]) {
+        let path = project["fullPath"].as_str().unwrap_or_default();
+        for pipeline in nodes(&project["pipelines"]) {
+            out.extend(nodes(&pipeline["jobs"]).iter().filter_map(|j| job(j, path, pipeline["iid"].as_str())));
+        }
+    }
+    Ok(out)
+}
+
+/// A job and the id of the runner it's on; none when that isn't said.
+fn job(j: &Value, project: &str, pipeline: Option<&str>) -> Option<(String, Job)> {
+    let runner = j["runner"]["id"].as_str()?.to_string();
+    let time = |key: &str| j[key].as_str().and_then(trayward_core::timefmt::parse_rfc3339);
+    let branch = j["refName"].as_str().filter(|b| !b.is_empty()).map(|b| {
+        let request = b.strip_prefix("refs/merge-requests/").and_then(|r| r.split('/').next());
+        request.map_or_else(|| b.to_string(), |n| format!("!{n}"))
+    });
+    let job = Job {
+        name: j["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("a job").to_string(),
+        project: project.to_string(),
+        pipeline: pipeline.map(String::from),
+        branch,
+        queued: time("queuedAt"),
+        started: time("startedAt"),
+    };
+    Some((runner, job))
 }
 
 /// The projects with a pipeline that waits or runs, the busiest first; and whether there are more
@@ -269,7 +373,8 @@ fn projects(filter: &str, ask: &mut impl Ask) -> Result<(Vec<Project>, bool), Fa
     Ok((found, more))
 }
 
-fn runner(r: &Value, jobs: Option<&Vec<Value>>) -> Runner {
+/// A runner, still without its jobs, and its id.
+fn runner(r: &Value) -> (String, Runner) {
     let text = |key: &str| r[key].as_str().map(str::trim).filter(|t| !t.is_empty());
     let name = text("description").map(String::from);
     let state = match text("status") {
@@ -279,13 +384,13 @@ fn runner(r: &Value, jobs: Option<&Vec<Value>>) -> Runner {
         _ if text("jobExecutionStatus") == Some("ACTIVE") => RunnerState::Active,
         _ => RunnerState::Idle,
     };
-    let count = |list: &Vec<Value>| list.iter().filter(|j| !r["id"].is_null() && j["runner"]["id"] == r["id"]).count();
-    Runner {
+    let runner = Runner {
         name: name.unwrap_or_else(|| format!("runner {}", text("shortSha").unwrap_or("?"))),
         state,
-        jobs: jobs.map(count).filter(|n| *n > 0),
+        jobs: Vec::new(),
         seen: text("contactedAt").map(String::from),
-    }
+    };
+    (text("id").unwrap_or_default().to_string(), runner)
 }
 
 #[cfg(test)]
@@ -334,10 +439,16 @@ pub mod tests {
             runner_json(4, "build-1", "ONLINE", "ACTIVE", false),
             runner_json(5, "", "NEVER_CONTACTED", "IDLE", false),
         ]);
-        let job = json!({ "runner": { "id": "gid://gitlab/Ci::Runner/4" } });
+        let job = |name: &str, started: &str| {
+            json!({ "name": name, "refName": "refs/merge-requests/12/head", "queuedAt": "2026-12-20T07:59:00Z",
+                "startedAt": started, "runner": { "id": "gid://gitlab/Ci::Runner/4" }, "pipeline": { "iid": "77" },
+                "project": { "fullPath": "g/web" } })
+        };
+        let jobs =
+            json!([job("late", "2026-12-20T08:01:00Z"), job("early", "2026-12-20T08:00:00Z"), { "runner": null }]);
         let mut fake = Fake {
             answers: vec![
-                Ok(json!({ "runners": { "nodes": runners }, "jobs": { "nodes": [job, job, { "runner": null }] },
+                Ok(json!({ "runners": { "nodes": runners }, "jobs": { "nodes": jobs },
                     "currentUser": { "runners": { "nodes": [] } } })),
                 Ok(page(&[("g/quiet", 0, 0), ("g/app", 0, 1)], Some("eyJpZCI6IjEifQ=="))),
                 Ok(page(&[("g/web", 1, 2)], None)),
@@ -345,15 +456,26 @@ pub mod tests {
             ..Fake::default()
         };
         let s = status(&server(""), &mut fake).unwrap();
-        let list: Vec<(String, RunnerState, Option<usize>)> =
-            s.runners.unwrap().into_iter().map(|r| (r.name, r.state, r.jobs)).collect();
+        let runners = s.runners.unwrap();
+        let at = trayward_core::timefmt::parse_rfc3339("2026-12-20T08:00:00Z");
+        let early = Job {
+            name: "early".into(),
+            project: "g/web".into(),
+            pipeline: Some("77".into()),
+            branch: Some("!12".into()),
+            queued: at.map(|t| t - 60),
+            started: at,
+        };
+        assert_eq!(runners[0].jobs[0], early);
+        let list: Vec<(String, RunnerState, usize)> =
+            runners.into_iter().map(|r| (r.name, r.state, r.jobs.len())).collect();
         use RunnerState::*;
         let want = [
-            ("build-1", Active, Some(2)),
-            ("build-2", Idle, None),
-            ("docker", Paused, None),
-            ("old", Offline, None),
-            ("runner abc", Never, None),
+            ("build-1", Active, 2),
+            ("build-2", Idle, 0),
+            ("docker", Paused, 0),
+            ("old", Offline, 0),
+            ("runner abc", Never, 0),
         ];
         assert_eq!(list, want.map(|(n, s, j)| (n.to_string(), s, j)));
         let projects: Vec<String> = s.projects.unwrap().into_iter().map(|p| p.path).collect();
@@ -369,8 +491,26 @@ pub mod tests {
         let first = json!({ "runners": null, "jobs": null, "currentUser": { "runners": { "nodes": mine } } });
         let mut fake = Fake { answers: vec![Ok(first.clone()), Ok(page(&[], None))], ..Fake::default() };
         let s = status(&server(""), &mut fake).unwrap();
-        assert_eq!((s.own_runners, s.own_projects, s.runners.unwrap()[0].jobs), (true, true, None));
+        assert_eq!((s.own_runners, s.own_projects, s.runners.unwrap()[0].jobs.len()), (true, true, 0));
         assert!(fake.asked[1].contains("membership:true"));
+        // What the runner works on comes from the projects where something runs.
+        let run = |third: Result<Value, Failure>| {
+            let two = page(&[("g/web", 0, 1), ("g/wait", 2, 0), ("g/x\"y", 0, 1)], None);
+            let mut fake = Fake { answers: vec![Ok(first.clone()), Ok(two), third], ..Fake::default() };
+            (status(&server(""), &mut fake), fake.asked)
+        };
+        let job = json!({ "name": "test", "refName": "main", "startedAt": "2026-12-20T08:00:00Z",
+            "runner": { "id": "gid://gitlab/Ci::Runner/7" } });
+        let pipelines = json!({ "nodes": [{ "iid": "5", "jobs": { "nodes": [job, { "name": "elsewhere" }] } }] });
+        let answer = json!({ "projects": { "nodes": [{ "fullPath": "g/web", "pipelines": pipelines }] } });
+        let (s, asked) = run(Ok(answer));
+        let jobs = s.unwrap().runners.unwrap().remove(0).jobs;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!((jobs[0].project.as_str(), jobs[0].pipeline.as_deref()), ("g/web", Some("5")));
+        assert!(asked[2].contains(r#"fullPaths:["g/web"],"#), "{}", asked[2]);
+        let (s, _) = run(Err(other("no such field")));
+        assert!(s.unwrap().runners.unwrap()[0].jobs.is_empty());
+        assert_eq!(run(Err(Failure::Limited(None))).0, Err(Failure::Limited(None)));
         // Asked for all of them, it says why not instead of showing less.
         let mut fake = Fake { answers: vec![Ok(first)], ..Fake::default() };
         assert!(
@@ -468,8 +608,8 @@ pub mod tests {
 
     #[test]
     fn a_program_that_is_not_there_says_so() {
-        let s = server(r#","command":["trayward-no-such-program.exe","glab"]"#);
-        let e = Glab::new(&s).ok().unwrap().ask("{a}").unwrap_err();
+        let command = ["trayward-no-such-program.exe".to_string(), "glab".into()];
+        let e = Glab::new("gitlab.example.com", Auth::Tool, &command).ok().unwrap().ask("{a}").unwrap_err();
         assert_eq!(e, other("trayward-no-such-program.exe: program not found"));
     }
 }

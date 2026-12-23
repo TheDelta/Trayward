@@ -4,7 +4,6 @@
     {
       "forge": "gitlab",
       "host": "gitlab.example.com",
-      "auth": "glab",
       "runners": "auto",
       "pipelines": "auto"
     }

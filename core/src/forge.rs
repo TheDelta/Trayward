@@ -177,8 +177,8 @@ pub fn program(forge: Forge) -> &'static str {
 }
 
 /// Where Trayward keeps its own token for `host` in the credential store, e.g.
-/// `trayward:gitlab:gitlab.example.com`. The add-on `trayward-ci` (addons/) reads it under this
-/// name too, when its settings say so: a contract, like the entry itself.
+/// `trayward:gitlab:gitlab.example.com`. The add-on `trayward-ci` (addons/) finds its servers
+/// by these names and reads the token under them: a contract, like the entry itself.
 pub fn token_target(forge: Forge, host: &str) -> String {
     let kind = match forge {
         Forge::GitLab => "gitlab",
