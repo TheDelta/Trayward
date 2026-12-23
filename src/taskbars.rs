@@ -370,6 +370,28 @@ pub fn pick<'a>(displays: &'a [Display], mode: crate::settings::Taskbars, chosen
     if picked.is_empty() { displays.iter().filter(|d| d.main).take(1).collect() } else { picked }
 }
 
+/// [`pick`] while a display isn't known yet (it's waking up): its widget, of those `shown` now,
+/// stays, and so do all of them until a chosen display is found, instead of going to the main
+/// taskbar for a moment.
+pub fn pick_settling<'a>(
+    displays: &'a [Display],
+    mode: crate::settings::Taskbars,
+    chosen: &[String],
+    shown: &[HWND],
+) -> Vec<&'a Display> {
+    let unknown = displays.iter().any(|d| !d.known);
+    if mode == crate::settings::Taskbars::Chosen && unknown {
+        let is_shown = |d: &&Display| shown.contains(&d.taskbar);
+        let found = |d: &&Display| chosen.contains(&d.id) || (!d.known && is_shown(d));
+        let picked: Vec<&Display> = displays.iter().filter(found).collect();
+        let stay = if picked.is_empty() { displays.iter().filter(is_shown).collect() } else { picked };
+        if !stay.is_empty() {
+            return stay;
+        }
+    }
+    pick(displays, mode, chosen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +453,27 @@ mod tests {
         assert_eq!(ids(pick(&all, Taskbars::Chosen, &["c".into()])), ["c"]);
         // A chosen display that isn't connected: back to the main taskbar.
         assert_eq!(ids(pick(&all, Taskbars::Chosen, &["gone".into()])), ["a"]);
+    }
+
+    #[test]
+    fn a_display_waking_up_moves_no_widget() {
+        let bar = |n: isize| HWND(n as *mut _);
+        let at = |id: &str, main, known, n| Display { known, taskbar: bar(n), ..display(id, main) };
+        let chosen = ["b".to_string(), "c".to_string()];
+        let ids = |all: &[Display], shown: &[HWND]| -> Vec<String> {
+            pick_settling(all, Taskbars::Chosen, &chosen, shown).iter().map(|d| d.id.clone()).collect()
+        };
+        // Known only by its GDI name so far: its widget stays, no other comes.
+        let waking = [at("a", true, true, 1), at("DISPLAY2", false, false, 2)];
+        assert_eq!(ids(&waking, &[bar(2)]), ["DISPLAY2"]);
+        // A chosen one is there already, the other's widget stays.
+        let both = [at("b", true, true, 1), at("DISPLAY3", false, false, 3)];
+        assert_eq!(ids(&both, &[bar(1), bar(3)]), ["b", "DISPLAY3"]);
+        // Shown on the main one meanwhile: until the chosen one is known.
+        assert_eq!(ids(&waking, &[bar(1)]), ["a"]);
+        assert_eq!(ids(&[at("a", true, true, 1), at("b", false, true, 2)], &[bar(1)]), ["b"]);
+        // None shown yet: never none.
+        assert_eq!(ids(&waking, &[]), ["a"]);
     }
 
     #[test]
