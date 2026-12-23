@@ -167,7 +167,7 @@ impl App {
                 std::thread::spawn(move || {
                     let path = win::downloads_folder().join(name);
                     match std::fs::write(&path, csv) {
-                        Ok(()) => stats_window::explore(&path, true),
+                        Ok(()) => stats_window::show_in_explorer(&path, true),
                         Err(e) => {
                             let text = i18n::f("Couldn't save {0}:\n{1}", &[&path.display(), &e]);
                             message(&text, MB_ICONWARNING | MB_OK);

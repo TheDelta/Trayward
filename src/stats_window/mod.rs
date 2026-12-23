@@ -1171,10 +1171,15 @@ fn explorable(path: &Path) -> bool {
 /// that exists (a file it's given, it opens: a program would run), or a file that
 /// exists to select in its folder.
 pub fn explore(path: &Path, select: bool) {
-    use std::os::windows::process::CommandExt;
-    if !explorable(path) {
-        return;
+    if explorable(path) {
+        show_in_explorer(path, select);
     }
+}
+
+/// [`explore`] for a path of Trayward's own making (a saved list), wherever that is: the
+/// Downloads folder can be on another PC's share.
+pub fn show_in_explorer(path: &Path, select: bool) {
+    use std::os::windows::process::CommandExt;
     let path = path.to_path_buf();
     // On a thread: it looks at the disk (which can be WSL's) and starts a program.
     std::thread::spawn(move || {
