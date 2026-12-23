@@ -484,7 +484,8 @@ How to use them: [CONTRIBUTING.md](CONTRIBUTING.md),
 them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not undo:
 
 - **SemVer:** settings, command-line flags (`--demo`, `--welcome`, `trayward-hook`), the hook
-  entries and where Trayward keeps its data are contracts (`trayward-terminal` is not: only
+  entries, where Trayward keeps its data and the names of its tokens in the credential store
+  (`forge::token_target`, which `trayward-ci` reads) are contracts (`trayward-terminal` is not: only
   Trayward starts itself with it). The version in
   `Cargo.toml` is the only one; nobody tags by hand (Prepare release, then the merge
   publishes).

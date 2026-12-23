@@ -200,7 +200,8 @@ fn server(v: &Value, at: &str) -> Result<Server, String> {
             let list = texts(list).filter(|l| l.len() <= MAX_PROJECTS && l.iter().all(|p| valid_project(p)));
             Pipelines::Projects(list.ok_or_else(|| {
                 format!(
-                    "{at}: \"pipelines\" must be \"auto\", \"all\", \"member\", \"none\" or a list of up to {MAX_PROJECTS} projects like \"group/project\""
+                    "{at}: \"pipelines\" must be \"auto\", \"all\", \"member\", \"none\" or a list of up to {MAX_PROJECTS} \
+                     projects like \"group/project\""
                 )
             })?)
         }

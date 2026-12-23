@@ -8,7 +8,7 @@ use std::path::Path;
 use trayward_core::extensions;
 
 /// The intervals to pick from, in seconds, and what they're called.
-const EVERY: [(u64, &str); 5] = [
+const INTERVALS: [(u64, &str); 5] = [
     (30, "Every 30 seconds"),
     (60, "Every minute"),
     (120, "Every 2 minutes"),
@@ -29,16 +29,23 @@ pub struct Plan {
 
 /// How often it updates, and whether that was given on the command line: then it can't be picked.
 #[derive(Clone, Copy, Debug)]
-pub struct Every {
+pub struct Interval {
     pub secs: u64,
     pub fixed: bool,
 }
 
 /// The options for the extension's file.
-pub fn offered(known: &Known, every: Every) -> Value {
+pub fn offered(known: &Known, every: Interval) -> Value {
     let choice = |id: &str, label: &str, about: &str, default: &str, choices: &[(&str, &str)]| {
         let choices: Vec<Value> = choices.iter().map(|(v, l)| json!({ "value": v, "label": l })).collect();
-        json!({ "id": id, "label": label, "description": about, "type": "choice", "choices": choices, "default": default })
+        json!({
+            "id": id,
+            "label": label,
+            "description": about,
+            "type": "choice",
+            "choices": choices,
+            "default": default,
+        })
     };
     let mut out = Vec::new();
     if known.logins.len() > 1 {
@@ -62,7 +69,7 @@ pub fn offered(known: &Known, every: Every) -> Value {
     let about = "Which projects' pipelines are counted";
     out.push(choice("pipelines", "Pipelines", about, server.pipelines.name(), &pipelines));
     if !every.fixed {
-        let mut list: Vec<(u64, String)> = EVERY.iter().map(|(s, l)| (*s, (*l).to_string())).collect();
+        let mut list: Vec<(u64, String)> = INTERVALS.iter().map(|(s, l)| (*s, (*l).to_string())).collect();
         if !list.iter().any(|(s, _)| *s == every.secs) {
             list.push((every.secs, format!("Every {} seconds", every.secs)));
             list.sort_unstable();
@@ -75,9 +82,14 @@ pub fn offered(known: &Known, every: Every) -> Value {
     out.into()
 }
 
+/// Whether the picks in `text` have the server switched on; without any it is.
+pub fn on(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).ok().and_then(|v| v["on"].as_bool()).unwrap_or(true)
+}
+
 /// The server as the picks in `text` want it. Without any (Trayward isn't running, or is older than
 /// its options) it's switched on, and as its settings say; so is a pick that isn't offered.
-pub fn plan(known: &Known, every: Every, text: &str) -> Plan {
+pub fn plan(known: &Known, every: Interval, text: &str) -> Plan {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let pick = |id: &str| v["options"][id].as_str();
     let mut server = known.server.clone();
@@ -90,19 +102,19 @@ pub fn plan(known: &Known, every: Every, text: &str) -> Plan {
     }
     let login = pick("login").and_then(Auth::named).filter(|a| known.logins.contains(a));
     let secs = pick("every").and_then(|s| crate::config::every(s.parse().ok()).ok()).filter(|_| !every.fixed);
-    Plan {
-        on: v["on"].as_bool().unwrap_or(true),
-        server,
-        auth: login.unwrap_or_else(|| known.login()),
-        every: secs.unwrap_or(every.secs),
-    }
+    Plan { on: on(text), server, auth: login.unwrap_or_else(|| known.login()), every: secs.unwrap_or(every.secs) }
 }
 
-/// What Trayward wrote for the extension `id`; nothing when there's no such file.
-pub fn picked(dir: &Path, id: &str) -> String {
+/// What Trayward wrote for the extension `id`: empty when there's no such file, none when it can't
+/// be read just now (it says whether the server may be asked at all, so that's no "nothing picked").
+pub fn picked(dir: &Path, id: &str) -> Option<String> {
     let path = extensions::options::path(dir, id);
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= extensions::MAX_BYTES);
-    if small { std::fs::read_to_string(&path).unwrap_or_default() } else { String::new() }
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        Ok(m) if m.is_file() && m.len() <= extensions::MAX_BYTES => {}
+        _ => return None,
+    }
+    std::fs::read_to_string(&path).ok().filter(|t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))
 }
 
 #[cfg(test)]
@@ -110,14 +122,14 @@ mod tests {
     use super::*;
     use extensions::options::{Kind, Pick};
 
-    const EACH_MINUTE: Every = Every { secs: 60, fixed: false };
+    const EACH_MINUTE: Interval = Interval { secs: 60, fixed: false };
 
     fn known(logins: &[Auth]) -> Known {
         Known { server: Server::new("gitlab.example.com"), logins: logins.to_vec() }
     }
 
     /// The options as Trayward reads them.
-    fn read(known: &Known, every: Every) -> Vec<extensions::options::Setting> {
+    fn read(known: &Known, every: Interval) -> Vec<extensions::options::Setting> {
         let file = json!({ "version": 1, "id": "a", "label": "A", "options": offered(known, every) });
         extensions::parse(&file.to_string(), 0).unwrap().options
     }
@@ -137,9 +149,9 @@ mod tests {
         };
         assert_eq!([value(0), value(1), value(2), value(3)], ["trayward", "auto", "auto", "60"]);
         // One login: nothing to pick. An interval from the command line: not here.
-        assert_eq!(ids(&read(&known(&[Auth::Tool]), Every { secs: 45, fixed: true })), ["runners", "pipelines"]);
+        assert_eq!(ids(&read(&known(&[Auth::Tool]), Interval { secs: 45, fixed: true })), ["runners", "pipelines"]);
         // One of the settings file's own shows among the others, in its place.
-        let list = read(&known(&[Auth::Tool]), Every { secs: 90, fixed: false });
+        let list = read(&known(&[Auth::Tool]), Interval { secs: 90, fixed: false });
         let Kind::Choice { choices, value } = &list[2].kind else { unreachable!() };
         assert_eq!((value.as_str(), choices[2].label.as_str(), choices.len()), ("90", "Every 90 seconds", 6));
         // No label is cut.
@@ -179,8 +191,8 @@ mod tests {
             assert_eq!(plan(&one, EACH_MINUTE, text), usual, "{text}");
         }
         assert!(!plan(&one, EACH_MINUTE, r#"{"on":false}"#).on);
-        let fixed = Every { secs: 45, fixed: true };
+        let fixed = Interval { secs: 45, fixed: true };
         assert_eq!(plan(&one, fixed, r#"{"options":{"every":"300"}}"#).every, 45);
-        assert_eq!(picked(&std::env::temp_dir(), "trayward-no-such-extension"), "");
+        assert_eq!(picked(&std::env::temp_dir(), "trayward-no-such-extension").as_deref(), Some(""));
     }
 }

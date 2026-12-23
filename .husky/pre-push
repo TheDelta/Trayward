@@ -4,12 +4,13 @@ if [ "$OS" = "Windows_NT" ]; then
     && cargo clippy --manifest-path addons/trayward-ci/Cargo.toml --all-targets --locked -- -D warnings \
     && npm test && echo "✅ husky pre-push: Clippy and tests passed"
 else
-  # Elsewhere (Linux, WSL) only the core builds: the app needs the Windows SDK's rc.exe.
+  # Elsewhere (Linux, WSL) only the core and the add-on build: the app needs the Windows SDK's rc.exe.
   # CI checks the app on Windows.
-  echo "   (not on Windows: the core only)"
+  echo "   (not on Windows: the core and the add-on)"
   cargo clippy -p trayward-core --all-targets --locked -- -D warnings \
+    && cargo clippy --manifest-path addons/trayward-ci/Cargo.toml --all-targets --locked -- -D warnings \
     && cargo test -p trayward-core --locked \
     && cargo test --manifest-path addons/trayward-ci/Cargo.toml --locked \
     && python3 -m unittest discover -s scripts/tests \
-    && echo "✅ husky pre-push: Clippy and tests of the core passed"
+    && echo "✅ husky pre-push: Clippy and tests of the core and the add-on passed"
 fi

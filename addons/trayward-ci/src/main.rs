@@ -10,9 +10,9 @@ mod options;
 mod output;
 
 use config::Config;
-use find::Known;
+use find::{GlabDefault, Known};
 use gitlab::{Failure, Glab, RunnerState, Status};
-use options::{Every, Plan};
+use options::{Interval, Plan};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -105,6 +105,14 @@ fn summary(s: &Status) -> String {
 struct Done {
     ok: bool,
     wait_until: i64,
+    small_pages: bool,
+}
+
+/// What holds for every server: the settings, how often it updates, Trayward's folder.
+struct Setup {
+    config: Config,
+    every: Interval,
+    dir: PathBuf,
 }
 
 /// What's known of a server in its file, with the logins there are now.
@@ -115,103 +123,133 @@ fn notes(path: &Path, known: &Known) -> output::Notes {
     notes
 }
 
-/// One update of one server: asks, writes its file, says what came of it.
-fn update(known: &Known, plan: &Plan, config: &Config, every: Every, dir: &Path) -> Done {
-    let start = Instant::now();
-    let server = &plan.server;
-    let path = output::path(dir, &server.host);
-    let mut notes = notes(&path, known);
-    let now = trayward_core::os::now_ms() / 1000;
-    let time = trayward_core::timefmt::local_time(now, false);
-    let time = paint(DIM, &time);
-    // A rate limit holds after a restart too, and with --once.
-    if notes.wait_until > now {
-        let left = trayward_core::timefmt::duration(notes.wait_until - now);
-        println!("{time} {} {}: rate limited, next try in {left}", paint(YELLOW, "…"), server.label);
-        return Done { ok: true, wait_until: notes.wait_until };
-    }
-    let glab = Glab::new(&server.host, plan.auth, &config.glab);
-    let outcome = glab.and_then(|mut glab| gitlab::status(server, &mut glab));
-    let now = trayward_core::os::now_ms() / 1000;
-    let mut file = notes.file(server, &outcome, plan.every, now);
-    file["options"] = options::offered(known, every);
-    let written = output::write(&path, &file);
-    let took = paint(DIM, &format!("{:.1} s", start.elapsed().as_secs_f32()));
-    match &outcome {
-        Ok(s) => println!("{time} {} {}: {} {took}", paint(GREEN, "✓"), server.label, summary(s)),
-        Err(Failure::Limited(_)) => {
-            let wait = trayward_core::timefmt::duration(notes.wait_until - now);
-            println!("{time} {} {}: rate limited, next try in {wait}", paint(YELLOW, "!"), server.label);
-        }
-        Err(Failure::Other(why)) => println!("{time} {} {}: {why} {took}", paint(RED, "✗"), server.label),
-    }
-    if let Err(why) = &written {
-        println!("{time} {} {}: its file isn't written: {why}", paint(RED, "✗"), server.label);
-    }
-    Done { ok: written.is_ok() && !matches!(outcome, Err(Failure::Other(_))), wait_until: notes.wait_until }
-}
-
-/// A server that's switched off isn't asked, but its card stays, with the options there are now.
-fn rest(known: &Known, every: Every, dir: &Path) -> Result<(), String> {
-    let path = output::path(dir, &known.server.host);
-    let now: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
-    let offered = options::offered(known, every);
-    if now["options"] == offered {
-        return Ok(());
-    }
-    let mut file = notes(&path, known).resting(&known.server);
-    file["options"] = offered;
-    output::write(&path, &file)
-}
-
-/// The servers there are now, at most as many as Trayward shows; and how many are left out.
-fn look(config: &Config, glab: Option<&str>, dir: &Path) -> (Vec<Known>, usize) {
-    let kept = find::kept(dir);
-    let tokens = if config.find || !config.servers.is_empty() { find::tokens(&kept) } else { Vec::new() };
-    let mut list = find::servers(config, &tokens, glab, &kept);
-    let over = list.len().saturating_sub(config::MAX_SERVERS);
-    list.truncate(config::MAX_SERVERS);
-    (list, over)
-}
-
 /// How a server stood the last time: what was wanted of it, and when it's due again.
 struct Turn {
     plan: Plan,
     due: Instant,
+    /// Only few projects in one request, as the server said ([`Status::small_pages`]).
+    small_pages: bool,
 }
 
-/// One round over the servers: each that's due, or that the user changed something about, is
-/// updated. False when one failed.
-fn round(known: &[Known], turns: &mut HashMap<String, Turn>, config: &Config, every: Every, dir: &Path) -> bool {
-    let mut ok = true;
-    for k in known {
-        let host = &k.server.host;
-        let plan = options::plan(k, every, &options::picked(dir, &output::id(host)));
-        let now = Instant::now();
-        let last = turns.get(host);
-        let same = last.is_some_and(|t| t.plan == plan);
-        if !plan.on {
-            if !same {
-                println!("{} {}: switched off in Trayward's settings", paint(DIM, "○"), plan.server.label);
-            }
-            if let Err(why) = rest(k, every, dir) {
-                println!("{} {}: its file isn't written: {why}", paint(RED, "✗"), plan.server.label);
-                ok = false;
-            }
-            turns.insert(host.clone(), Turn { plan, due: now });
-            continue;
-        }
-        if same && last.is_some_and(|t| now < t.due) {
-            continue;
-        }
-        let done = update(k, &plan, config, every, dir);
-        ok &= done.ok;
-        let wait = u64::try_from(done.wait_until - trayward_core::os::now_ms() / 1000).unwrap_or(0);
-        let due = (now + Duration::from_secs(plan.every)).max(Instant::now() + Duration::from_secs(wait));
-        turns.insert(host.clone(), Turn { plan, due });
+impl Setup {
+    /// Whether `host` may be asked now: not while its card is switched off, nor in a rate limit's wait.
+    fn may_ask(&self, host: &str) -> bool {
+        let on = options::picked(&self.dir, &output::id(host)).is_some_and(|text| options::on(&text));
+        let file = std::fs::read_to_string(output::path(&self.dir, host)).unwrap_or_default();
+        on && !output::Notes::read(&file).waits(trayward_core::os::now_ms() / 1000)
     }
-    ok
+
+    /// One update of one server: asks, writes its file, says what came of it.
+    fn update(&self, known: &Known, plan: &Plan, small_pages: bool) -> Done {
+        let start = Instant::now();
+        let server = &plan.server;
+        let path = output::path(&self.dir, &server.host);
+        let mut notes = notes(&path, known);
+        let now = trayward_core::os::now_ms() / 1000;
+        let time = trayward_core::timefmt::local_time(now, false);
+        let time = paint(DIM, &time);
+        // A rate limit holds after a restart too, and with --once.
+        if notes.waits(now) {
+            let left = trayward_core::timefmt::duration(notes.wait_until - now);
+            println!("{time} {} {}: rate limited, next try in {left}", paint(YELLOW, "…"), server.label);
+            return Done { ok: true, wait_until: notes.wait_until, small_pages };
+        }
+        let glab = Glab::new(&server.host, plan.auth, &self.config.glab);
+        let outcome = glab.and_then(|mut glab| gitlab::status(server, small_pages, &mut glab));
+        let now = trayward_core::os::now_ms() / 1000;
+        let mut file = notes.file(server, &outcome, plan.every, now);
+        file["options"] = options::offered(known, self.every);
+        let written = output::write(&path, &file);
+        let took = paint(DIM, &format!("{:.1} s", start.elapsed().as_secs_f32()));
+        match &outcome {
+            Ok(s) => println!("{time} {} {}: {} {took}", paint(GREEN, "✓"), server.label, summary(s)),
+            Err(Failure::Limited(_)) => {
+                let wait = trayward_core::timefmt::duration(notes.wait_until - now);
+                println!("{time} {} {}: rate limited, next try in {wait}", paint(YELLOW, "!"), server.label);
+            }
+            Err(Failure::Other(why)) => println!("{time} {} {}: {why} {took}", paint(RED, "✗"), server.label),
+        }
+        if let Err(why) = &written {
+            println!("{time} {} {}: its file isn't written: {why}", paint(RED, "✗"), server.label);
+        }
+        Done {
+            ok: written.is_ok() && !matches!(outcome, Err(Failure::Other(_))),
+            wait_until: notes.wait_until,
+            small_pages: outcome.map_or(small_pages, |s| s.small_pages),
+        }
+    }
+
+    /// A server that's switched off isn't asked, but its card stays, with the options there are now.
+    fn rest(&self, known: &Known) -> Result<(), String> {
+        let path = output::path(&self.dir, &known.server.host);
+        let now: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        let offered = options::offered(known, self.every);
+        if now["options"] == offered {
+            return Ok(());
+        }
+        let mut file = notes(&path, known).resting(&known.server);
+        file["options"] = offered;
+        output::write(&path, &file)
+    }
+
+    /// The servers there are now, at most as many as Trayward shows; and how many are left out.
+    fn servers(&self, glab: &mut GlabDefault) -> (Vec<Known>, usize) {
+        let config = &self.config;
+        let kept = find::kept(&self.dir);
+        let glab = glab.logged_in(&config.glab, &kept, |host| self.may_ask(host));
+        let tokens = if config.find || !config.servers.is_empty() { find::tokens(&kept) } else { Vec::new() };
+        let mut list = find::servers(config, &tokens, glab, &kept);
+        let over = list.len().saturating_sub(config::MAX_SERVERS);
+        list.truncate(config::MAX_SERVERS);
+        (list, over)
+    }
+
+    /// One round over the servers: each that's due, or that the user changed something about, is
+    /// updated. False when one failed.
+    fn round(&self, known: &[Known], turns: &mut HashMap<String, Turn>) -> bool {
+        let mut ok = true;
+        for k in known {
+            let host = &k.server.host;
+            let now = Instant::now();
+            let last = turns.get(host);
+            let picked = options::picked(&self.dir, &output::id(host));
+            let plan = match (&picked, last) {
+                (Some(text), _) => options::plan(k, self.every, text),
+                // Perhaps it's written right now: as before then.
+                (None, Some(turn)) => turn.plan.clone(),
+                // It may say that the server is switched off: not asked before that's known.
+                (None, None) => Plan { on: false, ..options::plan(k, self.every, "") },
+            };
+            let same = last.is_some_and(|t| t.plan == plan);
+            if !plan.on {
+                if !same {
+                    let why = if picked.is_some() {
+                        "switched off in Trayward's settings"
+                    } else {
+                        "what's picked for it can't be read"
+                    };
+                    println!("{} {}: {why}", paint(DIM, "○"), plan.server.label);
+                }
+                if let Err(why) = self.rest(k) {
+                    println!("{} {}: its file isn't written: {why}", paint(RED, "✗"), plan.server.label);
+                    ok = false;
+                }
+                turns.insert(host.clone(), Turn { plan, due: now, small_pages: false });
+                continue;
+            }
+            if same && last.is_some_and(|t| now < t.due) {
+                continue;
+            }
+            let small = last.filter(|_| same).is_some_and(|t| t.small_pages);
+            let done = self.update(k, &plan, small);
+            ok &= done.ok;
+            let wait = u64::try_from(done.wait_until - trayward_core::os::now_ms() / 1000).unwrap_or(0);
+            let due = (now + Duration::from_secs(plan.every)).max(Instant::now() + Duration::from_secs(wait));
+            turns.insert(host.clone(), Turn { plan, due, small_pages: done.small_pages });
+        }
+        ok
+    }
 }
 
 const NO_SERVER: &str = "no server found. Give Trayward a token for one (Settings → GitLab and GitHub), log glab \
@@ -219,18 +257,19 @@ in to one (glab auth login), or list it in a settings file (the README says how)
 
 fn run(args: Args) -> Result<bool, String> {
     let config = settings(args.config)?;
-    let every = Every { secs: args.every.unwrap_or(config.every), fixed: args.every.is_some() };
+    let every = Interval { secs: args.every.unwrap_or(config.every), fixed: args.every.is_some() };
     let dir = trayward_core::extensions::dir().ok_or("Trayward's folder for extensions wasn't found")?;
-    let glab_host = || config.find.then(|| find::glab_host(&config.glab)).flatten();
-    let mut glab = glab_host();
+    let setup = Setup { config, every, dir };
+    let glab = || if setup.config.find { GlabDefault::read(&setup.config.glab) } else { GlabDefault::default() };
+    let mut default = glab();
     if args.once {
-        let (known, _) = look(&config, glab.as_deref(), &dir);
+        let (known, _) = setup.servers(&mut default);
         if known.is_empty() {
             return Err(NO_SERVER.into());
         }
-        return Ok(round(&known, &mut HashMap::new(), &config, every, &dir));
+        return Ok(setup.round(&known, &mut HashMap::new()));
     }
-    println!("Writing into {}. Ctrl+C ends it.", dir.display());
+    println!("Writing into {}. Ctrl+C ends it.", setup.dir.display());
     let mut turns = HashMap::new();
     let mut known: Option<Vec<Known>> = None;
     let (mut looked, mut asked_glab) = (Instant::now(), Instant::now());
@@ -238,10 +277,10 @@ fn run(args: Args) -> Result<bool, String> {
         if known.is_none() || looked.elapsed() >= FIND {
             if asked_glab.elapsed() >= FIND_GLAB {
                 // A login that's locked just now isn't gone: the server stays, by its file.
-                glab = glab_host();
+                default = glab();
                 asked_glab = Instant::now();
             }
-            let (now, over) = look(&config, glab.as_deref(), &dir);
+            let (now, over) = setup.servers(&mut default);
             if known.as_ref().is_none_or(|before| *before != now) {
                 match now.len() {
                     0 => println!("{} {NO_SERVER}. Looking again every {} s.", paint(YELLOW, "!"), FIND.as_secs()),
@@ -254,7 +293,7 @@ fn run(args: Args) -> Result<bool, String> {
             known = Some(now);
             looked = Instant::now();
         }
-        round(known.as_deref().unwrap_or_default(), &mut turns, &config, every, &dir);
+        setup.round(known.as_deref().unwrap_or_default(), &mut turns);
         std::thread::sleep(LOOK);
     }
 }
@@ -317,19 +356,25 @@ mod tests {
         let known = [Known { server: config::Server::new("gitlab.example.com"), logins: vec![config::Auth::Tool] }];
         // A program that isn't there: an update fails at once, and asks nobody.
         let config = Config { glab: vec!["trayward-no-such-program".into()], ..Config::default() };
-        let every = Every { secs: 60, fixed: false };
+        let setup = Setup { config, every: Interval { secs: 60, fixed: false }, dir: dir.clone() };
         let id = output::id("gitlab.example.com");
         let pick = |text: &str| std::fs::write(trayward_core::extensions::options::path(&dir, &id), text).unwrap();
         let file = || std::fs::read_to_string(output::path(&dir, "gitlab.example.com")).unwrap();
         let mut turns = HashMap::new();
-        let mut go = || round(&known, &mut turns, &config, every, &dir);
+        let mut go = || setup.round(&known, &mut turns);
+        // Unreadable, it may say the server is switched off: not asked.
+        pick("{");
+        assert!(go() && !file().contains("Not updated") && !setup.may_ask("gitlab.example.com"));
         pick(r#"{"on":false}"#);
-        assert!(go());
+        assert!(go() && !setup.may_ask("gitlab.example.com"));
         assert!(!file().contains("Not updated") && file().contains("\"options\""));
         pick(r#"{"on":true}"#);
         assert!(!go(), "asked, and failed");
         assert!(file().contains("Not updated"));
-        assert!(go(), "not due yet");
+        assert!(go() && setup.may_ask("gitlab.example.com"), "not due yet");
+        // Written right now: as before.
+        pick("");
+        assert!(go(), "not asked again");
         pick(r#"{"on":true,"options":{"every":"300"}}"#);
         assert!(!go(), "at once, as something was picked");
         assert!(file().contains("\"stale_after\": 900"));

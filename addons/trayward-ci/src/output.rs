@@ -3,7 +3,7 @@
 //! that were right). Trayward ignores fields it doesn't know.
 
 use crate::config::{Auth, Server};
-use crate::gitlab::{Failure, Job, Runner, RunnerState, Status};
+use crate::gitlab::{Failure, Job, MAX_RUNNERS, Runner, RunnerState, Status};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use trayward_core::{extensions, os, timefmt};
@@ -55,6 +55,15 @@ impl Notes {
         }
     }
 
+    /// Whether no request may be made at `now`. A moment further away than it ever waits is from a
+    /// clock that was wrong, and forgotten.
+    pub fn waits(&mut self, now: i64) -> bool {
+        if u64::try_from(self.wait_until.saturating_sub(now)).is_ok_and(|wait| wait > WAIT_LIMIT) {
+            self.wait_until = 0;
+        }
+        self.wait_until > now
+    }
+
     /// Takes in an update's outcome and gives the file to write. `every`: seconds between updates.
     pub fn file(&mut self, server: &Server, outcome: &Result<Status, Failure>, every: u64, now: i64) -> Value {
         let mut problem = Vec::new();
@@ -99,6 +108,15 @@ impl Notes {
 
     fn whole(&self, server: &Server, flyout: &[&Value], tooltip: &[&Value], stale_after: Option<u64>) -> Value {
         let logins: Vec<&str> = self.logins.iter().map(|l| l.name()).collect();
+        let own = json!({
+            "host": self.host,
+            "logins": logins,
+            "flyout": self.flyout,
+            "tooltip": self.tooltip,
+            "at": self.at,
+            "wait_until": self.wait_until,
+            "step": self.step,
+        });
         json!({
             "version": extensions::VERSION,
             "id": id(&server.host),
@@ -109,7 +127,7 @@ impl Notes {
             "tooltip": tooltip,
             "flyout": flyout,
             "stale_after": stale_after,
-            OWN: { "host": self.host, "logins": logins, "flyout": self.flyout, "tooltip": self.tooltip, "at": self.at, "wait_until": self.wait_until, "step": self.step },
+            OWN: own,
         })
     }
 }
@@ -135,7 +153,7 @@ fn many(n: usize, one: &str) -> String {
 }
 
 /// How a state is called, and its colour.
-fn look(state: RunnerState) -> (&'static str, &'static str) {
+fn word_and_state(state: RunnerState) -> (&'static str, &'static str) {
     match state {
         RunnerState::Active => ("active", "busy"),
         RunnerState::Idle => ("idle", "ok"),
@@ -190,7 +208,7 @@ fn details(jobs: &[Job], now: i64) -> Vec<Value> {
 }
 
 fn runner_row(r: &Runner, now: i64) -> Value {
-    let (word, state) = look(r.state);
+    let (word, state) = word_and_state(r.state);
     let mut row = json!({ "label": r.name, "type": "status", "value": word, "state": state });
     if !r.jobs.is_empty() {
         if r.state == RunnerState::Active {
@@ -225,9 +243,12 @@ fn rows(s: &Status, now: i64) -> (Vec<Value>, Vec<Value>) {
     if let Some(runners) = &s.runners {
         let title = if s.own_runners { "Your runners" } else { "Runners" };
         let tally = tally(runners);
-        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", look(*s).0)).collect();
+        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", word_and_state(*s).0)).collect();
         // None there are, or none the login may see: GitLab doesn't say which.
-        let summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        let mut summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        if s.more_runners {
+            summary += &format!(" (of the first {MAX_RUNNERS})");
+        }
         flyout.push(json!({ "label": title, "type": "group", "value": summary }));
         tooltip.push(json!({ "label": title, "type": "text", "value": summary }));
         flyout.extend(runners.iter().take(RUNNERS).map(|r| runner_row(r, now)));
@@ -235,10 +256,10 @@ fn rows(s: &Status, now: i64) -> (Vec<Value>, Vec<Value>) {
             flyout.push(text(format!("+{} more", runners.len() - RUNNERS)));
         }
     }
-    if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.more_projects) {
+    if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.first_projects.is_some()) {
         let title = if s.own_projects { "Your projects" } else { "Projects" };
         // Not all of them were asked about: said, not passed over.
-        let note = if s.more_projects { "the first 1000 only" } else { "" };
+        let note = s.first_projects.map(|n| format!("the first {n} only")).unwrap_or_default();
         flyout.push(json!({ "label": title, "type": "group", "value": note }));
         flyout.extend(projects.iter().take(PROJECTS).map(|p| counts(&short(&p.path), p.pending, p.running)));
         if projects.len() > PROJECTS {
@@ -271,9 +292,7 @@ pub fn write(path: &Path, file: &Value) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, text).map_err(failed)?;
-    std::fs::rename(&temp, path).map_err(failed)
+    os::replace_file(path, &path.with_extension("tmp"), text.as_bytes()).map_err(failed)
 }
 
 #[cfg(test)]
@@ -304,7 +323,7 @@ mod tests {
         Status {
             runners: Some((0..runners).map(|i| runner(&format!("r{i}"), RunnerState::Idle)).collect()),
             projects: Some((0..projects).map(project).collect()),
-            more_projects: true,
+            first_projects: Some(1000),
             ..Status::default()
         }
     }
@@ -488,6 +507,24 @@ mod tests {
         assert_eq!(limited(5, 3600).0, 3600);
         notes.file(&s, &Ok(full(1, 1)), 60, NOW);
         assert_eq!((notes.wait_until, notes.step), (0, 0));
+    }
+
+    #[test]
+    fn a_wait_from_a_wrong_clock_is_forgotten() {
+        let mut notes = Notes { wait_until: NOW + 60, ..Notes::default() };
+        assert!(notes.waits(NOW) && !notes.waits(NOW + 60));
+        notes.wait_until = NOW + 400 * 24 * 3600;
+        assert!(!notes.waits(NOW));
+        assert_eq!(notes.wait_until, 0);
+    }
+
+    #[test]
+    fn what_was_left_out_is_said() {
+        let runners = vec![runner("a", RunnerState::Idle)];
+        let s = Status { runners: Some(runners), more_runners: true, ..Status::default() };
+        assert_eq!(rows(&s, NOW).0[0]["value"], "1 idle (of the first 100)");
+        let s = Status { projects: Some(Vec::new()), first_projects: Some(200), ..Status::default() };
+        assert_eq!(rows(&s, NOW).0[1]["value"], "the first 200 only");
     }
 
     #[test]

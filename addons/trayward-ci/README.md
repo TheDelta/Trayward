@@ -22,6 +22,8 @@ queued and started, how long it waited, and how long it has been running.
 
 ## Setting it up
 
+It takes a Trayward newer than 0.4.0: that one shows an error instead of so many rows.
+
 1. Build it (there's no download yet), in this folder: `cargo build --release`. The program is then
    `target/release/trayward-ci` (`.exe` on Windows); put it where you like.
 2. It needs [glab](https://gitlab.com/gitlab-org/cli), GitLab's command-line tool, in your PATH, and a login
@@ -39,20 +41,21 @@ gitlab.example.com`, then `glab config set -g host gitlab.example.com`. Its othe
   for, as glab can only list them by logging in to each, and where `GITLAB_TOKEN` or a wrapper sets one
   token for all of them, every server would get it. List those in [a settings file](#a-settings-file).
 
-A server it found once stays, also while its login is locked or expired: its rows then say so. To be rid
-of one, switch its card off, or take its login away and delete its file.
+A server it found once stays, also while its login is locked or expired: its rows then say so. A server
+known by Trayward's token alone is never asked with glab's login instead. To be rid of one, switch its card
+off; or take its login away, stop the program, delete the server's file and start it again.
 
 ## Options
 
-The server's card in Trayward's settings has **Options** (it takes a Trayward newer than 0.4.0). A change
+The server's card in Trayward's settings has **Options**. A change
 counts within seconds. While the card is switched off, the server isn't asked at all.
 
-| Option        | What it is                                                                                                                                                                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Login**     | Trayward's token or glab's own. Only there when both exist.                                                                                                                                  |
-| **Runners**   | **What the login may see**: all of the server's if you're an administrator, else your own. **All**, **Only yours** (those of projects and groups you manage), or **None**.                   |
-| **Pipelines** | **What the login may see**: all projects if you're an administrator, else those you're a member of. **Every project's** (at most the first 1000), **Only those of your projects**, **None**. |
-| **Update**    | How often the server is asked: every 30 seconds to every 15 minutes, a minute unless you pick another.                                                                                       |
+| Option        | What it is                                                                                                                                                                                                                                   |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Login**     | Trayward's token or glab's own. Only there when both exist.                                                                                                                                                                                  |
+| **Runners**   | **What the login may see**: all of the server's (at most the first 100) if you're an administrator, else your own. **All**, **Only yours** (those of projects and groups you manage), or **None**.                                           |
+| **Pipelines** | **What the login may see**: all projects if you're an administrator, else those you're a member of. **Every project's** (at most the first 1000, or 200 where the server takes only few at once), **Only those of your projects**, **None**. |
+| **Update**    | How often the server is asked: every 30 seconds to every 15 minutes, a minute unless you pick another.                                                                                                                                       |
 
 ### What a login needs
 

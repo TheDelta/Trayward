@@ -255,7 +255,9 @@ jobs:
       # Broken links and HTML in doc comments (rustdoc lints in Cargo.toml)
       - name: Docs
         if: matrix.role == 'newest'
-        run: cargo doc --no-deps --document-private-items --workspace --locked
+        run: |
+          cargo doc --no-deps --document-private-items --workspace --locked
+          cargo doc --manifest-path addons/trayward-ci/Cargo.toml --no-deps --document-private-items --locked
 
       # A prebuilt cargo-llvm-cov, checked against the action's checksums (no build
       # from source on every run)

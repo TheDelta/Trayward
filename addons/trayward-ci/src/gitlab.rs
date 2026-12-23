@@ -13,7 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(40);
 /// Projects in one request, and when the server finds that too much to ask at once.
 const PAGE: usize = 100;
 const SMALL_PAGE: usize = 20;
-/// Most requests for projects in one update.
+/// Most answers with projects in one update.
 const MAX_PAGES: usize = 10;
 
 /// Why an update failed.
@@ -75,11 +75,15 @@ pub struct Status {
     pub runners: Option<Vec<Runner>>,
     /// Only the user's own runners, not all of the server's.
     pub own_runners: bool,
+    /// There are more runners than were asked about.
+    pub more_runners: bool,
     pub projects: Option<Vec<Project>>,
     /// Only the projects the user is a member of.
     pub own_projects: bool,
-    /// There are more projects than were asked about.
-    pub more_projects: bool,
+    /// There are more projects than were asked about: this many.
+    pub first_projects: Option<usize>,
+    /// The server takes only few projects in one request from this login.
+    pub small_pages: bool,
 }
 
 /// Asks the server: takes a query, gives the answer's data.
@@ -102,7 +106,15 @@ impl<'a> Glab<'a> {
             // The token goes to glab itself, and to no other program.
             Auth::Trayward => {
                 let token = os::secret::read(&forge::token_target(Forge::GitLab, host));
-                let missing = || other(format!("Trayward has no token for {host} (Settings → GitLab and GitHub)"));
+                let missing = || {
+                    let locked = os::secret::locked();
+                    let why = if locked {
+                        "the keyring with Trayward's token is locked"
+                    } else {
+                        "Trayward has no token for it (Settings → GitLab and GitHub)"
+                    };
+                    other(why)
+                };
                 Ok(Glab { host, command: &[], token: Some(token.ok_or_else(missing)?) })
             }
         }
@@ -184,15 +196,18 @@ fn wait(head: &str, now: i64) -> Option<u64> {
 }
 
 /// The runners' fields in a query.
-const RUNNER: &str = "nodes{id description shortSha status paused jobExecutionStatus contactedAt}";
+const RUNNER: &str =
+    "pageInfo{hasNextPage} nodes{id description shortSha status paused jobExecutionStatus contactedAt}";
+/// Most runners asked about.
+pub const MAX_RUNNERS: usize = 100;
 
 /// A running job's fields in a query; its project and pipeline come with it, or from around it.
 const JOB: &str = "name refName queuedAt startedAt runner{id}";
 /// Projects whose running jobs are asked for one by one, for who isn't an administrator.
 const BUSY: usize = 10;
 
-/// The server as it is now.
-pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
+/// The server as it is now. `small_pages`: as an answer before said ([`Status::small_pages`]).
+pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<Status, Failure> {
     let mut out = Status::default();
     // Whether the login sees all of the server's runners: an administrator's.
     let mut admin = false;
@@ -201,16 +216,22 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
     let without_ids = |list: Vec<(String, Runner)>| {
         (server.runners != Runners::None).then(|| list.into_iter().map(|(_, r)| r).collect())
     };
-    let probe = server.runners == Runners::None && server.pipelines == Pipelines::Auto;
+    let of_all = matches!(server.runners, Runners::Auto | Runners::All);
+    // Not wanted, all of the server's runners still say whether it's an administrator, who gets
+    // every project's pipelines: one is enough then.
+    let probe = !of_all && server.pipelines == Pipelines::Auto;
     if server.runners != Runners::None || probe {
-        let all = matches!(server.runners, Runners::Auto | Runners::All) || probe;
-        let first = if probe { 1 } else { 100 };
-        let everything = format!(
-            "runners(first:{first}){{{RUNNER}}} \
-             jobs(statuses:RUNNING,first:100){{nodes{{{JOB} pipeline{{iid}} project{{fullPath}}}}}} "
-        );
-        let all = if all { everything.as_str() } else { "" };
-        let data = ask.ask(&format!("{{{all}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}"))?;
+        let mut query = String::new();
+        if of_all || probe {
+            let first = if of_all { MAX_RUNNERS } else { 1 };
+            query += &format!("runners(first:{first}){{{RUNNER}}} ");
+            if server.runners != Runners::None {
+                query +=
+                    &format!("jobs(statuses:RUNNING,first:100){{nodes{{{JOB} pipeline{{iid}} project{{fullPath}}}}}} ");
+            }
+        }
+        let first = if server.runners == Runners::None { 1 } else { MAX_RUNNERS };
+        let data = ask.ask(&format!("{{{query}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}"))?;
         if data["currentUser"].is_null() {
             return Err(other(format!("not logged in to {}", server.host)));
         }
@@ -224,7 +245,13 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
         }
         if server.runners != Runners::None {
             let mine = data["currentUser"]["runners"]["nodes"].as_array();
-            let list = everyone.or(mine).ok_or_else(|| other("the runners can't be read with this login"))?;
+            out.own_runners = !(admin && of_all);
+            let whose = if out.own_runners { &data["currentUser"]["runners"] } else { &data["runners"] };
+            out.more_runners = whose["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+            let list = everyone
+                .filter(|_| of_all)
+                .or(mine)
+                .ok_or_else(|| other("the runners can't be read with this login"))?;
             let jobs = data["jobs"]["nodes"].as_array();
             let jobs = jobs.into_iter().flatten().filter_map(|j| {
                 job(j, j["project"]["fullPath"].as_str().unwrap_or_default(), j["pipeline"]["iid"].as_str())
@@ -235,7 +262,6 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
             });
             give(&mut list, jobs);
             runners = list;
-            out.own_runners = !admin;
         }
     }
     let filter = match &server.pipelines {
@@ -255,14 +281,15 @@ pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
             format!("fullPaths:[{}],", list.join(","))
         }
     };
-    let (list, more) = projects(&filter, ask)?;
+    out.small_pages = small_pages;
+    let (list, first) = projects(&filter, &mut out.small_pages, ask)?;
     // The server's list of jobs is for administrators: the others' come from their projects.
     if !admin && runners.iter().any(|(_, r)| r.state == RunnerState::Active) {
         let found = jobs_of(&list, ask)?;
         give(&mut runners, found.into_iter());
     }
     out.runners = without_ids(runners);
-    (out.projects, out.more_projects) = (Some(list), more);
+    (out.projects, out.first_projects) = (Some(list), first);
     Ok(out)
 }
 
@@ -327,28 +354,29 @@ fn job(j: &Value, project: &str, pipeline: Option<&str>) -> Option<(String, Job)
     Some((runner, job))
 }
 
-/// The projects with a pipeline that waits or runs, the busiest first; and whether there are more
-/// projects than were asked about.
-fn projects(filter: &str, ask: &mut impl Ask) -> Result<(Vec<Project>, bool), Failure> {
+/// The projects with a pipeline that waits or runs, the busiest first; and how many were asked about,
+/// when there are more.
+fn projects(filter: &str, small: &mut bool, ask: &mut impl Ask) -> Result<(Vec<Project>, Option<usize>), Failure> {
     let mut found = Vec::new();
     let mut after = String::new();
-    let mut page = PAGE;
-    let mut asked = 0;
-    let more = loop {
+    let (mut pages, mut asked) = (0, 0);
+    let first = loop {
+        let page = if *small { SMALL_PAGE } else { PAGE };
         let query = format!(
             "{{projects({filter}first:{page}{after}){{pageInfo{{hasNextPage endCursor}} nodes{{fullPath \
              running:pipelines(status:RUNNING){{count}} pending:pipelines(status:PENDING){{count}}}}}}}}"
         );
-        asked += 1;
         let data = match ask.ask(&query) {
             // Too much for one request (the limit is lower for some logins): in smaller parts.
-            Err(Failure::Other(e)) if e.contains("complexity") && page > SMALL_PAGE => {
-                page = SMALL_PAGE;
+            Err(Failure::Other(e)) if e.contains("complexity") && !*small => {
+                *small = true;
                 continue;
             }
             answer => answer?,
         };
         let list = data["projects"]["nodes"].as_array().ok_or_else(|| other("the projects can't be read"))?;
+        pages += 1;
+        asked += list.len();
         found.extend(list.iter().filter_map(|p| {
             let count = |key: &str| p[key]["count"].as_u64().unwrap_or(0);
             let project = Project {
@@ -364,13 +392,13 @@ fn projects(filter: &str, ask: &mut impl Ask) -> Result<(Vec<Project>, bool), Fa
             .as_str()
             .filter(|c| !c.is_empty() && c.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c)));
         match cursor.filter(|_| info["hasNextPage"].as_bool() == Some(true)) {
-            None => break false,
-            Some(_) if asked >= MAX_PAGES => break true,
+            None => break None,
+            Some(_) if pages >= MAX_PAGES => break Some(asked),
             Some(c) => after = format!(",after:\"{c}\""),
         }
     };
     found.sort_by(|a, b| (b.pending + b.running).cmp(&(a.pending + a.running)).then_with(|| a.path.cmp(&b.path)));
-    Ok((found, more))
+    Ok((found, first))
 }
 
 /// A runner, still without its jobs, and its id.
@@ -455,7 +483,7 @@ pub mod tests {
             ],
             ..Fake::default()
         };
-        let s = status(&server(""), &mut fake).unwrap();
+        let s = status(&server(""), false, &mut fake).unwrap();
         let runners = s.runners.unwrap();
         let at = trayward_core::timefmt::parse_rfc3339("2026-12-20T08:00:00Z");
         let early = Job {
@@ -480,7 +508,7 @@ pub mod tests {
         assert_eq!(list, want.map(|(n, s, j)| (n.to_string(), s, j)));
         let projects: Vec<String> = s.projects.unwrap().into_iter().map(|p| p.path).collect();
         assert_eq!(projects, ["g/web", "g/app"]);
-        assert_eq!((s.own_runners, s.own_projects, s.more_projects), (false, false, false));
+        assert_eq!((s.own_runners, s.own_projects, s.first_projects), (false, false, None));
         assert!(!fake.asked[1].contains("membership") && fake.asked[2].contains(r#"after:"eyJpZCI6IjEifQ==""#));
         assert!(fake.asked.iter().all(|q| q.starts_with('{') && !q.contains("mutation")));
     }
@@ -490,14 +518,14 @@ pub mod tests {
         let mine = json!([runner_json(7, "mine", "ONLINE", "ACTIVE", false)]);
         let first = json!({ "runners": null, "jobs": null, "currentUser": { "runners": { "nodes": mine } } });
         let mut fake = Fake { answers: vec![Ok(first.clone()), Ok(page(&[], None))], ..Fake::default() };
-        let s = status(&server(""), &mut fake).unwrap();
+        let s = status(&server(""), false, &mut fake).unwrap();
         assert_eq!((s.own_runners, s.own_projects, s.runners.unwrap()[0].jobs.len()), (true, true, 0));
         assert!(fake.asked[1].contains("membership:true"));
         // What the runner works on comes from the projects where something runs.
         let run = |third: Result<Value, Failure>| {
             let two = page(&[("g/web", 0, 1), ("g/wait", 2, 0), ("g/x\"y", 0, 1)], None);
             let mut fake = Fake { answers: vec![Ok(first.clone()), Ok(two), third], ..Fake::default() };
-            (status(&server(""), &mut fake), fake.asked)
+            (status(&server(""), false, &mut fake), fake.asked)
         };
         let job = json!({ "name": "test", "refName": "main", "startedAt": "2026-12-20T08:00:00Z",
             "runner": { "id": "gid://gitlab/Ci::Runner/7" } });
@@ -514,10 +542,10 @@ pub mod tests {
         // Asked for all of them, it says why not instead of showing less.
         let mut fake = Fake { answers: vec![Ok(first)], ..Fake::default() };
         assert!(
-            matches!(status(&server(r#","runners":"all""#), &mut fake), Err(Failure::Other(e)) if e.contains("administrator"))
+            matches!(status(&server(r#","runners":"all""#), false, &mut fake), Err(Failure::Other(e)) if e.contains("administrator"))
         );
         let mut fake = Fake { answers: vec![Ok(json!({ "currentUser": null }))], ..Fake::default() };
-        assert!(matches!(status(&server(""), &mut fake), Err(Failure::Other(e)) if e.contains("not logged in")));
+        assert!(matches!(status(&server(""), false, &mut fake), Err(Failure::Other(e)) if e.contains("not logged in")));
     }
 
     /// A token without the right to read runners gets empty lists and no error: that's no
@@ -527,7 +555,7 @@ pub mod tests {
         let nothing = json!({ "nodes": [] });
         let first = json!({ "runners": nothing, "jobs": nothing, "currentUser": { "runners": nothing } });
         let mut fake = Fake { answers: vec![Ok(first), Ok(page(&[("g/a", 1, 0)], None))], ..Fake::default() };
-        let s = status(&server(""), &mut fake).unwrap();
+        let s = status(&server(""), false, &mut fake).unwrap();
         assert_eq!((s.runners, s.own_runners, s.own_projects), (Some(Vec::new()), true, true));
         assert!(fake.asked[1].contains("membership:true"));
     }
@@ -536,7 +564,7 @@ pub mod tests {
     fn asks_only_what_the_settings_say() {
         let run = |rest: &str, answers: Vec<Value>| {
             let mut fake = Fake { answers: answers.into_iter().map(Ok).collect(), ..Fake::default() };
-            let s = status(&server(rest), &mut fake).unwrap();
+            let s = status(&server(rest), false, &mut fake).unwrap();
             (s, fake.asked)
         };
         let user = json!({ "currentUser": { "runners": { "nodes": [] } } });
@@ -551,6 +579,15 @@ pub mod tests {
         let admin = json!({ "runners": { "nodes": [runner_json(1, "a", "ONLINE", "IDLE", false)] }, "currentUser": { "runners": null } });
         let (s, asked) = run(r#","runners":"none""#, vec![admin, page(&[], None)]);
         assert!(s.runners.is_none() && !s.own_projects && asked[0].contains("first:1)"));
+        // Also with only their own runners picked: these show, and every project counts.
+        let own =
+            json!({ "nodes": [runner_json(2, "mine", "ONLINE", "IDLE", false)], "pageInfo": { "hasNextPage": true } });
+        let admin = json!({ "runners": { "nodes": [runner_json(1, "a", "ONLINE", "IDLE", false)] }, "currentUser": { "runners": own } });
+        let (s, asked) = run(r#","runners":"mine""#, vec![admin, page(&[], None)]);
+        assert_eq!((s.own_runners, s.more_runners, s.own_projects), (true, true, false));
+        assert_eq!(s.runners.unwrap()[0].name, "mine");
+        assert!(asked[0].contains("{runners(first:1)") && asked[0].contains("currentUser{runners(first:100)"));
+        assert!(!asked[1].contains("membership"));
         let (_, asked) = run(r#","runners":"none","pipelines":"all""#, vec![page(&[], None)]);
         assert!(asked.len() == 1 && !asked[0].contains("membership"));
     }
@@ -560,17 +597,25 @@ pub mod tests {
         let rest = r#","runners":"none","pipelines":"all""#;
         let complex = Failure::Other("Query has complexity of 306, which exceeds max complexity of 250".into());
         let mut fake = Fake { answers: vec![Err(complex.clone()), Ok(page(&[], None))], ..Fake::default() };
-        status(&server(rest), &mut fake).unwrap();
+        status(&server(rest), false, &mut fake).unwrap();
         assert!(fake.asked[0].contains("first:100") && fake.asked[1].contains("first:20"));
-        let mut fake = Fake { answers: vec![Err(complex.clone()), Err(complex)], ..Fake::default() };
-        assert!(status(&server(rest), &mut fake).is_err());
+        let mut fake = Fake { answers: vec![Err(complex.clone()), Err(complex.clone())], ..Fake::default() };
+        assert!(status(&server(rest), false, &mut fake).is_err());
         let mut fake =
             Fake { answers: (0..20).map(|_| Ok(page(&[("g/a", 1, 0)], Some("abc")))).collect(), ..Fake::default() };
-        assert!(status(&server(rest), &mut fake).unwrap().more_projects);
+        assert_eq!(status(&server(rest), false, &mut fake).unwrap().first_projects, Some(MAX_PAGES));
         assert_eq!(fake.asked.len(), MAX_PAGES);
+        // The request that was too much is none of them, and isn't made again once that's known.
+        let small = || (0..20).map(|_| Ok(page(&[("g/a", 1, 0)], Some("abc"))));
+        let mut fake =
+            Fake { answers: std::iter::once(Err(complex.clone())).chain(small()).collect(), ..Fake::default() };
+        let s = status(&server(rest), false, &mut fake).unwrap();
+        assert_eq!((s.first_projects, s.small_pages, fake.asked.len()), (Some(MAX_PAGES), true, MAX_PAGES + 1));
+        let mut fake = Fake { answers: small().collect(), ..Fake::default() };
+        assert!(status(&server(rest), true, &mut fake).unwrap().small_pages && fake.asked[0].contains("first:20"));
         // A cursor that isn't one doesn't get into a query.
         let mut fake = Fake { answers: vec![Ok(page(&[], Some("a\"){x}")))], ..Fake::default() };
-        assert!(!status(&server(rest), &mut fake).unwrap().more_projects);
+        assert_eq!(status(&server(rest), false, &mut fake).unwrap().first_projects, None);
     }
 
     #[test]
