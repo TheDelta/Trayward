@@ -28,6 +28,8 @@ impl App {
         self.copilot_on.store(p.copilot, Ordering::Relaxed);
         self.mailbox_on.store(p.mailbox, Ordering::Relaxed);
         self.extensions_on.store(p.own_extensions, Ordering::Relaxed);
+        // The programs of those with options are told which are switched on.
+        self.extensions.tell(|id| p.own_extensions && p.extensions_on.iter().any(|on| on == id));
         if p.own_extensions != self.prefs.own_extensions {
             self.extensions = extensions::Snapshot::default();
             self.extensions_poke.store(true, Ordering::Relaxed);
@@ -303,7 +305,8 @@ fn paste_into_form() {
         | Form::WebPort
         | Form::WebPin
         | Form::WebActivity(_)
-        | Form::WebDevices(_) => {}
+        | Form::WebDevices(_)
+        | Form::ExtensionOptions(_) => {}
     }
 }
 
@@ -372,7 +375,7 @@ fn save_form(mut p: settings::Prefs) {
             }
         }
         // Nothing typed there: Enter closes it.
-        Form::WebActivity(_) | Form::WebDevices(_) => dispatch(Event::SettingsForm(None)),
+        Form::WebActivity(_) | Form::WebDevices(_) | Form::ExtensionOptions(_) => dispatch(Event::SettingsForm(None)),
         Form::WebPin => {
             use crate::web::send::{BadPin, PIN_MAX, PIN_MIN, Pin};
             match Pin::new(&text(Field::WebPin)) {
@@ -883,6 +886,7 @@ Switch on answering from the phone?",
             }
             set(p);
         }
+        Action::PickOption(id, option, pick) => dispatch(Event::PickOption(id, option, pick)),
         Action::ExtensionsFolder => {
             if let Some(dir) = extensions::dir() {
                 let _ = std::fs::create_dir_all(&dir);

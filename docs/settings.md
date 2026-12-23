@@ -1159,7 +1159,9 @@ anything: no links, no commands, no notifications. A file can only say what's sh
 `%LOCALAPPDATA%\Trayward\extensions`; **Open** shows it in Explorer. Each extension's file found
 there gets a card with its label, its id, file name and description, and a switch, kept by its id:
 off until you switch it on, so a new file shows nothing until you've looked at it. A file Trayward can't read shows why in
-red (not valid JSON, a missing field, a wrong value), and its row says which. Trayward reads the
+red (not valid JSON, a missing field, a wrong value), and its row says which.
+An extension that offers options has **Options** beside its card: switches and choices its program
+named. What you pick is kept in the folder too, for the program to read at its next update. Trayward reads the
 folder when a file in it changes, and once a minute besides.
 
 ## About page

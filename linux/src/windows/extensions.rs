@@ -10,7 +10,9 @@ use crate::state::{ExtensionFile, State};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+use trayward_core::extensions::options::{self, Kind, Pick, Setting};
 use trayward_core::mailbox;
 use trayward_core::mailbox::InboxRow;
 
@@ -125,17 +127,31 @@ fn files_group(s: &Settings) -> Group {
     let shown: super::Rows<Vec<ExtensionFile>, adw::PreferencesRow> = super::Rows::default();
     let me = s.clone();
     let rows = group.clone();
+    let open: Open = Rc::default();
     let show = move |state: &State| {
         let files = &state.extensions.files;
         empty.set_visible(files.is_empty());
-        shown.renew(files, |old| rows.remove(old), || files.iter().map(|file| file_row(&rows, &me, file)).collect());
+        let dir = state.extensions.dir.as_deref();
+        let make = || files.iter().map(|file| file_row(&rows, &me, file, dir, &open)).collect();
+        shown.renew(files, |old| rows.remove(old), make);
     };
     (group, Box::new(show))
 }
 
-/// A file's row, added to `group`: its extension's switch, or what's wrong with the file.
-fn file_row(group: &adw::PreferencesGroup, s: &Settings, file: &ExtensionFile) -> adw::PreferencesRow {
+/// The extensions whose options are open, by id: they stay so when the rows are made anew.
+type Open = Rc<RefCell<HashSet<String>>>;
+
+/// A file's row, added to `group`: its extension's switch (and its options, unfolding under it),
+/// or what's wrong with the file. `dir`: the extensions' folder.
+fn file_row(
+    group: &adw::PreferencesGroup,
+    s: &Settings,
+    file: &ExtensionFile,
+    dir: Option<&str>,
+    open: &Open,
+) -> adw::PreferencesRow {
     let row: adw::PreferencesRow = match &file.id {
+        Some(id) if !file.options.is_empty() => file_options(s, file, id, dir, open).upcast(),
         Some(id) => file_switch(s, file, id).upcast(),
         None => {
             let row = adw::ActionRow::builder().title(file.label.as_str()).use_markup(false).build();
@@ -162,22 +178,124 @@ fn file_switch(s: &Settings, file: &ExtensionFile, id: &str) -> adw::SwitchRow {
         .build();
     let (me, id) = (s.clone(), id.to_string());
     row.connect_active_notify(move |row| {
-        let (on, id, back) = (row.is_active(), id.clone(), row.downgrade());
-        me.change(
-            move |p| {
-                p.extensions_on.retain(|known| *known != id);
-                if on {
-                    p.extensions_on.push(id);
-                }
-            },
-            move || {
-                if let Some(row) = back.upgrade() {
-                    row.set_active(!on);
-                }
-            },
-        );
+        let (on, back) = (row.is_active(), row.downgrade());
+        turn(&me, id.clone(), on, move || {
+            if let Some(row) = back.upgrade() {
+                row.set_active(!on);
+            }
+        });
     });
     row
+}
+
+/// An extension's row with its options under it, and its switch at the end.
+fn file_options(s: &Settings, file: &ExtensionFile, id: &str, dir: Option<&str>, open: &Open) -> adw::ExpanderRow {
+    let row = adw::ExpanderRow::builder()
+        .title(file.label.as_str())
+        .subtitle(file.detail.as_str())
+        .use_markup(false)
+        .expanded(open.borrow().contains(id))
+        .build();
+    let (known, name) = (open.clone(), id.to_string());
+    row.connect_expanded_notify(move |row| {
+        if row.is_expanded() {
+            known.borrow_mut().insert(name.clone());
+        } else {
+            known.borrow_mut().remove(&name);
+        }
+    });
+    let shown = gtk::Switch::builder()
+        .valign(gtk::Align::Center)
+        .active(s.get().extensions_on.iter().any(|on| on == id))
+        .build();
+    shown.update_property(&[gtk::accessible::Property::Label(file.label.as_str())]);
+    let (me, name) = (s.clone(), id.to_string());
+    shown.connect_active_notify(move |switch| {
+        let (on, back) = (switch.is_active(), switch.downgrade());
+        turn(&me, name.clone(), on, move || {
+            if let Some(switch) = back.upgrade() {
+                switch.set_active(!on);
+            }
+        });
+    });
+    row.add_suffix(&shown);
+    // As they stand, shared by the option's rows: each pick writes them all.
+    let picks = Rc::new(RefCell::new(file.options.clone()));
+    for (at, option) in file.options.iter().enumerate() {
+        let (me, id, dir, picks) = (s.clone(), id.to_string(), dir.map(String::from), picks.clone());
+        let save = move |pick: Pick| {
+            let changed = picks.borrow_mut().get_mut(at).is_some_and(|o| o.pick(&pick));
+            if let Some(dir) = dir.clone().filter(|_| changed) {
+                save_options(&me, dir, id.clone(), picks.borrow().clone());
+            }
+        };
+        row.add_row(&option_row(option, save));
+    }
+    row
+}
+
+/// An option's row: a switch, or a list of its values. `save` takes what's picked.
+fn option_row(option: &Setting, save: impl Fn(Pick) + 'static) -> adw::PreferencesRow {
+    match &option.kind {
+        Kind::Switch(on) => {
+            let row = adw::SwitchRow::builder()
+                .title(option.label.as_str())
+                .subtitle(option.description.as_str())
+                .use_markup(false)
+                .active(*on)
+                .build();
+            row.connect_active_notify(move |row| save(Pick::On(row.is_active())));
+            row.upcast()
+        }
+        Kind::Choice { choices, value } => {
+            let names: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+            let at = choices.iter().position(|c| c.value == *value).and_then(|i| u32::try_from(i).ok());
+            let row = adw::ComboRow::builder()
+                .title(option.label.as_str())
+                .subtitle(option.description.as_str())
+                .use_markup(false)
+                .model(&gtk::StringList::new(&names))
+                .selected(at.unwrap_or(0))
+                .build();
+            let values: Vec<String> = choices.iter().map(|c| c.value.clone()).collect();
+            row.connect_selected_notify(move |row| {
+                let value = usize::try_from(row.selected()).ok().and_then(|i| values.get(i));
+                if let Some(value) = value {
+                    save(Pick::Value(value.clone()));
+                }
+            });
+            row.upcast()
+        }
+    }
+}
+
+/// Writes an extension's picks for its program, on a thread; the tray sees the file change and
+/// says how it stands. Nothing in the demo.
+fn save_options(s: &Settings, dir: String, id: String, picks: Vec<Setting>) {
+    if trayward_core::demo::active() {
+        return;
+    }
+    let on = s.get().extensions_on.contains(&id);
+    let me = s.clone();
+    glib::spawn_future_local(async move {
+        let saved = gio::spawn_blocking(move || options::save(std::path::Path::new(&dir), &id, &picks, on)).await;
+        if let Err(e) = saved.unwrap_or_else(|_| Err(t("Failed").to_string())) {
+            me.toast(&f("The settings couldn't be saved: {0}", &[&e]));
+        }
+    });
+}
+
+/// Switches the extension `id` on or off; `back` when that couldn't be saved.
+fn turn(s: &Settings, id: String, on: bool, back: impl FnOnce() + 'static) {
+    s.change(
+        move |p| {
+            p.extensions_on.retain(|known| *known != id);
+            if on {
+                p.extensions_on.push(id);
+            }
+        },
+        back,
+    );
 }
 
 /// A button with an icon and a label, as the settings' rows have them.

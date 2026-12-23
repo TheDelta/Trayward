@@ -66,10 +66,18 @@ impl Own {
     /// nothing of it is kept.
     pub(super) fn set(&mut self, before: &Prefs, prefs: &Prefs) {
         self.on.store(prefs.own_extensions, Ordering::Relaxed);
+        self.tell(prefs);
         if prefs.own_extensions != before.own_extensions {
             self.last = extensions::Snapshot::default();
             self.poke.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+impl Own {
+    /// The programs of those with options are told which are switched on.
+    fn tell(&mut self, prefs: &Prefs) {
+        self.last.tell(|id| prefs.own_extensions && prefs.extensions_on.iter().any(|on| on == id));
     }
 }
 
@@ -103,6 +111,7 @@ impl App {
 
     pub(super) fn on_extensions(&mut self, snap: extensions::Snapshot) {
         self.own.last = if self.prefs.own_extensions { snap } else { extensions::Snapshot::default() };
+        self.own.tell(&self.prefs);
     }
 
     /// The mailbox for the menu: while it's on and its folder is known.
@@ -141,8 +150,18 @@ impl App {
             .files
             .iter()
             .map(|file| match &file.read {
-                Ok(e) => state::ExtensionFile { id: Some(e.id.clone()), label: e.label.clone(), detail: file.detail() },
-                Err(_) => state::ExtensionFile { id: None, label: file.name.clone(), detail: file.detail() },
+                Ok(e) => state::ExtensionFile {
+                    id: Some(e.id.clone()),
+                    label: e.label.clone(),
+                    detail: file.detail(),
+                    options: e.options.clone(),
+                },
+                Err(_) => state::ExtensionFile {
+                    id: None,
+                    label: file.name.clone(),
+                    detail: file.detail(),
+                    options: Vec::new(),
+                },
             })
             .collect();
         state::Extensions { line: snap.folder_status(), dir: extensions::dir().map(|d| d.display().to_string()), files }

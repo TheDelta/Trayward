@@ -5,7 +5,7 @@
 // It writes %LOCALAPPDATA%\Trayward\extensions\example.json the way a real extension should: to a
 // temporary file first, then renamed over the old one, so Trayward never reads half a file.
 // Then: Settings → Extensions → Your custom extensions on, and the card "Example" on its page.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 if (!process.env.LOCALAPPDATA) {
@@ -14,9 +14,12 @@ if (!process.env.LOCALAPPDATA) {
 }
 const dir = join(process.env.LOCALAPPDATA, "Trayward", "extensions");
 const file = join(dir, "example.json");
+/** What the user picked for its options in Trayward's settings; Trayward writes it. */
+const picks = join(dir, "example.options");
 
 if (process.argv.includes("--remove")) {
   rmSync(file, { force: true });
+  rmSync(picks, { force: true });
   console.log(`Removed ${file}`);
   process.exit(0);
 }
@@ -33,6 +36,15 @@ function zoned(date) {
 
 const started = new Date();
 const nextRun = new Date(started.getTime() + 25 * 60 * 1000);
+
+/** An option as picked, or its default: also while there's no file yet, or a damaged one. */
+function picked(id, byDefault) {
+  try {
+    return JSON.parse(readFileSync(picks, "utf8")).options[id] ?? byDefault;
+  } catch {
+    return byDefault;
+  }
+}
 
 /** The file at step `n`: a copy job that fills up, then starts over. */
 function extension(n) {
@@ -66,19 +78,29 @@ function extension(n) {
           { label: "running", value: jobs, state: "busy" },
         ],
       },
-      { label: "Runners", type: "group", value: "1 active · 1 idle" },
-      {
-        label: "build-1",
-        type: "status",
-        value: "active",
-        detail: jobs === 1 ? "1 job" : `${jobs} jobs`,
-        state: "busy",
-      },
-      { label: "build-2", type: "status", value: "idle", state: "ok" },
-      { label: "docker", type: "status", value: "paused", since: zoned(started), state: "off" },
+      ...(picked("runners", true) ? runners(jobs) : []),
+    ],
+    options: [
+      { id: "runners", label: "Runners", description: "List them", type: "switch", default: true },
     ],
     stale_after: 60,
   };
+}
+
+/** The runners' rows, unless the option leaves them out. */
+function runners(jobs) {
+  return [
+    { label: "Runners", type: "group", value: "1 active · 1 idle" },
+    {
+      label: "build-1",
+      type: "status",
+      value: "active",
+      detail: jobs === 1 ? "1 job" : `${jobs} jobs`,
+      state: "busy",
+    },
+    { label: "build-2", type: "status", value: "idle", state: "ok" },
+    { label: "docker", type: "status", value: "paused", since: zoned(started), state: "off" },
+  ];
 }
 
 /** Writes the file whole: a temporary file, renamed over the old one. */

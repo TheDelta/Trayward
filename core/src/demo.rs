@@ -952,6 +952,16 @@ fn extension(dir: &Path, now: i64) {
             {"label": "Documents", "type": "text", "value": "Done", "state": "ok"},
             {"label": "Started", "type": "time", "value": rfc3339(now - 48 * MINUTE)},
         ],
+        "options": [
+            {"id": "when", "label": "When", "description": "When the backup runs", "type": "choice",
+             "default": "night", "choices": [
+                {"value": "night", "label": "Every night"},
+                {"value": "week", "label": "Once a week"},
+                {"value": "never", "label": "By hand only"},
+             ]},
+            {"id": "videos", "label": "Videos too", "description": "They take most of the time", "type": "switch",
+             "default": true},
+        ],
         "stale_after": 3600,
     });
     write(&dir.join("backup.json"), &file.to_string());

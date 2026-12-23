@@ -768,6 +768,11 @@ characters and invisible direction marks and cut to its length; a file over 64 K
 somewhere else and more than five files aren't read. A file that can't be read (not JSON, a field
 wrong) is listed in the settings with the reason, never stops Trayward, and shows nothing.
 
+**Options.** A file can name switches and choices; the settings show them, and Trayward writes what's
+picked, and whether the extension is switched on, into `<id>.options` beside it: the one thing it writes
+there. Only a value the file itself offers gets in. The program reads it when it likes; nothing is started
+or told (`core/src/extensions/options.rs`).
+
 **When it's read.** Windows tells Trayward when a file in the folder changes (a change
 notification on the folder: its thread waits without using the CPU); a moment later, when the
 writer is done, the folder is read, and only the files whose time or size changed are read again.

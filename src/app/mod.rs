@@ -207,6 +207,8 @@ pub enum Event {
     ForgeNote(Option<(String, settings_window::Status)>),
     /// The user's own extensions' folder now.
     Extensions(Box<extensions::Snapshot>),
+    /// The user picked a value for an option of an extension: its id, the option's, the pick.
+    PickOption(String, String, extensions::options::Pick),
     /// Merge and pull requests and pipelines, from GitLab and GitHub.
     Forge(Box<forge::Snapshot>),
     /// Last week, summed up for the weekly summary.
@@ -796,6 +798,13 @@ impl App {
             }
             Event::Extensions(snap) => {
                 self.extensions = *snap;
+                // One read just before they were switched off tells no program it's on.
+                let p = &self.prefs;
+                self.extensions.tell(|id| p.own_extensions && p.extensions_on.iter().any(|on| on == id));
+                self.refresh_views();
+            }
+            Event::PickOption(id, option, pick) => {
+                self.extensions.pick(&id, &option, &pick);
                 self.refresh_views();
             }
             Event::CopilotQuota(result) => {

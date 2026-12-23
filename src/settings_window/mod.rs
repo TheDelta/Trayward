@@ -262,6 +262,8 @@ pub enum Select {
     Sound(Kind),
     /// A push service's priority for a kind of push (ntfy's, Gotify's).
     Priority(crate::push::Service, settings::Away),
+    /// The values of the shown extension's option, by its place in the list.
+    ExtensionOption(usize),
 }
 
 /// A setting being edited in fields, instead of its card.
@@ -285,6 +287,9 @@ pub enum Form {
     /// The paired devices from this page of their list on (0: the newest), in their card: the
     /// window doesn't scroll, and every phone needs its Remove and its right to send.
     WebDevices(usize),
+    /// The options of one of the user's own extensions (its [`key`](crate::extensions::Extension::key)),
+    /// in place of its page's cards.
+    ExtensionOptions(u64),
 }
 
 /// An action that forgets something saved: its button is red.
@@ -318,6 +323,8 @@ pub enum Action {
     LiveView,
     /// One of them, by its id.
     Extension(String),
+    /// What's picked for an option: the extension's id, the option's, and the pick.
+    PickOption(String, String, crate::extensions::options::Pick),
     /// Open their folder.
     ExtensionsFolder,
     /// Show trayward.exe in its folder (About → Location).

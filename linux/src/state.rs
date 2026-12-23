@@ -71,6 +71,9 @@ pub struct ExtensionFile {
     pub label: String,
     /// The id, file and description, or what's wrong with the file.
     pub detail: String,
+    /// What can be picked for it, as it stands.
+    #[serde(default, deserialize_with = "understood")]
+    pub options: Vec<trayward_core::extensions::options::Setting>,
 }
 
 /// How merge and pull requests stand: on or off and why, each tool, each host's login.
@@ -271,8 +274,13 @@ mod tests {
                 line: Status::new(Tone::Plain, "/x"),
                 dir: Some("/x".into()),
                 files: vec![
-                    ExtensionFile { id: Some("a".into()), label: "A".into(), detail: "a · a.json".into() },
-                    ExtensionFile { id: None, label: "b.json".into(), detail: "not JSON".into() },
+                    ExtensionFile {
+                        id: Some("a".into()),
+                        label: "A".into(),
+                        detail: "a · a.json".into(),
+                        options: Vec::new(),
+                    },
+                    ExtensionFile { id: None, label: "b.json".into(), detail: "not JSON".into(), options: Vec::new() },
                 ],
             },
             menu: Menu { notifications: Some(false), autostart: Some(true), hooks: None },
