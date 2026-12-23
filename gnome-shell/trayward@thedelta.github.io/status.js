@@ -277,6 +277,31 @@ export function pickWindow(windows, pids) {
   return null;
 }
 
+/**
+ * What a bubble says (`Bubble`, a JSON text as linux/src/notify.rs sends it), or null when it isn't
+ * one: a number and a headline are the least.
+ */
+export function parseBubble(json) {
+  let raw;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const headline = text(raw?.headline);
+  if (headline === null || !Number.isInteger(raw.id) || raw.id < 0) return null;
+  return {
+    id: raw.id,
+    headline,
+    body: text(raw.body),
+    dot: STATES.has(raw.dot) ? raw.dot : "done",
+    pill: said(raw.pill),
+    click: raw.click === true,
+    soundName: text(raw.sound_name),
+    soundFile: text(raw.sound_file),
+  };
+}
+
 /** Trayward's program as installed, and as cargo builds it. */
 const PROGRAMS = ["trayward", "trayward-linux"];
 

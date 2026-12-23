@@ -5,7 +5,7 @@
 use super::settings::{self, Settings};
 use crate::i18n::{t, tr};
 use crate::notify;
-use crate::prefs::Prefs;
+use crate::prefs::{Popups, Prefs};
 use crate::sounds::SoundChoice;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -20,6 +20,21 @@ pub fn page(s: &Settings) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::new();
     group.add(&settings::notifications(s));
+    // Only GNOME has Trayward's own part of the top bar for them.
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d.eq_ignore_ascii_case("GNOME"))) {
+        const PLACES: [Popups; 2] = [Popups::Desktop, Popups::Trayward];
+        group.add(&s.choice(
+            t("Where they show"),
+            t("Next to Trayward needs its GNOME Shell extension"),
+            &PLACES,
+            |p| p.popups,
+            |place| match place {
+                Popups::Desktop => t("As GNOME's").to_string(),
+                Popups::Trayward => t("Next to Trayward").to_string(),
+            },
+            |p, v| p.popups = v,
+        ));
+    }
     let sounds = settings::sounds(s);
     group.add(&sounds);
     page.add(&group);
@@ -142,6 +157,10 @@ fn sound(s: &Settings, kind: Kind, title: &str, set: fn(&mut Prefs, SoundChoice)
         let (p, title) = (me.get(), title.clone());
         // The file may have to be made first: on a thread.
         std::thread::spawn(move || {
+            // As a bubble, only the running Trayward can show it.
+            if p.popups == Popups::Trayward && notify::try_out(super::tray(), kind, &title) {
+                return;
+            }
             p.sound(kind).prepare(kind, p.volume);
             let body = t("This is how it sounds.").to_string();
             notify::show_once(title, body, p.sound(kind).sound(kind, p.volume));

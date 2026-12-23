@@ -375,7 +375,7 @@ fn merge_requests_show_in_the_menu_and_by_their_sessions() {
     t.app.prefs.forge_notify = false;
     let mut merged = snap.clone();
     merged.mine[0].state = forge::State::Merged;
-    t.app.on_forge(merged.clone());
+    t.app.on_forge(merged.clone(), &t.conn);
     assert_eq!(t.app.forges.last, merged);
     // The window's state: each tool and the line above them.
     let state = t.app.window_state();
@@ -934,4 +934,29 @@ fn keeps_statistics_only_while_thats_on() {
     // Kept a moment ago: not again for hours.
     t.app.keep_stats();
     assert_eq!(t.app.kept_at, at);
+}
+
+/// A bubble's click does what it's about, once, and only the last one's.
+#[test]
+fn a_bubbles_click_does_what_its_about() {
+    let prefs = Prefs { popups: Popups::Trayward, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    let shown = |t: &Test| t.shown.lock().unwrap().len();
+    let popup = || Popup::new("shop is done", "", Sound::Silent).click(Action::Quit);
+    // Without the extension: the desktop's own, which has no number.
+    t.app.say(&t.conn, popup());
+    t.conn.channel().flush();
+    assert!(wait(|| shown(&t) == 1));
+    assert_eq!(t.app.popup, (0, None));
+    t.app.shell = true;
+    t.app.say(&t.conn, popup());
+    t.app.say(&t.conn, popup());
+    assert_eq!(t.app.popup, (2, Some(Action::Quit)));
+    t.app.act(Action::Popup(1));
+    assert!(!t.app.quit, "an older bubble's");
+    t.app.act(Action::Popup(2));
+    assert!(t.app.quit);
+    t.app.quit = false;
+    t.app.act(Action::Popup(2));
+    assert!(!t.app.quit, "once");
 }

@@ -77,8 +77,10 @@ impl App {
             Some(about) => format!("{} · {about}", s.display_name()),
             None => s.display_name(),
         });
+        let failed_job = failed.is_some();
         let body = [session, failed].into_iter().flatten().collect::<Vec<_>>().join("\n");
-        notify::show(conn, &headline, &body, Sound::Silent);
+        let dot = if failed_job { Dot::Urgent } else { Dot::Done };
+        self.say(conn, Popup::new(headline, body, Sound::Silent).dot(dot));
     }
 
     /// What the web companion reports: devices to save, a phone that asks to pair (said in a
@@ -93,7 +95,8 @@ impl App {
         if let web::companion::Report::SendTaken(phone) = &report {
             // Said even with notifications off, as each job is: a phone tried PINs.
             let (headline, body) = web::activity::taken_notice(&phone.name);
-            notify::show(conn, &headline, &body, self.sound(Kind::NeedsYou));
+            let sound = self.sound(Kind::NeedsYou);
+            self.say(conn, Popup::new(headline, body, sound).dot(Dot::Urgent));
         }
         let Some(web) = &mut self.web else { return };
         let asked = web.asking().map(|a| a.check.clone());
@@ -106,7 +109,7 @@ impl App {
             let headline = f("{0} asks to pair", &[&name]);
             let body = f("Allow it in Trayward's settings if your phone shows {0} too.", &[&check]);
             let sound = self.sound(Kind::NeedsYou);
-            self.notify(conn, &headline, &body, sound);
+            self.notify(conn, Popup::new(headline, body, sound).dot(Dot::NeedsYou).click(Action::Pair));
         }
     }
 

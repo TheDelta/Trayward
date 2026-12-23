@@ -81,6 +81,8 @@ pub enum Action {
     Resume,
     /// Opens a folder of the session mailbox (an inbox, or the mailbox) in the file manager.
     Folder(PathBuf),
+    /// Not the menu's: the bubble with this number was clicked.
+    Popup(u32),
 }
 
 /// What Trayward's own windows ask of the tray (`App1`, `Web1`), apart from the menu's clicks:
@@ -99,6 +101,8 @@ pub enum Request {
     /// The settings window kept or removed a token, or asks again: GitLab and GitHub are asked
     /// again, and a locked keyring to unlock.
     Recheck,
+    /// The settings window lets the user hear and see a notification of this kind, with this title.
+    Try(trayward_core::sounds::Kind, String),
     /// The settings window asks GitHub for a newer version now.
     CheckUpdate,
 }

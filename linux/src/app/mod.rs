@@ -7,8 +7,8 @@
 
 use crate::flyout::{self, Flyout};
 use crate::i18n::{f, t};
-use crate::notify::{self, Sound};
-use crate::prefs::Prefs;
+use crate::notify::{self, Dot, Popup, Sound};
+use crate::prefs::{Popups, Prefs};
 use crate::switch::{self, Way};
 use crate::tray::Item;
 use crate::view::{self, Action, Request, Row, View};
@@ -225,6 +225,8 @@ struct App {
     switch: Option<Way>,
     /// Trayward's GNOME Shell extension runs: it can bring windows to the front too.
     shell: bool,
+    /// The last bubble's number, and what its click does.
+    popup: (u32, Option<Action>),
     started: Instant,
     /// The first pass of the collector was taken in: what it finds was there before the start.
     sessions_read: bool,
@@ -432,6 +434,7 @@ impl App {
             windows: parts.windows,
             switch: parts.switch,
             shell: false,
+            popup: (0, None),
             started: now,
             sessions_read: false,
             week_pending: None,
@@ -480,7 +483,7 @@ impl App {
     /// failed pipeline first, with the sound of a session that needs the user) and how many more
     /// came, that opens the request when clicked; unless switched off, and not right after the
     /// start.
-    fn on_forge(&mut self, next: forge::Snapshot) {
+    fn on_forge(&mut self, next: forge::Snapshot, conn: &LocalConnection) {
         let news = forge::news(&self.forges.last, &next);
         self.forges.last = next;
         if !self.prefs.forge || !self.prefs.forge_notify || self.started.elapsed() < alerts::STARTUP_QUIET {
@@ -491,8 +494,15 @@ impl App {
             return;
         }
         let sound = self.sound(if news.failed() { Kind::NeedsYou } else { Kind::Done });
-        let body = format!("{} · {}", news.label(), news.detail());
-        notify::show_link(news.headline(), body, sound, news.change.url.clone(), |url| open_link(&url));
+        let tone = match news.what {
+            forge::News::Passed | forge::News::Merged => notify::Tone::Good,
+            forge::News::Failed => notify::Tone::Bad,
+            forge::News::Canceled => notify::Tone::Warn,
+        };
+        let mut popup = Popup::new(news.headline(), news.detail(), sound);
+        popup.dot = if news.failed() { Dot::Urgent } else { Dot::Done };
+        popup.pill = Some((news.label(), tone));
+        self.say(conn, popup.click(Action::Link(news.change.url.clone())));
     }
 
     /// Runs `work` on a thread of its own (it reads or writes files, which can be on a slow or
@@ -571,7 +581,7 @@ impl App {
                 self.job_ended(&job, why, conn);
             }
             Event::WebDialog(dialog) => self.web_log.dialog(&dialog),
-            Event::Forge(snap) => self.on_forge(*snap),
+            Event::Forge(snap) => self.on_forge(*snap, conn),
             Event::LiveDialog(id, dialog, started) => {
                 let pressing = self.sending.pressing(&id);
                 self.live.read(id, dialog.map(|d| *d), started, pressing);
@@ -581,11 +591,11 @@ impl App {
                 self.sending.pressed(&id);
                 self.live.pressed(&id);
                 if let Some(why) = self.why_not_typed(trayward_core::terminal::Press::Answer, &typed) {
-                    notify::show(conn, &f("Not answered: {0}", &[&label]), &why, Sound::Silent);
+                    self.say(conn, Popup::new(f("Not answered: {0}", &[&label]), why, Sound::Silent).dot(Dot::Urgent));
                 }
             }
             Event::Then(then) => then(self, conn),
-            Event::Update(answer) => self.on_update(*answer),
+            Event::Update(answer) => self.on_update(*answer, conn),
             // A sample can still come after it was switched off.
             Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
             Event::Mailbox(snap) => self.on_mailbox(*snap),
@@ -638,7 +648,7 @@ impl App {
         self.end_snooze();
         self.announce_freed(conn);
         self.check_update(false);
-        self.announce_update();
+        self.announce_update(conn);
         // The activity log's old entries go also while no phone does anything (as on Windows).
         if !demo::active() && self.saved.web_activity.prune(os::now_ms()) {
             self.save();

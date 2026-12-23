@@ -305,8 +305,8 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
   signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
   i18n.rs, i18n/de.rs  its German, on top of the core's
 gnome-shell/trayward@thedelta.github.io/   the GNOME Shell extension (JavaScript): the app's status in
-                     the top bar (extension.js, stylesheet.css) and the flyout under it (flyout.js: Windows' look), what
-                     it makes of what's sent (status.js, tested in
+                     the top bar (extension.js, stylesheet.css) and the flyout under it (flyout.js: Windows' look),
+                     notifications as a bubble (bubble.js), what it makes of what's sent (status.js, tested in
                      scripts/tests/gnome-shell/), raising a session's window (only when Trayward asks)
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),

@@ -9,7 +9,7 @@
 //!
 //! It runs on a thread of its own, with its own connections: the app's loop doesn't wait.
 
-use crate::tray::SHELL;
+use crate::tray::{SHELL, SHELL_PATH};
 use crate::x11;
 use dbus::blocking::Connection;
 use std::collections::{HashMap, HashSet};
@@ -93,7 +93,7 @@ fn shell(pids: &[u32]) -> bool {
 
 /// [`shell`] on `conn`.
 fn shell_on(conn: &Connection, pids: &[u32]) -> bool {
-    let shell = conn.with_proxy(SHELL, "/io/github/thedelta/Trayward/Shell", Duration::from_secs(2));
+    let shell = conn.with_proxy(SHELL, SHELL_PATH, Duration::from_secs(2));
     shell.method_call::<(bool,), _, _, _>(SHELL, "Raise", (pids.to_vec(),)).is_ok_and(|(raised,)| raised)
 }
 

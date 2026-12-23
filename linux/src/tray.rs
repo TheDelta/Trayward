@@ -35,14 +35,15 @@ const BUS: &str = "org.freedesktop.DBus";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// The view as JSON, for Trayward's GNOME Shell extension.
-const PANEL_PATH: &str = "/io/github/thedelta/Trayward";
+pub const PANEL_PATH: &str = "/io/github/thedelta/Trayward";
 const PANEL: &str = "io.github.thedelta.Trayward.Panel1";
 /// What the settings window asks of the app.
-const APP: &str = "io.github.thedelta.Trayward.App1";
+pub const APP: &str = "io.github.thedelta.Trayward.App1";
 /// The web companion, for the settings window: how it stands (JSON, `web.rs`), pairing.
 const WEB: &str = "io.github.thedelta.Trayward.Web1";
 /// The name Trayward's GNOME Shell extension takes on the bus while it runs.
 pub const SHELL: &str = "io.github.thedelta.Trayward.Shell";
+pub const SHELL_PATH: &str = "/io/github/thedelta/Trayward/Shell";
 /// How wide the label can get, so the panel doesn't move as its numbers change.
 const LABEL_GUIDE: &str = "100% 100%";
 
@@ -199,6 +200,12 @@ impl ItemState {
                 self.requests.push(Request::Recheck);
                 Ok(msg.method_return())
             }
+            // A notification to try, as the settings say it looks and sounds.
+            (APP, "Try") if path == PANEL_PATH => msg.read2::<&str, &str>().map_err(bad).and_then(|(kind, title)| {
+                let kind = crate::notify::kind_of(kind).ok_or_else(|| MethodErr::invalid_arg(&kind))?;
+                self.requests.push(Request::Try(kind, title.to_string()));
+                Ok(msg.method_return())
+            }),
             // GitHub is asked for a newer version now.
             (APP, "CheckUpdate") if path == PANEL_PATH => {
                 self.requests.push(Request::CheckUpdate);
@@ -268,6 +275,11 @@ impl ItemState {
             }
             "Opened" => {
                 self.event(0, "opened");
+                Ok(msg.method_return())
+            }
+            "Clicked" => {
+                let id = msg.read1::<u32>().map_err(|e| MethodErr::invalid_arg(&e.to_string()))?;
+                self.clicks.push(Action::Popup(id));
                 Ok(msg.method_return())
             }
             _ => Err(MethodErr::no_method(&member)),
@@ -570,11 +582,13 @@ fn introspect(path: &str) -> String {
 <method name="GetStatus"><arg type="s" name="status" direction="out"/></method>
 <method name="Activate"><arg type="i" name="id" direction="in"/></method>
 <method name="Opened"/>
+<method name="Clicked"><arg type="u" name="bubble" direction="in"/></method>
 <signal name="Changed"/>
 </interface>
 <interface name="io.github.thedelta.Trayward.App1">
 <method name="Reload"/>
 <method name="Recheck"/>
+<method name="Try"><arg type="s" name="kind" direction="in"/><arg type="s" name="title" direction="in"/></method>
 <method name="CheckUpdate"/>
 <method name="Look"><arg type="s" name="session" direction="in"/></method>
 <method name="Answer"><arg type="s" name="session" direction="in"/><arg type="u" name="option" direction="in"/><arg type="s" name="dialog" direction="in"/></method>
@@ -996,6 +1010,10 @@ mod tests {
         // Nothing for an id that isn't there, an error for what isn't an id.
         state.answer(&call(PANEL_PATH, PANEL, "Activate").append1(9999));
         assert_eq!(state.clicks.len(), 2);
+        state.answer(&call(PANEL_PATH, PANEL, "Clicked").append1(3u32));
+        assert_eq!(state.clicks.pop(), Some(Action::Popup(3)));
+        assert!(state.answer(&call(PANEL_PATH, APP, "Try").append2("loud", "?")).unwrap().as_result().is_err());
+        assert!(state.requests.is_empty());
         let wrong = call(PANEL_PATH, PANEL, "Activate").append1("quit");
         assert_eq!(state.answer(&wrong).unwrap().msg_type(), MessageType::Error);
     }
@@ -1042,6 +1060,7 @@ mod tests {
             call(PANEL_PATH, APP, "Answer").append3("s1", 2u32, "k"),
             call(PANEL_PATH, APP, "Answer").append2("s1", 3u32),
             call(PANEL_PATH, APP, "Recheck"),
+            call(PANEL_PATH, APP, "Try").append2("done", "A session is done"),
             call(PANEL_PATH, APP, "CheckUpdate"),
         ] {
             assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::MethodReturn);
@@ -1063,6 +1082,7 @@ mod tests {
             Request::LiveAnswer("s1".into(), 2, Some("k".into())),
             Request::LiveAnswer("s1".into(), 3, None),
             Request::Recheck,
+            Request::Try(trayward_core::sounds::Kind::Done, "A session is done".into()),
             Request::CheckUpdate,
         ]);
         assert!(state.clicks.is_empty(), "no menu click");

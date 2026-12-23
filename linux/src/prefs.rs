@@ -49,6 +49,16 @@ impl Language {
     }
 }
 
+/// Where notifications show: as the desktop's own, or as a bubble next to Trayward in GNOME's top
+/// bar, as Windows' (its GNOME Shell extension draws it; the desktop's, while it can't).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Popups {
+    #[default]
+    Desktop,
+    Trayward,
+}
+
 /// The system monitor (off, as on Windows): which values, and how each shows next to the limits.
 pub use trayward_core::sysmon::Monitor;
 
@@ -56,6 +66,7 @@ pub use trayward_core::sysmon::Monitor;
 #[serde(default)]
 pub struct Prefs {
     pub notifications: bool,
+    pub popups: Popups,
     /// How often the usage is asked for, in seconds: one of [`INTERVALS`].
     pub interval_secs: u32,
     /// When the limit warnings come (percent, 0: never): one of [`WARN_WEEKLY`].
@@ -155,6 +166,7 @@ impl Default for Prefs {
         let levels = Levels::default();
         Prefs {
             notifications: true,
+            popups: Popups::default(),
             interval_secs: 120,
             warn_weekly: levels.weekly,
             warn_five_hour: levels.five_hour,

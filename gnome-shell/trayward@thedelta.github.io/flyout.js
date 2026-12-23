@@ -52,7 +52,7 @@ export function box(params = {}, vertical = false) {
 }
 
 /** A line of text in `classes`, cut with "…" where it doesn't fit (`wrap`: on more lines). */
-function label(text, classes = "", params = {}, wrap = false) {
+export function label(text, classes = "", params = {}, wrap = false) {
   const actor = new St.Label({
     text,
     style_class: classes,

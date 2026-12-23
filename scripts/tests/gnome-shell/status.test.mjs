@@ -14,6 +14,7 @@ import {
   pick,
   tipPlace,
   mayRaise,
+  parseBubble,
   pickWindow,
   sameShape,
 } from "../../../gnome-shell/trayward@thedelta.github.io/status.js";
@@ -295,6 +296,34 @@ test("what isn't as expected in the flyout is left out", () => {
   // Never endless.
   const many = { limits: [], sessions: { rows: Array(500).fill({ key: "a" }) } };
   assert.equal(parseStatus(JSON.stringify({ flyout: many })).flyout.sessions.rows.length, 100);
+});
+
+test("reads a bubble as the app sends it, and nothing that isn't one", () => {
+  // As linux/src/notify.rs makes it.
+  const bubble = {
+    id: 3,
+    headline: "!42 Checkout",
+    body: "shop",
+    dot: "urgent",
+    pill: { text: "Pipeline failed", tone: "bad" },
+    click: true,
+    sound_name: "message-new-instant",
+    sound_file: null,
+  };
+  assert.deepEqual(parseBubble(JSON.stringify(bubble)), {
+    id: 3,
+    headline: "!42 Checkout",
+    body: "shop",
+    dot: "urgent",
+    pill: { text: "Pipeline failed", tone: "bad", id: null },
+    click: true,
+    soundName: "message-new-instant",
+    soundFile: null,
+  });
+  const odd = parseBubble('{"id": 1, "headline": "x", "dot": "../x", "pill": 7, "click": 1}');
+  assert.deepEqual([odd.dot, odd.pill, odd.click, odd.body], ["done", null, false, null]);
+  for (const v of ["", "null", "7", "{}", '{"id": 1}', '{"id": "1", "headline": "x"}'])
+    assert.equal(parseBubble(v), null, v);
 });
 
 test("something used shows at least a dot of its bar", () => {
