@@ -2,11 +2,13 @@
 
 use std::ffi::c_void;
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+    WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_ENABLE_FEATURE, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -86,6 +88,14 @@ fn request(
         // Redirects aren't followed: the request (and its Authorization header)
         // goes to the host it was meant for and nowhere else. A 3xx is an error.
         WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))
+            .map_err(net_err)?;
+        // No server is answered with the user's Windows login, whatever it asks for; a company's
+        // proxy still is (an older Windows doesn't know that choice: nobody then).
+        let policy = WINHTTP_OPTION_AUTOLOGON_POLICY;
+        WinHttpSetOption(Some(req.0), policy, Some(&WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY.to_ne_bytes()))
+            .or_else(|_| {
+                WinHttpSetOption(Some(req.0), policy, Some(&WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH.to_ne_bytes()))
+            })
             .map_err(net_err)?;
         // A revoked certificate is refused. When the revocation lists can't be reached
         // (offline, a proxy that blocks them), the request goes on, as in a browser:
