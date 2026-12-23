@@ -30,6 +30,8 @@ pub struct View {
     /// A session needs the user: the tray may make the icon stand out.
     pub attention: bool,
     pub menu: Vec<Entry>,
+    /// The same as Trayward's GNOME Shell extension draws it, in place of the menu.
+    pub flyout: crate::flyout::Flyout,
 }
 
 /// A line of the menu.
@@ -264,7 +266,7 @@ pub fn build(s: &State) -> View {
         details.extend(sysmon::rows(m.values(), sample).into_iter().map(|(name, what)| format!("{name}: {what}")));
     }
     tooltip.extend(details.iter().cloned());
-    View { bars, label, tooltip, details, attention: needs > 0, menu }
+    View { bars, label, tooltip, details, attention: needs > 0, menu, flyout: crate::flyout::Flyout::default() }
 }
 
 /// `5-hour: 42 % · resets 14:10`: the time alone within a day, with the weekday after.

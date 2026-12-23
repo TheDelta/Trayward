@@ -10,8 +10,8 @@ use crate::usage::{self, Usage};
 use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{
-    codex, copilot, extensions, flyout, forecast, forge, i18n, live_window, settings, settings_window, stats_window,
-    timefmt, tip, transcripts, widget,
+    codex, copilot, extensions, flyout, flyout_text, forecast, forge, i18n, live_window, settings, settings_window,
+    stats_window, timefmt, tip, transcripts, widget,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -405,8 +405,8 @@ impl App {
         let row = session_row(s, now_ms());
         let line = match row.cache_left {
             // Agents at work matter more than the cache: the session isn't finished.
-            _ if row.agents > 0 => status_line(row.status, &flyout::agents_label(row.agents)),
-            Some(left) if left > 0 && row.status != Status::Working => format!("🕒 {}", flyout::cache_time(left)),
+            _ if row.agents > 0 => status_line(row.status, &flyout_text::agents_label(row.agents)),
+            Some(left) if left > 0 && row.status != Status::Working => format!("🕒 {}", flyout_text::cache_time(left)),
             _ => row.status_text.clone(),
         };
         let expiring = row.cache_left.is_some_and(|l| l > 0 && l <= flyout::CACHE_WARN_SECS);

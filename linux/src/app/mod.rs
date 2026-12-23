@@ -5,6 +5,7 @@
 //! their results here; the loop also answers the tray over D-Bus, and sends without
 //! waiting for answers, so nothing in it waits long.
 
+use crate::flyout::{self, Flyout};
 use crate::i18n::{f, t};
 use crate::notify::{self, Sound};
 use crate::prefs::Prefs;
@@ -458,7 +459,7 @@ impl App {
                     name: s.display_name(),
                     status: s.shown_status(at),
                     about: s.description().map(str::to_string),
-                    can_open: self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some()),
+                    can_open: self.can_open(s),
                     change: self.branch_line(&s.cwd, &s.display_name()),
                     live: true,
                     mail: self.mail_for(&s.cwd),
@@ -486,7 +487,7 @@ impl App {
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         let others = self.other_limits();
         let extensions = self.extensions_shown();
-        view::build(&view::State {
+        let mut view = view::build(&view::State {
             usage: self.saved.usage.as_ref(),
             problem: self.problem.as_ref().map(ToString::to_string),
             rows: &rows,
@@ -502,7 +503,75 @@ impl App {
             monitor: self.monitor.map(|s| (self.prefs.monitor, s)),
             mailbox: self.mailbox_shown(),
             extensions: &extensions,
+        });
+        view.flyout = self.flyout(at);
+        view
+    }
+
+    /// What the flyout of Trayward's GNOME Shell extension shows at `at` (unix ms): the menu's
+    /// limits, sessions and lists, as Windows' flyout shows them.
+    fn flyout(&self, at: i64) -> Flyout {
+        let status = self.web_status();
+        let live = self.windows.is_some();
+        // The same sessions in the same order, each with what only the flyout shows.
+        let mut found: HashMap<&str, &sessions::Session> = self.shown().map(|s| (s.id.as_str(), s)).collect();
+        let folders: HashMap<&str, &str> =
+            self.other_sessions().map(|(s, _)| (s.id.as_str(), s.cwd.as_str())).collect();
+        let rows: Vec<flyout::Session> = status
+            .sessions
+            .into_iter()
+            .map(|row| {
+                let own = found.remove(row.id.as_str());
+                let folder = own.map(|s| s.cwd.as_str()).or_else(|| folders.get(row.id.as_str()).copied());
+                let folder = folder.unwrap_or_default();
+                let branch = self.forges.last.sessions.get(folder).filter(|_| self.prefs.forge);
+                flyout::Session {
+                    seen: own.is_some_and(|s| s.status == Status::Idle && row.state == Status::Done),
+                    cache_left: own.and_then(|s| s.stats.cache_expires_at).map(|e| e - at / 1000),
+                    context: own.and_then(|s| {
+                        trayward_core::transcripts::context_fill(s.stats.model.as_deref()?, s.stats.context_tokens)
+                    }),
+                    vscode: own.is_some_and(sessions::Session::in_vscode),
+                    archived: own.is_some_and(|s| s.archived),
+                    change: branch.and_then(|b| flyout::Pill::of(b, &row.title)),
+                    can_open: own.is_some_and(|s| self.can_open(s)),
+                    live: live && own.is_some(),
+                    mail: self.mail_for(folder),
+                    row,
+                }
+            })
+            .collect();
+        let extensions = self.extensions_shown();
+        let monitor = self.monitor.map(|s| trayward_core::sysmon::rows(self.prefs.monitor.values(), &s));
+        flyout::build(&flyout::State {
+            now: at / 1000,
+            updated_at: status.updated_at,
+            busy: self.fetching,
+            error: status.error,
+            limits: &status.limits,
+            week: self.week_plan(at / 1000),
+            sessions: &rows,
+            mine: if self.prefs.forge { &self.forges.last.mine } else { &[] },
+            mailbox: self.mailbox_shown(),
+            extensions: &extensions,
+            monitor: monitor.unwrap_or_default(),
+            gpg: if self.prefs.gpg_timer { self.gpg.view(at / 1000) } else { None },
+            windows: live,
         })
+    }
+
+    /// The weekly limit split into its days, when its reset is known (as on Windows by default).
+    fn week_plan(&self, now: i64) -> Option<forecast::Plan> {
+        let weekly = self.saved.usage?.weekly?;
+        let reset = weekly.resets_at.filter(|r| *r > now)?;
+        let used = weekly.used_at(now);
+        let split = forecast::DEFAULT_SPLIT;
+        Some(forecast::plan_with(&self.saved.history, used, reset, now, split, &timefmt::utc_offset))
+    }
+
+    /// Whether a click on a session switches to it.
+    fn can_open(&self, s: &sessions::Session) -> bool {
+        self.opens_in_vscode(s) || (self.way().is_some() && s.claude_pid.is_some())
     }
 
     /// What a session's branch has, for its line in the menu (`title`: the session's own, which

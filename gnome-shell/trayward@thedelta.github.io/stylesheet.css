@@ -38,3 +38,590 @@
 .trayward-attention .trayward-label {
   color: #f9a825;
 }
+
+.trayward-light-bar.trayward-attention .trayward-label {
+  color: #9d5d00;
+}
+
+/* What a day used over its budget: the day's colour, darker. */
+.trayward-over {
+  background-color: rgba(0, 0, 0, 0.35);
+}
+
+/* The flyout: Windows' (src/flyout.rs), in its colours (src/theme.rs), dark and light. Its width
+   is flyout.js's WIDTH and the padding. */
+
+.trayward-popup {
+  padding: 8px 0;
+  border-radius: 12px;
+}
+
+/* What the flyout leaves to the menu, in the flyout's look. */
+.trayward-popup .popup-menu-item {
+  font-size: 13px;
+}
+
+.trayward-popup .popup-sub-menu {
+  background-color: transparent;
+}
+
+.trayward-flyout {
+  width: 404px;
+  padding: 8px;
+  font-size: 13px;
+}
+
+.trayward-inset {
+  padding: 0 8px;
+}
+
+.trayward-heading {
+  font-size: 14px;
+  font-weight: bold;
+}
+
+.trayward-strong {
+  font-weight: bold;
+}
+
+.trayward-small {
+  font-size: 12px;
+}
+
+.trayward-tiny {
+  font-size: 11px;
+}
+
+.trayward-gap {
+  margin-left: 6px;
+}
+
+.trayward-below {
+  margin-top: 4px;
+}
+
+.trayward-block {
+  margin-top: 10px;
+}
+
+.trayward-rule {
+  height: 1px;
+  margin: 12px 8px;
+}
+
+.trayward-press {
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.trayward-icon-button {
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+/* No higher than its line: the row stays as it is when it shows. */
+.trayward-eye {
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.trayward-icon {
+  icon-size: 14px;
+}
+
+.trayward-rail,
+.trayward-part {
+  height: 6px;
+  border-radius: 3px;
+}
+
+.trayward-bar {
+  margin-top: 5px;
+}
+
+.trayward-day {
+  border-radius: 4px;
+  padding: 3px 0 1px;
+}
+
+.trayward-days {
+  margin-top: 4px;
+}
+
+/* As high as a day's bar: today's ring and "now" stand out of it. */
+.trayward-day-line {
+  height: 7px;
+}
+
+.trayward-day-rail {
+  height: 6px;
+  border-radius: 3px;
+}
+
+.trayward-ring,
+.trayward-ring-warn {
+  height: 8px;
+  border-width: 1px;
+  border-radius: 5px;
+}
+
+.trayward-now {
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+.trayward-session {
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 1px;
+}
+
+.trayward-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  margin-right: 8px;
+}
+
+.trayward-dot-working,
+.trayward-dot-seen,
+.trayward-dot-idle {
+  width: 4px;
+  height: 4px;
+  border-width: 2px;
+}
+
+.trayward-under {
+  margin-left: 16px;
+}
+
+.trayward-pill {
+  border-radius: 10px;
+  padding: 2px 6px;
+  margin: 3px 6px 0 0;
+  font-size: 11.5px;
+}
+
+.trayward-tag {
+  border-width: 1px;
+  border-radius: 9px;
+  padding: 0 5px;
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+.trayward-tip-box {
+  border-width: 1px;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.trayward-popup.trayward-dark {
+  background-color: #2b2b2b;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.trayward-dark .trayward-t-plain {
+  color: #ffffff;
+}
+
+.trayward-dark .trayward-b-plain {
+  background-color: #ffffff;
+}
+
+.trayward-dark .trayward-p-plain {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+.trayward-dark .trayward-t-dim {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.trayward-dark .trayward-b-dim {
+  background-color: rgba(255, 255, 255, 0.62);
+}
+
+.trayward-dark .trayward-p-dim {
+  color: rgba(255, 255, 255, 0.62);
+  background-color: rgba(128, 128, 128, 0.14);
+}
+
+.trayward-dark .trayward-t-good {
+  color: #6ccb5f;
+}
+
+.trayward-dark .trayward-b-good {
+  background-color: #6ccb5f;
+}
+
+.trayward-dark .trayward-p-good {
+  color: #6ccb5f;
+  background-color: rgba(108, 203, 95, 0.14);
+}
+
+.trayward-dark .trayward-t-warn {
+  color: #fce100;
+}
+
+.trayward-dark .trayward-b-warn {
+  background-color: #fce100;
+}
+
+.trayward-dark .trayward-p-warn {
+  color: #fce100;
+  background-color: rgba(252, 225, 0, 0.14);
+}
+
+.trayward-dark .trayward-t-bad {
+  color: #ff99a4;
+}
+
+.trayward-dark .trayward-b-bad {
+  background-color: #ff99a4;
+}
+
+.trayward-dark .trayward-p-bad {
+  color: #ff99a4;
+  background-color: rgba(255, 153, 164, 0.14);
+}
+
+.trayward-dark .trayward-t-accent {
+  color: #60cdff;
+}
+
+.trayward-dark .trayward-b-accent {
+  background-color: #60cdff;
+}
+
+.trayward-dark .trayward-p-accent {
+  color: #60cdff;
+  background-color: rgba(96, 205, 255, 0.14);
+}
+
+.trayward-dark .trayward-t-merged {
+  color: #b79cff;
+}
+
+.trayward-dark .trayward-b-merged {
+  background-color: #b79cff;
+}
+
+.trayward-dark .trayward-p-merged {
+  color: #b79cff;
+  background-color: rgba(183, 156, 255, 0.14);
+}
+
+.trayward-dark .trayward-t-claude {
+  color: #f0a07e;
+}
+
+.trayward-dark .trayward-b-claude {
+  background-color: #f0a07e;
+}
+
+.trayward-dark .trayward-p-claude {
+  color: #f0a07e;
+  background-color: rgba(240, 160, 126, 0.14);
+}
+
+.trayward-dark .trayward-t-codex {
+  color: #7fd1c1;
+}
+
+.trayward-dark .trayward-b-codex {
+  background-color: #7fd1c1;
+}
+
+.trayward-dark .trayward-p-codex {
+  color: #7fd1c1;
+  background-color: rgba(127, 209, 193, 0.14);
+}
+
+.trayward-dark .trayward-t-copilot {
+  color: #b8a1f5;
+}
+
+.trayward-dark .trayward-b-copilot {
+  background-color: #b8a1f5;
+}
+
+.trayward-dark .trayward-p-copilot {
+  color: #b8a1f5;
+  background-color: rgba(184, 161, 245, 0.14);
+}
+
+.trayward-dark .trayward-rail,
+.trayward-dark .trayward-day-rail {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.trayward-dark .trayward-passed {
+  background-color: rgba(96, 205, 255, 0.22);
+}
+
+.trayward-dark .trayward-rule {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.trayward-dark .trayward-press:hover,
+.trayward-dark .trayward-press:focus {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.trayward-dark .trayward-missed-cache {
+  background-color: rgba(255, 153, 164, 0.14);
+}
+
+.trayward-dark .trayward-missed-done {
+  background-color: rgba(108, 203, 95, 0.14);
+}
+
+.trayward-dark .trayward-ring {
+  border-color: #60cdff;
+}
+
+.trayward-dark .trayward-ring-warn {
+  border-color: #fce100;
+}
+
+.trayward-dark .trayward-tag {
+  border-color: rgba(255, 255, 255, 0.37);
+}
+
+.trayward-dark .trayward-tip-box {
+  background-color: #383838;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.trayward-dark .trayward-dot-working {
+  border-color: #60cdff;
+}
+
+.trayward-dark .trayward-dot-needs_you {
+  background-color: #fce100;
+}
+
+.trayward-dark .trayward-dot-urgent {
+  background-color: #ff99a4;
+}
+
+.trayward-dark .trayward-dot-done {
+  background-color: #6ccb5f;
+}
+
+.trayward-dark .trayward-dot-seen {
+  border-color: #6ccb5f;
+}
+
+.trayward-dark .trayward-dot-idle {
+  border-color: rgba(255, 255, 255, 0.38);
+}
+
+.trayward-popup.trayward-light {
+  background-color: #f9f9f9;
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #1a1a1a;
+}
+
+.trayward-light .trayward-t-plain {
+  color: #1a1a1a;
+}
+
+.trayward-light .trayward-b-plain {
+  background-color: #1a1a1a;
+}
+
+.trayward-light .trayward-p-plain {
+  color: #1a1a1a;
+  background-color: rgba(26, 26, 26, 0.12);
+}
+
+.trayward-light .trayward-t-dim {
+  color: rgba(0, 0, 0, 0.58);
+}
+
+.trayward-light .trayward-b-dim {
+  background-color: rgba(0, 0, 0, 0.58);
+}
+
+.trayward-light .trayward-p-dim {
+  color: rgba(0, 0, 0, 0.58);
+  background-color: rgba(128, 128, 128, 0.14);
+}
+
+.trayward-light .trayward-t-good {
+  color: #0f7b0f;
+}
+
+.trayward-light .trayward-b-good {
+  background-color: #0f7b0f;
+}
+
+.trayward-light .trayward-p-good {
+  color: #0f7b0f;
+  background-color: rgba(15, 123, 15, 0.12);
+}
+
+.trayward-light .trayward-t-warn {
+  color: #9d5d00;
+}
+
+.trayward-light .trayward-b-warn {
+  background-color: #9d5d00;
+}
+
+.trayward-light .trayward-p-warn {
+  color: #9d5d00;
+  background-color: rgba(157, 93, 0, 0.12);
+}
+
+.trayward-light .trayward-t-bad {
+  color: #c42b1c;
+}
+
+.trayward-light .trayward-b-bad {
+  background-color: #c42b1c;
+}
+
+.trayward-light .trayward-p-bad {
+  color: #c42b1c;
+  background-color: rgba(196, 43, 28, 0.12);
+}
+
+.trayward-light .trayward-t-accent {
+  color: #005fb8;
+}
+
+.trayward-light .trayward-b-accent {
+  background-color: #005fb8;
+}
+
+.trayward-light .trayward-p-accent {
+  color: #005fb8;
+  background-color: rgba(0, 95, 184, 0.12);
+}
+
+.trayward-light .trayward-t-merged {
+  color: #7048e8;
+}
+
+.trayward-light .trayward-b-merged {
+  background-color: #7048e8;
+}
+
+.trayward-light .trayward-p-merged {
+  color: #7048e8;
+  background-color: rgba(112, 72, 232, 0.12);
+}
+
+.trayward-light .trayward-t-claude {
+  color: #c15f3c;
+}
+
+.trayward-light .trayward-b-claude {
+  background-color: #c15f3c;
+}
+
+.trayward-light .trayward-p-claude {
+  color: #c15f3c;
+  background-color: rgba(193, 95, 60, 0.12);
+}
+
+.trayward-light .trayward-t-codex {
+  color: #0e7c6b;
+}
+
+.trayward-light .trayward-b-codex {
+  background-color: #0e7c6b;
+}
+
+.trayward-light .trayward-p-codex {
+  color: #0e7c6b;
+  background-color: rgba(14, 124, 107, 0.12);
+}
+
+.trayward-light .trayward-t-copilot {
+  color: #6f42c1;
+}
+
+.trayward-light .trayward-b-copilot {
+  background-color: #6f42c1;
+}
+
+.trayward-light .trayward-p-copilot {
+  color: #6f42c1;
+  background-color: rgba(111, 66, 193, 0.12);
+}
+
+.trayward-light .trayward-rail,
+.trayward-light .trayward-day-rail {
+  background-color: rgba(0, 0, 0, 0.14);
+}
+
+.trayward-light .trayward-passed {
+  background-color: rgba(0, 95, 184, 0.22);
+}
+
+.trayward-light .trayward-rule {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.trayward-light .trayward-press:hover,
+.trayward-light .trayward-press:focus {
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+.trayward-light .trayward-missed-cache {
+  background-color: rgba(196, 43, 28, 0.12);
+}
+
+.trayward-light .trayward-missed-done {
+  background-color: rgba(15, 123, 15, 0.12);
+}
+
+.trayward-light .trayward-ring {
+  border-color: #005fb8;
+}
+
+.trayward-light .trayward-ring-warn {
+  border-color: #9d5d00;
+}
+
+.trayward-light .trayward-tag {
+  border-color: rgba(0, 0, 0, 0.35);
+}
+
+.trayward-light .trayward-tip-box {
+  background-color: #ffffff;
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #1a1a1a;
+}
+
+.trayward-light .trayward-dot-working {
+  border-color: #005fb8;
+}
+
+.trayward-light .trayward-dot-needs_you {
+  background-color: #9d5d00;
+}
+
+.trayward-light .trayward-dot-urgent {
+  background-color: #c42b1c;
+}
+
+.trayward-light .trayward-dot-done {
+  background-color: #0f7b0f;
+}
+
+.trayward-light .trayward-dot-seen {
+  border-color: #0f7b0f;
+}
+
+.trayward-light .trayward-dot-idle {
+  border-color: rgba(0, 0, 0, 0.35);
+}

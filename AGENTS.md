@@ -202,6 +202,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   rich.rs            Markdown for the live view: pulldown-cmark's events into blocks and styled spans; images
                      as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
+  flyout_text.rs     what both apps' flyouts say: the week's forecast, a day of it, how many sessions stand how
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
   refresh.rs         when to ask for the usage (back-off, Retry-After, the plan's checks, the rest after
                      a refresh by hand), for both apps
@@ -280,6 +281,8 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
                      charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
                      session's live view and its dialog, feed.rs what changes in it; format.rs, its texts)
+  flyout.rs          the GNOME extension's flyout as JSON: what Windows' flyout shows, worded here; its clicks
+                     are the menu's entries
   view.rs            what the tray shows: the bars, the label, the tooltip, the menu (a plain value, tested)
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
@@ -291,7 +294,8 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
   signals.rs         SIGTERM, SIGINT, SIGHUP: ending as Quit does, so it saves first
   i18n.rs, i18n/de.rs  its German, on top of the core's
 gnome-shell/trayward@thedelta.github.io/   the GNOME Shell extension (JavaScript): the app's status in
-                     the top bar (extension.js, stylesheet.css), what it makes of it (status.js, tested in
+                     the top bar (extension.js, stylesheet.css) and the flyout under it (flyout.js: Windows' look), what
+                     it makes of what's sent (status.js, tested in
                      scripts/tests/gnome-shell/), raising a session's window (only when Trayward asks)
 build.rs, app.rc, app.manifest, assets/   icon, manifest, version info from Cargo.toml (rc.exe from the Windows SDK)
 assets/web/          the web companion's page (built into the exe): index.html, app.css, app.js (its start),

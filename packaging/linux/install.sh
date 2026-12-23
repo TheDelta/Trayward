@@ -80,7 +80,8 @@ if [ "$app" = yes ]; then
   fi
 fi
 if [ "$extension" = yes ]; then
-  for f in metadata.json extension.js status.js stylesheet.css; do
+  for f in metadata.json extension.js flyout.js status.js stylesheet.css \
+    icons/trayward-statistics-symbolic.svg; do
     put 644 "$root/gnome-shell/$uuid/$f" "$to/share/gnome-shell/extensions/$uuid/$f"
   done
 fi

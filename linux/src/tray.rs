@@ -309,6 +309,15 @@ impl ItemState {
             })
         };
         let items = self.panel_items(0);
+        // What the flyout doesn't show itself: the switches, pairing a phone, Quit.
+        let more: Vec<i32> = self
+            .children(0)
+            .filter(|(_, e)| matches!(e, Entry::Toggle(..) | Entry::Action(_, Action::Pair | Action::Quit)))
+            .map(|(id, _)| id)
+            .collect();
+        let id = |action: &Action| {
+            self.items.iter().find(|(.., e)| matches!(e, Entry::Action(_, a) if a == action)).map(|(id, ..)| *id)
+        };
         json!({
             "bars": self.view.bars,
             "levels": self.view.bars.map(level),
@@ -316,6 +325,8 @@ impl ItemState {
             "details": self.view.details,
             "attention": self.view.attention,
             "items": items,
+            "flyout": self.view.flyout.json(id),
+            "more": more,
         })
     }
 
@@ -806,6 +817,7 @@ mod tests {
                 Entry::Separator,
                 Entry::Action("Quit".into(), Action::Quit),
             ],
+            flyout: crate::flyout::Flyout::default(),
         }
     }
 

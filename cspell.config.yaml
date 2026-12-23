@@ -110,6 +110,7 @@ words:
   - Dxgi
   - ecdsa
   - Efmt
+  - ellipsize
   - endgroup
   - endswith
   - engtype
@@ -121,6 +122,7 @@ words:
   - filetime
   - flowinfo
   - Flyouts
+  - flyouts
   - FOLDERID
   - foldhash
   - fontconfig
@@ -135,6 +137,7 @@ words:
   - gettid
   - gettime
   - getuid
+  - gicon
   - gitdir
   - gitea
   - gitee

@@ -24,8 +24,8 @@ The icon is a StatusNotifierItem, the tray icon most Linux desktops show:
   **Cinnamon** (Linux Mint), **Xfce**, **Budgie**, **MATE** with its tray, and **Waybar**
   (sway, Hyprland): as they come.
 - **GNOME** (Fedora Workstation, Ubuntu, Debian, Arch): with Trayward's own GNOME Shell
-  extension (below), the bars and their numbers sit in the top bar and its menu is GNOME's own,
-  and clicking a session brings its window to the front. Without it, Ubuntu shows the tray icon
+  extension (below), the bars and their numbers sit in the top bar and open the same flyout as on
+  Windows, and clicking a session brings its window to the front. Without it, Ubuntu shows the tray icon
   as it comes (it turns on its AppIndicator extension); elsewhere GNOME needs the AppIndicator
   extension (`sudo dnf install gnome-shell-extension-appindicator` on Fedora, then log out and
   in, and turn on "AppIndicator and KStatusNotifierItem Support" in the Extensions app). With
@@ -36,7 +36,11 @@ On GNOME the numbers show next to the bars: `42% 60%`.
 ### Trayward's GNOME Shell extension
 
 It draws what the running Trayward shows (it reads nothing else, and shows nothing while
-Trayward doesn't run), and brings a session's window to the front when you click it: GNOME on
+Trayward doesn't run): the limits with the week's days and the forecast, the sessions, your merge
+and pull requests, the mailbox, your own extensions and the GPG key, in Windows' dark or light
+colours as your desktop's style says. Pointing at a day says what it used of its budget, and at a
+session shows the button for its live view. **More** at the bottom has the switches (Notifications,
+Claude Code hooks, Start at login), Pair a phone and Quit. It also brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
 `trayward`, or `trayward-linux` as cargo builds it). It's for GNOME Shell 46 to 51 (tried on 51).
