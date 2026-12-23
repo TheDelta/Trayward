@@ -483,14 +483,7 @@ impl Hush {
 }
 
 /// How loud the built-in sounds are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Volume {
-    Quiet,
-    Medium,
-    Loud,
-}
-
-pub const VOLUMES: [(Volume, &str); 3] = [(Volume::Quiet, "Quiet"), (Volume::Medium, "Medium"), (Volume::Loud, "Loud")];
+pub use trayward_core::chimes::{VOLUMES, Volume};
 
 /// How often Claude Code's session lists are re-read, in seconds.
 pub const SESSION_POLLS: [(u32, &str); 3] = [(2, "2 seconds"), (5, "5 seconds"), (10, "10 seconds")];
@@ -672,13 +665,13 @@ pub enum Shown {
 }
 
 /// Choices for the countdown (0: off).
-pub const COUNTDOWN_AT: [u8; 4] = [0, 90, 95, 100];
+pub use crate::alerts::COUNTDOWN_AT;
 
 /// Choices for how long each limit is shown when they take turns (0: off).
 pub const TURN_SECS: [u8; 5] = [0, 5, 10, 20, 30];
 
 /// The most a day's own budget can be (percent of the week).
-pub const DAY_BUDGET_MAX: u8 = 100;
+pub use crate::forecast::DAY_BUDGET_MAX;
 
 /// Day budgets as stored: seven fields, Monday first, empty where the day shares
 /// the rest, e.g. `,,,,,5,0`.
@@ -1118,6 +1111,7 @@ mod tests {
         assert!(SESSION_POLLS.iter().any(|(s, _)| *s == p.session_poll_secs));
         assert!(INTERVALS.iter().any(|(s, _)| *s == DEFAULT_INTERVAL));
         assert_eq!(INTERVALS.map(|(s, _)| s), crate::refresh::INTERVALS, "the ones both apps offer");
+        assert_eq!(SESSION_POLLS.map(|(s, _)| s), crate::refresh::SESSION_POLLS, "the ones both apps offer");
         assert_eq!(VOLUMES.map(|(v, _)| v), [Volume::Quiet, Volume::Medium, Volume::Loud]);
     }
 

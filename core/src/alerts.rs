@@ -367,6 +367,9 @@ pub fn freed_headline(freed: &[Freed]) -> &'static str {
     }
 }
 
+/// Choices for the level a limit's countdown shows from (percent, 0: off).
+pub const COUNTDOWN_AT: [u8; 4] = [0, 90, 95, 100];
+
 /// The time until each limit resets (e.g. "2h 10m"), once it's used to the
 /// level `at` (0: never); whole minutes, so the widget redraws once a minute.
 pub fn countdowns(limits: [Option<Limit>; 2], at: u8, t: i64) -> [Option<String>; 2] {

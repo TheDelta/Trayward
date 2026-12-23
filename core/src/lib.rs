@@ -8,6 +8,7 @@
 
 pub mod alerts;
 pub mod away;
+pub mod chimes;
 pub mod codex;
 pub mod collector;
 pub mod copilot;

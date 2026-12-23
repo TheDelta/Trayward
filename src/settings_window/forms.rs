@@ -76,17 +76,11 @@ pub(super) fn daily_budget_card(
         segments_w += l.g.text(&tr(o), 13.0, NORMAL, None)?.width + 22.0;
     }
     let button_w = l.button_w("Edit", &edit)?;
-    let set: Vec<u8> = p.day_budgets.map(|b| b.iter().flatten().copied().collect()).unwrap_or_default();
-    let total: u32 = set.iter().map(|&v| u32::from(v)).sum();
-    let desc = match set.len() {
-        0 => t("Adaptive: a day's rest goes on").to_string(),
-        _ if total > 100 => {
-            l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
-            f("Set days: {0} %, too much", &[&total])
-        }
-        7 => t("Every day set").to_string(),
-        n => plural(n as u64, "{0} day set, the rest auto", "{0} days set, the rest auto"),
-    };
+    let line = crate::forecast::budgets_line(p.day_budgets);
+    if line.tone == Tone::Warn {
+        l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
+    }
+    let desc = line.text;
     let hovered = l.mouse.is_some_and(|m| inside((NAV_W + PAD, y, WIDTH - NAV_W - 2.0 * PAD, h), m));
     let (x, y, w) = l.card(y, h, "Daily budget", &desc, false, segments_w + BUTTON_SPACE + button_w)?;
     // Pointing at it: this week's budgets, over everything (the window repaints on the way in and out).
@@ -98,11 +92,6 @@ pub(super) fn daily_budget_card(
     l.button(right, true, y + h / 2.0, "Edit", false, edit)?;
     l.segments(None, right - button_w - BUTTON_SPACE, y + h / 2.0, &options)?;
     Ok(h + GAP)
-}
-
-/// "1 day", "2 days": `one` or `many` with the number.
-fn plural(n: u64, one: &'static str, many: &'static str) -> String {
-    f(if n == 1 { one } else { many }, &[&n])
 }
 
 /// This week's budgets under the daily budget's card (above it when there's no

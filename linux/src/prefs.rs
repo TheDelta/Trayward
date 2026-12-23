@@ -7,15 +7,19 @@
 //! program saved meanwhile stays. A file that isn't JSON is set aside (`settings.bad.json`)
 //! rather than written over; one that can't be read is left alone, and nothing is saved over it.
 
+use crate::sounds::SoundChoice;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use trayward_core::alerts::Levels;
+use trayward_core::chimes::Volume;
+use trayward_core::forecast::{Budget, DAY_BUDGET_MAX, DayBudgets, own_budgets};
 use trayward_core::i18n::Choice;
 use trayward_core::os;
+use trayward_core::sounds::Kind;
 
-pub use trayward_core::alerts::{FIVE_HOUR_LEVELS as WARN_FIVE_HOUR, WEEKLY_LEVELS as WARN_WEEKLY};
+pub use trayward_core::alerts::{COUNTDOWN_AT, FIVE_HOUR_LEVELS as WARN_FIVE_HOUR, WEEKLY_LEVELS as WARN_WEEKLY};
 pub use trayward_core::away::MINUTES as AWAY_MINUTES;
-pub use trayward_core::refresh::INTERVALS;
+pub use trayward_core::refresh::{INTERVALS, SESSION_POLLS};
 
 /// Where away mode's push service is kept in the Secret Service (`os::secret`): its address
 /// or token is a secret, so it isn't in the settings file.
@@ -58,6 +62,19 @@ pub struct Prefs {
     pub warn_weekly: u8,
     /// One of [`WARN_FIVE_HOUR`].
     pub warn_five_hour: u8,
+    /// A notification when a limit that was nearly used up resets.
+    pub notify_free: bool,
+    /// From which level on a limit shows the time until it resets instead of the percentage: one of
+    /// [`COUNTDOWN_AT`] (0: never).
+    pub countdown_at: u8,
+    /// Fable's own limit is shown, on plans that have one.
+    pub fable: bool,
+    /// On plans without a 5-hour limit, a simulated one (a day's share of the week).
+    pub simulate_five_hour: bool,
+    /// How each day's share of the weekly limit is set.
+    pub daily_budget: Budget,
+    /// The user's own budgets for some weekdays (Monday first, percent of the week).
+    pub day_budgets: Option<DayBudgets>,
     /// Whether the week's pace may warn that it would use the limit up early.
     pub warn_pace: bool,
     /// Sessions archived in VS Code stay out of the menu.
@@ -66,6 +83,16 @@ pub struct Prefs {
     pub week_summary: bool,
     /// A sound with a session's notification (the desktop's sound theme).
     pub sounds: bool,
+    /// What each kind sounds like, while sounds are on.
+    pub needs_sound: SoundChoice,
+    pub done_sound: SoundChoice,
+    pub cache_sound: SoundChoice,
+    /// How loud Trayward's own sounds are.
+    pub volume: Volume,
+    /// Sessions' numbers are kept after Claude Code deletes their transcripts.
+    pub keep_stats: bool,
+    /// How often the session lists are read, in seconds: one of [`SESSION_POLLS`].
+    pub session_poll_secs: u32,
     /// Away mode: while nobody uses the PC, what needs the user goes to their phone too.
     pub away: bool,
     /// One of [`AWAY_MINUTES`].
@@ -131,10 +158,22 @@ impl Default for Prefs {
             interval_secs: 120,
             warn_weekly: levels.weekly,
             warn_five_hour: levels.five_hour,
+            notify_free: true,
+            countdown_at: 95,
+            fable: true,
+            simulate_five_hour: false,
+            daily_budget: Budget::default(),
+            day_budgets: None,
             warn_pace: levels.pace,
             hide_archived: true,
             week_summary: true,
             sounds: true,
+            needs_sound: SoundChoice::Desktop,
+            done_sound: SoundChoice::Desktop,
+            cache_sound: SoundChoice::Desktop,
+            volume: Volume::default(),
+            keep_stats: true,
+            session_poll_secs: 2,
             away: false,
             away_minutes: 10,
             away_done: true,
@@ -241,6 +280,20 @@ impl Prefs {
             } else {
                 d.warn_five_hour
             },
+            countdown_at: if COUNTDOWN_AT.contains(&self.countdown_at) { self.countdown_at } else { d.countdown_at },
+            session_poll_secs: if SESSION_POLLS.contains(&self.session_poll_secs) {
+                self.session_poll_secs
+            } else {
+                d.session_poll_secs
+            },
+            // More than the week for one day is a typo by hand: the days share the week then.
+            day_budgets: self
+                .day_budgets
+                .filter(|days| days.iter().flatten().all(|v| *v <= DAY_BUDGET_MAX))
+                .and_then(own_budgets),
+            needs_sound: self.needs_sound.checked(),
+            done_sound: self.done_sound.checked(),
+            cache_sound: self.cache_sound.checked(),
             away_minutes: if AWAY_MINUTES.contains(&self.away_minutes) { self.away_minutes } else { d.away_minutes },
             web_port: if trayward_core::web::companion::PORTS.contains(&self.web_port) {
                 self.web_port
@@ -248,6 +301,20 @@ impl Prefs {
                 d.web_port
             },
             ..self
+        }
+    }
+
+    /// How the week is split into its days, for the core's plan.
+    pub fn split(&self) -> (Budget, Option<DayBudgets>) {
+        (self.daily_budget, self.day_budgets)
+    }
+
+    /// The sound chosen for `kind`.
+    pub fn sound(&self, kind: Kind) -> &SoundChoice {
+        match kind {
+            Kind::NeedsYou => &self.needs_sound,
+            Kind::Done => &self.done_sound,
+            Kind::Cache => &self.cache_sound,
         }
     }
 
@@ -382,6 +449,22 @@ mod tests {
         assert_eq!(p.away_minutes, 10);
         assert_eq!(p.language.choice(), Choice::German);
         assert_eq!(p.levels(), Levels { weekly: 80, five_hour: 0, pace: true });
+    }
+
+    #[test]
+    fn budgets_and_sounds_that_cant_be_are_left_out() {
+        let p = Prefs::from_json(
+            br#"{"day_budgets": [null,null,null,null,null,5,0], "daily_budget": "even", "countdown_at": 7,
+                "session_poll_secs": 1, "needs_sound": {"builtin": 2}, "done_sound": {"builtin": 8}}"#,
+        );
+        assert_eq!(p.split(), (Budget::Even, Some([None, None, None, None, None, Some(5), Some(0)])));
+        assert_eq!((p.countdown_at, p.session_poll_secs), (95, 2));
+        assert_eq!(p.sound(Kind::NeedsYou), &SoundChoice::Builtin(2));
+        assert_eq!((p.sound(Kind::Done), p.sound(Kind::Cache)), (&SoundChoice::Desktop, &SoundChoice::Desktop));
+        let days = |json: &[u8]| Prefs::from_json(json).day_budgets;
+        assert_eq!(days(br#"{"day_budgets": [101,null,null,null,null,null,null]}"#), None);
+        assert_eq!(days(br#"{"day_budgets": [null,null,null,null,null,null,null]}"#), None);
+        assert_eq!(days(br#"{"day_budgets": [1,2]}"#), None);
     }
 
     #[test]

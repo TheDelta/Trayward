@@ -150,6 +150,12 @@ fn run(demo: bool) -> Result<(), String> {
     if !demo {
         let _ = autostart::renew();
     }
+    trayward_core::keep::set_enabled(app.prefs.keep_stats);
+    // Switched off in the settings window while the tray didn't run: what was kept goes now.
+    if !app.prefs.keep_stats {
+        std::thread::spawn(trayward_core::keep::delete_all);
+    }
+    app.prepare_sounds();
     app.read_secrets(false);
     app.configure_web();
     app.idle.set(app.prefs.away);

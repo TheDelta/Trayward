@@ -174,7 +174,8 @@ Turn on **Start at login** in its menu to keep it: that writes
   notifications, sounds or pushes until then. Limit warnings, a new version and a limit that got
   free again (if it still is) come afterwards.
 - **Sounds** with them: when a session needs you or is done, and when a limit is free again,
-  from your desktop's sound theme (`message-new-instant`, `complete`), which the desktop plays.
+  from your desktop's sound theme (`message-new-instant`, `complete`), which the desktop plays, or
+  one you pick ([Notifications and sounds](#notifications-and-sounds)).
   One sound for several sessions at once, as on Windows; a switch in the settings turns them
   off.
 - **Away mode** (off until you switch it on, in the settings): while nobody has used the PC for
@@ -290,17 +291,26 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 ## Settings and statistics
 
 **Settings…** in the menu opens the settings, a page each in the sidebar, as on Windows. General
-has notifications and the limit warnings' levels (as on Windows: the weekly limit at 80 %, the
-5-hour one at 90 %, the pace, the weekly summary), sounds, Claude Code hooks, hiding the sessions
-archived in VS Code, Codex and Copilot, how often the usage is asked for, starting at login and the
-language. Extensions switches each optional feature on and off: the system monitor, merge and pull
-requests, the GPG key timer, away mode, MQTT, the session mailbox, the web companion and your own
-extensions. While one is on, its page shows in the sidebar: GitLab and GitHub (the tools' logins,
+has Claude Code hooks, hiding the sessions archived in VS Code, keeping statistics, how often the
+sessions are checked, Codex and Copilot, how often the usage is asked for, starting at login, the
+update check and the language. **Notifications** switches notifications and sounds on and off and
+picks each sound (below). **Limits** has the warnings' levels (as on Windows: the weekly limit at
+80 %, the 5-hour one at 90 %, the pace, "free again", the weekly summary), the countdown (in the top
+bar, the time until a nearly used-up limit resets instead of its percentage), Fable's own limit,
+simulating a 5-hour limit on plans without one, and the daily budget: adaptive or even, and any
+weekday with a percentage of its own. Extensions switches each optional feature on and off: the
+system monitor, merge and pull requests, the GPG key timer, away mode, MQTT, the session mailbox,
+the web companion and your own extensions. While one is on, its page shows in the sidebar: GitLab and GitHub (the tools' logins,
 Trayward's tokens), the system monitor's values, away mode and its push service, MQTT, the mailbox
 (its folder and inboxes), the web companion, and your own extensions (each file switched on by
 itself). The **?** in the header bar opens the page's help. A change applies at once; one that
 couldn't be saved says so, and its switch goes back. Without Trayward running, a bar says so: what
 the pages show of how things stand comes from it.
+
+**Keep statistics** saves the numbers of each session (with the starts of your prompts and the
+commands that ran) in `~/.local/share/trayward/kept`, so they still count after Claude Code deletes
+an old transcript. It's on by default, as on Windows; switching it off asks first, then deletes what
+was kept.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
@@ -358,6 +368,14 @@ address go to it as its login and are never shown. Each exchange has a minute at
 Windows, Trayward doesn't check whether a server's certificate was revoked: OpenSSL doesn't ask
 the authorities' revocation lists by itself.
 
+### Notifications and sounds
+
+Each kind of notification (a session needs you, one is done, a cache runs out) has a sound of its
+own: your desktop's from its sound theme (the default), none, one of Trayward's own (the same three
+as on Windows, at the volume you pick) or a sound file of yours. The button next to it shows a
+notification with that sound. Your desktop plays them: whether it does, and how loud, is also up to
+its own sound settings. A file that's gone plays the desktop's sound instead.
+
 ### The Welcome window
 
 On its first start, and once after an update from a Trayward without it, Trayward opens its Welcome
@@ -401,10 +419,6 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
-- **Some of Windows' settings**: the daily budget and each day's own (a week is always split
-  over the days to come), simulating a 5-hour limit, the countdown before a limit resets, keeping statistics after transcripts
-  are deleted, each sound's choice and volume (your desktop's sound theme plays them), switches
-  for "free again" and Fable's limit, and how often the sessions are checked.
 - **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,
   memory) and its starting context, a session's own lists of tool calls and files, the
   comparison with the period before, and the calls of one tool.

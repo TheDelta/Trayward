@@ -5,6 +5,7 @@
 use super::format::{self, duration};
 use super::statistics;
 use crate::i18n::{f, t};
+use crate::prefs::Prefs;
 use adw::prelude::*;
 use trayward_core::alerts::{self, Week};
 use trayward_core::export as csv;
@@ -23,12 +24,12 @@ pub struct Weeks {
     now: i64,
 }
 
-/// The weeks, newest first, both ways. The days of the limit's weeks are split as on Windows by
-/// default (what's left spread over the days to come).
+/// The weeks, newest first, both ways. The days of the limit's weeks are split as
+/// the settings say.
 pub fn count_weeks() -> Weeks {
     let saved = store::read();
     let now = os::now_ms() / 1000;
-    let split = forecast::DEFAULT_SPLIT;
+    let split = Prefs::load().split();
     let weekly = saved.usage.and_then(|u| u.weekly);
     let current = forecast::current_limit_week(&saved.history, weekly, now, split, &timefmt::utc_offset);
     Weeks {
