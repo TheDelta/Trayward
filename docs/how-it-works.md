@@ -98,6 +98,12 @@ Trayward isn't running is lost, so an agent whose `SubagentStop` never arrived w
 the transcript corrects that. An agent it shows ended (a notification with a status for its id, or
 a result naming its `agentId`) is dropped from the hooks' count.
 
+**How many work.** Next to "Sessions" the flyout says how many stand how, with the running subagents
+of all of them: "1 needs you · 2 working + 3 subagents · 1 done" (`flyout_text::counts`); the tooltip
+says the same without the idle ones, and so does the flyout when it doesn't fit. A subagent counts there also when its session is done or needs
+you ("1 subagent working · 1 done"). It counts the sessions the flyout lists, those behind "+3 more"
+too. Codex's and Copilot's subagents aren't known.
+
 **Archived sessions.** Sessions you archived in the Claude Code extension are left out, and come
 back (faded, with an "archived" tag) only when they need you: an archived session still runs, and
 messages from other sessions or its background tasks make it work on its own. With **Hide archived

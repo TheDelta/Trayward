@@ -42,7 +42,7 @@ colours as your desktop's style says. Pointing at a day says what it used of its
 session shows the button for its live view, and at a row of your own extensions its details, if it
 has any. Pointing at
 Trayward in the top bar shows the tooltip Windows' widget has: the limits, today's budget, the
-sessions. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
+sessions with their subagents. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
 Claude Code hooks, Start at login), Pair a phone and Quit. It also brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named

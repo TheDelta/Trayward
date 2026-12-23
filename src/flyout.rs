@@ -4,8 +4,8 @@
 
 use crate::a11y;
 use crate::flyout_text::{
-    Tone as Ink, agents_label, cache_time, counts, day_tip, day_tone, dec, over_from, pace_tone, pct, prediction,
-    today_tone,
+    Tone as Ink, active, cache_time, counts, day_tip, day_tone, dec, over_from, pace_tone, pct, prediction,
+    subagents_label, today_tone,
 };
 use crate::forecast;
 use crate::forge;
@@ -809,7 +809,13 @@ pub fn render<'a>(
     }
     y += 1.0 + 14.0;
     let header = g.text(t("Sessions"), 14.0, SEMIBOLD, None)?;
-    let summary = g.text(&counts(m.sessions.iter().map(|r| r.status)), 12.0, NORMAL, None)?;
+    let states = || m.sessions.iter().map(|r| (r.status, r.agents));
+    let room = inner - header.width - 12.0;
+    let mut summary = g.text(&counts(states()), 12.0, NORMAL, None)?;
+    if summary.width > room {
+        // Too long with everything at once: the idle ones matter least.
+        summary = g.text(&active(states()), 12.0, NORMAL, Some(room))?;
+    }
     if let Some(c) = c {
         c.text(&header, PAD, y, pal.text);
         c.text(&summary, WIDTH - PAD - summary.width, y + (header.height - summary.height) / 2.0, pal.text_dim);
@@ -1146,7 +1152,7 @@ fn session_row(
     let status = g.text(&row.status_text, 12.0, NORMAL, None)?;
     // Running subagents: a badge before the state, whatever the state (a done
     // turn can leave background agents working).
-    let agents = (row.agents > 0).then(|| g.text(&agents_label(row.agents), 11.0, NORMAL, None)).transpose()?;
+    let agents = (row.agents > 0).then(|| g.text(&subagents_label(row.agents), 11.0, NORMAL, None)).transpose()?;
     const AGENTS_GAP: f32 = 6.0;
     let agents_w = agents.as_ref().map_or(0.0, |t| t.width + 10.0 + AGENTS_GAP);
     // Ends `AGENTS_GAP` before `x_end`, centred on `mid`.
