@@ -9,6 +9,9 @@ import {
   levelClass,
   menuItems,
   parseStatus,
+  partWidth,
+  pick,
+  tipPlace,
   mayRaise,
   pickWindow,
   sameShape,
@@ -101,6 +104,8 @@ test("what isn't as expected is left out, never shown as something else", () => 
     attention: false,
     items: [],
     details: [],
+    flyout: null,
+    more: [],
   });
   assert.deepEqual(barWidths([0, 100], 2), [0, 2 * BAR_WIDTH]);
 });
@@ -176,4 +181,112 @@ test("only Trayward's own process may ask for a window", () => {
   assert.equal(mayRaise(undefined, [40], "/usr/bin/trayward"), false);
   assert.equal(mayRaise(0, [0], "/usr/bin/trayward"), false);
   assert.equal(mayRaise(40, null, "/usr/bin/trayward"), false);
+});
+
+// As linux/src/flyout.rs makes it.
+const day = { name: "Wed", today: true, fill: 0.5, passed: 0.4, tone: "good", over: null };
+const flyout = {
+  title: "Usage",
+  more: "More",
+  updated: "Updated 12:31",
+  buttons: [{ icon: "refresh", name: "Update", stay: true, id: 7 }, { icon: "settings" }],
+  limits: [
+    {
+      provider: "claude",
+      plan: "Max",
+      rows: [
+        {
+          label: "Weekly",
+          value: "46%",
+          tone: "good",
+          fill: 0.46,
+          today: { text: "(Today: 3.2%)", tone: "dim" },
+          days: Array(7).fill({
+            ...day,
+            tip: { title: "Wed", lines: [{ text: "Used", tone: "warn" }] },
+          }),
+          lines: [{ text: "Resets in 2d", tone: "dim" }],
+        },
+      ],
+    },
+  ],
+  sessions: {
+    title: "Sessions",
+    note: "1 needs you",
+    rows: [
+      {
+        key: "a",
+        id: 3,
+        title: "Fix the login",
+        project: "shop",
+        state: "needs_you",
+        status: "Needs you",
+        icon: "vscode",
+        live: { name: "Live view", id: 9 },
+        pills: [{ text: "!42 · Pipeline failed", tone: "bad", id: 5 }],
+      },
+    ],
+  },
+  sections: [{ title: "Backup", rows: [{ label: "Photos", value: "64%", bar: { fill: 0.64 } }] }],
+};
+
+test("reads the flyout the app sends", () => {
+  const s = parseStatus(JSON.stringify({ ...sent, flyout, more: [4, "x"] }));
+  assert.deepEqual(s.more, [4]);
+  assert.deepEqual(pick(s.items, s.more), [sent.items[3]]);
+  const f = s.flyout;
+  assert.deepEqual(f.buttons, [{ icon: "refresh", name: "Update", stay: true, id: 7 }]);
+  const week = f.limits[0].rows[0];
+  assert.equal(week.days.length, 7);
+  assert.deepEqual(week.days[0].tip.lines, [{ text: "Used", tone: "warn", id: null }]);
+  assert.equal(week.today.text, "(Today: 3.2%)");
+  const [row] = f.sessions.rows;
+  assert.deepEqual([row.id, row.live.id, row.pills[0].id, row.icon], [3, 9, 5, "vscode"]);
+  assert.deepEqual(f.sections[0].rows[0].bar, { fill: 0.64, tone: "plain" });
+});
+
+test("an older Trayward sends no flyout: its menu shows", () => {
+  const s = parseStatus(JSON.stringify(sent));
+  assert.equal(s.flyout, null);
+  assert.deepEqual(s.more, []);
+});
+
+test("what isn't as expected in the flyout is left out", () => {
+  const odd = {
+    limits: [null, 7, { rows: [{ fill: "x", days: [day], lines: "no", tone: "pink" }, null] }],
+    sessions: {
+      rows: [{ title: "no key" }, { key: "b", state: "?", id: "3", live: {}, missed: 1 }],
+    },
+    sections: [{ rows: [{ dot: "good", icon: "../x", bar: null }] }],
+  };
+  const f = parseStatus(JSON.stringify({ flyout: odd })).flyout;
+  assert.equal(f.limits.length, 1);
+  const [row] = f.limits[0].rows;
+  assert.deepEqual([row.fill, row.days, row.lines, row.tone], [0, [], [], "plain"]);
+  assert.equal(f.sessions.rows.length, 1);
+  const [s] = f.sessions.rows;
+  assert.deepEqual([s.state, s.id, s.live, s.missed], ["idle", null, null, null]);
+  assert.deepEqual([f.sections[0].rows[0].icon, f.sections[0].rows[0].dot], [null, "good"]);
+  for (const v of ["x", 7, null, {}])
+    assert.equal(parseStatus(JSON.stringify({ flyout: v })).flyout, null);
+  // Never endless.
+  const many = { limits: [], sessions: { rows: Array(500).fill({ key: "a" }) } };
+  assert.equal(parseStatus(JSON.stringify({ flyout: many })).flyout.sessions.rows.length, 100);
+});
+
+test("something used shows at least a dot of its bar", () => {
+  assert.deepEqual(
+    [partWidth(0, 388, 6), partWidth(0.001, 388, 6), partWidth(0.5, 388, 6)],
+    [0, 6, 194],
+  );
+});
+
+test("a tooltip is under what it's about, or above it, and never off the screen", () => {
+  const area = { x: 0, y: 30, width: 1000, height: 970 };
+  const tip = { width: 200, height: 60 };
+  const at = (x, y) => tipPlace({ x, y, width: 50, height: 20 }, tip, area);
+  assert.deepEqual(at(500, 100), { x: 425, y: 126 });
+  assert.deepEqual(at(500, 960), { x: 425, y: 894 });
+  assert.equal(at(980, 100).x, 800);
+  assert.equal(at(-10, 100).x, 0);
 });

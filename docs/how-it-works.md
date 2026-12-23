@@ -1805,6 +1805,7 @@ The core, in `core/src/`:
 | `lists.rs`         | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                                                             |
 | `export.rs`        | The statistics' lists as CSV, the same in both apps                                                                                                   |
 | `sysmon.rs`        | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                                                     |
+| `flyout_text.rs`   | What both apps' flyouts say: the forecast, a day of the weekly bar, how many sessions stand how                                                       |
 | `forecast.rs`      | Weekly budget per day, pace, simulated 5-hour limit                                                                                                   |
 | `refresh.rs`       | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                                                         |
 | `hook.rs`          | The hook mode Claude Code runs (the app delivers its message)                                                                                         |
@@ -1825,6 +1826,7 @@ The Linux app (experimental, [linux.md](linux.md)), in `linux/src/`:
 | `windows/`     | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view                 |
 | `app/`         | Its state and loop, running the core's decisions: refreshing, sessions, notifications            |
 | `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                                  |
+| `flyout.rs`    | The flyout of the GNOME Shell extension, as JSON: Windows' flyout, worded by the core's rules    |
 | `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)           |
 | `icon.rs`      | The icon: the two limits drawn as bars                                                           |
 | `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                               |
@@ -1846,6 +1848,8 @@ The Linux app (experimental, [linux.md](linux.md)), in `linux/src/`:
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in
 `tray.rs`) and raises a session's window when the app asks (`io.github.thedelta.Trayward.Shell`,
-`Raise`); `status.js` is what it decides (checking the status, the bars' widths, which window),
+`Raise`); `flyout.js` draws the flyout as `src/flyout.rs` does on Windows, worded by the app
+(`linux/src/flyout.rs`; each click names an entry of the app's menu); `status.js` is what it decides
+(checking the status and the flyout, the bars' widths, where a tooltip goes, which window),
 tested with Node in `scripts/tests/gnome-shell/`. Only a running Trayward may ask it to raise a
 window: a call from any other program is refused.

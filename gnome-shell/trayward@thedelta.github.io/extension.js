@@ -19,12 +19,14 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
+import { Flyout, box } from "./flyout.js";
 import {
   barWidths,
   levelClass,
   mayRaise,
   menuItems,
   parseStatus,
+  pick,
   pickWindow,
   sameShape,
 } from "./status.js";
@@ -49,16 +51,6 @@ const SHELL_XML = `<node><interface name="${SHELL}">
     <arg type="au" name="pids" direction="in"/><arg type="b" name="raised" direction="out"/>
   </method>
 </interface></node>`;
-
-/** A vertical box: `orientation` since GNOME 48, `vertical` before. */
-function verticalBox(params) {
-  const modern = GObject.Object.find_property.call(St.BoxLayout, "orientation");
-  return new St.BoxLayout(
-    modern
-      ? { ...params, orientation: Clutter.Orientation.VERTICAL }
-      : { ...params, vertical: true },
-  );
-}
 
 /** The process behind a connection on the session's bus (its unique name), as the bus says. */
 function processOf(name) {
@@ -125,17 +117,17 @@ function raise(pids, time = global.get_current_time()) {
 
 const Indicator = GObject.registerClass(
   class Indicator extends PanelMenu.Button {
-    _init(proxy, refresh) {
+    _init(proxy, refresh, icons) {
       super._init(0.5, "Trayward");
       this._proxy = proxy;
       this._refresh = refresh;
+      this._icons = icons;
+      this._status = null;
+      this._flyout = null;
       this._items = null;
       this._entries = [];
-      const box = new St.BoxLayout({ style_class: "trayward-box" });
-      const bars = verticalBox({
-        style_class: "trayward-bars",
-        y_align: Clutter.ActorAlign.CENTER,
-      });
+      const line = new St.BoxLayout({ style_class: "trayward-box" });
+      const bars = box({ style_class: "trayward-bars", y_align: Clutter.ActorAlign.CENTER }, true);
       // The upper bar keeps the gap: St's own `spacing` isn't CSS that tools know
       this._fills = ["trayward-track trayward-upper", "trayward-track"].map((style_class) => {
         const track = new St.Widget({ style_class });
@@ -148,13 +140,66 @@ const Indicator = GObject.registerClass(
         style_class: "trayward-label",
         y_align: Clutter.ActorAlign.CENTER,
       });
-      box.add_child(bars);
-      box.add_child(this._label);
-      this.add_child(box);
+      line.add_child(bars);
+      line.add_child(this._label);
+      this.add_child(line);
       // Opening the menu counts as having seen the sessions that are done, as in Trayward's own.
       this.menu.connect("open-state-changed", (_menu, open) => {
-        if (open) this._proxy.OpenedAsync().catch(() => {});
+        if (!open) {
+          this._flyout?.tip.hide();
+          return;
+        }
+        this._proxy.OpenedAsync().catch(() => {});
+        if (this._status?.flyout) this._showFlyout(this._status);
       });
+    }
+
+    /** The flyout's colours, as Windows' dark and light: the desktop's style says which. */
+    _theme() {
+      const light = St.Settings.get().color_scheme === St.SystemColorScheme.PREFER_LIGHT;
+      return light ? "trayward-light" : "trayward-dark";
+    }
+
+    /** Shows the flyout, and under it what it leaves to the menu (the switches, Quit). */
+    _showFlyout(status) {
+      if (!this._flyout) {
+        this.menu.removeAll();
+        const click = (id, stay) => {
+          if (!stay) this.menu.close();
+          this._activate(id);
+        };
+        this._flyout = new Flyout(click, this._icons, () => this._theme());
+        const scroll = new St.ScrollView({
+          hscrollbar_policy: St.PolicyType.NEVER,
+          vscrollbar_policy: St.PolicyType.AUTOMATIC,
+          overlay_scrollbars: true,
+        });
+        scroll.add_child(this._flyout.actor);
+        const section = new PopupMenu.PopupMenuSection();
+        section.actor.add_child(scroll);
+        this.menu.addMenuItem(section);
+        this._items = null;
+        this.menu.box.add_style_class_name("trayward-popup");
+      }
+      for (const name of ["trayward-light", "trayward-dark"])
+        this.menu.box.remove_style_class_name(name);
+      this.menu.box.add_style_class_name(this._theme());
+      this._flyout.show(status.flyout);
+      const items = [
+        {
+          id: 0,
+          type: "submenu",
+          label: status.flyout.more,
+          items: pick(status.items, status.more),
+        },
+      ];
+      if (this._items && sameShape(this._items, items)) {
+        this._updateItems(this._entries, items);
+      } else {
+        for (const { entry } of this._entries) entry.destroy();
+        this._entries = this._addItems(this.menu, items);
+      }
+      this._items = items;
     }
 
     /** Shows `status` (from status.js's parseStatus). */
@@ -169,8 +214,16 @@ const Indicator = GObject.registerClass(
         fill.add_style_class_name(levelClass(status.levels[i]));
       });
       this._label.text = status.label;
+      if (this._theme() === "trayward-light") this.add_style_class_name("trayward-light-bar");
+      else this.remove_style_class_name("trayward-light-bar");
       if (status.attention) this.add_style_class_name("trayward-attention");
       else this.remove_style_class_name("trayward-attention");
+      this._status = status;
+      if (status.flyout) {
+        // Made when it opens, and kept up to date only while it's open.
+        if (this.menu.isOpen || !this._flyout) this._showFlyout(status);
+        return;
+      }
       const items = menuItems(status);
       if (this._items && sameShape(this._items, items)) {
         this._updateItems(this._entries, items);
@@ -223,6 +276,13 @@ const Indicator = GObject.registerClass(
       });
     }
 
+    /** However it goes: when Trayward ends, or with the whole top bar when the Shell does. */
+    _onDestroy() {
+      this._flyout?.tip.hide();
+      this._flyout = null;
+      super._onDestroy();
+    }
+
     _activate(id) {
       this._proxy
         .ActivateAsync(id)
@@ -237,8 +297,9 @@ const Indicator = GObject.registerClass(
  * the bus, its indicator is in the top bar, showing its status whenever it changes.
  */
 class Source {
-  constructor(name, role) {
+  constructor(name, role, icons) {
     this._name = name;
+    this._icons = icons;
     this._role = role;
     /** Its connection's unique name while it runs: only it may ask for a window (`Raise`). */
     this.owner = null;
@@ -266,7 +327,12 @@ class Source {
     this._vanished();
     this._proxy = new PanelProxy(Gio.DBus.session, this._name, PANEL_PATH, (p, error) => {
       if (error || this._proxy !== p) return;
-      this._indicator = new Indicator(p, () => void this._refresh());
+      const indicator = new Indicator(p, () => void this._refresh(), this._icons);
+      this._indicator = indicator;
+      // The Shell, as it ends, takes the top bar down before it turns extensions off.
+      indicator.connect("destroy", () => {
+        if (this._indicator === indicator) this._indicator = null;
+      });
       Main.panel.addToStatusArea(this._role, this._indicator);
       this._changed = p.connectSignal("Changed", () => void this._refresh());
       void this._refresh();
@@ -340,7 +406,11 @@ export default class TraywardExtension extends Extension {
       null,
       null,
     );
-    this._sources = [new Source(APP, this.uuid), new Source(DEMO, `${this.uuid}-demo`)];
+    const icons = this.dir.get_child("icons");
+    this._sources = [
+      new Source(APP, this.uuid, icons),
+      new Source(DEMO, `${this.uuid}-demo`, icons),
+    ];
   }
 
   disable() {

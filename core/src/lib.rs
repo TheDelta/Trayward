@@ -15,6 +15,7 @@ pub mod demo;
 pub mod docs;
 pub mod export;
 pub mod extensions;
+pub mod flyout_text;
 pub mod forecast;
 pub mod forge;
 #[cfg(any(test, feature = "fuzzing"))]

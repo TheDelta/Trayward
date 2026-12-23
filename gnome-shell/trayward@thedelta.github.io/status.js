@@ -51,7 +51,167 @@ export function parseStatus(text) {
     details: Array.isArray(raw.details)
       ? raw.details.filter((d) => typeof d === "string").slice(0, MAX_DETAILS)
       : [],
+    flyout: flyout(raw.flyout),
+    more: Array.isArray(raw.more) ? raw.more.filter(Number.isInteger) : [],
   };
+}
+
+const TONES = new Set(["plain", "dim", "good", "warn", "bad", "accent", "merged"]);
+const STATES = new Set(["working", "needs_you", "urgent", "done", "seen", "idle"]);
+/** At most this many rows of one list: what's sent is Trayward's, but never endless. */
+const MAX_ROWS = 100;
+
+const text = (v) => (typeof v === "string" && v !== "" ? v : null);
+const tone = (v) => (TONES.has(v) ? v : "plain");
+const share = (v) =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
+const clickOf = (v) => (Number.isInteger(v) ? v : null);
+/** The objects of a list, each read by `each`; one it can't read (null) is left out. */
+const list = (v, each) =>
+  Array.isArray(v)
+    ? v
+        .slice(0, MAX_ROWS)
+        .map((x) => (x !== null && typeof x === "object" ? each(x) : null))
+        .filter(Boolean)
+    : [];
+/** A text with its colour, or null. */
+const said = (v) => {
+  const t = text(v?.text);
+  return t === null ? null : { text: t, tone: tone(v.tone), id: clickOf(v.id) };
+};
+
+function day(v) {
+  return {
+    name: text(v.name) ?? "",
+    today: v.today === true,
+    warn: v.warn === true,
+    fill: share(v.fill),
+    passed: share(v.passed),
+    over: typeof v.over === "number" ? share(v.over) : null,
+    tone: tone(v.tone),
+    tip: {
+      title: text(v.tip?.title) ?? "",
+      note: text(v.tip?.note),
+      lines: list(v.tip?.lines, said),
+    },
+  };
+}
+
+function limit(v) {
+  const days = list(v.days, day);
+  return {
+    label: text(v.label) ?? "",
+    value: text(v.value) ?? "",
+    tone: tone(v.tone),
+    after: text(v.after),
+    today: said(v.today),
+    fill: share(v.fill),
+    days: days.length === 7 ? days : [],
+    lines: list(v.lines, said),
+  };
+}
+
+function session(v) {
+  const key = text(v.key);
+  if (key === null) return null;
+  return {
+    key,
+    id: clickOf(v.id),
+    live: v.live && text(v.live.name) ? { name: v.live.name, id: clickOf(v.live.id) } : null,
+    compact: v.compact === true,
+    title: text(v.title) ?? "",
+    project: text(v.project) ?? "",
+    state: STATES.has(v.state) ? v.state : "idle",
+    status: text(v.status) ?? "",
+    details: text(v.details),
+    icon: v.icon === "vscode" ? "vscode" : "terminal",
+    tag: text(v.tag),
+    agents: text(v.agents),
+    cache: said(v.cache),
+    missed: v.missed === "cache" || v.missed === "done" ? v.missed : null,
+    faded: v.faded === true,
+    pills: list(v.pills, said),
+  };
+}
+
+function row(v) {
+  const bar = v.bar !== null && typeof v.bar === "object";
+  return {
+    id: clickOf(v.id),
+    icon: v.icon === "locked" || v.icon === "unlocked" ? v.icon : null,
+    dot: v.dot ? tone(v.dot) : null,
+    label: text(v.label),
+    strong: v.strong === true,
+    about: text(v.about),
+    value: text(v.value),
+    tone: tone(v.tone),
+    below: text(v.below),
+    bar: bar ? { fill: share(v.bar.fill), tone: tone(v.bar.tone) } : null,
+  };
+}
+
+/**
+ * The flyout as sent (linux/src/flyout.rs), checked; null when there's none (an older Trayward
+ * sends only its menu, which is shown then).
+ */
+export function flyout(v) {
+  if (v === null || typeof v !== "object" || !Array.isArray(v.limits)) return null;
+  const sessions = v.sessions ?? {};
+  return {
+    title: text(v.title) ?? "",
+    updated: text(v.updated),
+    more: text(v.more) ?? "…",
+    buttons: list(v.buttons, (b) =>
+      text(b.name) && text(b.icon)
+        ? { icon: b.icon, name: b.name, stay: b.stay === true, id: clickOf(b.id) }
+        : null,
+    ),
+    busy: v.busy === true,
+    limits: list(v.limits, (l) => ({
+      provider: text(l.provider) ?? "",
+      name: text(l.name),
+      plan: text(l.plan),
+      note: text(l.note),
+      rows: list(l.rows, limit),
+    })),
+    error: text(v.error),
+    sessions: {
+      title: text(sessions.title) ?? "",
+      note: text(sessions.note),
+      none: text(sessions.none),
+      recent: text(sessions.recent) ?? "",
+      rows: list(sessions.rows, session),
+    },
+    sections: list(v.sections, (s) => ({
+      title: text(s.title),
+      note: text(s.note),
+      noteTone: tone(s.note_tone),
+      rows: list(s.rows, row),
+    })),
+  };
+}
+
+/** The menu's items that `ids` name, at the menu's own level: what the flyout leaves to it. */
+export function pick(items, ids) {
+  return items.filter((i) => ids.includes(i.id));
+}
+
+/** How long a bar's part is, in the stylesheet's pixels: something used shows at least a dot. */
+export function partWidth(fill, width, height) {
+  return fill > 0 ? Math.max(height, Math.round(fill * width)) : 0;
+}
+
+/**
+ * Where a tooltip goes: under what it's about (`at`: x, y, width, height), above it when there's
+ * no room below, and inside `area`.
+ */
+export function tipPlace(at, tip, area, gap = 6) {
+  const middle = at.x + at.width / 2 - tip.width / 2;
+  const right = area.x + area.width - tip.width;
+  const x = Math.max(area.x, Math.min(middle, right));
+  const below = at.y + at.height + gap;
+  const y = below + tip.height <= area.y + area.height ? below : at.y - gap - tip.height;
+  return { x: Math.round(x), y: Math.round(Math.max(area.y, y)) };
 }
 
 /**

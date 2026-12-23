@@ -1,0 +1,305 @@
+//! What the flyout says beyond its numbers, the same in both apps' (Windows' own drawing,
+//! `src/flyout.rs`, and GNOME's, `linux/src/flyout.rs`): the week's forecast, what a day of the
+//! weekly bar used of its budget, how many sessions stand how, a prompt cache's time left.
+
+use crate::forecast;
+use crate::i18n::{f, t};
+use crate::sessions::Status;
+use crate::timefmt;
+
+/// The colour of a tooltip's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Dim,
+    Good,
+    Warn,
+    Bad,
+}
+
+/// A percentage of the week with one decimal (days use a few percent).
+pub fn pct(v: f64) -> String {
+    format!("{v:.1}%")
+}
+
+/// A number with one decimal, without a trailing ".0".
+pub fn dec(v: f64) -> String {
+    let s = format!("{v:.1}");
+    s.strip_suffix(".0").map_or_else(|| s.clone(), str::to_string)
+}
+
+/// What the tooltip of day `i` of the weekly bar says: its name, and when it
+/// runs if that isn't midnight to midnight; its budget; what it used, green
+/// within the budget (with what it saved), yellow over today's pace, red over
+/// the budget; then the week after it: what the days up to it saved or
+/// overspent together, against an even spread.
+pub fn day_tip(plan: &forecast::Plan, i: usize, name: &str) -> (String, String, Vec<(String, Tone)>) {
+    let d = plan.days[i];
+    let title = if i == plan.today { f("{0} · today", &[&name]) } else { name.to_string() };
+    // A day with hours of the day before or after it (the reset isn't at midnight): when it runs.
+    let note = if (d.end - d.begin - 86_400).abs() > 3600 {
+        let begin = timefmt::local_time(d.begin, true);
+        let begin = begin.strip_prefix(name).map_or(begin.as_str(), str::trim_start);
+        format!("({} – {})", begin, timefmt::local_time(d.end, true))
+    } else {
+        String::new()
+    };
+    let mut lines = vec![(f("Daily budget {0} of the week", &[&pct(d.budget)]), Tone::Dim)];
+    match (d.used, i.cmp(&plan.today)) {
+        (_, std::cmp::Ordering::Greater) if plan.budget == forecast::Budget::Adaptive => {
+            lines.push((t("Like today's until today ends, then from what's left").to_string(), Tone::Dim));
+        }
+        (_, std::cmp::Ordering::Greater) => {}
+        (Some(used), _) => {
+            let fast = i == plan.today && plan.today_over_pace();
+            let ink = match (d.over(), fast) {
+                (true, _) => Tone::Bad,
+                (false, true) => Tone::Warn,
+                (false, false) => Tone::Good,
+            };
+            let used_line = if d.over() {
+                f("Used {0} ({1} over its budget)", &[&pct(used), &pct(used - d.budget)])
+            } else if i == plan.today {
+                f("Used {0} ({1} left for today)", &[&pct(used), &pct(d.budget - used)])
+            } else if used < d.budget - 0.05 {
+                f("Used {0} ({1} under its budget)", &[&pct(used), &pct(d.budget - used)])
+            } else {
+                f("Used {0}", &[&pct(used)])
+            };
+            lines.push((used_line, ink));
+            if fast && !d.over() {
+                let ahead = d.ahead(plan.now).unwrap_or(0.0);
+                lines.push((f("Over pace: {0} more than even by now", &[&pct(ahead)]), Tone::Warn));
+            }
+            if let Some(week) = plan.week_after(i) {
+                // Rounds to 0.0 %: on pace.
+                let even = week.abs() < 0.05;
+                let mut line = match (i == plan.today, even, week > 0.0) {
+                    (false, true, _) => t("Week after this day: on pace").to_string(),
+                    (false, false, false) => f("Week after this day: {0} under pace", &[&pct(-week)]),
+                    (false, false, true) => f("Week after this day: {0} over pace", &[&pct(week)]),
+                    (true, true, _) => t("Week so far: on pace").to_string(),
+                    (true, false, false) => f("Week so far: {0} under pace", &[&pct(-week)]),
+                    (true, false, true) => f("Week so far: {0} over pace", &[&pct(week)]),
+                };
+                // Over its budget, but the days before had saved enough.
+                if d.over() && week < 0.05 {
+                    line = f("{0}, evened out", &[&line]);
+                }
+                let ink = match (even, week > 0.0) {
+                    (true, _) => Tone::Dim,
+                    (false, false) => Tone::Good,
+                    (false, true) => Tone::Warn,
+                };
+                lines.push((line, ink));
+            }
+        }
+        (None, _) => lines.push((t("Use unknown: no reading from before the day began").to_string(), Tone::Dim)),
+    }
+    (title, note, lines)
+}
+
+/// The colour of day `i`'s part of the weekly bar, in both styles: the day by itself,
+/// green within its budget, yellow over it (or today ahead of its pace), red over
+/// it on a week that runs out. Not the week's pace for all of them: a day after
+/// one that overspent is still green while it keeps to its own budget.
+pub fn day_tone(plan: &forecast::Plan, i: usize) -> Tone {
+    let over = plan.days[i].over();
+    if over && plan.standing() == forecast::Pace::Out {
+        Tone::Bad
+    } else if over || (i == plan.today && plan.today_over_pace()) {
+        Tone::Warn
+    } else {
+        Tone::Good
+    }
+}
+
+/// Where in a day's part of the weekly bar its budget ends, 0 to 1, when it used more:
+/// in both styles a day over its budget is filled to what it used.
+pub fn over_from(d: &forecast::Day) -> Option<f32> {
+    d.used.filter(|u| d.over() && *u > 0.0).map(|u| (d.budget.max(0.0) / u).clamp(0.0, 1.0) as f32)
+}
+
+/// The colour of today's use next to the weekly limit's name: yellow from 90 %
+/// of its daily budget or over its pace, red over its budget.
+pub fn today_tone(plan: &forecast::Plan) -> Tone {
+    let d = plan.today_day();
+    if d.over() {
+        Tone::Bad
+    } else if plan.today_over_pace() || d.share().is_some_and(|s| s >= 90.0) {
+        Tone::Warn
+    } else {
+        Tone::Dim
+    }
+}
+
+/// The colour of how the week stands: green on an even pace, yellow over it,
+/// red when it runs out before the reset.
+pub fn pace_tone(p: forecast::Pace) -> Tone {
+    match p {
+        forecast::Pace::Under => Tone::Good,
+        forecast::Pace::Over => Tone::Warn,
+        forecast::Pace::Out => Tone::Bad,
+    }
+}
+
+/// The forecast under the weekly bar, with the pace whose colour it takes
+/// (none: plain): this week's use per day and where it ends at the reset, or,
+/// early in the week, the past weeks'.
+pub fn prediction(plan: &forecast::Plan) -> (String, Option<forecast::Pace>) {
+    use forecast::Pace;
+    let Some(pace) = plan.pace else {
+        return (t("Prediction: after a few hours of history").to_string(), None);
+    };
+    let rate = dec(pace);
+    let head = if plan.this_week {
+        f("Prediction: {0}%/day", &[&rate])
+    } else {
+        f("Prediction: ~{0}%/day (past weeks)", &[&rate])
+    };
+    let (line, tone) = match (plan.full_at, plan.at_reset) {
+        (Some(full), _) => (
+            f("{0} · 100% {1}", &[&head, &timefmt::local_time(full, true)]),
+            Some(if plan.this_week { plan.standing().max(Pace::Over) } else { Pace::Over }),
+        ),
+        (None, Some(at)) => (f("{0} · ~{1}% at the reset", &[&head, &format!("{at:.0}")]), None),
+        (None, None) => (head, None),
+    };
+    match (plan.this_week, plan.past_pace) {
+        (true, Some(past)) => (f("{0} (past weeks: ~{1}%/day)", &[&line, &dec(past)]), tone),
+        _ => (line, tone),
+    }
+}
+
+/// "1 agent", "3 agents".
+pub fn agents_label(n: usize) -> String {
+    if n == 1 { t("1 agent").to_string() } else { f("{0} agents", &[&n]) }
+}
+
+/// Time left on a cache: `52m`, then `4:09` in the last ten minutes.
+pub fn cache_time(secs: i64) -> String {
+    if secs > crate::sessions::CACHE_WARN_SECS {
+        format!("{}m", (secs + 59) / 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// How many sessions stand how, for the heading above them: `1 needs you · 2 working · 1 idle`.
+pub fn counts(sessions: impl IntoIterator<Item = Status>) -> String {
+    let sessions: Vec<Status> = sessions.into_iter().collect();
+    let count = |s: Status| sessions.iter().filter(|r| **r == s).count();
+    // One and several: the verb changes in German ("braucht" / "brauchen").
+    let parts: Vec<String> = [
+        (Status::NeedsInput, "{0} needs you", "{0} need you"),
+        (Status::Working, "{0} working", "{0} working "),
+        (Status::Done, "{0} done", "{0} done "),
+        (Status::Idle, "{0} idle", "{0} idle "),
+    ]
+    .iter()
+    .filter_map(|&(s, one, many)| {
+        let n = count(s);
+        (n > 0).then(|| f(if n == 1 { one } else { many }, &[&n]).trim_end().to_string())
+    })
+    .collect();
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{self, Choice};
+
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn writes_numbers_with_one_decimal() {
+        assert_eq!(dec(14.46), "14.5");
+        assert_eq!(dec(15.0), "15");
+        assert_eq!(dec(0.04), "0");
+        assert_eq!(pct(14.0), "14.0%");
+    }
+
+    #[test]
+    fn says_the_prediction_in_one_line() {
+        i18n::set(Choice::English);
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        plan.pace = Some(7.26);
+        plan.this_week = true;
+        plan.past_pace = Some(6.0);
+        plan.at_reset = Some(55.4);
+        plan.full_at = None;
+        assert_eq!(prediction(&plan), ("Prediction: 7.3%/day · ~55% at the reset (past weeks: ~6%/day)".into(), None));
+        // Early in the week, by the past weeks' pace: nothing to compare with.
+        plan.this_week = false;
+        assert_eq!(prediction(&plan).0, "Prediction: ~7.3%/day (past weeks) · ~55% at the reset");
+        plan.pace = None;
+        assert_eq!(prediction(&plan).0, "Prediction: after a few hours of history");
+    }
+
+    #[test]
+    fn day_tips_say_the_use_in_green_yellow_or_red() {
+        i18n::set(Choice::English);
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        let today = plan.today;
+        // Today half over, with a budget of 15 %: 7.5 % would be even by now.
+        plan.days[today].begin = NOW - 12 * 3600;
+        plan.days[today].end = NOW + 12 * 3600;
+        plan.days[today].budget = 15.0;
+        plan.days[today].used = Some(8.0);
+        let (_, _, lines) = day_tip(&plan, today, "Fri");
+        assert_eq!(lines[1], ("Used 8.0% (7.0% left for today)".into(), Tone::Good));
+        plan.days[today].used = Some(10.0);
+        let (_, _, lines) = day_tip(&plan, today, "Fri");
+        assert_eq!(lines[1], ("Used 10.0% (5.0% left for today)".into(), Tone::Warn));
+        assert_eq!(lines[2], ("Over pace: 2.5% more than even by now".into(), Tone::Warn));
+        plan.days[today].used = Some(16.0);
+        let (_, _, lines) = day_tip(&plan, today, "Fri");
+        assert_eq!(lines[1], ("Used 16.0% (1.0% over its budget)".into(), Tone::Bad));
+    }
+
+    #[test]
+    fn day_tips_carry_what_days_saved_over_the_week() {
+        i18n::set(Choice::English);
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        // Each day its even share; day 0 uses 1 % less, day 1 2 % less, day 2 2 % more.
+        let mut week = 0.0;
+        for (i, diff) in [-1.0, -2.0, 2.0].into_iter().enumerate() {
+            let d = &mut plan.days[i];
+            d.budget = 100.0 * (d.end - d.begin) as f64 / (7 * 86_400) as f64;
+            d.before = Some(week);
+            d.used = Some(d.budget + diff);
+            week += d.budget + diff;
+        }
+        let (_, _, lines) = day_tip(&plan, 1, "Tue");
+        assert!(lines[1].0.ends_with("(2.0% under its budget)") && lines[1].1 == Tone::Good);
+        assert_eq!(lines[2], ("Week after this day: 3.0% under pace".into(), Tone::Good));
+        let (_, _, lines) = day_tip(&plan, 2, "Wed");
+        assert!(lines[1].0.ends_with("(2.0% over its budget)") && lines[1].1 == Tone::Bad);
+        assert_eq!(lines[2], ("Week after this day: 1.0% under pace, evened out".into(), Tone::Good));
+        // Day 2 uses 4 % more: more than the days before saved.
+        plan.days[2].used = plan.days[2].used.map(|u| u + 2.0);
+        let (_, _, lines) = day_tip(&plan, 2, "Wed");
+        assert_eq!(lines[2], ("Week after this day: 1.0% over pace".into(), Tone::Warn));
+    }
+
+    #[test]
+    fn a_day_off_midnight_says_when_it_runs() {
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        plan.days[1].begin = plan.days[1].end - 86_400;
+        assert_eq!(day_tip(&plan, 1, "Tue").1, "");
+        plan.days[1].begin = plan.days[1].end - 26 * 3600;
+        let (_, note, _) = day_tip(&plan, 1, "Tue");
+        assert!(note.starts_with('(') && note.contains(" – ") && note.ends_with(')'), "{note}");
+    }
+
+    #[test]
+    fn counts_and_names() {
+        i18n::set(Choice::English);
+        assert_eq!((agents_label(1), agents_label(3)), ("1 agent".to_string(), "3 agents".to_string()));
+        assert_eq!((cache_time(3000), cache_time(249)), ("50m".to_string(), "4:09".to_string()));
+        let all = [Status::NeedsInput, Status::Working, Status::Done, Status::Working, Status::Idle, Status::Done];
+        assert_eq!(counts(all), "1 needs you · 2 working · 2 done · 1 idle");
+        assert_eq!(counts([Status::NeedsInput, Status::NeedsInput]), "2 need you");
+        assert_eq!(counts([]), "");
+    }
+}

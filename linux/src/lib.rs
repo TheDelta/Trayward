@@ -15,6 +15,8 @@ pub mod app;
 #[cfg(target_os = "linux")]
 pub mod autostart;
 #[cfg(target_os = "linux")]
+pub mod flyout;
+#[cfg(target_os = "linux")]
 pub mod hooks;
 #[cfg(target_os = "linux")]
 pub mod i18n;
