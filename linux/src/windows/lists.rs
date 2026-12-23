@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use trayward_core::export as csv;
-use trayward_core::lists::{CallSort, FileSort, Order};
+use trayward_core::lists::{CallSort, FileSort, Order, SessionSort};
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, Turn};
 use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
@@ -446,8 +446,31 @@ fn file_row(file: &FileRow) -> adw::ActionRow {
 
 // ---------- sessions and projects ----------
 
+/// The page of every session, with Windows' filter (archived in VS Code or not) and orders over
+/// it; a session opens its page over `nav`.
+pub fn sessions_page(sessions: Vec<SessionInfo>, nav: &adw::NavigationView) -> gtk::Widget {
+    let filters = stats_text::session_filters(&sessions).map(|(archived, name)| Filter {
+        name,
+        title: t("All sessions").to_string(),
+        takes: Box::new(move |s: &SessionInfo| stats_text::session_taken(s, archived)),
+    });
+    let list = List::searched(trayward_core::lists::session_matches)
+        .filtered(filters.into(), 0, Box::new(|_, _| None))
+        .sorted(SessionSort::Recent, trayward_core::lists::sort_sessions)
+        .saved("sessions", csv::sessions);
+    let nav = nav.downgrade();
+    page(sessions, list, move |s| {
+        let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
+        statistics::opens(session_row(s), move || {
+            if let Some(nav) = nav.upgrade() {
+                super::session::open_session(&nav, &id, &title);
+            }
+        })
+    })
+}
+
 /// A session: its title, its project and when it last ran, what Claude wrote in it.
-pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
+fn session_row(s: &SessionInfo) -> adw::ActionRow {
     let mut about = vec![s.project.clone()];
     about.extend(s.last_at.map(super::format::when));
     if s.archived {

@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
-use trayward_core::lists::{ProjectSort, SessionSort};
+use trayward_core::lists::ProjectSort;
 use trayward_core::registry::Source;
 use trayward_core::stats::{self, Overview, Period, SessionInfo, Summary};
 use trayward_core::stats_text::{self, CallFilter, Change};
@@ -600,16 +600,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         let nav = nav.clone();
         move || {
             let work = || stats::sessions(&roots(), &archived());
-            push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
-                let nav = nav.clone();
-                let offers = lists::List::searched(found::session_matches)
-                    .sorted(SessionSort::Recent, found::sort_sessions)
-                    .saved("sessions", csv::sessions);
-                lists::page(list.clone(), offers, move |s| {
-                    let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
-                    opens(lists::session_row(s), move || super::session::open_session(&nav, &id, &title))
-                })
-            });
+            push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| lists::sessions_page(list.clone(), nav));
         }
     });
     all.add(&sessions);

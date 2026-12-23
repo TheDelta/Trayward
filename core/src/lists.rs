@@ -734,4 +734,17 @@ mod tests {
         assert_eq!(nearest_folder(&dir.join("gone").join("a.rs")), Some(dir.as_path()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn filters_sessions_by_whether_they_are_archived() {
+        use crate::stats_text::{session_filters, session_taken};
+        crate::i18n::set(crate::i18n::Choice::English);
+        let sessions =
+            [true, false, false].map(|archived| SessionInfo { archived, ..session("Fix the login", 100, 1, 0) });
+        let filters = session_filters(&sessions);
+        let names: Vec<&str> = filters.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["All  3", "Not archived  2", "Archived  1"]);
+        let shown = filters.map(|(filter, _)| sessions.iter().filter(|s| session_taken(s, filter)).count());
+        assert_eq!(shown, [3, 2, 1]);
+    }
 }

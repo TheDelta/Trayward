@@ -558,8 +558,6 @@ Vom Handy antworten einschalten?"),
     ("Nothing here.", "Hier ist nichts."),
     // The session page's storage, named in stats.rs.
     ("Showing the first {0} of {1}. Search or filter to narrow it down; the CSV has all.", "Die ersten {0} von {1}. Suche oder Filter grenzen ein; die CSV-Datei enthält alle."),
-    ("Not archived  {0}", "Nicht archiviert  {0}"),
-    ("Archived  {0}", "Archiviert  {0}"),
     ("click one to list only those", "klick einen an, um nur diese zu sehen"),
     ("{0} changed", "{0} geändert"),
     ("{0} only read", "{0} nur gelesen"),

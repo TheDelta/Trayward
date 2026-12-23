@@ -278,6 +278,8 @@ pub const DE: Table = &[
         "Öffnet ihre Seite auf GitHub: Neuigkeiten und der Download",
     ),
     // From stats_text.rs:
+    ("Not archived  {0}", "Nicht archiviert  {0}"),
+    ("Archived  {0}", "Archiviert  {0}"),
     ("{0} prompt", "{0} Prompt"),
     ("{0} reply", "{0} Antwort"),
     ("{0} replies", "{0} Antworten"),

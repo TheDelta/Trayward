@@ -16,7 +16,7 @@ use super::{
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
 pub(super) use trayward_core::lists::storage_label;
 use trayward_core::lists::{CallSort, Order as _};
-use trayward_core::stats_text::{call_error, call_filters, failure_groups};
+use trayward_core::stats_text::{call_error, call_filters, failure_groups, session_filters, session_taken};
 
 /// Every project: its sessions summed, the latest used first. A project leads to its page.
 pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32) -> Result<f32> {
@@ -433,7 +433,7 @@ pub(super) fn session_rows<'a>(
 ) -> Vec<&'a SessionInfo> {
     let mut rows: Vec<&SessionInfo> = l
         .iter()
-        .filter(|s| archived.is_none_or(|a| s.archived == a))
+        .filter(|s| session_taken(s, archived))
         .filter(|s| trayward_core::lists::session_matches(s, search))
         .collect();
     trayward_core::lists::sort_sessions(&mut rows, order.sessions, order.sessions_desc);
@@ -523,20 +523,8 @@ pub(super) fn sessions_page(ui: &Ui, v: &View, l: &[SessionInfo], archived: Opti
     );
     let tools_w = list_tools(ui, y, v.search)?;
     let mut y = header(ui, y, W - tools_w, t("All sessions"), &subtitle)?;
-    let n_archived = l.iter().filter(|s| s.archived).count() as u64;
-    let chips = [
-        (f("All  {0}", &[&num(l.len() as u64)]), archived.is_none(), Action::Swap(Page::Sessions { archived: None })),
-        (
-            f("Not archived  {0}", &[&num(l.len() as u64 - n_archived)]),
-            archived == Some(false),
-            Action::Swap(Page::Sessions { archived: Some(false) }),
-        ),
-        (
-            f("Archived  {0}", &[&num(n_archived)]),
-            archived == Some(true),
-            Action::Swap(Page::Sessions { archived: Some(true) }),
-        ),
-    ];
+    let chips = session_filters(l)
+        .map(|(filter, name)| (name, archived == filter, Action::Swap(Page::Sessions { archived: filter })));
     y = ui.chips(X0, y, W, &chips)?;
     let o = v.order;
     let sorts = sort_items(SessionSort::ORDERS, o.sessions, o.sessions_desc, SessionSort::label, Action::SortSessions);

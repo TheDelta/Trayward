@@ -5,7 +5,7 @@
 use crate::i18n::{f, t};
 use crate::setup::{Part, Setup};
 use crate::stats::{
-    self, Activity, AgentRun, Call, CallRow, DAY, Failure, HOUR, Overview, Period, SessionData, Summary,
+    self, Activity, AgentRun, Call, CallRow, DAY, Failure, HOUR, Overview, Period, SessionData, SessionInfo, Summary,
 };
 use crate::timefmt::{self, duration};
 use crate::transcripts::tokens;
@@ -425,6 +425,24 @@ pub fn call_filters(calls: &[CallRow]) -> Vec<(CallFilter, String)> {
         (CallFilter::Tool(tool), name)
     }));
     filters
+}
+
+/// The filters the list of all sessions offers, each with its name and how many it takes: all
+/// (none), those not archived in VS Code (false), those archived (true).
+pub fn session_filters(sessions: &[SessionInfo]) -> [(Option<bool>, String); 3] {
+    let archived = sessions.iter().filter(|s| s.archived).count() as u64;
+    let all = sessions.len() as u64;
+    [
+        (None, f("All  {0}", &[&num(all)])),
+        (Some(false), f("Not archived  {0}", &[&num(all - archived)])),
+        (Some(true), f("Archived  {0}", &[&num(archived)])),
+    ]
+}
+
+/// Whether the list of all sessions shows `session` with the filter `archived`
+/// ([`session_filters`]).
+pub fn session_taken(session: &SessionInfo, archived: Option<bool>) -> bool {
+    archived.is_none_or(|a| session.archived == a)
 }
 
 /// Most groups of failures a list of calls shows over it.

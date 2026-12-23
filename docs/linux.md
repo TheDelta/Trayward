@@ -324,7 +324,8 @@ projects, the models, the tools and commands used most, and the sessions that wr
 They're counted from Claude Code's transcripts on this PC, as on Windows. A tool opens its own
 calls in the period, and the errors the calls that failed. The list of
 tool calls shows all of them, those that failed or one tool's, the newest or the oldest first; over the
-failed ones stand the most common failures, to list one kind alone. A call opens its session. A file, and a folder on the storage page, shows in your file manager (the
+failed ones stand the most common failures, to list one kind alone. A call opens its session. The list of all
+sessions can show only those archived in VS Code, or only the others. A file, and a folder on the storage page, shows in your file manager (the
 nearest folder that's left when it's gone; a path that isn't whole can't be found). The lists of the
 period's tool calls and files, its longest turns and common failures (each opens the calls that
 failed alike), and of every session and project, are searched as you type; files, sessions and
