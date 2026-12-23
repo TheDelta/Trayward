@@ -6,6 +6,7 @@ use crate::find::Known;
 use serde_json::{Value, json};
 use std::path::Path;
 use trayward_core::extensions;
+use trayward_core::forge::{self, Forge};
 
 /// The intervals to pick from, in seconds, and what they're called.
 const INTERVALS: [(u64, &str); 5] = [
@@ -48,26 +49,49 @@ pub fn offered(known: &Known, every: Interval) -> Value {
         })
     };
     let mut out = Vec::new();
-    if known.logins.len() > 1 {
-        let logins = [(Auth::Trayward.name(), "The token given to Trayward"), (Auth::Tool.name(), "glab's own")];
-        let about = "Runners show only to a login that may read them";
-        out.push(choice("login", "Login", about, known.login().name(), &logins));
-    }
     let server = &known.server;
-    let runners = [("auto", "What the login may see"), ("all", "All"), ("mine", "Only yours"), ("none", "None")];
-    let about = "\"All\" needs an administrator's login";
-    out.push(choice("runners", "Runners", about, server.runners.name(), &runners));
-    let mut pipelines = vec![
-        ("auto", "What the login may see"),
-        ("all", "Every project's"),
-        ("member", "Only those of your projects"),
-        ("none", "None"),
-    ];
-    if let Pipelines::Projects(_) = server.pipelines {
-        pipelines.insert(0, ("listed", "Those of the settings file's projects"));
+    let forge = server.forge;
+    if known.logins.len() > 1 {
+        let own = format!("{}'s own", forge::program(forge));
+        let logins =
+            [(Auth::Trayward.name(forge), "The token given to Trayward"), (Auth::Tool.name(forge), own.as_str())];
+        let about = "Runners show only to a login that may read them";
+        out.push(choice("login", "Login", about, known.login().name(forge), &logins));
     }
-    let about = "Which projects' pipelines are counted";
-    out.push(choice("pipelines", "Pipelines", about, server.pipelines.name(), &pipelines));
+    let (runners, about) = match forge {
+        Forge::GitLab => (
+            vec![("auto", "What the login may see"), ("all", "All"), ("mine", "Only yours"), ("none", "None")],
+            "\"All\" needs an administrator's login",
+        ),
+        Forge::GitHub => (
+            vec![("auto", "What the login may see"), ("none", "None")],
+            "Self-hosted ones of repositories and organizations you administer",
+        ),
+    };
+    out.push(choice("runners", "Runners", about, server.runners.name(), &runners));
+    let (title, mut pipelines, listed, about) = match forge {
+        Forge::GitLab => (
+            "Pipelines",
+            vec![
+                ("auto", "What the login may see"),
+                ("all", "Every project's"),
+                ("member", "Only those of your projects"),
+                ("none", "None"),
+            ],
+            "Those of the settings file's projects",
+            "Which projects' pipelines are counted",
+        ),
+        Forge::GitHub => (
+            "Workflow runs",
+            vec![("auto", "All your repositories'"), ("mine", "Only those you own"), ("none", "None")],
+            "Those of the settings file's repositories",
+            "Counted for repositories pushed to in the last week",
+        ),
+    };
+    if let Pipelines::Projects(_) = server.pipelines {
+        pipelines.insert(0, ("listed", listed));
+    }
+    out.push(choice("pipelines", title, about, server.pipelines.name(), &pipelines));
     if !every.fixed {
         let mut list: Vec<(u64, String)> = INTERVALS.iter().map(|(s, l)| (*s, (*l).to_string())).collect();
         if !list.iter().any(|(s, _)| *s == every.secs) {
@@ -93,14 +117,15 @@ pub fn plan(known: &Known, every: Interval, text: &str) -> Plan {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let pick = |id: &str| v["options"][id].as_str();
     let mut server = known.server.clone();
-    if let Some(runners) = pick("runners").and_then(Runners::named) {
+    let forge = server.forge;
+    if let Some(runners) = pick("runners").and_then(|p| Runners::named(p, forge)) {
         server.runners = runners;
     }
     // "listed" is as the settings file has it.
-    if let Some(pipelines) = pick("pipelines").and_then(Pipelines::named) {
+    if let Some(pipelines) = pick("pipelines").and_then(|p| Pipelines::named(p, forge)) {
         server.pipelines = pipelines;
     }
-    let login = pick("login").and_then(Auth::named).filter(|a| known.logins.contains(a));
+    let login = pick("login").and_then(|p| Auth::named(p, forge)).filter(|a| known.logins.contains(a));
     let secs = pick("every").and_then(|s| crate::config::every(s.parse().ok()).ok()).filter(|_| !every.fixed);
     Plan { on: on(text), server, auth: login.unwrap_or_else(|| known.login()), every: secs.unwrap_or(every.secs) }
 }
@@ -125,7 +150,11 @@ mod tests {
     const EACH_MINUTE: Interval = Interval { secs: 60, fixed: false };
 
     fn known(logins: &[Auth]) -> Known {
-        Known { server: Server::new("gitlab.example.com"), logins: logins.to_vec() }
+        known_of(Forge::GitLab, logins)
+    }
+
+    fn known_of(forge: Forge, logins: &[Auth]) -> Known {
+        Known { server: Server::new(forge, "git.example.com"), logins: logins.to_vec() }
     }
 
     /// The options as Trayward reads them.
@@ -154,8 +183,10 @@ mod tests {
         let list = read(&known(&[Auth::Tool]), Interval { secs: 90, fixed: false });
         let Kind::Choice { choices, value } = &list[2].kind else { unreachable!() };
         assert_eq!((value.as_str(), choices[2].label.as_str(), choices.len()), ("90", "Every 90 seconds", 6));
+        let github = known_of(Forge::GitHub, &[Auth::Trayward, Auth::Tool]);
+        assert_eq!(read(&github, EACH_MINUTE)[2].label, "Workflow runs");
         // No label is cut.
-        for option in read(&both, EACH_MINUTE) {
+        for option in read(&both, EACH_MINUTE).into_iter().chain(read(&github, EACH_MINUTE)) {
             let Kind::Choice { choices, .. } = option.kind else { unreachable!() };
             assert!(choices.iter().all(|c| !c.label.ends_with('…')) && !option.description.ends_with('…'));
         }
@@ -164,21 +195,23 @@ mod tests {
     /// What Trayward writes for each value offered is understood here.
     #[test]
     fn every_pick_counts() {
-        let mut known = known(&[Auth::Trayward, Auth::Tool]);
-        known.server.pipelines = Pipelines::Projects(vec!["g/web".into()]);
-        for mut option in read(&known, EACH_MINUTE) {
-            let Kind::Choice { choices, .. } = option.kind.clone() else { unreachable!() };
-            for c in choices {
-                assert!(option.pick(&Pick::Value(c.value.clone())));
-                let text = json!({ "on": true, "options": { option.id.as_str(): c.value } }).to_string();
-                let p = plan(&known, EACH_MINUTE, &text);
-                let now = match option.id.as_str() {
-                    "login" => p.auth.name().to_string(),
-                    "runners" => p.server.runners.name().into(),
-                    "pipelines" => p.server.pipelines.name().into(),
-                    _ => p.every.to_string(),
-                };
-                assert_eq!(now, c.value, "{}", option.id);
+        for forge in [Forge::GitLab, Forge::GitHub] {
+            let mut known = known_of(forge, &[Auth::Trayward, Auth::Tool]);
+            known.server.pipelines = Pipelines::Projects(vec!["g/web".into()]);
+            for mut option in read(&known, EACH_MINUTE) {
+                let Kind::Choice { choices, .. } = option.kind.clone() else { unreachable!() };
+                for c in choices {
+                    assert!(option.pick(&Pick::Value(c.value.clone())));
+                    let text = json!({ "on": true, "options": { option.id.as_str(): c.value } }).to_string();
+                    let p = plan(&known, EACH_MINUTE, &text);
+                    let now = match option.id.as_str() {
+                        "login" => p.auth.name(forge).to_string(),
+                        "runners" => p.server.runners.name().into(),
+                        "pipelines" => p.server.pipelines.name().into(),
+                        _ => p.every.to_string(),
+                    };
+                    assert_eq!(now, c.value, "{forge:?} {}", option.id);
+                }
             }
         }
     }

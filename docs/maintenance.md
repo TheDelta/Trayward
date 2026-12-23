@@ -8,7 +8,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
 
 - **SemVer** (settings, the command-line flags `--demo`, `--welcome` and `trayward-hook`, the hook
   entries in Claude Code's settings, where Trayward keeps its data and the names of its tokens in
-  the credential store, `trayward:gitlab:<host>`, which the add-on `trayward-ci` reads, are contracts;
+  the credential store, `trayward:gitlab:<host>` and
+  `trayward:github:<host>`, which the add-on `trayward-ci` reads, are contracts;
   a major version means one of them breaks). `trayward-terminal`, which Trayward starts itself
   with to look at a terminal, is not one: nothing else calls it.
 - **Single source:** `version` in `Cargo.toml`'s `[package]` (with `repository`, the

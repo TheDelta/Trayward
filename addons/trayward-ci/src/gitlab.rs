@@ -1,182 +1,39 @@
 //! What GitLab says about runners and pipelines, asked with `glab api graphql`: one request for
 //! the runners and one per hundred projects. Read only: no query changes anything.
 
-use crate::config::{Auth, Pipelines, Runners, Server, valid_project};
+use crate::config::{Pipelines, Runners, Server, valid_project};
+use crate::status::{Failure, Job, MAX_RUNNERS, Project, Runner, RunnerState, Status, order, other, sort};
+use crate::tool::{Answer, Tool};
 use serde_json::Value;
-use std::path::PathBuf;
-use std::time::Duration;
-use trayward_core::forge::{self, Forge};
 use trayward_core::os;
 
-/// A request that takes longer is given up.
-const TIMEOUT: Duration = Duration::from_secs(40);
 /// Projects in one request, and when the server finds that too much to ask at once.
 const PAGE: usize = 100;
 const SMALL_PAGE: usize = 20;
 /// Most answers with projects in one update.
 const MAX_PAGES: usize = 10;
 
-/// Why an update failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Failure {
-    /// The server wants fewer requests, and none for this many seconds if it said so.
-    Limited(Option<u64>),
-    Other(String),
-}
-
-fn other(text: impl Into<String>) -> Failure {
-    Failure::Other(text.into())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RunnerState {
-    Active,
-    Idle,
-    Paused,
-    Offline,
-    /// Set up, but it never asked for a job.
-    Never,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Runner {
-    pub name: String,
-    pub state: RunnerState,
-    /// The jobs it runs, as far as the login may see them.
-    pub jobs: Vec<Job>,
-    /// Its last contact, as the server wrote it.
-    pub seen: Option<String>,
-}
-
-/// A job that runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Job {
-    pub name: String,
-    pub project: String,
-    /// Its pipeline's number in the project.
-    pub pipeline: Option<String>,
-    /// Its branch or tag, or a merge request's (`!12`).
-    pub branch: Option<String>,
-    /// When it began to wait for a runner, and when one took it (unix seconds).
-    pub queued: Option<i64>,
-    pub started: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Project {
-    pub path: String,
-    pub pending: u64,
-    pub running: u64,
-}
-
-/// A server now. What wasn't asked for is none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Status {
-    pub runners: Option<Vec<Runner>>,
-    /// Only the user's own runners, not all of the server's.
-    pub own_runners: bool,
-    /// There are more runners than were asked about.
-    pub more_runners: bool,
-    pub projects: Option<Vec<Project>>,
-    /// Only the projects the user is a member of.
-    pub own_projects: bool,
-    /// There are more projects than were asked about: this many.
-    pub first_projects: Option<usize>,
-    /// The server takes only few projects in one request from this login.
-    pub small_pages: bool,
-}
-
 /// Asks the server: takes a query, gives the answer's data.
 pub trait Ask {
     fn ask(&mut self, query: &str) -> Result<Value, Failure>;
 }
 
-/// [`Ask`] through `glab`.
-pub struct Glab<'a> {
-    host: &'a str,
-    /// The program and its first arguments; none of its own: `glab` from PATH.
-    command: &'a [String],
-    token: Option<String>,
-}
-
-impl<'a> Glab<'a> {
-    pub fn new(host: &'a str, auth: Auth, command: &'a [String]) -> Result<Glab<'a>, Failure> {
-        match auth {
-            Auth::Tool => Ok(Glab { host, command, token: None }),
-            // The token goes to glab itself, and to no other program.
-            Auth::Trayward => {
-                let token = os::secret::read(&forge::token_target(Forge::GitLab, host));
-                let missing = || {
-                    let locked = os::secret::locked();
-                    let why = if locked {
-                        "the keyring with Trayward's token is locked"
-                    } else {
-                        "Trayward has no token for it (Settings → GitLab and GitHub)"
-                    };
-                    other(why)
-                };
-                Ok(Glab { host, command: &[], token: Some(token.ok_or_else(missing)?) })
-            }
-        }
-    }
-}
-
-/// The program `command` names, and its first arguments; without one `glab` from PATH.
-pub fn program(command: &[String]) -> Result<(PathBuf, Vec<&str>), String> {
-    let (name, first) = match command.split_first() {
-        Some((name, first)) => (name.as_str(), first),
-        None => ("glab", Default::default()),
-    };
-    let path = os::find_program(name.strip_suffix(".exe").unwrap_or(name));
-    Ok((path.ok_or_else(|| format!("{name}: program not found"))?, first.iter().map(String::as_str).collect()))
-}
-
-impl Ask for Glab<'_> {
+impl Ask for Tool<'_> {
     fn ask(&mut self, query: &str) -> Result<Value, Failure> {
-        let (program, mut args) = program(self.command).map_err(other)?;
-        let field = format!("query={query}");
-        // --include: the answer's status and headers come first (a rate limit says how long).
-        args.extend(["api", "graphql", "--hostname", self.host, "--include", "-f", &field]);
-        let token = self.token.as_deref();
-        let env = token.map(|t| forge::token_env(Forge::GitLab, self.host, t)).unwrap_or_default();
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let out = os::run_env(program.as_os_str(), &args, &env, TIMEOUT);
-        let hide = |f| match f {
-            Failure::Other(text) => Failure::Other(forge::redact(&text, token)),
-            limited @ Failure::Limited(_) => limited,
-        };
-        let out = out.map_err(|e| hide(other(e)))?;
-        if !out.complete {
-            return Err(other("no answer in time"));
-        }
-        let now = os::now_ms() / 1000;
-        answer(&out.stdout_text(), &out.stderr_text(), now).map_err(hide)
+        let answer = self.api(&["graphql", "-f", &format!("query={query}")])?;
+        data(&answer, os::now_ms() / 1000).map_err(|e| self.hide(e))
     }
 }
 
-/// The data in what `glab api graphql --include` wrote, or why there's none.
-fn answer(stdout: &str, stderr: &str, now: i64) -> Result<Value, Failure> {
-    // Without a status line there was no answer: glab says why, on its last line.
-    let said = || {
-        let line = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no answer");
-        other(line.strip_prefix("glab: ").unwrap_or(line))
-    };
-    let text = stdout.replace("\r\n", "\n");
-    let Some((head, body)) = text.split_once("\n\n").filter(|(head, _)| head.starts_with("HTTP/")) else {
-        return Err(said());
-    };
-    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(said)?;
-    if status == 429 {
-        return Err(Failure::Limited(wait(head, now)));
+/// The data in GitLab's answer, or why there's none.
+fn data(answer: &Answer, now: i64) -> Result<Value, Failure> {
+    if answer.status == 429 {
+        return Err(Failure::Limited(wait(answer, now)));
     }
-    // The first JSON value only: glab may add its own line to it.
-    let body = serde_json::Deserializer::from_str(body).into_iter::<Value>().next().and_then(Result::ok);
-    let body = body.unwrap_or_default();
+    let body = &answer.body;
     let message = body["errors"][0]["message"].as_str().or_else(|| body["message"].as_str());
-    match status {
-        200..=299 => {}
-        401 => return Err(other(format!("{status}: not logged in, or the token is no longer valid"))),
-        _ => return Err(other(format!("{status}: {}", message.unwrap_or("no reason given")))),
+    if !(200..=299).contains(&answer.status) {
+        return Err(answer.failure(message));
     }
     // A part the login may not see is null, with an error of its own beside it: the rest counts.
     match body.get("data").filter(|d| d.is_object()) {
@@ -186,20 +43,15 @@ fn answer(stdout: &str, stderr: &str, now: i64) -> Result<Value, Failure> {
 }
 
 /// How many seconds a rate limit's headers ask to wait.
-fn wait(head: &str, now: i64) -> Option<u64> {
-    let header = |name: &str| {
-        let line = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)));
-        line.and_then(|(_, v)| v.trim().parse::<i64>().ok())
-    };
-    let secs = header("Retry-After").or_else(|| header("RateLimit-Reset").map(|at| at - now))?;
+fn wait(answer: &Answer, now: i64) -> Option<u64> {
+    let secs =
+        answer.number("Retry-After").or_else(|| answer.number("RateLimit-Reset").map(|at| at.saturating_sub(now)))?;
     u64::try_from(secs).ok()
 }
 
 /// The runners' fields in a query.
 const RUNNER: &str =
     "pageInfo{hasNextPage} nodes{id description shortSha status paused jobExecutionStatus contactedAt}";
-/// Most runners asked about.
-pub const MAX_RUNNERS: usize = 100;
 
 /// A running job's fields in a query; its project and pipeline come with it, or from around it.
 const JOB: &str = "name refName queuedAt startedAt runner{id}";
@@ -246,6 +98,8 @@ pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<
         if server.runners != Runners::None {
             let mine = data["currentUser"]["runners"]["nodes"].as_array();
             out.own_runners = !(admin && of_all);
+            // None there are, or none the login may see: GitLab doesn't say which.
+            out.hidden_runners = true;
             let whose = if out.own_runners { &data["currentUser"]["runners"] } else { &data["runners"] };
             out.more_runners = whose["pageInfo"]["hasNextPage"].as_bool() == Some(true);
             let list = everyone
@@ -257,9 +111,7 @@ pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<
                 job(j, j["project"]["fullPath"].as_str().unwrap_or_default(), j["pipeline"]["iid"].as_str())
             });
             let mut list: Vec<(String, Runner)> = list.iter().map(runner).collect();
-            list.sort_by(|(_, a), (_, b)| {
-                a.state.cmp(&b.state).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
+            list.sort_by(|(_, a), (_, b)| order(a, b));
             give(&mut list, jobs);
             runners = list;
         }
@@ -271,7 +123,8 @@ pub fn status(server: &Server, small_pages: bool, ask: &mut impl Ask) -> Result<
         }
         Pipelines::All => String::new(),
         Pipelines::Auto if admin => String::new(),
-        Pipelines::Auto | Pipelines::Member => {
+        // `Mine` is GitHub's name for it.
+        Pipelines::Auto | Pipelines::Member | Pipelines::Mine => {
             out.own_projects = true;
             "membership:true,".into()
         }
@@ -346,7 +199,7 @@ fn job(j: &Value, project: &str, pipeline: Option<&str>) -> Option<(String, Job)
     let job = Job {
         name: j["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("a job").to_string(),
         project: project.to_string(),
-        pipeline: pipeline.map(String::from),
+        pipeline: pipeline.map(|n| format!("#{n}")),
         branch,
         queued: time("queuedAt"),
         started: time("startedAt"),
@@ -397,7 +250,7 @@ fn projects(filter: &str, small: &mut bool, ask: &mut impl Ask) -> Result<(Vec<P
             Some(c) => after = format!(",after:\"{c}\""),
         }
     };
-    found.sort_by(|a, b| (b.pending + b.running).cmp(&(a.pending + a.running)).then_with(|| a.path.cmp(&b.path)));
+    sort(&mut found);
     Ok((found, first))
 }
 
@@ -489,7 +342,7 @@ pub mod tests {
         let early = Job {
             name: "early".into(),
             project: "g/web".into(),
-            pipeline: Some("77".into()),
+            pipeline: Some("#77".into()),
             branch: Some("!12".into()),
             queued: at.map(|t| t - 60),
             started: at,
@@ -534,7 +387,7 @@ pub mod tests {
         let (s, asked) = run(Ok(answer));
         let jobs = s.unwrap().runners.unwrap().remove(0).jobs;
         assert_eq!(jobs.len(), 1);
-        assert_eq!((jobs[0].project.as_str(), jobs[0].pipeline.as_deref()), ("g/web", Some("5")));
+        assert_eq!((jobs[0].project.as_str(), jobs[0].pipeline.as_deref()), ("g/web", Some("#5")));
         assert!(asked[2].contains(r#"fullPaths:["g/web"],"#), "{}", asked[2]);
         let (s, _) = run(Err(other("no such field")));
         assert!(s.unwrap().runners.unwrap()[0].jobs.is_empty());
@@ -623,7 +476,7 @@ pub mod tests {
         let http = |status: &str, headers: &str, body: &str| {
             format!("HTTP/2.0 {status}\r\nServer: web\r\n{headers}\r\n{body}")
         };
-        let read = |out: &str, err: &str| answer(out, err, 1000);
+        let read = |out: &str, err: &str| Answer::read(out, err).and_then(|a| data(&a, 1000));
         assert_eq!(read(&http("200 OK", "", r#"{"data":{"a":1}}"#), ""), Ok(json!({ "a": 1 })));
         // glab adds the error behind the JSON; what the login may see counts all the same.
         let part = r#"{"errors":[{"message":"not yours"}],"data":{"runners":null,"b":2}}glab: not yours"#;
@@ -649,12 +502,5 @@ pub mod tests {
         assert_eq!(limited("RateLimit-Reset: 1300\r\n"), Err(Failure::Limited(Some(300))));
         assert_eq!(limited("RateLimit-Reset: 900\r\n"), Err(Failure::Limited(None)));
         assert_eq!(limited("Retry-After: soon\r\n"), Err(Failure::Limited(None)));
-    }
-
-    #[test]
-    fn a_program_that_is_not_there_says_so() {
-        let command = ["trayward-no-such-program.exe".to_string(), "glab".into()];
-        let e = Glab::new("gitlab.example.com", Auth::Tool, &command).ok().unwrap().ask("{a}").unwrap_err();
-        assert_eq!(e, other("trayward-no-such-program.exe: program not found"));
     }
 }

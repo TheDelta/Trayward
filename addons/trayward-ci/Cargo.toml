@@ -1,19 +1,19 @@
-# An add-on of Trayward's, a program of its own: it asks GitLab for runners and pipelines and
-# writes them into an extension file (docs/extensions.md), which Trayward only reads. A workspace
-# of its own, so the app's builds, its lock file and its version don't change with it.
+# An add-on of Trayward's, a program of its own: it asks GitLab and GitHub for runners and
+# pipelines and writes them into extension files (docs/extensions.md), which Trayward only reads. A
+# workspace of its own, so the app's builds, its lock file and its version don't change with it.
 [package]
 name = "trayward-ci"
 version = "0.1.0"
 authors = ["Alex 'Delta' Diller"]
 edition = "2024"
 rust-version = "1.85"
-description = "GitLab's CI runners and pipelines in Trayward's flyout"
+description = "CI runners and pipelines of GitLab and GitHub in Trayward's flyout"
 license = "MIT"
 repository = "https://github.com/TheDelta/Trayward"
 publish = false
 
 [dependencies]
-# Running glab with a time limit, Trayward's own token, the format's reader
+# Running glab and gh with a time limit, Trayward's own token, the format's reader
 trayward-core = { path = "../../core" }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
