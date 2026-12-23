@@ -2,8 +2,8 @@
 //! this program keeps in it for the next time (how long to wait after a rate limit, the last rows
 //! that were right). Trayward ignores fields it doesn't know.
 
-use crate::config::Server;
-use crate::gitlab::{Failure, Runner, RunnerState, Status};
+use crate::config::{Auth, Server};
+use crate::gitlab::{Failure, Job, MAX_RUNNERS, Runner, RunnerState, Status};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use trayward_core::{extensions, os, timefmt};
@@ -12,6 +12,8 @@ use trayward_core::{extensions, os, timefmt};
 /// and the two lines of a failed update it's the flyout's limit.
 const RUNNERS: usize = 8;
 const PROJECTS: usize = 5;
+/// Most jobs in a runner's details: five lines each, and one for the rest.
+const JOBS: usize = 3;
 /// Rate limited again and again, it waits no longer than this, unless the server says longer.
 const WAIT_MAX: u64 = 15 * 60;
 /// And never longer than this, whatever the server says.
@@ -22,6 +24,9 @@ const OWN: &str = "trayward_ci";
 /// What's kept from one update to the next, in the file itself: so it holds with `--once` too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notes {
+    /// The server this file is for, and the logins found for it.
+    pub host: String,
+    pub logins: Vec<Auth>,
     /// The rows of the last update that worked, and when it was (unix seconds).
     flyout: Vec<Value>,
     tooltip: Vec<Value>,
@@ -38,7 +43,10 @@ impl Notes {
         let v: Value = serde_json::from_str(text).unwrap_or_default();
         let own = &v[OWN];
         let rows = |key: &str| own[key].as_array().cloned().unwrap_or_default();
+        let logins = own["logins"].as_array().into_iter().flatten().filter_map(|l| Auth::named(l.as_str()?));
         Notes {
+            host: own["host"].as_str().unwrap_or_default().to_string(),
+            logins: logins.collect(),
             flyout: rows("flyout"),
             tooltip: rows("tooltip"),
             at: own["at"].as_i64().unwrap_or(0),
@@ -47,13 +55,29 @@ impl Notes {
         }
     }
 
+    /// Whether no request may be made at `now`. A moment further away than it ever waits is from a
+    /// clock that was wrong, and forgotten.
+    pub fn waits(&mut self, now: i64) -> bool {
+        if u64::try_from(self.wait_until.saturating_sub(now)).is_ok_and(|wait| wait > WAIT_LIMIT) {
+            self.wait_until = 0;
+        }
+        self.wait_until > now
+    }
+
     /// Takes in an update's outcome and gives the file to write. `every`: seconds between updates.
     pub fn file(&mut self, server: &Server, outcome: &Result<Status, Failure>, every: u64, now: i64) -> Value {
         let mut problem = Vec::new();
+        // With what the runners work on: not kept, it's of this moment only.
+        let mut full = None;
         match outcome {
             Ok(status) => {
-                let (flyout, tooltip) = rows(status);
-                *self = Notes { flyout, tooltip, at: now, wait_until: 0, step: 0 };
+                let (mut flyout, tooltip) = rows(status, now);
+                full = Some(flyout.clone());
+                for row in flyout.iter_mut().filter_map(Value::as_object_mut) {
+                    row.remove("details");
+                }
+                (self.flyout, self.tooltip, self.at) = (flyout, tooltip, now);
+                (self.wait_until, self.step) = (0, 0);
             }
             Err(Failure::Limited(asked)) => {
                 self.step = if self.step == 0 { every } else { self.step * 2 }.clamp(every.min(WAIT_MAX), WAIT_MAX);
@@ -71,9 +95,28 @@ impl Notes {
             problem.push(json!({ "label": "As of", "type": "time", "value": timefmt::rfc3339(self.at) }));
         }
         let tooltip: Vec<&Value> = problem.iter().chain(&self.tooltip).collect();
-        let flyout: Vec<&Value> = problem.iter().chain(&self.flyout).collect();
+        let flyout: Vec<&Value> = problem.iter().chain(full.as_ref().unwrap_or(&self.flyout)).collect();
         // Out of date once three updates are missing, counted from when the next one is due.
         let wait = u64::try_from(self.wait_until - now).unwrap_or(0);
+        self.whole(server, &flyout, &tooltip, Some(wait + 3 * every))
+    }
+
+    /// The file while the server's card is switched off: with the last rows, and nothing asked.
+    pub fn resting(&self, server: &Server) -> Value {
+        self.whole(server, &self.flyout.iter().collect::<Vec<_>>(), &self.tooltip.iter().collect::<Vec<_>>(), None)
+    }
+
+    fn whole(&self, server: &Server, flyout: &[&Value], tooltip: &[&Value], stale_after: Option<u64>) -> Value {
+        let logins: Vec<&str> = self.logins.iter().map(|l| l.name()).collect();
+        let own = json!({
+            "host": self.host,
+            "logins": logins,
+            "flyout": self.flyout,
+            "tooltip": self.tooltip,
+            "at": self.at,
+            "wait_until": self.wait_until,
+            "step": self.step,
+        });
         json!({
             "version": extensions::VERSION,
             "id": id(&server.host),
@@ -83,8 +126,8 @@ impl Notes {
             "position": "after-changes",
             "tooltip": tooltip,
             "flyout": flyout,
-            "stale_after": wait + 3 * every,
-            OWN: { "flyout": self.flyout, "tooltip": self.tooltip, "at": self.at, "wait_until": self.wait_until, "step": self.step },
+            "stale_after": stale_after,
+            OWN: own,
         })
     }
 }
@@ -110,7 +153,7 @@ fn many(n: usize, one: &str) -> String {
 }
 
 /// How a state is called, and its colour.
-fn look(state: RunnerState) -> (&'static str, &'static str) {
+fn word_and_state(state: RunnerState) -> (&'static str, &'static str) {
     match state {
         RunnerState::Active => ("active", "busy"),
         RunnerState::Idle => ("idle", "ok"),
@@ -134,11 +177,44 @@ pub fn tally(runners: &[Runner]) -> Vec<(RunnerState, usize)> {
     [Active, Idle, Paused, Offline, Never].map(|s| (s, count(s))).into_iter().filter(|(_, n)| *n > 0).collect()
 }
 
-fn runner_row(r: &Runner) -> Value {
-    let (word, state) = look(r.state);
+/// What a runner works on, for its row's tooltip: a job's name and project, its pipeline, when it was
+/// queued and started, and how long it has been running.
+fn details(jobs: &[Job], now: i64) -> Vec<Value> {
+    let line = |label: &str, value: String| json!({ "label": label, "type": "text", "value": value });
+    // The time alone when it's today's.
+    let clock = |at: i64| timefmt::local_time(at, timefmt::local_date(at) != timefmt::local_date(now));
+    let mut out = Vec::new();
+    for job in jobs.iter().take(JOBS) {
+        out.push(json!({ "label": job.name, "type": "group", "value": short(&job.project) }));
+        let pipeline = job.pipeline.iter().map(|n| format!("#{n}")).chain(job.branch.clone());
+        let pipeline: Vec<String> = pipeline.collect();
+        if !pipeline.is_empty() {
+            out.push(line("Pipeline", pipeline.join(" · ")));
+        }
+        if let Some(queued) = job.queued {
+            let waited = job.started.map(|s| format!(", waited {}", timefmt::elapsed(s - queued)));
+            out.push(line("Queued", clock(queued) + &waited.unwrap_or_default()));
+        }
+        if let Some(started) = job.started {
+            out.push(line("Started", clock(started)));
+            let since = timefmt::rfc3339(started);
+            out.push(json!({ "label": "Running for", "type": "elapsed", "value": since, "state": "busy" }));
+        }
+    }
+    if jobs.len() > JOBS {
+        out.push(line(&format!("+{} more", jobs.len() - JOBS), String::new()));
+    }
+    out
+}
+
+fn runner_row(r: &Runner, now: i64) -> Value {
+    let (word, state) = word_and_state(r.state);
     let mut row = json!({ "label": r.name, "type": "status", "value": word, "state": state });
-    if let Some(n) = r.jobs.filter(|_| r.state == RunnerState::Active) {
-        row["detail"] = many(n, "job").into();
+    if !r.jobs.is_empty() {
+        if r.state == RunnerState::Active {
+            row["detail"] = many(r.jobs.len(), "job").into();
+        }
+        row["details"] = details(&r.jobs, now).into();
     }
     // Since when it's gone; a time Trayward couldn't read would cost the whole file.
     let seen = r.seen.as_deref().and_then(timefmt::parse_rfc3339).filter(|_| r.state == RunnerState::Offline);
@@ -153,8 +229,11 @@ fn text(label: String) -> Value {
 }
 
 /// A server's rows for the flyout and for the tooltip.
-fn rows(s: &Status) -> (Vec<Value>, Vec<Value>) {
+fn rows(s: &Status, now: i64) -> (Vec<Value>, Vec<Value>) {
     let (mut flyout, mut tooltip) = (Vec::new(), Vec::new());
+    if s.projects.is_none() && s.runners.is_none() {
+        flyout.push(text("Neither runners nor pipelines picked".into()));
+    }
     if let Some(projects) = &s.projects {
         let sum = |f: fn(&crate::gitlab::Project) -> u64| projects.iter().map(f).sum::<u64>();
         let total = counts("Pipelines", sum(|p| p.pending), sum(|p| p.running));
@@ -164,20 +243,23 @@ fn rows(s: &Status) -> (Vec<Value>, Vec<Value>) {
     if let Some(runners) = &s.runners {
         let title = if s.own_runners { "Your runners" } else { "Runners" };
         let tally = tally(runners);
-        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", look(*s).0)).collect();
+        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", word_and_state(*s).0)).collect();
         // None there are, or none the login may see: GitLab doesn't say which.
-        let summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        let mut summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        if s.more_runners {
+            summary += &format!(" (of the first {MAX_RUNNERS})");
+        }
         flyout.push(json!({ "label": title, "type": "group", "value": summary }));
         tooltip.push(json!({ "label": title, "type": "text", "value": summary }));
-        flyout.extend(runners.iter().take(RUNNERS).map(runner_row));
+        flyout.extend(runners.iter().take(RUNNERS).map(|r| runner_row(r, now)));
         if runners.len() > RUNNERS {
             flyout.push(text(format!("+{} more", runners.len() - RUNNERS)));
         }
     }
-    if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.more_projects) {
+    if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.first_projects.is_some()) {
         let title = if s.own_projects { "Your projects" } else { "Projects" };
         // Not all of them were asked about: said, not passed over.
-        let note = if s.more_projects { "the first 1000 only" } else { "" };
+        let note = s.first_projects.map(|n| format!("the first {n} only")).unwrap_or_default();
         flyout.push(json!({ "label": title, "type": "group", "value": note }));
         flyout.extend(projects.iter().take(PROJECTS).map(|p| counts(&short(&p.path), p.pending, p.running)));
         if projects.len() > PROJECTS {
@@ -210,9 +292,7 @@ pub fn write(path: &Path, file: &Value) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, text).map_err(failed)?;
-    std::fs::rename(&temp, path).map_err(failed)
+    os::replace_file(path, &path.with_extension("tmp"), text.as_bytes()).map_err(failed)
 }
 
 #[cfg(test)]
@@ -224,7 +304,18 @@ mod tests {
     const NOW: i64 = 1_798_000_000;
 
     fn runner(name: &str, state: RunnerState) -> Runner {
-        Runner { name: name.into(), state, jobs: None, seen: Some("2026-12-20T08:00:00Z".into()) }
+        Runner { name: name.into(), state, jobs: Vec::new(), seen: Some("2026-12-20T08:00:00Z".into()) }
+    }
+
+    fn job(name: &str) -> Job {
+        Job {
+            name: name.into(),
+            project: "group/sub/web".into(),
+            pipeline: Some("1234".into()),
+            branch: Some("main".into()),
+            queued: Some(NOW - 317),
+            started: Some(NOW - 245),
+        }
     }
 
     fn full(runners: usize, projects: usize) -> Status {
@@ -232,7 +323,7 @@ mod tests {
         Status {
             runners: Some((0..runners).map(|i| runner(&format!("r{i}"), RunnerState::Idle)).collect()),
             projects: Some((0..projects).map(project).collect()),
-            more_projects: true,
+            first_projects: Some(1000),
             ..Status::default()
         }
     }
@@ -250,7 +341,7 @@ mod tests {
     fn a_server_as_the_flyout_shows_it() {
         let status = Status {
             runners: Some(vec![
-                Runner { jobs: Some(2), ..runner("build-1", RunnerState::Active) },
+                Runner { jobs: vec![job("test"), job("lint")], ..runner("build-1", RunnerState::Active) },
                 runner("build-2", RunnerState::Idle),
                 runner("docker", RunnerState::Paused),
                 runner("old", RunnerState::Offline),
@@ -289,6 +380,52 @@ mod tests {
         assert_eq!(e.tooltip.len(), 2);
     }
 
+    /// Pointed at, a runner says what it works on; a failed update later doesn't say it any more.
+    #[test]
+    fn a_runner_says_what_it_works_on() {
+        let runs = |jobs: Vec<Job>| Status {
+            runners: Some(vec![Runner { jobs, ..runner("build-1", RunnerState::Active) }]),
+            ..Status::default()
+        };
+        let mut notes = Notes::default();
+        let e = shown(&notes.file(&server(""), &Ok(runs(vec![job("test")])), 60, NOW));
+        let clock = |at| timefmt::local_time(at, timefmt::local_date(at) != timefmt::local_date(NOW));
+        assert_eq!(
+            lines(&e.flyout[1].details),
+            [
+                "test: …/sub/web".to_string(),
+                "Pipeline: #1234 · main".into(),
+                format!("Queued: {}, waited 1m 12s", clock(NOW - 317)),
+                format!("Started: {}", clock(NOW - 245)),
+                "Running for: 4m 05s".into(),
+            ]
+        );
+        let e = shown(&notes.file(&server(""), &Err(Failure::Other("gone".into())), 60, NOW));
+        assert!(e.flyout.iter().any(|r| r.label == "build-1") && e.flyout.iter().all(|r| r.details.is_empty()));
+        // Many at once, and one that says little.
+        let e = shown(&notes.file(&server(""), &Ok(runs((0..9).map(|_| job("x")).collect())), 60, NOW));
+        assert_eq!((e.flyout[1].details.len(), e.flyout[1].details[15].label.as_str()), (16, "+6 more"));
+        let little = Job { name: "test".into(), ..Job::default() };
+        let e = shown(&notes.file(&server(""), &Ok(runs(vec![little])), 60, NOW));
+        assert_eq!(lines(&e.flyout[1].details), ["test: "]);
+        let old = Job { queued: Some(NOW - 3 * 86_400), started: None, ..Job::default() };
+        let queued = details(&[old], NOW)[1]["value"].as_str().unwrap().to_string();
+        assert!(queued.contains(&timefmt::weekday(NOW - 3 * 86_400)), "{queued}");
+    }
+
+    /// Switched off, the file is there with the last rows, for its card in the settings.
+    #[test]
+    fn a_server_that_rests_keeps_its_card() {
+        let mut notes = Notes { host: "gitlab.example.com".into(), logins: vec![Auth::Tool], ..Notes::default() };
+        let e = shown(&notes.resting(&server("")));
+        assert_eq!((e.flyout.len(), e.stale_after), (0, None));
+        notes.file(&server(""), &Ok(full(1, 0)), 60, NOW);
+        let file = notes.resting(&server(""));
+        assert_eq!((shown(&file).flyout.len(), Notes::read(&file.to_string())), (4, notes));
+        let e = shown(&Notes::default().file(&server(""), &Ok(Status::default()), 60, NOW));
+        assert_eq!(lines(&e.flyout), ["Neither runners nor pipelines picked: "]);
+    }
+
     #[test]
     fn little_and_nothing_show_too() {
         let mut notes = Notes::default();
@@ -310,7 +447,14 @@ mod tests {
     #[test]
     fn the_longest_file_fits() {
         let mut notes = Notes::default();
-        let e = shown(&notes.file(&server(""), &Ok(full(100, 100)), 60, NOW));
+        let mut status = full(100, 100);
+        for r in status.runners.iter_mut().flatten() {
+            r.jobs = (0..100).map(|_| job(&"long name ".repeat(10))).collect();
+        }
+        let file = notes.file(&server(""), &Ok(status), 60, NOW);
+        let size = serde_json::to_string_pretty(&file).unwrap().len();
+        assert!(size < 48 * 1024 && size < extensions::MAX_BYTES as usize, "{size}");
+        let e = shown(&file);
         assert_eq!(e.flyout.len(), 18);
         assert!(
             lines(&e.flyout).contains(&"+92 more: ".to_string())
@@ -363,6 +507,24 @@ mod tests {
         assert_eq!(limited(5, 3600).0, 3600);
         notes.file(&s, &Ok(full(1, 1)), 60, NOW);
         assert_eq!((notes.wait_until, notes.step), (0, 0));
+    }
+
+    #[test]
+    fn a_wait_from_a_wrong_clock_is_forgotten() {
+        let mut notes = Notes { wait_until: NOW + 60, ..Notes::default() };
+        assert!(notes.waits(NOW) && !notes.waits(NOW + 60));
+        notes.wait_until = NOW + 400 * 24 * 3600;
+        assert!(!notes.waits(NOW));
+        assert_eq!(notes.wait_until, 0);
+    }
+
+    #[test]
+    fn what_was_left_out_is_said() {
+        let runners = vec![runner("a", RunnerState::Idle)];
+        let s = Status { runners: Some(runners), more_runners: true, ..Status::default() };
+        assert_eq!(rows(&s, NOW).0[0]["value"], "1 idle (of the first 100)");
+        let s = Status { projects: Some(Vec::new()), first_projects: Some(200), ..Status::default() };
+        assert_eq!(rows(&s, NOW).0[1]["value"], "the first 200 only");
     }
 
     #[test]

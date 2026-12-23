@@ -47,6 +47,10 @@ const all = [
           "Rust docs",
           ["cargo", "doc", "--no-deps", "--document-private-items", "--workspace", "--locked"],
         ],
+        [
+          "Rust docs (trayward-ci)",
+          ["cargo", "doc", ...addon, "--no-deps", "--document-private-items", "--locked"],
+        ],
         // Known vulnerabilities, licenses, sources of the crates (deny.toml)
         ["cargo-deny (dependencies)", ["cargo-deny", "--locked", "--workspace", "check"]],
         [
@@ -144,6 +148,7 @@ const hints = {
   "Clippy (lint)": "fix the warnings above",
   "Clippy (trayward-ci)": "fix the warnings above",
   "Rust docs": "fix the links and HTML in the doc comments above",
+  "Rust docs (trayward-ci)": "fix the links and HTML in the doc comments above",
   "cargo-deny (dependencies)":
     "update the crate named above, or allow it in deny.toml with a reason",
   "cargo-deny (trayward-ci)":
