@@ -177,7 +177,8 @@ pub fn program(forge: Forge) -> &'static str {
 }
 
 /// Where Trayward keeps its own token for `host` in the credential store, e.g.
-/// `trayward:gitlab:gitlab.example.com`.
+/// `trayward:gitlab:gitlab.example.com`. The add-on `trayward-ci` (addons/) reads it under this
+/// name too, when its settings say so: a contract, like the entry itself.
 pub fn token_target(forge: Forge, host: &str) -> String {
     let kind = match forge {
         Forge::GitLab => "gitlab",
@@ -265,7 +266,7 @@ pub fn redact(text: &str, token: Option<&str>) -> String {
 }
 
 /// The environment variables that hand `token` to the tool for `host`.
-fn token_env(forge: Forge, host: &str, token: &str) -> Vec<(&'static str, String)> {
+pub fn token_env(forge: Forge, host: &str, token: &str) -> Vec<(&'static str, String)> {
     match forge {
         Forge::GitLab => vec![("GITLAB_TOKEN", token.to_string()), ("GITLAB_HOST", host.to_string())],
         Forge::GitHub if host.eq_ignore_ascii_case(GITHUB) => vec![("GH_TOKEN", token.to_string())],

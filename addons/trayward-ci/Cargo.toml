@@ -1,0 +1,45 @@
+# An add-on of Trayward's, a program of its own: it asks GitLab for runners and pipelines and
+# writes them into an extension file (docs/extensions.md), which Trayward only reads. A workspace
+# of its own, so the app's builds, its lock file and its version don't change with it.
+[package]
+name = "trayward-ci"
+version = "0.1.0"
+authors = ["Alex 'Delta' Diller"]
+edition = "2024"
+rust-version = "1.85"
+description = "GitLab's CI runners and pipelines in Trayward's flyout"
+license = "MIT"
+repository = "https://github.com/TheDelta/Trayward"
+publish = false
+
+[dependencies]
+# Running glab with a time limit, Trayward's own token, the format's reader
+trayward-core = { path = "../../core" }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+# As the app's (Cargo.toml at the top), but it's a command-line tool: it may print
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+string_slice = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+redundant_closure_for_method_calls = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

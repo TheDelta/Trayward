@@ -1,0 +1,475 @@
+//! What GitLab says about runners and pipelines, asked with `glab api graphql`: one request for
+//! the runners and one per hundred projects. Read only: no query changes anything.
+
+use crate::config::{Auth, Pipelines, Runners, Server};
+use serde_json::Value;
+use std::time::Duration;
+use trayward_core::forge::{self, Forge};
+
+/// A request that takes longer is given up.
+const TIMEOUT: Duration = Duration::from_secs(40);
+/// Projects in one request, and when the server finds that too much to ask at once.
+const PAGE: usize = 100;
+const SMALL_PAGE: usize = 20;
+/// Most requests for projects in one update.
+const MAX_PAGES: usize = 10;
+
+/// Why an update failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The server wants fewer requests, and none for this many seconds if it said so.
+    Limited(Option<u64>),
+    Other(String),
+}
+
+fn other(text: impl Into<String>) -> Failure {
+    Failure::Other(text.into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RunnerState {
+    Active,
+    Idle,
+    Paused,
+    Offline,
+    /// Set up, but it never asked for a job.
+    Never,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runner {
+    pub name: String,
+    pub state: RunnerState,
+    /// The jobs it runs, where the login may see them.
+    pub jobs: Option<usize>,
+    /// Its last contact, as the server wrote it.
+    pub seen: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub path: String,
+    pub pending: u64,
+    pub running: u64,
+}
+
+/// A server now. What wasn't asked for is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub runners: Option<Vec<Runner>>,
+    /// Only the user's own runners, not all of the server's.
+    pub own_runners: bool,
+    pub projects: Option<Vec<Project>>,
+    /// Only the projects the user is a member of.
+    pub own_projects: bool,
+    /// There are more projects than were asked about.
+    pub more_projects: bool,
+}
+
+/// Asks the server: takes a query, gives the answer's data.
+pub trait Ask {
+    fn ask(&mut self, query: &str) -> Result<Value, Failure>;
+}
+
+/// [`Ask`] through `glab`.
+pub struct Glab<'a> {
+    server: &'a Server,
+    token: Option<String>,
+}
+
+impl<'a> Glab<'a> {
+    pub fn new(server: &'a Server) -> Result<Glab<'a>, Failure> {
+        let token = match server.auth {
+            Auth::Tool => None,
+            Auth::Trayward => {
+                let token = trayward_core::os::secret::read(&forge::token_target(Forge::GitLab, &server.host));
+                let missing =
+                    || other(format!("Trayward has no token for {} (Settings → GitLab and GitHub)", server.host));
+                Some(token.ok_or_else(missing)?)
+            }
+        };
+        Ok(Glab { server, token })
+    }
+}
+
+impl Ask for Glab<'_> {
+    fn ask(&mut self, query: &str) -> Result<Value, Failure> {
+        let (program, first) = match self.server.command.split_first() {
+            Some((program, first)) => (
+                trayward_core::os::find_program(program.strip_suffix(".exe").unwrap_or(program))
+                    .ok_or_else(|| other(format!("{program}: program not found")))?,
+                first,
+            ),
+            None => (
+                trayward_core::os::find_program("glab").ok_or_else(|| other("glab: program not found"))?,
+                Default::default(),
+            ),
+        };
+        let field = format!("query={query}");
+        let mut args: Vec<&str> = first.iter().map(String::as_str).collect();
+        // --include: the answer's status and headers come first (a rate limit says how long).
+        args.extend(["api", "graphql", "--hostname", &self.server.host, "--include", "-f", &field]);
+        let token = self.token.as_deref();
+        let env = token.map(|t| forge::token_env(Forge::GitLab, &self.server.host, t)).unwrap_or_default();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let out = trayward_core::os::run_env(program.as_os_str(), &args, &env, TIMEOUT);
+        let hide = |f| match f {
+            Failure::Other(text) => Failure::Other(forge::redact(&text, token)),
+            limited @ Failure::Limited(_) => limited,
+        };
+        let out = out.map_err(|e| hide(other(e)))?;
+        if !out.complete {
+            return Err(other("no answer in time"));
+        }
+        let now = trayward_core::os::now_ms() / 1000;
+        answer(&out.stdout_text(), &out.stderr_text(), now).map_err(hide)
+    }
+}
+
+/// The data in what `glab api graphql --include` wrote, or why there's none.
+fn answer(stdout: &str, stderr: &str, now: i64) -> Result<Value, Failure> {
+    // Without a status line there was no answer: glab says why, on its last line.
+    let said = || {
+        let line = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no answer");
+        other(line.strip_prefix("glab: ").unwrap_or(line))
+    };
+    let text = stdout.replace("\r\n", "\n");
+    let Some((head, body)) = text.split_once("\n\n").filter(|(head, _)| head.starts_with("HTTP/")) else {
+        return Err(said());
+    };
+    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(said)?;
+    if status == 429 {
+        return Err(Failure::Limited(wait(head, now)));
+    }
+    // The first JSON value only: glab may add its own line to it.
+    let body = serde_json::Deserializer::from_str(body).into_iter::<Value>().next().and_then(Result::ok);
+    let body = body.unwrap_or_default();
+    let message = body["errors"][0]["message"].as_str().or_else(|| body["message"].as_str());
+    match status {
+        200..=299 => {}
+        401 => return Err(other(format!("{status}: not logged in, or the token is no longer valid"))),
+        _ => return Err(other(format!("{status}: {}", message.unwrap_or("no reason given")))),
+    }
+    // A part the login may not see is null, with an error of its own beside it: the rest counts.
+    match body.get("data").filter(|d| d.is_object()) {
+        Some(data) => Ok(data.clone()),
+        None => Err(other(message.unwrap_or("an answer without data"))),
+    }
+}
+
+/// How many seconds a rate limit's headers ask to wait.
+fn wait(head: &str, now: i64) -> Option<u64> {
+    let header = |name: &str| {
+        let line = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)));
+        line.and_then(|(_, v)| v.trim().parse::<i64>().ok())
+    };
+    let secs = header("Retry-After").or_else(|| header("RateLimit-Reset").map(|at| at - now))?;
+    u64::try_from(secs).ok()
+}
+
+/// The runners' fields in a query.
+const RUNNER: &str = "nodes{id description shortSha status paused jobExecutionStatus contactedAt}";
+
+/// The server as it is now.
+pub fn status(server: &Server, ask: &mut impl Ask) -> Result<Status, Failure> {
+    let mut out = Status::default();
+    // Whether the login sees all of the server's runners: an administrator's.
+    let mut admin = false;
+    let probe = server.runners == Runners::None && server.pipelines == Pipelines::Auto;
+    if server.runners != Runners::None || probe {
+        let all = matches!(server.runners, Runners::Auto | Runners::All) || probe;
+        let first = if probe { 1 } else { 100 };
+        let everything =
+            format!("runners(first:{first}){{{RUNNER}}} jobs(statuses:RUNNING,first:100){{nodes{{runner{{id}}}}}} ");
+        let all = if all { everything.as_str() } else { "" };
+        let data = ask.ask(&format!("{{{all}currentUser{{runners(first:{first}){{{RUNNER}}}}}}}"))?;
+        if data["currentUser"].is_null() {
+            return Err(other(format!("not logged in to {}", server.host)));
+        }
+        // Null for those who aren't administrators; empty for a token that lacks the right to read
+        // runners, with no error. An empty list so proves nothing: the user's own then, and never
+        // all projects of a server, which on gitlab.com are the whole world's.
+        let everyone = data["runners"]["nodes"].as_array().filter(|list| !list.is_empty());
+        admin = everyone.is_some();
+        if server.runners == Runners::All && !admin {
+            return Err(other("no runners to see: \"all\" needs an administrator's login that may read runners"));
+        }
+        if server.runners != Runners::None {
+            let mine = data["currentUser"]["runners"]["nodes"].as_array();
+            let list = everyone.or(mine).ok_or_else(|| other("the runners can't be read with this login"))?;
+            let jobs = data["jobs"]["nodes"].as_array();
+            let mut list: Vec<Runner> = list.iter().map(|r| runner(r, jobs)).collect();
+            list.sort_by(|a, b| a.state.cmp(&b.state).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            out.runners = Some(list);
+            out.own_runners = !admin;
+        }
+    }
+    let filter = match &server.pipelines {
+        Pipelines::None => return Ok(out),
+        Pipelines::All => String::new(),
+        Pipelines::Auto if admin => String::new(),
+        Pipelines::Auto | Pipelines::Member => {
+            out.own_projects = true;
+            "membership:true,".into()
+        }
+        // Checked when the settings were read: letters, digits and "/._-" only.
+        Pipelines::Projects(list) => {
+            let list: Vec<String> = list.iter().map(|p| format!("\"{p}\"")).collect();
+            format!("fullPaths:[{}],", list.join(","))
+        }
+    };
+    let (list, more) = projects(&filter, ask)?;
+    (out.projects, out.more_projects) = (Some(list), more);
+    Ok(out)
+}
+
+/// The projects with a pipeline that waits or runs, the busiest first; and whether there are more
+/// projects than were asked about.
+fn projects(filter: &str, ask: &mut impl Ask) -> Result<(Vec<Project>, bool), Failure> {
+    let mut found = Vec::new();
+    let mut after = String::new();
+    let mut page = PAGE;
+    let mut asked = 0;
+    let more = loop {
+        let query = format!(
+            "{{projects({filter}first:{page}{after}){{pageInfo{{hasNextPage endCursor}} nodes{{fullPath \
+             running:pipelines(status:RUNNING){{count}} pending:pipelines(status:PENDING){{count}}}}}}}}"
+        );
+        asked += 1;
+        let data = match ask.ask(&query) {
+            // Too much for one request (the limit is lower for some logins): in smaller parts.
+            Err(Failure::Other(e)) if e.contains("complexity") && page > SMALL_PAGE => {
+                page = SMALL_PAGE;
+                continue;
+            }
+            answer => answer?,
+        };
+        let list = data["projects"]["nodes"].as_array().ok_or_else(|| other("the projects can't be read"))?;
+        found.extend(list.iter().filter_map(|p| {
+            let count = |key: &str| p[key]["count"].as_u64().unwrap_or(0);
+            let project = Project {
+                path: p["fullPath"].as_str()?.to_string(),
+                pending: count("pending"),
+                running: count("running"),
+            };
+            (project.pending + project.running > 0).then_some(project)
+        }));
+        let info = &data["projects"]["pageInfo"];
+        // The cursor goes back into a query: only as the server makes them (Base64).
+        let cursor = info["endCursor"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c)));
+        match cursor.filter(|_| info["hasNextPage"].as_bool() == Some(true)) {
+            None => break false,
+            Some(_) if asked >= MAX_PAGES => break true,
+            Some(c) => after = format!(",after:\"{c}\""),
+        }
+    };
+    found.sort_by(|a, b| (b.pending + b.running).cmp(&(a.pending + a.running)).then_with(|| a.path.cmp(&b.path)));
+    Ok((found, more))
+}
+
+fn runner(r: &Value, jobs: Option<&Vec<Value>>) -> Runner {
+    let text = |key: &str| r[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let name = text("description").map(String::from);
+    let state = match text("status") {
+        _ if r["paused"].as_bool() == Some(true) => RunnerState::Paused,
+        Some("NEVER_CONTACTED") => RunnerState::Never,
+        Some("OFFLINE" | "STALE") => RunnerState::Offline,
+        _ if text("jobExecutionStatus") == Some("ACTIVE") => RunnerState::Active,
+        _ => RunnerState::Idle,
+    };
+    let count = |list: &Vec<Value>| list.iter().filter(|j| !r["id"].is_null() && j["runner"]["id"] == r["id"]).count();
+    Runner {
+        name: name.unwrap_or_else(|| format!("runner {}", text("shortSha").unwrap_or("?"))),
+        state,
+        jobs: jobs.map(count).filter(|n| *n > 0),
+        seen: text("contactedAt").map(String::from),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Answers one after the other, and what was asked.
+    #[derive(Default)]
+    pub struct Fake {
+        pub answers: Vec<Result<Value, Failure>>,
+        pub asked: Vec<String>,
+    }
+
+    impl Ask for Fake {
+        fn ask(&mut self, query: &str) -> Result<Value, Failure> {
+            self.asked.push(query.to_string());
+            self.answers.remove(0)
+        }
+    }
+
+    pub fn server(rest: &str) -> Server {
+        let text = format!(r#"{{"servers":[{{"forge":"gitlab","host":"gitlab.example.com"{rest}}}]}}"#);
+        crate::config::parse(&text).unwrap().servers.remove(0)
+    }
+
+    pub fn runner_json(id: u32, name: &str, status: &str, job: &str, paused: bool) -> Value {
+        json!({ "id": format!("gid://gitlab/Ci::Runner/{id}"), "description": name, "shortSha": "abc", "status": status,
+            "paused": paused, "jobExecutionStatus": job, "contactedAt": "2026-12-20T08:00:00Z" })
+    }
+
+    fn page(list: &[(&str, u64, u64)], next: Option<&str>) -> Value {
+        let nodes: Vec<Value> = list
+            .iter()
+            .map(|(p, w, r)| json!({ "fullPath": p, "pending": { "count": w }, "running": { "count": r } }))
+            .collect();
+        json!({ "projects": { "nodes": nodes, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next } } })
+    }
+
+    #[test]
+    fn an_administrator_sees_everything() {
+        let runners = json!([
+            runner_json(1, "old", "OFFLINE", "IDLE", false),
+            runner_json(2, "build-2", "ONLINE", "IDLE", false),
+            runner_json(3, "docker", "OFFLINE", "IDLE", true),
+            runner_json(4, "build-1", "ONLINE", "ACTIVE", false),
+            runner_json(5, "", "NEVER_CONTACTED", "IDLE", false),
+        ]);
+        let job = json!({ "runner": { "id": "gid://gitlab/Ci::Runner/4" } });
+        let mut fake = Fake {
+            answers: vec![
+                Ok(json!({ "runners": { "nodes": runners }, "jobs": { "nodes": [job, job, { "runner": null }] },
+                    "currentUser": { "runners": { "nodes": [] } } })),
+                Ok(page(&[("g/quiet", 0, 0), ("g/app", 0, 1)], Some("eyJpZCI6IjEifQ=="))),
+                Ok(page(&[("g/web", 1, 2)], None)),
+            ],
+            ..Fake::default()
+        };
+        let s = status(&server(""), &mut fake).unwrap();
+        let list: Vec<(String, RunnerState, Option<usize>)> =
+            s.runners.unwrap().into_iter().map(|r| (r.name, r.state, r.jobs)).collect();
+        use RunnerState::*;
+        let want = [
+            ("build-1", Active, Some(2)),
+            ("build-2", Idle, None),
+            ("docker", Paused, None),
+            ("old", Offline, None),
+            ("runner abc", Never, None),
+        ];
+        assert_eq!(list, want.map(|(n, s, j)| (n.to_string(), s, j)));
+        let projects: Vec<String> = s.projects.unwrap().into_iter().map(|p| p.path).collect();
+        assert_eq!(projects, ["g/web", "g/app"]);
+        assert_eq!((s.own_runners, s.own_projects, s.more_projects), (false, false, false));
+        assert!(!fake.asked[1].contains("membership") && fake.asked[2].contains(r#"after:"eyJpZCI6IjEifQ==""#));
+        assert!(fake.asked.iter().all(|q| q.starts_with('{') && !q.contains("mutation")));
+    }
+
+    #[test]
+    fn everyone_else_sees_their_own() {
+        let mine = json!([runner_json(7, "mine", "ONLINE", "ACTIVE", false)]);
+        let first = json!({ "runners": null, "jobs": null, "currentUser": { "runners": { "nodes": mine } } });
+        let mut fake = Fake { answers: vec![Ok(first.clone()), Ok(page(&[], None))], ..Fake::default() };
+        let s = status(&server(""), &mut fake).unwrap();
+        assert_eq!((s.own_runners, s.own_projects, s.runners.unwrap()[0].jobs), (true, true, None));
+        assert!(fake.asked[1].contains("membership:true"));
+        // Asked for all of them, it says why not instead of showing less.
+        let mut fake = Fake { answers: vec![Ok(first)], ..Fake::default() };
+        assert!(
+            matches!(status(&server(r#","runners":"all""#), &mut fake), Err(Failure::Other(e)) if e.contains("administrator"))
+        );
+        let mut fake = Fake { answers: vec![Ok(json!({ "currentUser": null }))], ..Fake::default() };
+        assert!(matches!(status(&server(""), &mut fake), Err(Failure::Other(e)) if e.contains("not logged in")));
+    }
+
+    /// A token without the right to read runners gets empty lists and no error: that's no
+    /// administrator, so not every project of the server is asked about.
+    #[test]
+    fn an_empty_list_is_no_administrators() {
+        let nothing = json!({ "nodes": [] });
+        let first = json!({ "runners": nothing, "jobs": nothing, "currentUser": { "runners": nothing } });
+        let mut fake = Fake { answers: vec![Ok(first), Ok(page(&[("g/a", 1, 0)], None))], ..Fake::default() };
+        let s = status(&server(""), &mut fake).unwrap();
+        assert_eq!((s.runners, s.own_runners, s.own_projects), (Some(Vec::new()), true, true));
+        assert!(fake.asked[1].contains("membership:true"));
+    }
+
+    #[test]
+    fn asks_only_what_the_settings_say() {
+        let run = |rest: &str, answers: Vec<Value>| {
+            let mut fake = Fake { answers: answers.into_iter().map(Ok).collect(), ..Fake::default() };
+            let s = status(&server(rest), &mut fake).unwrap();
+            (s, fake.asked)
+        };
+        let user = json!({ "currentUser": { "runners": { "nodes": [] } } });
+        let (s, asked) = run(r#","runners":"mine","pipelines":"none""#, vec![user]);
+        assert!(
+            s.projects.is_none() && s.runners == Some(Vec::new()) && asked.len() == 1 && !asked[0].contains("jobs")
+        );
+        let (s, asked) = run(r#","runners":"none","pipelines":["g/web"]"#, vec![page(&[("g/web", 1, 0)], None)]);
+        assert!(s.runners.is_none() && s.projects.unwrap().len() == 1 && !s.own_projects);
+        assert!(asked.len() == 1 && asked[0].contains(r#"fullPaths:["g/web"]"#));
+        // Whether it's an administrator decides which projects are meant.
+        let admin = json!({ "runners": { "nodes": [runner_json(1, "a", "ONLINE", "IDLE", false)] }, "currentUser": { "runners": null } });
+        let (s, asked) = run(r#","runners":"none""#, vec![admin, page(&[], None)]);
+        assert!(s.runners.is_none() && !s.own_projects && asked[0].contains("first:1)"));
+        let (_, asked) = run(r#","runners":"none","pipelines":"all""#, vec![page(&[], None)]);
+        assert!(asked.len() == 1 && !asked[0].contains("membership"));
+    }
+
+    #[test]
+    fn too_much_at_once_is_asked_in_parts_and_has_an_end() {
+        let rest = r#","runners":"none","pipelines":"all""#;
+        let complex = Failure::Other("Query has complexity of 306, which exceeds max complexity of 250".into());
+        let mut fake = Fake { answers: vec![Err(complex.clone()), Ok(page(&[], None))], ..Fake::default() };
+        status(&server(rest), &mut fake).unwrap();
+        assert!(fake.asked[0].contains("first:100") && fake.asked[1].contains("first:20"));
+        let mut fake = Fake { answers: vec![Err(complex.clone()), Err(complex)], ..Fake::default() };
+        assert!(status(&server(rest), &mut fake).is_err());
+        let mut fake =
+            Fake { answers: (0..20).map(|_| Ok(page(&[("g/a", 1, 0)], Some("abc")))).collect(), ..Fake::default() };
+        assert!(status(&server(rest), &mut fake).unwrap().more_projects);
+        assert_eq!(fake.asked.len(), MAX_PAGES);
+        // A cursor that isn't one doesn't get into a query.
+        let mut fake = Fake { answers: vec![Ok(page(&[], Some("a\"){x}")))], ..Fake::default() };
+        assert!(!status(&server(rest), &mut fake).unwrap().more_projects);
+    }
+
+    #[test]
+    fn reads_what_glab_writes() {
+        let http = |status: &str, headers: &str, body: &str| {
+            format!("HTTP/2.0 {status}\r\nServer: web\r\n{headers}\r\n{body}")
+        };
+        let read = |out: &str, err: &str| answer(out, err, 1000);
+        assert_eq!(read(&http("200 OK", "", r#"{"data":{"a":1}}"#), ""), Ok(json!({ "a": 1 })));
+        // glab adds the error behind the JSON; what the login may see counts all the same.
+        let part = r#"{"errors":[{"message":"not yours"}],"data":{"runners":null,"b":2}}glab: not yours"#;
+        assert_eq!(read(&http("200 OK", "", part), "").unwrap()["b"], 2);
+        let none = r#"{"errors":[{"message":"Field 'nope' doesn't exist"}]}glab: Field"#;
+        assert_eq!(read(&http("200 OK", "", none), ""), Err(other("Field 'nope' doesn't exist")));
+        assert_eq!(read(&http("200 OK", "", "<html>"), ""), Err(other("an answer without data")));
+        assert_eq!(
+            read(&http("404 Not Found", "", r#"{"message":"404 Not Found"}"#), ""),
+            Err(other("404: 404 Not Found"))
+        );
+        assert_eq!(read(&http("502 Bad Gateway", "", "<html>"), ""), Err(other("502: no reason given")));
+        assert!(
+            matches!(read(&http("401 Unauthorized", "", "{}"), ""), Err(Failure::Other(e)) if e.contains("logged in"))
+        );
+        assert_eq!(read("", "\nlocked: gitlab isn't unlocked\n\n"), Err(other("locked: gitlab isn't unlocked")));
+        assert_eq!(read("", "glab: no such host"), Err(other("no such host")));
+        assert_eq!(read("HTTP/2.0 huh\n\n{}", ""), Err(other("no answer")));
+        // The rate limit, with how long to wait when it says so.
+        let limited = |headers: &str| read(&http("429 Too Many Requests", headers, "Retry later"), "");
+        assert_eq!(limited("Retry-After: 42\r\n"), Err(Failure::Limited(Some(42))));
+        assert_eq!(limited("retry-after: 42\r\nRateLimit-Reset: 5000\r\n"), Err(Failure::Limited(Some(42))));
+        assert_eq!(limited("RateLimit-Reset: 1300\r\n"), Err(Failure::Limited(Some(300))));
+        assert_eq!(limited("RateLimit-Reset: 900\r\n"), Err(Failure::Limited(None)));
+        assert_eq!(limited("Retry-After: soon\r\n"), Err(Failure::Limited(None)));
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_says_so() {
+        let s = server(r#","command":["trayward-no-such-program.exe","glab"]"#);
+        let e = Glab::new(&s).ok().unwrap().ask("{a}").unwrap_err();
+        assert_eq!(e, other("trayward-no-such-program.exe: program not found"));
+    }
+}

@@ -179,6 +179,10 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     each on Sundays; not a required check (it doesn't run on every pull request). It also
     counts for OpenSSF Scorecard's Fuzzing check, which looks for `libfuzzer_sys` in the
     Rust files.
+- **Add-ons** (`addons/trayward-ci/`): a workspace of its own with its own `Cargo.lock` and version, so
+  the app's crates, exe and releases don't change with it. It builds the app's core, so both lock
+  files move together: Dependabot has the two folders in one entry. ci.yaml's jobs "Rust", "Core on
+  Linux" and "Rust dependencies" check it with the app; the scripts and hooks name it beside it.
 - **Rulesets** (set up in GitHub, not in the repository) on `main`:
   - `main`: pull requests only, squash, signed and linear history, no force push or
     deletion, and the five job names of ci.yaml and pull-request.yaml ("Lint and

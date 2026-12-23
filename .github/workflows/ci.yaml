@@ -146,6 +146,14 @@ jobs:
           sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" coverage/rust-linux/lcov.info
           grep -m 3 '^SF:' coverage/rust-linux/lcov.info
 
+      # The add-on (addons/trayward-ci), a workspace of its own, with a report of its own
+      - name: The add-on trayward-ci
+        run: |
+          cargo clippy --manifest-path addons/trayward-ci/Cargo.toml --all-targets --locked -- -D warnings
+          cargo llvm-cov --manifest-path addons/trayward-ci/Cargo.toml --locked --lcov --output-path coverage/rust-linux/trayward-ci.info
+          sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" coverage/rust-linux/trayward-ci.info
+          grep '^SF:' coverage/rust-linux/trayward-ci.info
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -182,7 +190,9 @@ jobs:
           tool: cargo-deny@0.21.0
 
       - name: cargo-deny
-        run: cargo-deny --locked --workspace check
+        run: |
+          cargo-deny --locked --workspace check
+          cargo-deny --config deny.toml --manifest-path addons/trayward-ci/Cargo.toml --locked check
 
       # The release attaches the crates' license texts: each crate must ship one
       - name: Third-party licenses
@@ -222,9 +232,16 @@ jobs:
         run: |
           cargo fmt --check
           cargo fmt --manifest-path fuzz/Cargo.toml --check # its own workspace
+          cargo fmt --manifest-path addons/trayward-ci/Cargo.toml --check # and this one
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The add-on (addons/trayward-ci), a workspace of its own. Its coverage is measured on Linux
+      - name: The add-on trayward-ci
+        run: |
+          cargo clippy --manifest-path addons/trayward-ci/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path addons/trayward-ci/Cargo.toml --locked
 
       # Then the checks before Trayward types into a terminal, against a real console: a Node
       # program stands in for Claude Code (terminal.rs). Each attaches the test process to
@@ -374,9 +391,9 @@ jobs:
         id: coverage
         if: steps.target.outputs.args
         run: |
-          # Windows' (the app, the core) and Linux's (the core, the Linux app), as one list
+          # Windows' (the app, the core) and Linux's (the core, the Linux app; the add-on), as one list
           reports=()
-          for report in coverage/rust/lcov.info coverage/rust-linux/lcov.info; do
+          for report in coverage/rust/lcov.info coverage/rust-linux/lcov.info coverage/rust-linux/trayward-ci.info; do
             if [ -f "$report" ]; then
               sed -i "s|^SF:\([^/]\)|SF:$GITHUB_WORKSPACE/\1|" "$report"
               grep -m 2 '^SF:' "$report"

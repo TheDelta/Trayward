@@ -396,6 +396,8 @@ automation:
 - Switch it on in Settings → **Extensions** → **Your custom extensions**; each
   extension's file then has its own switch. The format:
   [docs/extensions.md](docs/extensions.md).
+- One is here to build: [trayward-ci](addons/trayward-ci/README.md) shows your GitLab's CI runners
+  and pipelines.
 
 ## 🤝 Other agents: Codex and Copilot (untested)
 
