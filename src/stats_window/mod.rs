@@ -2050,6 +2050,26 @@ mod tests {
         assert_eq!(count(&render(None, &view(&m, &page, &data)).unwrap(), |a| matches!(a, Action::Go(_))), MAX_ROWS);
     }
 
+    /// A project's sessions with the same title each open their own page.
+    #[test]
+    fn sessions_with_the_same_title_open_their_own_page() {
+        let m = model(false);
+        let page = Page::Project { name: "shop".into(), period: Period::Week };
+        let mut o = overview(Period::Week);
+        o.top.iter_mut().for_each(|s| s.title = "Fix the cart".into());
+        let ids: Vec<String> = o.top.iter().map(|s| s.id.clone()).collect();
+        let data = Data::Overview(Box::new(o));
+        let layout = render(None, &view(&m, &page, &data)).unwrap();
+        let opened: Vec<&String> = layout
+            .hits
+            .iter()
+            .filter(|h| h.tag && h.desc.name.starts_with("Fix the cart"))
+            .filter_map(|h| if let Action::Go(Page::Session(id)) = &h.action { Some(id) } else { None })
+            .collect();
+        // In the card of the project's sessions, and in the list of the biggest ones.
+        assert_eq!(opened, ids.iter().chain(&ids).collect::<Vec<_>>());
+    }
+
     #[test]
     fn draws_at_150_percent_and_in_german() {
         let m = model(true);

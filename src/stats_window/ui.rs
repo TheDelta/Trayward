@@ -287,7 +287,7 @@ impl Ui<'_> {
     }
 
     /// A ranked list: name, a bar for the share of the largest, and the value.
-    /// Rows with an action are clickable.
+    /// Rows with an action (by the row's index: two can have the same name) are clickable.
     #[allow(clippy::too_many_arguments, reason = "position, width, items, rows, and two closures")]
     pub(super) fn ranked(
         &self,
@@ -297,7 +297,7 @@ impl Ui<'_> {
         items: &[(String, f64)],
         rows: usize,
         fmt: impl Fn(f64) -> String,
-        action: impl Fn(&str) -> Option<Action>,
+        action: impl Fn(usize) -> Option<Action>,
     ) -> Result<f32> {
         let max = items.first().map_or(1.0, |(_, v)| v.max(1.0));
         let mut y = y;
@@ -315,9 +315,9 @@ impl Ui<'_> {
                 value_w = value_w.max(self.text(&fmt(*v), 12.0, true, None)?.width);
             }
         }
-        for (name, v) in items.iter().take(rows) {
+        for (i, (name, v)) in items.iter().take(rows).enumerate() {
             let said = || format!("{name}: {}", fmt(*v));
-            let hovered = action(name).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a, said()));
+            let hovered = action(i).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a, said()));
             if let Some(c) = self.c {
                 let value = self.text(&fmt(*v), 12.0, true, None)?;
                 let name_t = self.text(name, 12.0, false, Some(w * 0.42))?;
