@@ -145,6 +145,8 @@ function row(v) {
     about: text(v.about),
     value: text(v.value),
     tone: tone(v.tone),
+    // Numbers side by side, each in its own tone; they stand for the value.
+    counts: list(v.counts, said),
     below: text(v.below),
     bar: bar ? { fill: share(v.bar.fill), tone: tone(v.bar.tone) } : null,
   };

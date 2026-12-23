@@ -234,7 +234,22 @@ const flyout = {
     { rule: true },
     { label: "Backup", heading: true },
   ],
-  sections: [{ title: "Backup", rows: [{ label: "Photos", value: "64%", bar: { fill: 0.64 } }] }],
+  sections: [
+    {
+      title: "Backup",
+      rows: [
+        { label: "Photos", value: "64%", bar: { fill: 0.64 } },
+        {
+          label: "Pipelines",
+          counts: [
+            { text: "3 pending", tone: "warn" },
+            { text: "5 running", tone: "x" },
+            { text: 5 },
+          ],
+        },
+      ],
+    },
+  ],
 };
 
 test("reads the flyout the app sends", () => {
@@ -256,6 +271,10 @@ test("reads the flyout the app sends", () => {
     ["Backup", null, "plain", false, true],
   ]);
   assert.deepEqual(f.sections[0].rows[0].bar, { fill: 0.64, tone: "plain" });
+  assert.deepEqual(f.sections[0].rows[1].counts, [
+    { text: "3 pending", tone: "warn", id: null },
+    { text: "5 running", tone: "plain", id: null },
+  ]);
 });
 
 test("snoozing gets a submenu beside More, not inside it", () => {
@@ -291,6 +310,7 @@ test("what isn't as expected in the flyout is left out", () => {
   const [s] = f.sessions.rows;
   assert.deepEqual([s.state, s.id, s.live, s.missed], ["idle", null, null, null]);
   assert.deepEqual([f.sections[0].rows[0].icon, f.sections[0].rows[0].dot], [null, "good"]);
+  assert.deepEqual(f.sections[0].rows[0].counts, []);
   for (const v of ["x", 7, null, {}])
     assert.equal(parseStatus(JSON.stringify({ flyout: v })).flyout, null);
   // Never endless.

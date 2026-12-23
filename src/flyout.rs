@@ -861,13 +861,19 @@ pub fn render<'a>(
         y = mine(&g, &mut hits, pal, &m.mine, m.now, y)?;
     }
 
+    // The user's own extensions, those that belong with the requests first (a CI server's, say).
+    let after_changes = |e: &&crate::extensions::Extension| e.position == crate::extensions::Position::AfterChanges;
+    for e in m.extensions.iter().filter(after_changes) {
+        y = extension(&g, &hits, pal, e, m.now, y)?;
+    }
+
     // The session mailbox, once its folder is known (the settings say where it's looked for).
     if let Some(mail) = m.mailbox.as_ref().filter(|m| m.root.is_some()) {
         y = mailbox(&g, &mut hits, pal, mail, m.now, y)?;
     }
 
-    // The user's own extensions.
-    for e in &m.extensions {
+    // The user's own extensions that say no place.
+    for e in m.extensions.iter().filter(|e| !after_changes(e)) {
         y = extension(&g, &hits, pal, e, m.now, y)?;
     }
 
@@ -1572,10 +1578,22 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], no
     Ok(y)
 }
 
-/// One of the user's own extensions: its label as the heading (with how long
-/// its file hasn't changed, when that's longer than it said is fine), then its
-/// rows: a label, and a text, a time or a bar. Only to read: nothing in it
-/// can be clicked. Returns where it ends.
+/// The colour a state of an extension's row stands for; plain is as `plain` says.
+fn state_ink(pal: &Palette, state: crate::extensions::State, plain: crate::theme::Color) -> crate::theme::Color {
+    use crate::extensions::State;
+    match state {
+        State::Plain => plain,
+        State::Ok => pal.done,
+        State::Warn => pal.warn,
+        State::Bad => pal.crit,
+        State::Busy => pal.working,
+        State::Off => pal.text_dim,
+    }
+}
+
+/// One of the user's own extensions: its label as the heading (after its logo, and with how long
+/// its file hasn't changed, when that's longer than it said is fine), then its rows. Only to
+/// read: nothing in it can be clicked. Returns where it ends.
 fn extension(
     g: &gfx::Gfx,
     hits: &Hits,
@@ -1584,7 +1602,7 @@ fn extension(
     now: i64,
     mut y: f32,
 ) -> Result<f32> {
-    use crate::extensions::{State, Value};
+    const LOGO: f32 = 15.0;
     let inner = WIDTH - 2.0 * PAD;
     let c = hits.canvas;
     y += 6.0;
@@ -1592,47 +1610,120 @@ fn extension(
         c.fill_rect(PAD, y, inner, 1.0, pal.divider);
     }
     y += 1.0 + 12.0;
-    let head = g.text(&e.label, 14.0, SEMIBOLD, Some(inner * 0.6))?;
     let stale = e.stale_note(now);
+    let note = stale.as_ref().map(|n| g.text(n, 12.0, NORMAL, None)).transpose()?;
+    let indent = if e.icon.is_some() { LOGO + 7.0 } else { 0.0 };
+    let room = inner - indent - note.as_ref().map_or(0.0, |n| n.width + 12.0);
+    let head = g.text(&e.label, 14.0, SEMIBOLD, Some(room))?;
     if let Some(c) = c {
-        c.text(&head, PAD, y, pal.text);
-    }
-    if let Some(note) = &stale {
-        let note = g.text(note, 12.0, NORMAL, None)?;
-        if let Some(c) = c {
-            c.text(&note, WIDTH - PAD - note.width, y + (head.height - note.height) / 2.0, pal.warn);
+        if let Some(forge) = e.icon {
+            crate::logo::draw(c, forge, PAD, y + (head.height - LOGO) / 2.0, LOGO, pal);
+        }
+        c.text(&head, PAD + indent, y, pal.text);
+        if let Some(note) = &note {
+            c.text(note, WIDTH - PAD - note.width, y + (head.height - note.height) / 2.0, pal.warn);
         }
     }
     y += head.height + 6.0;
-    for row in &e.flyout {
-        let label = g.text(&row.label, 13.0, NORMAL, Some(inner * 0.45))?;
-        let value = g.text(&row.text(now), 12.0, NORMAL, Some(inner - label.width - 12.0))?;
-        // Out of date: all of it dim, as it may no longer be so.
-        let ink = match row.state {
-            _ if stale.is_some() => pal.text_dim,
-            State::Plain => pal.text_dim,
-            State::Ok => pal.done,
-            State::Warn => pal.warn,
-            State::Bad => pal.crit,
-        };
-        if let Some(c) = c {
-            c.text(&label, PAD, y, if stale.is_some() { pal.text_dim } else { pal.text });
-            c.text(&value, WIDTH - PAD - value.width, y + (label.height - value.height).max(0.0) / 2.0, ink);
-        }
-        y += label.height.max(value.height) + 4.0;
-        if let Value::Progress { fraction, .. } = row.value {
-            if let Some(c) = c {
-                c.fill_round_rect(PAD, y, inner, 4.0, 2.0, pal.track);
-                let bar = if row.state == State::Plain && stale.is_none() { pal.accent } else { ink };
-                if fraction > 0.0 {
-                    c.fill_round_rect(PAD, y, (inner * fraction as f32).max(4.0), 4.0, 2.0, bar);
-                }
-            }
-            y += 4.0 + 4.0;
-        }
-        y += 2.0;
+    for (i, row) in e.flyout.iter().enumerate() {
+        y = extension_row(g, c, pal, row, stale.is_some(), i == 0, now, y)?;
     }
     Ok(y)
+}
+
+/// A row of an extension: its label, and on the right what it says. Out of date (`stale`), all
+/// of it is dim, as it may no longer be so. Returns where it ends.
+#[allow(clippy::too_many_arguments, reason = "the drawing's own state, then the row and how it shows")]
+fn extension_row(
+    g: &gfx::Gfx,
+    c: Option<&Canvas>,
+    pal: &Palette,
+    row: &crate::extensions::Row,
+    stale: bool,
+    first: bool,
+    now: i64,
+    mut y: f32,
+) -> Result<f32> {
+    use crate::extensions::{State, Value};
+    /// A status's dot, and what's after it.
+    const DOT: f32 = 14.0;
+    const GAP: f32 = 12.0;
+    let inner = WIDTH - 2.0 * PAD;
+    let right = WIDTH - PAD;
+    let color = |state| if stale { pal.text_dim } else { state_ink(pal, state, pal.text_dim) };
+    let text = if stale { pal.text_dim } else { pal.text };
+    if let Value::Group(value) = &row.value {
+        // Its heading, set off from the rows before it.
+        y += if first { 0.0 } else { 6.0 };
+        let label = g.text(&row.label, 12.0, SEMIBOLD, Some(inner * 0.6))?;
+        let value = g.text(value, 12.0, NORMAL, Some(inner - label.width - GAP))?;
+        if let Some(c) = c {
+            c.text(&label, PAD, y, pal.text_dim);
+            c.text(&value, right - value.width, y, color(row.state));
+        }
+        return Ok(y + label.height.max(value.height) + 4.0);
+    }
+    let indent = if matches!(row.value, Value::Status { .. }) { DOT } else { 0.0 };
+    let label = g.text(&row.label, 13.0, NORMAL, Some(inner * 0.45 - indent))?;
+    let room = inner - indent - label.width - GAP;
+    let mut height = label.height;
+    if let Some(c) = c {
+        c.text(&label, PAD + indent, y, text);
+    }
+    // What's on the right, from left to right: each with its colour, and a dot before it or not.
+    let mut parts = Vec::new();
+    match &row.value {
+        Value::Counts(counts) => {
+            let each = (room + GAP) / counts.len().max(1) as f32 - GAP - DOT + 4.0;
+            for n in counts {
+                let state = n.shown_state();
+                let ink = if state == State::Plain && !stale { pal.text } else { color(state) };
+                parts.push((g.text(&n.text(), 12.0, NORMAL, Some(each))?, ink, true));
+            }
+        }
+        Value::Status { word, .. } => {
+            let word = g.text(word, 12.0, NORMAL, Some(room))?;
+            let more = row.more(now);
+            let left = room - word.width - GAP / 2.0;
+            parts.push((word, color(row.state), false));
+            if !more.is_empty() && left > 20.0 {
+                parts.push((g.text(&more, 12.0, NORMAL, Some(left))?, pal.text_dim, false));
+            }
+            if let Some(c) = c {
+                c.fill_circle(PAD + 4.0, y + label.height / 2.0, 4.0, color(row.state));
+            }
+        }
+        _ => parts.push((g.text(&row.text(now), 12.0, NORMAL, Some(room))?, color(row.state), false)),
+    }
+    let mut x = right;
+    for (part, ink, dot) in parts.iter().rev() {
+        height = height.max(part.height);
+        x -= part.width;
+        if let Some(c) = c {
+            c.text(part, x, y + (label.height - part.height).max(0.0) / 2.0, *ink);
+        }
+        if *dot {
+            x -= DOT - 4.0;
+            if let Some(c) = c {
+                c.fill_circle(x + 3.0, y + label.height / 2.0, 3.0, *ink);
+            }
+            x -= GAP;
+        } else {
+            x -= GAP / 2.0;
+        }
+    }
+    y += height + 4.0;
+    if let Value::Progress { fraction, .. } = row.value {
+        if let Some(c) = c {
+            c.fill_round_rect(PAD, y, inner, 4.0, 2.0, pal.track);
+            let bar = if row.state == State::Plain && !stale { pal.accent } else { color(row.state) };
+            if fraction > 0.0 {
+                c.fill_round_rect(PAD, y, (inner * fraction as f32).max(4.0), 4.0, 2.0, bar);
+            }
+        }
+        y += 4.0 + 4.0;
+    }
+    Ok(y + 2.0)
 }
 
 /// The session mailbox: a heading with what's unread, a row per inbox with
@@ -2428,6 +2519,8 @@ mod tests {
             id: "backup".into(),
             label: "Backup".into(),
             description: String::new(),
+            icon: None,
+            position: crate::extensions::Position::Last,
             tooltip: Vec::new(),
             flyout: vec![
                 row("Photos", Value::Progress { fraction: 0.4, text: "40%".into() }, State::Plain),
@@ -2439,6 +2532,66 @@ mod tests {
             stale_after: Some(600),
             changed,
         }
+    }
+
+    /// A CI server's extension: numbers, headings, and how each runner stands.
+    fn ci(changed: i64) -> crate::extensions::Extension {
+        let file = r#"{"version":1,"id":"ci","label":"GitLab · gitlab.example.com","icon":"gitlab",
+            "position":"after-changes","stale_after":180,"flyout":[
+            {"type":"counts","label":"Pipelines","value":[
+                {"label":"pending","value":3,"state":"warn"},{"label":"running","value":5,"state":"busy"}]},
+            {"type":"group","label":"Runners","value":"4 active · 2 idle"},
+            {"type":"status","label":"build-1","value":"active","detail":"2 jobs","state":"busy"},
+            {"type":"status","label":"build-2","value":"idle","state":"ok"},
+            {"type":"status","label":"docker","value":"paused","state":"off"},
+            {"type":"status","label":"old-runner","value":"offline","since":"2026-01-01T00:00:00Z","state":"bad"},
+            {"type":"group","label":"Projects"},
+            {"type":"counts","label":"group/web","value":[
+                {"label":"pending","value":1,"state":"warn"},{"label":"running","value":0,"state":"busy"}]},
+            {"type":"counts","label":"group/app","value":[{"label":"open","value":2}]}]}"#;
+        crate::extensions::parse(file, changed).unwrap()
+    }
+
+    /// Those that belong with the requests come right after them, the others after the mailbox.
+    #[test]
+    fn an_extension_shows_where_it_says() {
+        i18n::set(Choice::English);
+        let mailbox = |m: &Model| {
+            let hits = render(None, m, None, None, &View::default()).unwrap().hits;
+            hits.iter().find(|h| matches!(h.action, Action::Folder(_))).unwrap().y
+        };
+        let base = Model { mailbox: Some(mail()), ..model() };
+        let y = mailbox(&base);
+        let last = Model { extensions: vec![extension(NOW)], ..base.clone() };
+        assert_eq!(mailbox(&last), y, "under the mailbox");
+        let first = Model { extensions: vec![extension(NOW), ci(NOW)], ..base };
+        assert!(mailbox(&first) > y + 200.0, "above it: {} {y}", mailbox(&first));
+    }
+
+    /// Every kind of row, in every colour, light and dark, up to date and not; nothing of it is
+    /// cut that fits, and numbers with long labels share the room there is.
+    #[test]
+    fn a_ci_servers_extension_is_drawn() {
+        i18n::set(Choice::English);
+        let long = crate::extensions::parse(
+            r#"{"version":1,"id":"l","label":"L","flyout":[{"type":"counts","label":"A project with a long name in it","value":[
+                {"label":"waiting for a runner","value":123456},{"label":"waiting for approval","value":123456},
+                {"label":"running right now","value":123456},{"label":"failed","value":123456,"state":"bad"}]}]}"#,
+            NOW,
+        )
+        .unwrap();
+        gfx::take_cut();
+        for dark in [true, false] {
+            let m = Model { dark, extensions: vec![ci(NOW), ci(NOW - 7200)], ..model() };
+            drawn(&m, None, &View::default());
+            let cut = gfx::take_cut();
+            assert!(
+                !cut.iter().any(|c| c.contains("pending") || c.contains("jobs") || c.contains("GitLab")),
+                "{cut:?}"
+            );
+        }
+        drawn(&Model { extensions: vec![long], ..model() }, None, &View::default());
+        assert!(gfx::take_cut().iter().any(|c| c.contains("waiting for a runner")));
     }
 
     /// A newer release than this one.

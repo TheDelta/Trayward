@@ -577,7 +577,9 @@ export class Flyout {
         }),
       );
     else line.add_child(spacer());
-    if (r.value) line.add_child(fixed(r.value, `trayward-small trayward-gap trayward-t-${r.tone}`));
+    const values = r.counts.length > 0 ? r.counts : [{ text: r.value, tone: r.tone }];
+    for (const v of values)
+      if (v.text) line.add_child(fixed(v.text, `trayward-small trayward-gap trayward-t-${v.tone}`));
     one.add_child(line);
     if (r.below) one.add_child(label(r.below, "trayward-small trayward-under trayward-t-dim"));
     if (r.bar) one.add_child(bar(r.bar.fill, r.bar.tone));

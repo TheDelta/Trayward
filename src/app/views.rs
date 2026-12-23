@@ -814,6 +814,8 @@ fn extension_look(row: &extensions::Row) -> tip::Look {
         State::Ok => tip::Ink::Good,
         State::Warn => tip::Ink::Warn,
         State::Bad => tip::Ink::Bad,
+        State::Busy => tip::Ink::Busy,
+        State::Off => tip::Ink::Dim,
     };
     let bar = match row.value {
         extensions::Value::Progress { fraction, .. } => Some(fraction as f32),

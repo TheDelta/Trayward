@@ -5,7 +5,7 @@
 use crate::i18n::{f, t, tr};
 use crate::prefs::Monitor;
 use std::path::PathBuf;
-use trayward_core::extensions::{Extension, Row as ExtensionRow};
+use trayward_core::extensions::{Extension, Position, Row as ExtensionRow, Value as ExtensionValue};
 use trayward_core::gpg::Countdown;
 use trayward_core::mailbox;
 use trayward_core::sessions::Status;
@@ -222,17 +222,12 @@ pub fn build(s: &State) -> View {
         menu.push(Entry::Info(t("Your merge and pull requests").to_string()));
         menu.extend(s.mine.iter().map(|c| Entry::Action(c.line.clone(), Action::Link(c.url.clone()))));
     }
+    menu.extend(extension_entries(s, Position::AfterChanges));
     if let Some(mail) = s.mailbox {
         menu.push(Entry::Separator);
         menu.extend(mailbox_entries(mail, s.now));
     }
-    // The user's own extensions, each under a line and its label, as in the flyout: text to
-    // read, nothing that opens, runs or sends.
-    for e in s.extensions.iter().filter(|e| !e.flyout.is_empty()) {
-        menu.push(Entry::Separator);
-        menu.push(Entry::Info(extension_heading(e, s.now)));
-        menu.extend(e.flyout.iter().map(|row| Entry::Info(extension_line(row, s.now))));
-    }
+    menu.extend(extension_entries(s, Position::Last));
     if let Some(key) = &s.gpg {
         menu.push(Entry::Separator);
         menu.push(Entry::Info(gpg_line(key)));
@@ -386,6 +381,18 @@ fn mailbox_entries(mail: &mailbox::Snapshot, now: i64) -> Vec<Entry> {
     entries
 }
 
+/// The user's own extensions that show at `position`, each under a line and its label, as in
+/// the flyout: text to read, nothing that opens, runs or sends.
+fn extension_entries(s: &State, position: Position) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for e in s.extensions.iter().filter(|e| e.position == position && !e.flyout.is_empty()) {
+        entries.push(Entry::Separator);
+        entries.push(Entry::Info(extension_heading(e, s.now)));
+        entries.extend(e.flyout.iter().map(|row| Entry::Info(extension_line(row, s.now))));
+    }
+    entries
+}
+
 /// An extension's label, with how long its file hasn't changed when that's longer than it said
 /// is fine: `Backup · Not updated for 2h`.
 fn extension_heading(e: &Extension, now: i64) -> String {
@@ -395,9 +402,13 @@ fn extension_heading(e: &Extension, now: i64) -> String {
     }
 }
 
-/// An extension's row: `Photos: 412 of 640 GB`.
+/// An extension's row: `Photos: 412 of 640 GB`; a heading of its own as `Runners · 4 active`.
 fn extension_line(row: &ExtensionRow, now: i64) -> String {
-    format!("{}: {}", row.label, row.text(now))
+    match &row.value {
+        ExtensionValue::Group(value) if value.is_empty() => row.label.clone(),
+        ExtensionValue::Group(value) => format!("{} · {value}", row.label),
+        _ => format!("{}: {}", row.label, row.text(now)),
+    }
 }
 
 /// `GPG key unlocked · locks in about 23m`.
@@ -778,6 +789,30 @@ mod tests {
             v.tooltip[1..],
             ["Backup".to_string(), "  Backup: 64 %".into(), "Backup · Not updated for 2h".into()]
         );
+    }
+
+    /// Right after the requests when it says so, before the mailbox; its headings and numbers
+    /// as lines.
+    #[test]
+    fn an_extension_shows_where_it_says() {
+        i18n::set(Choice::English);
+        let file = r#"{"version": 1, "id": "ci", "label": "GitLab", "position": "after-changes", "flyout": [
+            {"type": "counts", "label": "Pipelines", "value": [{"label": "pending", "value": 3}, {"label": "running", "value": 5}]},
+            {"type": "group", "label": "Runners", "value": "1 active"},
+            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs"},
+            {"type": "group", "label": "Projects"}]}"#;
+        let ci = trayward_core::extensions::parse(file, 0).unwrap();
+        let last = Extension { label: "Backup".into(), position: Position::Last, ..ci.clone() };
+        let mail = trayward_core::mailbox::Snapshot { root: Some("/x/mail".into()), ..Default::default() };
+        let v = build(&State { extensions: &[&last, &ci], mailbox: Some(&mail), ..empty() });
+        let at = |label: &str| v.menu.iter().position(|e| matches!(e, Entry::Info(l) if l == label)).unwrap();
+        let lines = ["Pipelines: 3 pending · 5 running", "Runners · 1 active", "build-1: active · 2 jobs", "Projects"];
+        for (i, line) in lines.iter().enumerate() {
+            assert_eq!(v.menu[at("GitLab") + 1 + i], Entry::Info(line.to_string()));
+        }
+        let mailbox =
+            v.menu.iter().position(|e| matches!(e, Entry::Info(l) | Entry::Action(l, _) if l.starts_with("Mailbox")));
+        assert!(mailbox.is_some_and(|m| at("GitLab") < m && m < at("Backup")), "{mailbox:?}");
     }
 
     #[test]

@@ -1152,7 +1152,7 @@ folder and the extensions found in it; it's there while **Your custom extensions
 On the Extensions page: switches reading the folder on or off, and with it this page. Off by
 default. Trayward never runs, opens or sends anything from these files, and they can't make it do
 anything: no links, no commands, no notifications. A file can only say what's shown, within limits
-(5 files, 8 rows each for the tooltip and the flyout, 100 characters per text).
+(5 files, 8 rows for the tooltip and 20 for the flyout, 100 characters per text).
 
 ### Extensions folder
 

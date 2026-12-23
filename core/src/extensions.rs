@@ -2,7 +2,7 @@
 //! tooltip and the flyout (on Linux, the tray's menu). A program writes a JSON file into
 //! `%LOCALAPPDATA%\Trayward\extensions\` (`~/.local/share/trayward/extensions/` on Linux);
 //! Trayward only reads it. Nothing in the file is run, opened or sent anywhere: a file can only
-//! say what's shown (text, a progress bar, a time), and only within limits. The format is in
+//! say what's shown (text, a bar, a time, numbers, how something stands), and only within limits. The format is in
 //! `docs/extensions.md`; it's a contract (version 1).
 //!
 //! The folder is read when the system tells of a change in it, and once a minute
@@ -22,8 +22,12 @@ pub const VERSION: u64 = 1;
 pub const MAX_FILES: usize = 5;
 /// A larger file isn't read.
 pub const MAX_BYTES: u64 = 64 * 1024;
-/// Most rows in the tooltip, and in the flyout, per extension.
+/// Most rows in the tooltip, per extension.
 pub const MAX_ROWS: usize = 8;
+/// Most rows in the flyout, per extension: it has more room, and headings of its own.
+pub const MAX_FLYOUT_ROWS: usize = 20;
+/// Most numbers side by side in one row.
+pub const MAX_COUNTS: usize = 4;
 /// Longest text (a label, a value, the description), in characters; longer is cut.
 pub const MAX_TEXT: usize = 100;
 /// Longest id and label.
@@ -50,6 +54,44 @@ pub enum State {
     Warn,
     /// Failed (red).
     Bad,
+    /// Under way (blue).
+    Busy,
+    /// Switched off, paused or not there (grey).
+    Off,
+}
+
+impl State {
+    /// The state a file names; one this version doesn't know is plain, so a file written for a
+    /// later version still shows.
+    fn named(name: Option<&str>) -> State {
+        match name {
+            Some("ok") => State::Ok,
+            Some("warn") => State::Warn,
+            Some("bad") => State::Bad,
+            Some("busy") => State::Busy,
+            Some("off") => State::Off,
+            _ => State::Plain,
+        }
+    }
+}
+
+/// One of the numbers in a row: `3 pending`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Count {
+    pub label: String,
+    pub value: u64,
+    pub state: State,
+}
+
+impl Count {
+    pub fn text(&self) -> String {
+        format!("{} {}", self.value, self.label).trim_end().to_string()
+    }
+
+    /// The state its colour goes by: none of something is grey, so "0 failed" isn't red.
+    pub fn shown_state(&self) -> State {
+        if self.value == 0 { State::Off } else { self.state }
+    }
 }
 
 /// What a row shows.
@@ -64,6 +106,17 @@ pub enum Value {
     /// A moment (unix seconds): shown as how long until it, or since it.
     Time(i64),
     Text(String),
+    /// Numbers side by side, each with its own colour.
+    Counts(Vec<Count>),
+    /// How something stands: a dot and a word in the state's colour, then (in grey) a detail and
+    /// how long it's been so (since a moment, unix seconds).
+    Status {
+        word: String,
+        detail: String,
+        since: Option<i64>,
+    },
+    /// A small heading for the rows after it, with a text beside it (may be empty).
+    Group(String),
 }
 
 /// One row: a label and its value.
@@ -78,13 +131,36 @@ impl Row {
     /// The value as text at `now` (unix seconds): a time as `in 2h 05m` or `5m ago`.
     pub fn text(&self, now: i64) -> String {
         match &self.value {
-            Value::Progress { text, .. } | Value::Text(text) => text.clone(),
+            Value::Progress { text, .. } | Value::Text(text) | Value::Group(text) => text.clone(),
+            Value::Counts(counts) => counts.iter().map(Count::text).collect::<Vec<_>>().join(" · "),
+            Value::Status { word, .. } => {
+                let more = self.more(now);
+                if more.is_empty() { word.clone() } else { format!("{word} · {more}") }
+            }
             Value::Time(at) if *at >= now => {
                 crate::i18n::fill(crate::i18n::t("in {0}"), &[&crate::timefmt::countdown(at - now)])
             }
             Value::Time(at) => crate::i18n::fill(crate::i18n::t("{0} ago"), &[&crate::timefmt::ago(now - at)]),
         }
     }
+
+    /// What a status says after its word: `2 jobs · 3d` (empty for every other row).
+    pub fn more(&self, now: i64) -> String {
+        let Value::Status { detail, since, .. } = &self.value else { return String::new() };
+        let since = since.map(|at| crate::timefmt::ago(now - at));
+        let parts = [Some(detail.clone()).filter(|d| !d.is_empty()), since];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// Where an extension's rows show in the flyout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Position {
+    /// After Trayward's own lists.
+    #[default]
+    Last,
+    /// Right after the merge and pull requests.
+    AfterChanges,
 }
 
 /// An extension, as its file describes it.
@@ -93,6 +169,9 @@ pub struct Extension {
     pub id: String,
     pub label: String,
     pub description: String,
+    /// A logo before its heading: one of Trayward's own, never a picture from the file.
+    pub icon: Option<crate::forge::Forge>,
+    pub position: Position,
     pub tooltip: Vec<Row>,
     pub flyout: Vec<Row>,
     /// After this many seconds without a change to the file, it's shown as out of date.
@@ -201,13 +280,37 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The rows of `key` (`tooltip` or `flyout`); rows of a type this version
+/// A time with its time zone, as unix seconds: without one, the time would be guessed.
+fn time(v: &Json) -> Option<i64> {
+    let s = v.as_str()?;
+    let zoned = s.ends_with(['Z', 'z'])
+        || s.get(s.len().saturating_sub(6)..)
+            .is_some_and(|z| z.starts_with(['+', '-']) && z.as_bytes().get(3) == Some(&b':'));
+    crate::timefmt::parse_rfc3339(s).filter(|_| zoned)
+}
+
+/// The numbers of a `counts` row, or what's wrong with them.
+fn counts(v: &Json) -> Result<Vec<Count>, String> {
+    let list = v.as_array().filter(|l| !l.is_empty() && l.len() <= MAX_COUNTS);
+    let list = list.ok_or_else(|| format!("\"value\" must be a list of 1 to {MAX_COUNTS} numbers with labels"))?;
+    list.iter()
+        .map(|c| {
+            Ok(Count {
+                label: clean(c["label"].as_str().unwrap_or_default(), MAX_NAME),
+                value: c["value"].as_u64().ok_or("each \"value\" in it must be a whole number, 0 or more")?,
+                state: State::named(c["state"].as_str()),
+            })
+        })
+        .collect()
+}
+
+/// The rows of `key` (`tooltip` or `flyout`), at most `max`; rows of a type this version
 /// doesn't know are left out, so newer files still show what they can.
-fn rows(v: &Json, key: &str) -> Result<Vec<Row>, String> {
+fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
     let Some(list) = v.get(key).filter(|l| !l.is_null()) else { return Ok(Vec::new()) };
     let list = list.as_array().ok_or_else(|| format!("\"{key}\" isn't a list"))?;
-    if list.len() > MAX_ROWS {
-        return Err(format!("\"{key}\" has {} rows; at most {MAX_ROWS}", list.len()));
+    if list.len() > max {
+        return Err(format!("\"{key}\" has {} rows; at most {max}", list.len()));
     }
     let mut out = Vec::new();
     for (i, row) in list.iter().enumerate() {
@@ -215,18 +318,9 @@ fn rows(v: &Json, key: &str) -> Result<Vec<Row>, String> {
         if !row.is_object() {
             return Err(format!("{} isn't an object", at()));
         }
-        // A type of a later version comes before anything else of it: its states may be new too.
-        if row["type"].as_str().is_some_and(|t| !matches!(t, "progress" | "time" | "text")) {
-            continue;
-        }
         let label = clean(row["label"].as_str().unwrap_or_default(), MAX_NAME);
-        let state = match row["state"].as_str() {
-            None => State::Plain,
-            Some("ok") => State::Ok,
-            Some("warn") => State::Warn,
-            Some("bad") => State::Bad,
-            Some(other) => return Err(format!("{}: unknown state \"{}\"", at(), clean(other, 20))),
-        };
+        let state = State::named(row["state"].as_str());
+        let words = |key: &str| clean(row[key].as_str().unwrap_or_default(), MAX_TEXT);
         let value = match row["type"].as_str() {
             Some("progress") => {
                 let value = row["value"].as_f64().ok_or_else(|| format!("{}: \"value\" must be a number", at()))?;
@@ -242,22 +336,32 @@ fn rows(v: &Json, key: &str) -> Result<Vec<Row>, String> {
                 Value::Progress { fraction, text }
             }
             Some("time") => {
-                let s = row["value"].as_str().unwrap_or_default();
-                // With its time zone: without one, the time would be guessed.
-                let zoned = s.ends_with(['Z', 'z'])
-                    || s.get(s.len().saturating_sub(6)..)
-                        .is_some_and(|z| z.starts_with(['+', '-']) && z.as_bytes().get(3) == Some(&b':'));
-                let time = crate::timefmt::parse_rfc3339(s).filter(|_| zoned);
-                Value::Time(
-                    time.ok_or_else(|| format!("{}: \"value\" must be a time like 2026-11-18T23:00:00+01:00", at()))?,
-                )
+                let at_time = || format!("{}: \"value\" must be a time like 2026-11-18T23:00:00+01:00", at());
+                Value::Time(time(&row["value"]).ok_or_else(at_time)?)
             }
             Some("text") => Value::Text(clean(
                 row["value"].as_str().ok_or_else(|| format!("{}: \"value\" must be text", at()))?,
                 MAX_TEXT,
             )),
+            Some("counts") => Value::Counts(counts(&row["value"]).map_err(|why| format!("{}: {why}", at()))?),
+            Some("status") => {
+                let since =
+                    match &row["since"] {
+                        Json::Null => None,
+                        s => Some(time(s).ok_or_else(|| {
+                            format!("{}: \"since\" must be a time like 2026-11-18T23:00:00+01:00", at())
+                        })?),
+                    };
+                let word = words("value");
+                if word.is_empty() {
+                    return Err(format!("{}: \"value\" must be text", at()));
+                }
+                Value::Status { word, detail: words("detail"), since }
+            }
+            Some("group") => Value::Group(words("value")),
+            // A type of a later version.
             Some(_) => continue,
-            None => return Err(format!("{}: no \"type\" (progress, time or text)", at())),
+            None => return Err(format!("{}: no \"type\" (text, progress, time, status, counts or group)", at())),
         };
         out.push(Row { label, value, state });
     }
@@ -295,8 +399,18 @@ pub fn parse(text: &str, changed: i64) -> Result<Extension, String> {
         id: id.to_string(),
         label,
         description: clean(v["description"].as_str().unwrap_or_default(), MAX_TEXT),
-        tooltip: rows(&v, "tooltip")?,
-        flyout: rows(&v, "flyout")?,
+        // A logo or a place of a later version: as if the file named none.
+        icon: match v["icon"].as_str() {
+            Some("gitlab") => Some(crate::forge::Forge::GitLab),
+            Some("github") => Some(crate::forge::Forge::GitHub),
+            _ => None,
+        },
+        position: match v["position"].as_str() {
+            Some("after-changes") => Position::AfterChanges,
+            _ => Position::Last,
+        },
+        tooltip: rows(&v, "tooltip", MAX_ROWS)?,
+        flyout: rows(&v, "flyout", MAX_FLYOUT_ROWS)?,
         stale_after,
         changed,
     })
@@ -543,10 +657,76 @@ mod tests {
         assert!(row(r#"{"label":"x","type":"progress","value":1,"max":0}"#).contains("max"));
         assert!(row(r#"{"label":"x","type":"time","value":"2026-11-18T23:00:00"}"#).contains("time like"));
         assert!(row(r#"{"label":"x","type":"text","value":5}"#).contains("text"));
-        assert!(row(r#"{"label":"x","type":"text","value":"y","state":"red"}"#).contains("state"));
+        assert!(row(r#"{"type":"counts","value":[]}"#).contains("1 to 4 numbers"));
+        assert!(row(r#"{"type":"counts","value":3}"#).contains("1 to 4 numbers"));
+        assert!(
+            row(r#"{"type":"counts","value":[{"value":1},{"value":1},{"value":1},{"value":1},{"value":1}]}"#)
+                .contains("1 to 4")
+        );
+        assert!(row(r#"{"type":"counts","value":[{"label":"failed","value":-1}]}"#).contains("whole number"));
+        assert!(row(r#"{"type":"counts","value":["3 failed"]}"#).contains("whole number"));
+        assert!(row(r#"{"type":"status","label":"build-1"}"#).contains("must be text"));
+        assert!(row(r#"{"type":"status","value":"idle","since":"yesterday"}"#).contains("since"));
         assert!(row(r#"{"label":"x"}"#).contains("type"));
         let many = [r#"{"type":"text","value":"y"}"#; MAX_ROWS + 1].join(",");
-        assert!(row(&many).contains("at most"));
+        assert!(row(&many).contains("at most 8"));
+    }
+
+    #[test]
+    fn the_flyout_takes_more_rows_than_the_tooltip() {
+        let file = |n: usize| {
+            let rows = vec![r#"{"type":"text","value":"y"}"#; n].join(",");
+            parse(&format!(r#"{{"version":1,"id":"a","label":"A","flyout":[{rows}]}}"#), 0)
+        };
+        assert_eq!(file(MAX_FLYOUT_ROWS).unwrap().flyout.len(), 20);
+        assert!(file(MAX_FLYOUT_ROWS + 1).unwrap_err().contains("at most 20"));
+    }
+
+    /// What a CI server's extension says: numbers, headings and how each runner stands.
+    #[test]
+    fn reads_counts_statuses_and_groups() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let now = crate::timefmt::parse_rfc3339("2026-12-23T12:00:00Z").unwrap();
+        let e = parse(
+            r#"{"version":1,"id":"ci","label":"GitLab · gitlab.example.com","icon":"gitlab","position":"after-changes",
+                "flyout":[
+                {"type":"counts","label":"Pipelines","value":[
+                    {"label":"pending","value":3,"state":"warn"},{"label":"failed","value":0,"state":"bad"}]},
+                {"type":"group","label":"Runners","value":"4 active"},
+                {"type":"status","label":"build-1","value":"active","detail":"2 jobs","state":"busy"},
+                {"type":"status","label":"build-2","value":"offline","since":"2026-12-20T12:00:00Z","state":"off"},
+                {"type":"status","label":"build-3","value":"idle","detail":"arm64","since":"2026-12-23T11:00:00Z"},
+                {"type":"group","label":"Projects"}]}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!((e.icon, e.position), (Some(crate::forge::Forge::GitLab), Position::AfterChanges));
+        let texts: Vec<String> = e.flyout.iter().map(|r| r.text(now)).collect();
+        assert_eq!(
+            texts,
+            ["3 pending · 0 failed", "4 active", "active · 2 jobs", "offline · 3d", "idle · arm64 · 1h", ""]
+        );
+        let states: Vec<State> = e.flyout.iter().map(|r| r.state).collect();
+        assert_eq!(states[2..5], [State::Busy, State::Off, State::Plain]);
+        assert_eq!((e.flyout[1].more(now).as_str(), e.flyout[4].more(now).as_str()), ("", "arm64 · 1h"));
+        // None of something is grey, whatever its state says.
+        let Value::Counts(counts) = &e.flyout[0].value else { panic!("{:?}", e.flyout[0]) };
+        assert_eq!((counts[0].shown_state(), counts[1].shown_state()), (State::Warn, State::Off));
+        assert_eq!(Count { label: String::new(), value: 7, state: State::Plain }.text(), "7");
+    }
+
+    /// A state, a logo or a place of a later version: as if the file named none.
+    #[test]
+    fn what_a_later_version_names_is_plain() {
+        let e = parse(
+            r#"{"version":1,"id":"a","label":"A","icon":"https://x/y.png","position":"top","tooltip":[
+                {"type":"text","value":"y","state":"sparkling"},
+                {"type":"counts","value":[{"label":"new","value":1,"state":"sparkling"}]}]}"#,
+            0,
+        )
+        .unwrap();
+        assert_eq!((e.icon, e.position, e.tooltip[0].state), (None, Position::Last, State::Plain));
+        assert_eq!(e.tooltip[1].text(0), "1 new");
     }
 
     #[test]
