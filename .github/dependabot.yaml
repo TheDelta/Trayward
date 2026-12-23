@@ -4,8 +4,10 @@
 # Dependabot proposes.
 version: 2
 updates:
+  # The app and the add-on trayward-ci in one pull request: it builds the app's core, so a crate
+  # the core asks for in a newer version has to change in both lock files at once
   - package-ecosystem: cargo
-    directory: /
+    directories: [/, /addons/trayward-ci]
     schedule:
       interval: weekly
     cooldown:

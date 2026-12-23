@@ -1,0 +1,395 @@
+//! The extension file (docs/extensions.md): a server's runners and pipelines as rows, and what
+//! this program keeps in it for the next time (how long to wait after a rate limit, the last rows
+//! that were right). Trayward ignores fields it doesn't know.
+
+use crate::config::Server;
+use crate::gitlab::{Failure, Runner, RunnerState, Status};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use trayward_core::{extensions, os, timefmt};
+
+/// Most runners and projects listed; the rest is counted. With the headings, the lines for "more"
+/// and the two lines of a failed update it's the flyout's limit.
+const RUNNERS: usize = 8;
+const PROJECTS: usize = 5;
+/// Rate limited again and again, it waits no longer than this, unless the server says longer.
+const WAIT_MAX: u64 = 15 * 60;
+/// And never longer than this, whatever the server says.
+const WAIT_LIMIT: u64 = 24 * 3600;
+/// The field this program keeps its own notes in.
+const OWN: &str = "trayward_ci";
+
+/// What's kept from one update to the next, in the file itself: so it holds with `--once` too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    /// The rows of the last update that worked, and when it was (unix seconds).
+    flyout: Vec<Value>,
+    tooltip: Vec<Value>,
+    at: i64,
+    /// Rate limited: no request before this moment.
+    pub wait_until: i64,
+    /// How long the last wait was, in seconds: the next one is twice that.
+    step: u64,
+}
+
+impl Notes {
+    /// The notes in the extension file `text`; none when it has none.
+    pub fn read(text: &str) -> Notes {
+        let v: Value = serde_json::from_str(text).unwrap_or_default();
+        let own = &v[OWN];
+        let rows = |key: &str| own[key].as_array().cloned().unwrap_or_default();
+        Notes {
+            flyout: rows("flyout"),
+            tooltip: rows("tooltip"),
+            at: own["at"].as_i64().unwrap_or(0),
+            wait_until: own["wait_until"].as_i64().unwrap_or(0),
+            step: own["step"].as_u64().unwrap_or(0).min(WAIT_MAX),
+        }
+    }
+
+    /// Takes in an update's outcome and gives the file to write. `every`: seconds between updates.
+    pub fn file(&mut self, server: &Server, outcome: &Result<Status, Failure>, every: u64, now: i64) -> Value {
+        let mut problem = Vec::new();
+        match outcome {
+            Ok(status) => {
+                let (flyout, tooltip) = rows(status);
+                *self = Notes { flyout, tooltip, at: now, wait_until: 0, step: 0 };
+            }
+            Err(Failure::Limited(asked)) => {
+                self.step = if self.step == 0 { every } else { self.step * 2 }.clamp(every.min(WAIT_MAX), WAIT_MAX);
+                let wait = self.step.max(asked.unwrap_or(0)).clamp(every.min(WAIT_LIMIT), WAIT_LIMIT);
+                self.wait_until = now + i64::try_from(wait).unwrap_or(0);
+                problem.push(json!({ "label": "Rate limited, next try", "type": "time",
+                    "value": timefmt::rfc3339(self.wait_until), "state": "warn" }));
+            }
+            Err(Failure::Other(why)) => {
+                problem.push(json!({ "label": "Not updated", "type": "text", "value": why, "state": "bad" }));
+            }
+        }
+        // The last ones that were right stay, with when that was.
+        if !problem.is_empty() && self.at > 0 {
+            problem.push(json!({ "label": "As of", "type": "time", "value": timefmt::rfc3339(self.at) }));
+        }
+        let tooltip: Vec<&Value> = problem.iter().chain(&self.tooltip).collect();
+        let flyout: Vec<&Value> = problem.iter().chain(&self.flyout).collect();
+        // Out of date once three updates are missing, counted from when the next one is due.
+        let wait = u64::try_from(self.wait_until - now).unwrap_or(0);
+        json!({
+            "version": extensions::VERSION,
+            "id": id(&server.host),
+            "label": server.label,
+            "description": format!("Runners and pipelines of {}, from trayward-ci", server.host),
+            "icon": "gitlab",
+            "position": "after-changes",
+            "tooltip": tooltip,
+            "flyout": flyout,
+            "stale_after": wait + 3 * every,
+            OWN: { "flyout": self.flyout, "tooltip": self.tooltip, "at": self.at, "wait_until": self.wait_until, "step": self.step },
+        })
+    }
+}
+
+/// An extension's id for a host: `gitlab-gitlab-example-com`; a long one is cut, with a hash that
+/// keeps it apart from another.
+pub fn id(host: &str) -> String {
+    let id: String = format!("gitlab-{host}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    if id.len() <= extensions::MAX_NAME {
+        return id;
+    }
+    let hash: String = os::sha256(host.as_bytes()).map(|h| os::hex(&h)).unwrap_or_default().chars().take(8).collect();
+    let start: String = id.chars().take(extensions::MAX_NAME - 9).collect();
+    format!("{start}-{hash}")
+}
+
+/// `1 job`, `2 jobs`.
+fn many(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// How a state is called, and its colour.
+fn look(state: RunnerState) -> (&'static str, &'static str) {
+    match state {
+        RunnerState::Active => ("active", "busy"),
+        RunnerState::Idle => ("idle", "ok"),
+        RunnerState::Paused => ("paused", "off"),
+        RunnerState::Offline => ("offline", "bad"),
+        RunnerState::Never => ("never connected", "off"),
+    }
+}
+
+fn counts(label: &str, pending: u64, running: u64) -> Value {
+    json!({ "label": label, "type": "counts", "value": [
+        { "label": "pending", "value": pending, "state": "warn" },
+        { "label": "running", "value": running, "state": "busy" },
+    ] })
+}
+
+/// How many runners are in each state, those there are.
+pub fn tally(runners: &[Runner]) -> Vec<(RunnerState, usize)> {
+    use RunnerState::{Active, Idle, Never, Offline, Paused};
+    let count = |s| runners.iter().filter(|r| r.state == s).count();
+    [Active, Idle, Paused, Offline, Never].map(|s| (s, count(s))).into_iter().filter(|(_, n)| *n > 0).collect()
+}
+
+fn runner_row(r: &Runner) -> Value {
+    let (word, state) = look(r.state);
+    let mut row = json!({ "label": r.name, "type": "status", "value": word, "state": state });
+    if let Some(n) = r.jobs.filter(|_| r.state == RunnerState::Active) {
+        row["detail"] = many(n, "job").into();
+    }
+    // Since when it's gone; a time Trayward couldn't read would cost the whole file.
+    let seen = r.seen.as_deref().and_then(timefmt::parse_rfc3339).filter(|_| r.state == RunnerState::Offline);
+    if let Some(at) = seen {
+        row["since"] = timefmt::rfc3339(at).into();
+    }
+    row
+}
+
+fn text(label: String) -> Value {
+    json!({ "label": label, "type": "text", "value": "" })
+}
+
+/// A server's rows for the flyout and for the tooltip.
+fn rows(s: &Status) -> (Vec<Value>, Vec<Value>) {
+    let (mut flyout, mut tooltip) = (Vec::new(), Vec::new());
+    if let Some(projects) = &s.projects {
+        let sum = |f: fn(&crate::gitlab::Project) -> u64| projects.iter().map(f).sum::<u64>();
+        let total = counts("Pipelines", sum(|p| p.pending), sum(|p| p.running));
+        tooltip.push(total.clone());
+        flyout.push(total);
+    }
+    if let Some(runners) = &s.runners {
+        let title = if s.own_runners { "Your runners" } else { "Runners" };
+        let tally = tally(runners);
+        let words: Vec<String> = tally.iter().map(|(s, n)| format!("{n} {}", look(*s).0)).collect();
+        // None there are, or none the login may see: GitLab doesn't say which.
+        let summary = if words.is_empty() { "none visible".to_string() } else { words.join(" · ") };
+        flyout.push(json!({ "label": title, "type": "group", "value": summary }));
+        tooltip.push(json!({ "label": title, "type": "text", "value": summary }));
+        flyout.extend(runners.iter().take(RUNNERS).map(runner_row));
+        if runners.len() > RUNNERS {
+            flyout.push(text(format!("+{} more", runners.len() - RUNNERS)));
+        }
+    }
+    if let Some(projects) = s.projects.as_ref().filter(|p| !p.is_empty() || s.more_projects) {
+        let title = if s.own_projects { "Your projects" } else { "Projects" };
+        // Not all of them were asked about: said, not passed over.
+        let note = if s.more_projects { "the first 1000 only" } else { "" };
+        flyout.push(json!({ "label": title, "type": "group", "value": note }));
+        flyout.extend(projects.iter().take(PROJECTS).map(|p| counts(&short(&p.path), p.pending, p.running)));
+        if projects.len() > PROJECTS {
+            flyout.push(text(format!("+{} more", projects.len() - PROJECTS)));
+        }
+    }
+    (flyout, tooltip)
+}
+
+/// A project's path with its group: `…/sub/app` of a long one, as its end says which it is.
+fn short(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [_, .., group, name] => format!("…/{group}/{name}"),
+        _ => path.to_string(),
+    }
+}
+
+/// Where a server's file goes in Trayward's folder.
+pub fn path(dir: &Path, host: &str) -> PathBuf {
+    dir.join(format!("trayward-ci-{}.json", id(host)))
+}
+
+/// Writes the file whole: to a temporary name first, then renamed over the old one. First it's
+/// read as Trayward will: a file it can't show isn't written.
+pub fn write(path: &Path, file: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())? + "\n";
+    extensions::parse(&text, 0).map_err(|e| format!("Trayward couldn't read this: {e}"))?;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, text).map_err(failed)?;
+    std::fs::rename(&temp, path).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gitlab::Project;
+    use crate::gitlab::tests::server;
+
+    const NOW: i64 = 1_798_000_000;
+
+    fn runner(name: &str, state: RunnerState) -> Runner {
+        Runner { name: name.into(), state, jobs: None, seen: Some("2026-12-20T08:00:00Z".into()) }
+    }
+
+    fn full(runners: usize, projects: usize) -> Status {
+        let project = |i| Project { path: format!("group/sub/p{i}"), pending: 1, running: 2 };
+        Status {
+            runners: Some((0..runners).map(|i| runner(&format!("r{i}"), RunnerState::Idle)).collect()),
+            projects: Some((0..projects).map(project).collect()),
+            more_projects: true,
+            ..Status::default()
+        }
+    }
+
+    /// The file as Trayward reads it.
+    fn shown(file: &Value) -> extensions::Extension {
+        extensions::parse(&file.to_string(), NOW).unwrap()
+    }
+
+    fn lines(rows: &[extensions::Row]) -> Vec<String> {
+        rows.iter().map(|r| format!("{}: {}", r.label, r.text(NOW))).collect()
+    }
+
+    #[test]
+    fn a_server_as_the_flyout_shows_it() {
+        let status = Status {
+            runners: Some(vec![
+                Runner { jobs: Some(2), ..runner("build-1", RunnerState::Active) },
+                runner("build-2", RunnerState::Idle),
+                runner("docker", RunnerState::Paused),
+                runner("old", RunnerState::Offline),
+                Runner { seen: Some("yesterday".into()), ..runner("odd", RunnerState::Offline) },
+                runner("new", RunnerState::Never),
+            ]),
+            projects: Some(vec![
+                Project { path: "group/web".into(), pending: 1, running: 2 },
+                Project { path: "group/sub/app".into(), pending: 0, running: 1 },
+            ]),
+            ..Status::default()
+        };
+        let e = shown(&Notes::default().file(&server(""), &Ok(status), 60, NOW));
+        assert_eq!((e.id.as_str(), e.stale_after), ("gitlab-gitlab-example-com", Some(180)));
+        assert_eq!(
+            (e.icon, e.position),
+            (Some(trayward_core::forge::Forge::GitLab), extensions::Position::AfterChanges)
+        );
+        let ago = trayward_core::timefmt::ago(NOW - timefmt::parse_rfc3339("2026-12-20T08:00:00Z").unwrap());
+        assert_eq!(
+            lines(&e.flyout),
+            [
+                "Pipelines: 1 pending · 3 running".to_string(),
+                "Runners: 1 active · 1 idle · 1 paused · 2 offline · 1 never connected".into(),
+                "build-1: active · 2 jobs".into(),
+                "build-2: idle".into(),
+                "docker: paused".into(),
+                format!("old: offline · {ago}"),
+                "odd: offline".into(),
+                "new: never connected".into(),
+                "Projects: ".into(),
+                "group/web: 1 pending · 2 running".into(),
+                "…/sub/app: 0 pending · 1 running".into(),
+            ]
+        );
+        assert_eq!(e.tooltip.len(), 2);
+    }
+
+    #[test]
+    fn little_and_nothing_show_too() {
+        let mut notes = Notes::default();
+        let own = Status {
+            runners: Some(Vec::new()),
+            own_runners: true,
+            projects: Some(Vec::new()),
+            own_projects: true,
+            ..Status::default()
+        };
+        let e = shown(&notes.file(&server(""), &Ok(own), 60, NOW));
+        assert_eq!(lines(&e.flyout), ["Pipelines: 0 pending · 0 running", "Your runners: none visible"]);
+        let e =
+            shown(&notes.file(&server(""), &Ok(Status { runners: Some(Vec::new()), ..Status::default() }), 60, NOW));
+        assert_eq!(e.flyout.len(), 1);
+    }
+
+    /// As much as there can be, after a failed update too: within what Trayward takes.
+    #[test]
+    fn the_longest_file_fits() {
+        let mut notes = Notes::default();
+        let e = shown(&notes.file(&server(""), &Ok(full(100, 100)), 60, NOW));
+        assert_eq!(e.flyout.len(), 18);
+        assert!(
+            lines(&e.flyout).contains(&"+92 more: ".to_string())
+                && lines(&e.flyout).contains(&"+95 more: ".to_string())
+        );
+        let e = shown(&notes.file(&server(""), &Err(Failure::Limited(None)), 60, NOW));
+        assert_eq!(e.flyout.len(), extensions::MAX_FLYOUT_ROWS);
+    }
+
+    #[test]
+    fn a_failed_update_keeps_the_last_rows_and_says_why() {
+        let mut notes = Notes::default();
+        let e = shown(&notes.file(&server(""), &Err(Failure::Other("no such host".into())), 60, NOW));
+        assert_eq!(lines(&e.flyout), ["Not updated: no such host"]);
+        notes.file(&server(""), &Ok(full(1, 0)), 60, NOW - 300);
+        let e = shown(&notes.file(&server(""), &Err(Failure::Other("no such host".into())), 60, NOW));
+        assert_eq!(
+            lines(&e.flyout)[..3],
+            ["Not updated: no such host", "As of: 5m ago", "Pipelines: 0 pending · 0 running"]
+        );
+        assert_eq!(e.flyout[0].state, extensions::State::Bad);
+        // It works again: nothing of that is left.
+        let e = shown(&notes.file(&server(""), &Ok(full(1, 0)), 60, NOW));
+        assert_eq!(e.flyout[0].label, "Pipelines");
+    }
+
+    /// Twice as long each time, at least what the server asks for, and kept in the file.
+    #[test]
+    fn a_rate_limit_is_waited_out() {
+        let s = server("");
+        let mut notes = Notes::default();
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let file = notes.file(&s, &Err(Failure::Limited(None)), 60, NOW);
+            waits.push(notes.wait_until - NOW);
+            assert_eq!(shown(&file).stale_after, Some(notes.wait_until - NOW + 180));
+            // Read back from the file, as after a restart or with --once.
+            assert_eq!(Notes::read(&file.to_string()), notes);
+        }
+        assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
+        let limited = |asked, every| {
+            let mut notes = Notes::default();
+            let file = notes.file(&s, &Err(Failure::Limited(Some(asked))), every, NOW);
+            (notes.wait_until - NOW, lines(&shown(&file).flyout).remove(0))
+        };
+        assert_eq!(limited(7200, 60), (7200, "Rate limited, next try: in 2h 00m".into()));
+        assert_eq!(limited(5, 60).0, 60);
+        assert_eq!(limited(u64::MAX, 60).0, 24 * 3600);
+        // Updates are rarer than the longest wait of its own: not sooner than they are.
+        assert_eq!(limited(5, 3600).0, 3600);
+        notes.file(&s, &Ok(full(1, 1)), 60, NOW);
+        assert_eq!((notes.wait_until, notes.step), (0, 0));
+    }
+
+    #[test]
+    fn notes_from_a_file_that_is_not_one() {
+        assert_eq!(Notes::read(""), Notes::default());
+        assert_eq!(Notes::read(r#"{"trayward_ci":{"step":"x","at":null,"flyout":5}}"#), Notes::default());
+    }
+
+    #[test]
+    fn long_hosts_have_ids_of_their_own() {
+        assert_eq!(id("git.example.com:8443"), "gitlab-git-example-com-8443");
+        let long = |end: &str| id(&format!("{}.{end}", "a-long-name-of-a-server".repeat(3)));
+        assert_ne!(long("one"), long("two"));
+        assert!(long("one").len() <= extensions::MAX_NAME);
+    }
+
+    #[test]
+    fn writes_only_what_trayward_reads() {
+        let dir = std::env::temp_dir().join(format!("trayward-ci-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = path(&dir.join("extensions"), "gitlab.example.com");
+        let v = Notes::default().file(&server(""), &Ok(full(2, 2)), 60, NOW);
+        write(&file, &v).unwrap();
+        write(&file, &v).unwrap();
+        assert_eq!(Notes::read(&std::fs::read_to_string(&file).unwrap()).at, NOW);
+        assert_eq!(std::fs::read_dir(dir.join("extensions")).unwrap().count(), 1, "no temporary file is left");
+        assert!(write(&file, &json!({ "version": 1 })).unwrap_err().contains("couldn't read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

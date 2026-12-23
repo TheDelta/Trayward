@@ -18,6 +18,8 @@ const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 const node = (pkg, ...args) => [...nodeTool(pkg), ...args];
 const py = (tool, ...args) => [pyTool(tool), ...args];
 const python = process.platform === "win32" ? "python" : "python3";
+// The add-on's crate is a workspace of its own: cargo at the top doesn't reach it
+const addon = ["--manifest-path", "addons/trayward-ci/Cargo.toml"];
 
 // [name, check command, fix command (optional)]
 const all = [
@@ -30,7 +32,16 @@ const all = [
           ["cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"],
           ["cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml"],
         ],
+        [
+          "rustfmt (trayward-ci)",
+          ["cargo", "fmt", ...addon, "--check"],
+          ["cargo", "fmt", ...addon],
+        ],
         ["Clippy (lint)", ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"]],
+        [
+          "Clippy (trayward-ci)",
+          ["cargo", "clippy", ...addon, "--all-targets", "--locked", "--", "-D", "warnings"],
+        ],
         // Broken links and HTML in doc comments (the rustdoc lints in Cargo.toml deny them)
         [
           "Rust docs",
@@ -38,6 +49,10 @@ const all = [
         ],
         // Known vulnerabilities, licenses, sources of the crates (deny.toml)
         ["cargo-deny (dependencies)", ["cargo-deny", "--locked", "--workspace", "check"]],
+        [
+          "cargo-deny (trayward-ci)",
+          ["cargo-deny", "--config", "deny.toml", ...addon, "--locked", "check"],
+        ],
         // Every crate in the exe ships its license text (the release's THIRD-PARTY-LICENSES.txt)
         ["Third-party licenses", [python, "scripts/licenses.py"]],
       ]
@@ -56,7 +71,12 @@ const all = [
   ["Line endings (LF)", null],
   ...(tests
     ? [
-        ...(rust ? [["Rust tests", ["cargo", "test", "--locked"]]] : []),
+        ...(rust
+          ? [
+              ["Rust tests", ["cargo", "test", "--locked"]],
+              ["Rust tests (trayward-ci)", ["cargo", "test", ...addon, "--locked"]],
+            ]
+          : []),
         ["Release script tests", [python, "-m", "unittest", "discover", "-s", "scripts/tests"]],
         // The web companion's page (assets/web), with Node's own test runner and coverage
         [
@@ -122,8 +142,11 @@ function lineEndings() {
 /** What to do about a failed check, where its fix (`npm run format`) isn't all of it. */
 const hints = {
   "Clippy (lint)": "fix the warnings above",
+  "Clippy (trayward-ci)": "fix the warnings above",
   "Rust docs": "fix the links and HTML in the doc comments above",
   "cargo-deny (dependencies)":
+    "update the crate named above, or allow it in deny.toml with a reason",
+  "cargo-deny (trayward-ci)":
     "update the crate named above, or allow it in deny.toml with a reason",
   "Third-party licenses": "add the license text of the crate named above (scripts/licenses.py)",
   "CSpell (spelling)": "fix the word, or add it to cspell.config.yaml",

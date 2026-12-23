@@ -319,6 +319,8 @@ scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python,
                      (npm start, stop, demo), extension-example.mjs (a sample extension file),
                      web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
 scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
+addons/trayward-ci/  an add-on, a program of its own (its own workspace, version and README): CI runners
+                     and pipelines of GitLab, written as an extension file; Trayward doesn't start or know it
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
 packaging/           the Linux packages' recipes: linux/ (install.sh, the launcher, AppStream), rpm/ (the
                      spec), arch/ (PKGBUILD), deb/ (build-deb.sh); release.py keeps their versions
@@ -545,7 +547,9 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   (`extensions.rs`) are files Trayward only reads: never let one run, open or send anything (no
   links, commands, notifications, MQTT or push), and keep the format (`docs/extensions.md`,
   version 1) readable by every later version: new fields and row types are optional, and a row
-  type a version doesn't know is skipped.
+  type a version doesn't know is skipped. What needs a login or the network for such rows is an
+  add-on's (`addons/`), a program the user starts: it may use the core (`trayward-ci` does), the app
+  never needs it.
 - **Status in the settings:** a card's description that says how something stands is a
   `settings_window::Status` with its tone: green works, blue under way (or worth knowing,
   nothing wrong: what a choice leaves out), yellow needs a look, red failed. A description too
