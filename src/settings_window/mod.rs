@@ -634,6 +634,8 @@ impl SettingsWindow {
         // Its extension was switched off: the Extensions page, where that happened.
         if !page_shown(self.page, &model.prefs) && self.page != page::WELCOME {
             self.page = page::EXTENSIONS;
+            // Its form or list isn't there any more: Escape would only close it, unseen.
+            (self.form, self.select) = (None, None);
         }
         frame::set_dark(hwnd, model.dark);
         self.model = Some(model);
@@ -911,13 +913,16 @@ impl SettingsWindow {
                 ring(c, &pal, &drawn.hits, focus);
             }
         });
-        a11y::publish(hwnd, || nodes(&self.hits, scale_of(hwnd)), self.focus);
+        a11y::publish(hwnd, || nodes(&self.hits, self.top, scale_of(hwnd)), self.focus);
     }
 }
 
-/// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP.
-fn nodes(hits: &[Hit], scale: f32) -> Vec<a11y::Node> {
-    a11y::nodes(hits, scale, |_| 0.0, HEIGHT)
+/// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP. With a
+/// list open (its options from `top`), only its options show: they lie over the others.
+fn nodes(hits: &[Hit], top: Option<usize>, scale: f32) -> Vec<a11y::Node> {
+    let mut nodes = a11y::nodes(hits, scale, |_| 0.0, HEIGHT);
+    nodes.iter_mut().take(top.unwrap_or(0)).for_each(|n| n.hidden = true);
+    nodes
 }
 
 /// The keyboard focus's ring around the `focus`th of `hits`, over what's drawn.
@@ -1250,7 +1255,7 @@ mod tests {
         let m = model();
         i18n::set(Choice::English);
         let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
-        let heard = nodes(&drawn.hits, 1.5);
+        let heard = nodes(&drawn.hits, None, 1.5);
         assert_eq!(heard.len(), drawn.hits.len());
         let at = |action: Action| drawn.hits.iter().position(|h| h.action == action).unwrap();
         // The pages: tabs, the one shown chosen.
@@ -1294,20 +1299,25 @@ mod tests {
         // Every area of every page has a name.
         for (page, (title, _)) in PAGES.iter().enumerate() {
             let drawn = render(None, &m, page, None, None, None, None).unwrap();
-            let unnamed: Vec<_> = nodes(&drawn.hits, 1.0).into_iter().filter(|n| n.desc.name.is_empty()).collect();
+            let unnamed: Vec<_> =
+                nodes(&drawn.hits, None, 1.0).into_iter().filter(|n| n.desc.name.is_empty()).collect();
             assert!(unnamed.is_empty(), "{title}: {unnamed:?}");
         }
         // Open, its options: each of its kind, the chosen one so.
         let open = render(None, &m, page::GENERAL, None, None, Some(Select::Language), None).unwrap();
-        let options = nodes(&open.hits, 1.0).split_off(open.top.unwrap());
+        let options = nodes(&open.hits, open.top, 1.0).split_off(open.top.unwrap());
         let said: Vec<_> = options.iter().map(|n| (n.desc.name.as_str(), n.desc.kind, n.desc.state)).collect();
         assert_eq!(said[0], ("System (Language)", Kind::Item, Some(true)));
+        // What lies under them isn't there while it's open.
+        assert!(options.iter().all(|n| !n.hidden));
+        let covered = nodes(&open.hits, open.top, 1.0);
+        assert!(covered.iter().take(open.top.unwrap()).all(|n| n.hidden));
         assert_eq!(said[2], ("Deutsch (Language)", Kind::Item, Some(false)));
-        assert_eq!(nodes(&open.hits, 1.0)[at(Action::Select(Select::Language))].desc.state, Some(true));
+        assert_eq!(nodes(&open.hits, open.top, 1.0)[at(Action::Select(Select::Language))].desc.state, Some(true));
         // In German: the names as drawn, translated.
         i18n::set(Choice::German);
         let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
-        let heard = nodes(&drawn.hits, 1.0);
+        let heard = nodes(&drawn.hits, None, 1.0);
         assert_eq!(heard[at(Action::Page(page::GENERAL))].desc.name, "Allgemein");
         assert_eq!(heard[at(Action::Autostart)].desc.name, "Mit Windows starten");
         i18n::set(Choice::English);
@@ -1357,6 +1367,11 @@ mod tests {
         w.set_model(Model { dark: false, ..model() });
         assert_eq!(w.model().map(|m| m.dark), Some(false));
         w.paint(window.0);
+        // Its page's extension switched off while its form is open: the form is gone too.
+        (w.page, w.form) = (page::MQTT, Some(Form::Broker { tls: false }));
+        let off = Prefs { mqtt: false, ..model().prefs };
+        w.set_model(Model { prefs: off, ..model() });
+        assert_eq!((w.page, w.form), (page::EXTENSIONS, None));
         assert!(!w.visible());
     }
 }
