@@ -77,15 +77,15 @@ const PSEUDO_CONSOLE: &str = "PseudoConsoleWindow";
 const TAB_WAIT: Duration = Duration::from_millis(1500);
 
 /// The argument Trayward starts itself with to look at a terminal: `trayward.exe
-/// trayward-terminal <pid> <VS Code's pid or 0> <the folder's window name or "">`.
+/// trayward-terminal <pid> <its start time or 0> <VS Code's pid or 0> <the folder's window name or "">`.
 /// Trayward's own, not for anything else to call: it can change with any version.
 pub const ARG: &str = "trayward-terminal";
 /// How long the helper gets: it waits for a tab's new name, and going through all
 /// of VS Code's windows takes seconds.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
 /// The helper's own limit, well before it's stopped: it gives up looking in time to
-/// put the console's title back.
-const HELPER_DEADLINE: Duration = Duration::from_secs(14);
+/// put the console's title back, also when UI Automation's own limits run out on the way.
+const HELPER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The helper's first argument (after [`ARG`]) to type: `trayward.exe trayward-terminal
 /// type <pid> <its start time or 0>`, with the text in [`TEXT_VAR`].
@@ -215,6 +215,8 @@ fn vscode_ancestor(table: &std::collections::HashMap<u32, crate::win::ProcEntry>
 enum Looked {
     /// The process has no console to attach to (any more).
     Gone,
+    /// Windows doesn't let Trayward attach to it: it may run as administrator.
+    Refused,
     /// Attached, but no window or terminal of it was found.
     Nothing,
     /// The console's window, or the terminal's whose tab was selected.
@@ -227,6 +229,7 @@ impl Looked {
     fn line(self) -> String {
         match self {
             Looked::Gone => "gone".into(),
+            Looked::Refused => "refused".into(),
             Looked::Nothing => "none".into(),
             Looked::Window(w) => format!("window {w}"),
             Looked::Terminal(w, n) => format!("terminal {w} {n}"),
@@ -241,6 +244,7 @@ impl Looked {
         let mut number = || words.next().and_then(|w| w.parse::<isize>().ok()).filter(|&n| n > 0);
         match what {
             Some("none") => Looked::Nothing,
+            Some("refused") => Looked::Refused,
             Some("window") => number().map_or(Looked::Nothing, Looked::Window),
             Some("terminal") => match (number(), number().and_then(|n| u32::try_from(n).ok())) {
                 (Some(w), Some(n)) => Looked::Terminal(w, n),
@@ -260,12 +264,13 @@ unsafe extern "system" fn console_event(kind: u32) -> BOOL {
     if kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT { TRUE } else { FALSE }
 }
 
-/// The helper: attaches to the console of process `pid`, finds its window (and tab
-/// or terminal), and writes what it found. `args` are the ones after [`ARG`].
+/// The helper: attaches to the console of process `pid` (if it's still the one that started
+/// then), finds its window (and tab or terminal), and writes what it found. `args` are the ones after [`ARG`].
 /// Returns the exit code.
 pub fn helper(args: &[String]) -> i32 {
     use std::io::Write;
     use std::os::windows::io::AsHandle;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     if let Some(mode) = args.first().filter(|a| [TYPE, LOOK, ANSWER, ANSWER_HERE, STOP].contains(&a.as_str())) {
         return console_helper(mode, args.get(1), args.get(2));
     }
@@ -274,16 +279,20 @@ pub fn helper(args: &[String]) -> i32 {
     }
     let _ = HELPER_START.set(Instant::now());
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return 2 };
-    let code = args.get(1).and_then(|a| a.parse::<u32>().ok()).filter(|&c| c != 0);
-    let folder = args.get(2).map(String::as_str).filter(|f| !f.is_empty());
+    let started = args.get(1).and_then(|a| a.parse::<u64>().ok()).filter(|&s| s != 0);
+    let code = args.get(2).and_then(|a| a.parse::<u32>().ok()).filter(|&c| c != 0);
+    let folder = args.get(3).map(String::as_str).filter(|f| !f.is_empty());
     // Where to write, taken before attaching: a console brings its own output along.
     let out = std::io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from);
     // SAFETY: attaching to and detaching from another process's console; this
     // process does nothing else.
     let found = unsafe {
         let _ = FreeConsole();
-        if AttachConsole(pid).is_err() {
+        if !trayward_core::os::process_alive(pid, started) {
+            // Ended, and its id may be another program's by now.
             Looked::Gone
+        } else if let Err(e) = AttachConsole(pid) {
+            if e.code() == ERROR_ACCESS_DENIED.to_hresult() { Looked::Refused } else { Looked::Gone }
         } else {
             // After attaching: a handler set before is dropped by it.
             let _ = SetConsoleCtrlHandler(Some(console_event), true);
@@ -714,11 +723,16 @@ fn look_failed(e: impl std::fmt::Display) -> String {
     crate::i18n::f("Couldn't look at the terminal: {0}", &[&e.to_string()])
 }
 
-/// Starts the helper (`exe`: Trayward itself) for the console of process `pid` and
-/// reads what it found.
-fn look(exe: &std::path::Path, pid: u32, code: Option<u32>, folder: Option<&str>) -> Result<Looked, String> {
-    let (pid, code) = (pid.to_string(), code.unwrap_or(0).to_string());
-    let args = [ARG, pid.as_str(), code.as_str(), folder.unwrap_or("")];
+/// Starts the helper (`exe`: Trayward itself) for the console of process `pid` (that started
+/// at `started`) and reads what it found.
+fn look(
+    exe: &std::path::Path,
+    (pid, started): (u32, Option<u64>),
+    code: Option<u32>,
+    folder: Option<&str>,
+) -> Result<Looked, String> {
+    let (pid, started, code) = (pid.to_string(), started.unwrap_or(0).to_string(), code.unwrap_or(0).to_string());
+    let args = [ARG, pid.as_str(), started.as_str(), code.as_str(), folder.unwrap_or("")];
     // The helper brings VS Code's window to the front itself. Trayward may (it was
     // just clicked) and passes that on, to the helper alone; without it, the window
     // still comes to the front below, only the terminal in it might not get the focus.
@@ -738,19 +752,29 @@ fn window_of(handle: isize) -> Option<HWND> {
     unsafe { IsWindow(Some(window)) }.as_bool().then_some(window)
 }
 
-/// Brings the terminal of the Claude process `pid` to the front, on its tab.
+/// Brings the terminal of the Claude process `pid` (that started at `started`) to the front, on its tab.
 /// `cwd` is the session's folder (in VS Code, its window is looked at first).
-pub fn switch_to(pid: u32, cwd: &str) -> Result<(), String> {
+pub fn switch_to(pid: u32, started: Option<u64>, cwd: &str) -> Result<(), String> {
+    let table = crate::win::process_table();
+    let vscode = vscode_ancestor(&table, pid);
     // What VS Code calls the folder's window: its name, or the start of a custom title.
-    let folder = (!cwd.is_empty())
-        .then(|| crate::vscode::window_name(std::path::Path::new(cwd), crate::vscode::user_window_title().as_deref()));
-    let vscode = vscode_ancestor(&crate::win::process_table(), pid);
+    let editor = vscode.and_then(|p| table.get(&p)).map(|e| e.name.as_str());
+    let folder = editor.filter(|_| !cwd.is_empty()).map(|editor| {
+        let template = crate::vscode::user_window_title(editor);
+        crate::vscode::window_name(std::path::Path::new(cwd), template.as_deref())
+    });
     let exe = std::env::current_exe().map_err(look_failed)?;
-    let window = match look(&exe, pid, vscode, folder.as_deref())? {
+    let window = match look(&exe, (pid, started), vscode, folder.as_deref())? {
         Looked::Gone => {
             return Err(crate::i18n::t("The terminal of this session is gone: the session has ended.").to_string());
         }
-        Looked::Nothing => None,
+        Looked::Refused if vscode.is_none() => {
+            return Err(crate::i18n::t(
+                "Windows doesn't let Trayward look at this session's terminal. Does it run as administrator?",
+            )
+            .to_string());
+        }
+        Looked::Refused | Looked::Nothing => None,
         Looked::Window(window) => window_of(window),
         // Remembered for when its title doesn't show next time.
         Looked::Terminal(window, number) => window_of(window).inspect(|w| remember(pid, *w, number)),
@@ -982,7 +1006,7 @@ unsafe fn show_terminal(
         // Now shown: its text area takes the focus.
         let Ok((cache, terminals)) = terminal_query(automation) else { return };
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(800) {
+        while start.elapsed() < Duration::from_millis(800) && !past_deadline(HELPER_START.get()) {
             if let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &terminals, &cache) {
                 for i in 0..found.Length().unwrap_or(0) {
                     let Ok(area) = found.GetElement(i) else { continue };
@@ -2119,9 +2143,9 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
     #[test]
     fn asks_the_helper() {
         let other = crate::win::system_program("whoami.exe").unwrap();
-        assert_eq!(look(&other, NO_PROCESS, None, Some("my-app")), Ok(Looked::Gone));
+        assert_eq!(look(&other, (NO_PROCESS, None), None, Some("my-app")), Ok(Looked::Gone));
         let missing = std::env::temp_dir().join(format!("trayward-no-such-{}.exe", std::process::id()));
-        assert!(look(&missing, NO_PROCESS, Some(NO_PROCESS), None).is_err_and(|e| e.contains("terminal")));
+        assert!(look(&missing, (NO_PROCESS, Some(1)), Some(NO_PROCESS), None).is_err_and(|e| e.contains("terminal")));
     }
 
     /// A window without the tab: nothing is selected, once the wait is over (or, on a busy
@@ -2185,7 +2209,9 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
 
     #[test]
     fn reads_what_the_helper_wrote() {
-        for found in [Looked::Gone, Looked::Nothing, Looked::Window(0x2_0a4c), Looked::Terminal(0x7_01f2, 12)] {
+        for found in
+            [Looked::Gone, Looked::Refused, Looked::Nothing, Looked::Window(0x2_0a4c), Looked::Terminal(0x7_01f2, 12)]
+        {
             assert_eq!(Looked::parse(&format!("{}\r\n", found.line())), found);
         }
         // It ended with its console before it could write: the terminal is gone.

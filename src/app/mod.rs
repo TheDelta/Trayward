@@ -1642,7 +1642,7 @@ impl App {
                 Some(place) => {
                     std::thread::spawn(move || {
                         let switched = match crate::terminal::console_of(&place) {
-                            Ok((pid, _)) => crate::terminal::switch_to(pid, &cwd),
+                            Ok((pid, started)) => crate::terminal::switch_to(pid, started, &cwd),
                             Err(_) => Err(i18n::t("This session's terminal wasn't found.").to_string()),
                         };
                         post_boxed(ctl, POSTED_SWITCHED, switched);

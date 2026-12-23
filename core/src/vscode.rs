@@ -214,9 +214,22 @@ pub(crate) fn title_prefix(template: &str, root: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// VS Code's user-level `window.title`, if set.
-pub fn user_window_title() -> Option<String> {
-    let file = os::config_home()?.join("Code").join("User").join("settings.json");
+/// The folder under [`os::config_home`] of the editor whose program is `program` (its file or
+/// path): VS Code's, or that of an editor built on it.
+fn product_of(program: &str) -> &'static str {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "code - insiders" | "code-insiders" => "Code - Insiders",
+        "cursor" => "Cursor",
+        "windsurf" => "Windsurf",
+        "vscodium" | "codium" => "VSCodium",
+        _ => "Code",
+    }
+}
+
+/// The user-level `window.title` of the editor whose program is `program`, if set.
+pub fn user_window_title(program: &str) -> Option<String> {
+    let file = os::config_home()?.join(product_of(program)).join("User").join("settings.json");
     setting_string(&std::fs::read_to_string(file).ok()?, "window.title")
 }
 
@@ -246,6 +259,13 @@ pub fn main_process(table: &std::collections::HashMap<u32, os::ProcEntry>, progr
 pub fn main_pid() -> Option<u32> {
     let table = os::process_table();
     PROGRAMS.iter().find_map(|program| main_process(&table, program))
+}
+
+/// The running VS Code's user-level `window.title`, if set (the stable one's while none runs).
+pub fn running_window_title() -> Option<String> {
+    let table = os::process_table();
+    let running = PROGRAMS.iter().find(|program| main_process(&table, program).is_some());
+    user_window_title(running.or(PROGRAMS.first())?)
 }
 
 /// Path of the running VS Code's program.
@@ -529,6 +549,17 @@ mod tests {
         // A parent that's gone: it's the main one.
         let orphan = [(9, entry(5, "Code.exe"))].into_iter().collect();
         assert_eq!(main_process(&orphan, "Code.exe"), Some(9));
+        for (program, product) in [
+            ("Code.exe", "Code"),
+            (r"C:\apps\Microsoft VS Code Insiders\Code - Insiders.exe", "Code - Insiders"),
+            ("/usr/share/code-insiders/code-insiders", "Code - Insiders"),
+            ("cursor", "Cursor"),
+            ("Windsurf.exe", "Windsurf"),
+            ("VSCodium.exe", "VSCodium"),
+            ("something", "Code"),
+        ] {
+            assert_eq!(product_of(program), product);
+        }
         // A VS Code that runs is found by its processes (only looked up).
         assert!(running_exe().is_none_or(|exe| exe.is_absolute()));
     }
