@@ -295,6 +295,20 @@ mod tests {
 
     /// Its window, made as the app makes it (of the tests' class), is painted with
     /// nothing to show and with a bubble, and never shown.
+    /// Only a pointer that moved since it showed keeps it open.
+    #[test]
+    fn knows_whether_the_pointer_moved() {
+        let mut b = Bubble::new();
+        b.pointer = (i32::MIN, i32::MIN);
+        assert!(b.pointed_at());
+        // (Tried a few times: someone may be using the mouse.)
+        let still = (0..50).any(|_| {
+            b.pointer = pointer();
+            !b.pointed_at()
+        });
+        assert!(still);
+    }
+
     #[test]
     fn paints_its_window_without_showing_it() {
         let mut b = Bubble::new();

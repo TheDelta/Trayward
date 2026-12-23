@@ -752,29 +752,39 @@ fn window_of(handle: isize) -> Option<HWND> {
     unsafe { IsWindow(Some(window)) }.as_bool().then_some(window)
 }
 
+/// What VS Code calls the window of the folder `cwd`: its name, or the start of the user's own
+/// title (`template` gives it, by the editor's program). None outside VS Code (`editor`).
+fn editor_window(editor: Option<&str>, cwd: &str, template: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let editor = editor.filter(|_| !cwd.is_empty())?;
+    Some(crate::vscode::window_name(std::path::Path::new(cwd), template(editor).as_deref()))
+}
+
+/// Why there's nothing to look for after what the helper `found`, if so. (`in_editor`: the window
+/// may still be found by its folder.)
+fn hopeless(found: &Looked, in_editor: bool) -> Option<&'static str> {
+    match found {
+        Looked::Gone => Some(crate::i18n::t("The terminal of this session is gone: the session has ended.")),
+        Looked::Refused if !in_editor => Some(crate::i18n::t(
+            "Windows doesn't let Trayward look at this session's terminal. Does it run as administrator?",
+        )),
+        _ => None,
+    }
+}
+
 /// Brings the terminal of the Claude process `pid` (that started at `started`) to the front, on its tab.
 /// `cwd` is the session's folder (in VS Code, its window is looked at first).
 pub fn switch_to(pid: u32, started: Option<u64>, cwd: &str) -> Result<(), String> {
     let table = crate::win::process_table();
     let vscode = vscode_ancestor(&table, pid);
-    // What VS Code calls the folder's window: its name, or the start of a custom title.
     let editor = vscode.and_then(|p| table.get(&p)).map(|e| e.name.as_str());
-    let folder = editor.filter(|_| !cwd.is_empty()).map(|editor| {
-        let template = crate::vscode::user_window_title(editor);
-        crate::vscode::window_name(std::path::Path::new(cwd), template.as_deref())
-    });
+    let folder = editor_window(editor, cwd, crate::vscode::user_window_title);
     let exe = std::env::current_exe().map_err(look_failed)?;
-    let window = match look(&exe, (pid, started), vscode, folder.as_deref())? {
-        Looked::Gone => {
-            return Err(crate::i18n::t("The terminal of this session is gone: the session has ended.").to_string());
-        }
-        Looked::Refused if vscode.is_none() => {
-            return Err(crate::i18n::t(
-                "Windows doesn't let Trayward look at this session's terminal. Does it run as administrator?",
-            )
-            .to_string());
-        }
-        Looked::Refused | Looked::Nothing => None,
+    let found = look(&exe, (pid, started), vscode, folder.as_deref())?;
+    if let Some(why) = hopeless(&found, vscode.is_some()) {
+        return Err(why.to_string());
+    }
+    let window = match found {
+        Looked::Gone | Looked::Refused | Looked::Nothing => None,
         Looked::Window(window) => window_of(window),
         // Remembered for when its title doesn't show next time.
         Looked::Terminal(window, number) => window_of(window).inspect(|w| remember(pid, *w, number)),
@@ -2205,6 +2215,26 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             let limits = automation().unwrap().cast::<IUIAutomation2>().unwrap();
             assert_eq!((limits.ConnectionTimeout().unwrap(), limits.TransactionTimeout().unwrap()), (2_000, 3_000));
         }
+    }
+
+    #[test]
+    fn says_why_a_terminal_cant_be_shown() {
+        assert!(hopeless(&Looked::Gone, true).is_some_and(|why| why.contains("ended")));
+        assert!(hopeless(&Looked::Refused, false).is_some_and(|why| why.contains("administrator")));
+        // VS Code's window may be found by its folder all the same.
+        assert_eq!(hopeless(&Looked::Refused, true), None);
+        assert_eq!(hopeless(&Looked::Nothing, false), None);
+        assert_eq!(hopeless(&Looked::Window(7), false), None);
+    }
+
+    /// The window's title is the one set in the editor the session runs in.
+    #[test]
+    fn names_the_editors_window_of_a_folder() {
+        let template = |editor: &str| (editor == "Cursor.exe").then(|| "🧩 ${rootName}".to_string());
+        let name = |editor, cwd| editor_window(editor, cwd, template);
+        assert_eq!(name(Some("Code.exe"), "C:/work/my-app").as_deref(), Some("my-app"));
+        assert_eq!(name(Some("Cursor.exe"), "C:/work/my-app").as_deref(), Some("🧩 my-app"));
+        assert_eq!((name(None, "C:/work/my-app"), name(Some("Code.exe"), "")), (None, None));
     }
 
     #[test]
