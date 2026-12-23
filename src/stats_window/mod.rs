@@ -54,6 +54,8 @@ static DATA_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 fn new_data() {
     DATA_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // At once, not with the next page: the window may just have closed, and it can be a lot.
+    MEMO.with(|m| m.borrow_mut().1.clear());
 }
 
 type Memo = (u64, std::collections::HashMap<u64, std::rc::Rc<dyn std::any::Any>>);
@@ -690,7 +692,8 @@ impl StatsWindow {
         self.search.clear();
         self.page = page;
         self.loading();
-        self.scroll = 0.0;
+        // (Closed while a page gone back to was still read: that one's place isn't this one's.)
+        (self.scroll, self.target, self.scroll_to) = (0.0, 0.0, None);
         (self.focus, self.keyboard, self.reset_focus) = (None, false, false);
         self.model = None;
         self.set_model(model);
@@ -1269,6 +1272,8 @@ mod tests {
         assert_eq!(*memo_at(7, &("calls", "a"), || "text"), "text");
         assert_eq!(*memo_at(8, &("calls", "a"), make), 3);
         assert_eq!(made.get(), 3);
+        new_data();
+        assert_eq!(MEMO.with(|m| m.borrow().1.len()), 0, "released with the data");
     }
 
     #[test]
@@ -2297,6 +2302,13 @@ mod tests {
         let max = (w.layout.content_h - view_h()).max(0.0);
         assert!(max < 300.0);
         assert_eq!((w.scroll, w.target), (max, max));
+        // Closed before the page gone back to has come: another one opens at its top.
+        let Some(Command::Load(Page::Session(_))) = click(&mut w, row) else { panic!("no session opened") };
+        assert!(w.back().is_some() && w.scroll_to.is_some());
+        w.close();
+        w.open(model(false), Page::Weeks, RECT::default(), 96);
+        assert_eq!((w.scroll, w.target, w.scroll_to), (0.0, 0.0, None));
+        w.close();
     }
 
     /// What screen readers get: each area named as it's drawn, of its kind, in pixels
