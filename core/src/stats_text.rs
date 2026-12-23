@@ -4,7 +4,7 @@
 
 use crate::i18n::{f, t};
 use crate::setup::{Part, Setup};
-use crate::stats::{Call, Period, SessionData};
+use crate::stats::{Call, CallRow, Overview, Period, SessionData};
 use crate::transcripts::tokens;
 
 /// A count in at most five characters.
@@ -120,6 +120,20 @@ pub fn start_parts(setup: &Setup, context: Option<u64>) -> Vec<StartPart> {
         .collect()
 }
 
+/// The middle one of a period's starting contexts, in tokens; none when no transcript says.
+pub fn median_start(o: &Overview) -> Option<u64> {
+    let mut sizes: Vec<u64> = o.starts.iter().map(|s| s.1).collect();
+    sizes.sort_unstable();
+    sizes.get(sizes.len() / 2).copied()
+}
+
+/// [`setup_rows`] of a period's latest session, and all projects' memory files.
+pub fn overview_setup_rows(o: &Overview) -> Vec<(&'static str, String)> {
+    let mut rows = o.setup.as_ref().map(|(s, _)| setup_rows(s)).unwrap_or_default();
+    rows.push((t("Memory files"), f("{0} in all projects", &[&o.memory_files])));
+    rows
+}
+
 /// How big a starting context is: `51k before the first reply`.
 pub fn start_note(context: u64) -> String {
     f("{0} before the first reply", &[&tokens(context)])
@@ -158,6 +172,31 @@ impl CallFilter {
             CallFilter::Error(_) => t("Failures like this").to_string(),
         }
     }
+}
+
+/// Most tools a list of calls offers to show alone.
+const FILTER_TOOLS: usize = 12;
+
+/// The filters a list of tool calls offers, each with its name and how many it takes: all, those
+/// that failed, and each of the tools called most.
+pub fn call_filters(calls: &[CallRow]) -> Vec<(CallFilter, String)> {
+    let failed = calls.iter().filter(|r| CallFilter::Failed.takes(&r.call)).count();
+    let mut filters = vec![
+        (CallFilter::All, f("All  {0}", &[&num(calls.len() as u64)])),
+        (CallFilter::Failed, f("Failed  {0}", &[&num(failed as u64)])),
+    ];
+    let tools = tool_counts(calls.iter().map(|r| &r.call)).into_iter().take(FILTER_TOOLS);
+    filters.extend(tools.map(|(tool, n)| {
+        let name = format!("{tool}  {}", num(n));
+        (CallFilter::Tool(tool), name)
+    }));
+    filters
+}
+
+/// A call's error in a sentence: that it failed, or that the user (or a rule) didn't let it run.
+pub fn call_error(call: &Call) -> Option<String> {
+    let error = call.error.as_ref()?;
+    Some(if call.declined() { f("Declined or blocked: {0}", &[error]) } else { f("Error: {0}", &[error]) })
 }
 
 /// How often each tool was called, the most first.
@@ -261,6 +300,39 @@ mod tests {
         assert_eq!(taken(&alike), 1);
         let counts = tool_counts(calls.iter());
         assert_eq!(counts, [("Bash".to_string(), 3), ("Edit".to_string(), 1), ("Read".to_string(), 1)]);
+    }
+
+    #[test]
+    fn offers_filters_with_their_counts() {
+        i18n::set(Choice::English);
+        let row = |tool: &str, error: Option<&str>| CallRow {
+            call: Call { tool: tool.into(), error: error.map(str::to_string), ..Call::default() },
+            session: None,
+        };
+        let declined = "The user doesn't want to proceed with this tool use.";
+        let calls = [row("Bash", Some("Exit code 1")), row("Bash", None), row("Edit", Some(declined))];
+        let filters = call_filters(&calls);
+        let names: Vec<&str> = filters.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["All  3", "Failed  1", "Bash  2", "Edit  1"]);
+        assert_eq!(filters.last().map(|(f, _)| f), Some(&CallFilter::Tool("Edit".into())));
+        // Of many tools, only those called most.
+        let many: Vec<CallRow> = (0..30).map(|i| row(&format!("tool-{i}"), None)).collect();
+        assert_eq!(call_filters(&many).len(), 2 + FILTER_TOOLS);
+        let errors: Vec<Option<String>> = calls.iter().map(|r| call_error(&r.call)).collect();
+        assert_eq!(errors, [Some("Error: Exit code 1".into()), None, Some(format!("Declined or blocked: {declined}"))]);
+    }
+
+    #[test]
+    fn sums_up_a_periods_starts() {
+        i18n::set(Choice::English);
+        let mut o = Overview { memory_files: 6, ..Overview::default() };
+        assert_eq!(median_start(&o), None);
+        // No session said what it loaded: the memory files are known all the same.
+        assert_eq!(overview_setup_rows(&o), [("Memory files", "6 in all projects".to_string())]);
+        o.starts = vec![(1, 90_000), (2, 10_000), (3, 50_000)];
+        o.setup = Some((Setup::default(), 50_000));
+        assert_eq!(median_start(&o), Some(50_000));
+        assert_eq!(overview_setup_rows(&o).len(), 6);
     }
 
     #[test]

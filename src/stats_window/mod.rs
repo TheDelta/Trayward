@@ -1185,7 +1185,7 @@ pub fn explore(path: &Path, select: bool) {
             cmd.raw_arg(format!("/select,\"{}\"", path.display()));
         } else {
             // The file is gone (or was never there): the nearest folder that exists.
-            let Some(dir) = path.ancestors().find(|p| p.is_dir()) else { return };
+            let Some(dir) = trayward_core::lists::nearest_folder(&path) else { return };
             cmd.arg(dir);
         }
         let _ = cmd.spawn();

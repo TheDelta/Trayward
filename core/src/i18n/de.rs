@@ -140,6 +140,8 @@ pub const DE: Table = &[
     ("for now", "vorerst"),
     ("asks for the passphrase on the next commit", "fragt beim nächsten Commit nach der Passphrase"),
     // From lists.rs:
+    ("Newest first", "Neueste zuerst"),
+    ("Oldest first", "Älteste zuerst"),
     ("Recent", "Zuletzt"),
     ("Prompts", "Prompts"),
     ("Tokens", "Token"),
@@ -276,6 +278,11 @@ pub const DE: Table = &[
         "Öffnet ihre Seite auf GitHub: Neuigkeiten und der Download",
     ),
     // From stats_text.rs:
+    ("{0} in all projects", "{0} in allen Projekten"),
+    ("All  {0}", "Alle  {0}"),
+    ("Failed  {0}", "Fehlgeschlagen  {0}"),
+    ("Declined or blocked: {0}", "Abgelehnt oder blockiert: {0}"),
+    ("Error: {0}", "Fehler: {0}"),
     ("yesterday until this time", "gestern bis zu dieser Uhrzeit"),
     ("the 7 days before", "in den 7 Tagen davor"),
     ("the 30 days before", "in den 30 Tagen davor"),
@@ -546,6 +553,11 @@ pub const DE: Table = &[
     ("Found on this PC: {0}", "Auf diesem PC gefunden: {0}"),
     ("Looking for your agents…", "Suche nach deinen Agenten…"),
     // Used by both apps' windows (not the core's own texts):
+    ("Prompts that were worked on.", "Prompts, an denen gearbeitet wurde."),
+    ("Not in the transcripts of this period.", "Nicht in den Transkripten dieses Zeitraums."),
+    ("{0} tokens before the first reply", "{0} Tokens vor der ersten Antwort"),
+    ("{0} tokens of context", "{0} Token Kontext"),
+    ("Order", "Reihenfolge"),
     ("Setup", "Ausstattung"),
     ("Starting context", "Kontext beim Start"),
     ("Not in this transcript.", "Nicht in diesem Transkript."),

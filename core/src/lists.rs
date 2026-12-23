@@ -8,6 +8,7 @@ use crate::forecast::LimitWeek;
 use crate::i18n::{self, f, t};
 use crate::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use std::cmp::Ordering;
+use std::path::Path;
 
 /// Whether `search` (empty: everything) is in one of `fields`, ignoring case.
 pub fn matches(search: &str, fields: &[&str]) -> bool {
@@ -53,6 +54,12 @@ pub fn file_name(path: &str) -> &str {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// `path` itself if it's a folder that's there, or else the nearest one above it that is: what a
+/// file manager shows for a file that's gone. Looks at the disk.
+pub fn nearest_folder(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| p.is_dir())
+}
+
 /// Claude Code's own folders and files, and what each is for (in English).
 const STORAGE: [(&str, &str); 16] = [
     ("projects", "Transcripts"),
@@ -89,6 +96,8 @@ pub fn session_file_label(u: &crate::stats::Usage) -> String {
 pub trait Order: Copy + PartialEq + 'static {
     /// Every order, as a list offers them.
     const ORDERS: &'static [Self];
+    /// Whether each can be turned around (the orders of [`CallSort`] are each other's).
+    const TURNS: bool = true;
     /// Its name, in the app's language.
     fn label(self) -> &'static str;
     /// Whether a list sorted by it starts with the most first.
@@ -163,6 +172,34 @@ impl Order for ProjectSort {
     }
     fn most_first(self) -> bool {
         self != ProjectSort::Name
+    }
+}
+
+impl Order for CallSort {
+    const ORDERS: &'static [CallSort] = &[CallSort::Newest, CallSort::Oldest];
+    const TURNS: bool = false;
+    fn label(self) -> &'static str {
+        t(match self {
+            CallSort::Newest => "Newest first",
+            CallSort::Oldest => "Oldest first",
+        })
+    }
+    fn most_first(self) -> bool {
+        true
+    }
+}
+
+/// Which way the list of tool calls goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallSort {
+    Newest,
+    Oldest,
+}
+
+/// Puts tool calls, which come newest first, in the order `by`.
+pub fn sort_calls(rows: &mut [&CallRow], by: CallSort, _: bool) {
+    if by == CallSort::Oldest {
+        rows.reverse();
     }
 }
 
@@ -669,5 +706,32 @@ mod tests {
         }
         assert_eq!(i18n::take_untranslated(), Vec::<String>::new());
         i18n::set(Choice::English);
+    }
+
+    #[test]
+    fn tool_calls_go_either_way() {
+        let at = |at| CallRow { call: crate::stats::Call { at, ..Default::default() }, session: None };
+        // Two of the same second keep their places next to each other, turned.
+        let calls = [at(3), at(2), at(2), at(1)];
+        let mut rows: Vec<&CallRow> = calls.iter().collect();
+        sort_calls(&mut rows, CallSort::Newest, true);
+        assert!(std::ptr::eq(rows[1], &calls[1]));
+        sort_calls(&mut rows, CallSort::Oldest, true);
+        assert_eq!(rows.iter().map(|r| r.call.at).collect::<Vec<_>>(), [1, 2, 2, 3]);
+        assert!(std::ptr::eq(rows[1], &calls[2]));
+        const { assert!(!CallSort::TURNS && FileSort::TURNS) };
+    }
+
+    #[test]
+    fn finds_the_nearest_folder_of_a_path() {
+        let dir = std::env::temp_dir().join(format!("trayward-nearest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let file = dir.join("src").join("main.rs");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(nearest_folder(&file), Some(dir.join("src").as_path()));
+        assert_eq!(nearest_folder(&dir.join("src")), Some(dir.join("src").as_path()));
+        // Gone, its folder too: the nearest one that's left.
+        assert_eq!(nearest_folder(&dir.join("gone").join("a.rs")), Some(dir.as_path()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

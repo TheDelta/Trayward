@@ -5,7 +5,7 @@ use crate::i18n::{self, f, t};
 use crate::stats::{self, DAY, HOUR, Overview, Period, Turn};
 use crate::timefmt;
 use crate::transcripts::tokens;
-use trayward_core::stats_text::{before, setup_rows};
+use trayward_core::stats_text::{before, median_start, overview_setup_rows};
 use windows::core::Result;
 
 use super::lists::session_row;
@@ -203,13 +203,11 @@ pub(super) fn overview_page(
     y += CHART_H + GAP;
 
     // What sessions start with: the context before the first reply, and what's loaded.
-    let mut sizes: Vec<u64> = o.starts.iter().map(|s| s.1).collect();
-    sizes.sort_unstable();
-    let note = sizes.get(sizes.len() / 2).map_or(String::new(), |m| f("median {0}", &[&tokens(*m)]));
+    let note = median_start(o).map_or(String::new(), |m| f("median {0}", &[&tokens(m)]));
     let cy = ui.card(X0, y, left_w, CHART_H, t("Starting context"), &note, None)?;
     let points: Vec<(i64, f64)> = o.starts.iter().map(|&(t, v)| (t, v as f64)).collect();
     let span = (o.starts.first().map_or(o.from, |s| s.0), o.starts.last().map_or(o.to, |s| s.0));
-    let max = sizes.last().copied().unwrap_or(0) as f64 * 1.15;
+    let max = o.starts.iter().map(|s| s.1).max().unwrap_or(0) as f64 * 1.15;
     let ch = y + CHART_H - cy - 26.0;
     let now = v.m.now;
     if o.starts.is_empty() {
@@ -228,9 +226,7 @@ pub(super) fn overview_page(
             c.text(&b, X0 + left_w - 16.0 - b.width, cy + ch + 6.0, ui.pal.text_dim);
         }
     }
-    let mut rows = o.setup.as_ref().map(|(s, _)| setup_rows(s)).unwrap_or_default();
-    rows.push((t("Memory files"), f("{0} in all projects", &[&o.memory_files])));
-    setup_card(ui, right_x, y, right_w, t("as of the latest session"), &rows)?;
+    setup_card(ui, right_x, y, right_w, t("as of the latest session"), &overview_setup_rows(o))?;
     y += CHART_H + GAP;
 
     // When the work happens.
