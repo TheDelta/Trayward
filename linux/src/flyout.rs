@@ -501,7 +501,7 @@ fn extension_row(row: &extensions::Row, stale: bool, now: i64) -> Value {
         }
         _ => None,
     };
-    let mut out = json!({ "label": row.label, "value": row.text(now), "tone": ink, "bar": bar });
+    let mut out = json!({ "label": row.label, "value": row.text_by_minute(now), "tone": ink, "bar": bar });
     match &row.value {
         V::Status { .. } => out["dot"] = ink.into(),
         V::Group(_) => out["strong"] = true.into(),
@@ -513,7 +513,32 @@ fn extension_row(row: &extensions::Row, stale: bool, now: i64) -> Value {
             };
             out["counts"] = counts.iter().map(number).collect();
         }
-        V::Progress { .. } | V::Time(_) | V::Text(_) => {}
+        V::Progress { .. } | V::Time(_) | V::Elapsed(_) | V::Text(_) => {}
+    }
+    // Shown while the row is pointed at, as text: a heading as it is, the rest under it. Not of a
+    // file that's out of date: what goes on now is no longer known.
+    if !row.details.is_empty() && !stale {
+        let line = |d: &extensions::Row| {
+            let heading = matches!(d.value, V::Group(_));
+            let text = d.text(now);
+            let text = match (heading, text.is_empty()) {
+                (_, true) => d.label.clone(),
+                (true, _) => format!("{} · {text}", d.label),
+                (false, _) => format!("{}: {text}", d.label),
+            };
+            let plain = if heading { "plain" } else { "dim" };
+            let mut line = json!({ "text": text, "tone": if d.state == S::Plain { plain } else { tone(d.state) } });
+            // Counted by the extension while it shows: with the seconds in here, all of it would be
+            // sent and made again every second, the tooltip with it.
+            if let V::Elapsed(at) = d.value {
+                if (0..86_400).contains(&(now - at)) {
+                    line["text"] = format!("{}:", d.label).into();
+                    line["since"] = at.into();
+                }
+            }
+            line
+        };
+        out["tip"] = json!({ "title": row.label, "lines": row.details.iter().map(line).collect::<Vec<_>>() });
     }
     out
 }
@@ -738,6 +763,24 @@ mod tests {
         assert_eq!(v["error"], "No network");
     }
 
+    /// How long something has been going on is counted where it shows: what's sent stays the same
+    /// from one second to the next, or the flyout would be made again under the pointer.
+    #[test]
+    fn what_goes_on_is_sent_once_a_minute_at_most() {
+        lang::set(Choice::English);
+        let row = r#"{"type": "elapsed", "label": "Up", "value": "1970-01-01T00:01:00Z",
+            "details": [{"type": "elapsed", "label": "Running for", "value": "1970-01-01T00:01:00Z", "state": "busy"}]}"#;
+        let text = format!(r#"{{"version": 1, "id": "ci", "label": "CI", "stale_after": 9999, "flyout": [{row}]}}"#);
+        let e = trayward_core::extensions::parse(&text, 0).unwrap();
+        let at = |now| extension(&e, now)["rows"][0].clone();
+        assert_eq!(at(305), at(306));
+        assert_eq!(at(305)["value"], "4m");
+        let line = json!({ "text": "Running for:", "tone": "accent", "since": 60 });
+        assert_eq!(at(305)["tip"], json!({ "title": "Up", "lines": [line] }));
+        // Out of date: what goes on now isn't known any more.
+        assert_eq!(at(20_000)["tip"], Value::Null);
+    }
+
     /// A CI server's extension: right after the requests, its rows each in their own way.
     #[test]
     fn an_extension_with_numbers_and_statuses() {
@@ -747,7 +790,13 @@ mod tests {
                 {"label": "pending", "value": 3, "state": "warn"}, {"label": "failed", "value": 0, "state": "bad"},
                 {"label": "open", "value": 2}]},
             {"type": "group", "label": "Runners", "value": "1 active"},
-            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs", "state": "busy"}]}"#;
+            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs", "state": "busy",
+             "details": [{"type": "group", "label": "unit-tests", "value": "group/web"},
+                {"type": "group", "label": "deploy"},
+                {"type": "text", "label": "Started", "value": "13:05"},
+                {"type": "text", "label": "Queue", "value": "long", "state": "warn"},
+                {"type": "elapsed", "label": "Running for", "value": "1970-01-01T00:01:00Z"}]},
+            {"type": "elapsed", "label": "Up", "value": "1970-01-01T00:01:00Z"}]}"#;
         let ci = trayward_core::extensions::parse(text, NOW).unwrap();
         let last = Extension { label: "Backup".into(), position: extensions::Position::Last, ..ci.clone() };
         let mail = mailbox::Snapshot { root: Some("/x/mail".into()), ..Default::default() };
@@ -755,6 +804,13 @@ mod tests {
         let titles: Vec<&str> = v["sections"].as_array().unwrap().iter().filter_map(|s| s["title"].as_str()).collect();
         assert_eq!(titles, ["GitLab", "Mailbox", "Backup"]);
         let rows = &v["sections"][0]["rows"];
+        // What it works on, while it's pointed at.
+        let long_ago = format!("Running for: {}", trayward_core::timefmt::elapsed(NOW - 60));
+        let tip = json!({ "title": "build-1", "lines": [
+            { "text": "unit-tests · group/web", "tone": "plain" }, { "text": "deploy", "tone": "plain" },
+            { "text": "Started: 13:05", "tone": "dim" }, { "text": "Queue: long", "tone": "warn" },
+            { "text": long_ago, "tone": "dim" }] });
+        assert_eq!((&rows[2]["tip"], &rows[0]["tip"]), (&tip, &Value::Null));
         let counts = json!([
             { "text": "3 pending", "tone": "warn" }, { "text": "0 failed", "tone": "dim" }, { "text": "2 open", "tone": "plain" },
         ]);

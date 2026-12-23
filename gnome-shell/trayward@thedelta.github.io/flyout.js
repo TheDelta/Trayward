@@ -3,6 +3,7 @@
 // status.js checks it; this only builds the actors. A click names an entry of Trayward's menu.
 
 import Clutter from "gi://Clutter";
+import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Gio from "gi://Gio";
 import Pango from "gi://Pango";
@@ -10,7 +11,7 @@ import St from "gi://St";
 
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
-import { partWidth, tipPlace } from "./status.js";
+import { lineText, partWidth, tipPlace } from "./status.js";
 
 /** How wide the bars are (the stylesheet's pixels): the flyout's width without its padding. */
 const WIDTH = 388;
@@ -144,9 +145,14 @@ function tipRows(rows) {
   return grid;
 }
 
+/** Now, in Unix seconds. */
+const now = () => Math.floor(Date.now() / 1000);
+
 /** A tooltip over everything, for what's pointed at: a title and lines, each in its tone. */
 export class Tip {
   _actor = null;
+  /** Counts the lines that say how long something has been going on, while they show. */
+  _clock = 0;
 
   constructor(themeClass) {
     this._theme = themeClass;
@@ -166,7 +172,17 @@ export class Tip {
       inner.add_child(head);
     }
     if (tip.rows) inner.add_child(tipRows(tip.rows));
-    for (const line of tip.lines) inner.add_child(fixed(line.text, `trayward-t-${line.tone}`));
+    const counting = [];
+    for (const line of tip.lines) {
+      const shown = fixed(lineText(line, now()), `trayward-t-${line.tone}`);
+      inner.add_child(shown);
+      if (Number.isInteger(line.since)) counting.push(() => shown.set_text(lineText(line, now())));
+    }
+    if (counting.length > 0)
+      this._clock = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+        for (const count of counting) count();
+        return GLib.SOURCE_CONTINUE;
+      });
     outer.set_child(inner);
     Main.layoutManager.addTopChrome(outer);
     const [x, y] = source.get_transformed_position();
@@ -192,6 +208,8 @@ export class Tip {
 
   hide() {
     if (!this._actor) return;
+    if (this._clock) GLib.Source.remove(this._clock);
+    this._clock = 0;
     this._source.disconnect(this._gone);
     this._source.disconnect(this._mapped);
     this._source = null;
@@ -585,7 +603,14 @@ export class Flyout {
     if (r.bar) one.add_child(bar(r.bar.fill, r.bar.tone));
     const name = [r.label, r.about, r.value, r.below].filter(Boolean).join(", ");
     const classes = r.id === null ? "trayward-press" : "";
-    return this._press(one, r.id, name, classes);
+    const made = this._press(one, r.id, name, classes);
+    if (r.tip) {
+      made.reactive = true;
+      made.track_hover = true;
+      made.accessible_name = [name, ...r.tip.lines.map((l) => lineText(l, now()))].join(". ");
+      this.tip.follow(made, () => r.tip);
+    }
+    return made;
   }
 
   destroy() {

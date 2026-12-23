@@ -96,6 +96,10 @@ function runners(jobs) {
       type: "status",
       value: "active",
       detail: jobs === 1 ? "1 job" : `${jobs} jobs`,
+      details: [
+        { label: "unit-tests", type: "group", value: "group/web" },
+        { label: "Running for", type: "elapsed", value: zoned(started) },
+      ],
       state: "busy",
     },
     { label: "build-2", type: "status", value: "idle", state: "ok" },

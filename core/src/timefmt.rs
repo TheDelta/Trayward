@@ -160,8 +160,24 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
+/// How long something has been going on, with the seconds in its first hour: `13s`, `4m 05s`,
+/// `1h 02m`.
+pub fn elapsed(secs: i64) -> String {
+    match secs.max(0) {
+        s @ 0..=59 => format!("{s}s"),
+        s @ 60..=3599 => format!("{}m {:02}s", s / 60, s % 60),
+        s => duration(s),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn says_how_long_it_goes_on() {
+        let said = [-5, 13, 60, 245, 3599, 3725, 90_000].map(super::elapsed);
+        assert_eq!(said, ["0s", "13s", "1m 00s", "4m 05s", "59m 59s", "1h 02m", "1d 1h"]);
+    }
+
     #[test]
     fn is_due_after_a_while_or_after_the_clock_went_back() {
         let now = 1_794_490_000;

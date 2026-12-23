@@ -29,6 +29,8 @@ pub const MAX_BYTES: u64 = 64 * 1024;
 pub const MAX_ROWS: usize = 8;
 /// Most rows in the flyout, per extension: it has more room, and headings of its own.
 pub const MAX_FLYOUT_ROWS: usize = 20;
+/// Most rows in a row's details.
+pub const MAX_DETAILS: usize = 16;
 /// Most numbers side by side in one row.
 pub const MAX_COUNTS: usize = 4;
 /// Longest text (a label, a value, the description), in characters; longer is cut.
@@ -108,6 +110,8 @@ pub enum Value {
     },
     /// A moment (unix seconds): shown as how long until it, or since it.
     Time(i64),
+    /// How long something has been going on: since a moment (unix seconds).
+    Elapsed(i64),
     Text(String),
     /// Numbers side by side, each with its own colour.
     Counts(Vec<Count>),
@@ -128,6 +132,8 @@ pub struct Row {
     pub label: String,
     pub value: Value,
     pub state: State,
+    /// More about it, shown while the flyout's row is pointed at. These have none of their own.
+    pub details: Vec<Row>,
 }
 
 impl Row {
@@ -140,10 +146,20 @@ impl Row {
                 let more = self.more(now);
                 if more.is_empty() { word.clone() } else { format!("{word} · {more}") }
             }
+            Value::Elapsed(at) => crate::timefmt::elapsed(now - at),
             Value::Time(at) if *at >= now => {
                 crate::i18n::fill(crate::i18n::t("in {0}"), &[&crate::timefmt::countdown(at - now)])
             }
             Value::Time(at) => crate::i18n::fill(crate::i18n::t("{0} ago"), &[&crate::timefmt::ago(now - at)]),
+        }
+    }
+
+    /// [`Row::text`] for what's sent anew each time it changes (the Linux tray's menu and flyout): how
+    /// long something has been going on in minutes, not every second.
+    pub fn text_by_minute(&self, now: i64) -> String {
+        match self.value {
+            Value::Elapsed(at) => crate::timefmt::duration(now - at),
+            _ => self.text(now),
         }
     }
 
@@ -319,8 +335,8 @@ fn counts(v: &Json) -> Result<Vec<Count>, String> {
         .collect()
 }
 
-/// The rows of `key` (`tooltip` or `flyout`), at most `max`; rows of a type this version
-/// doesn't know are left out, so newer files still show what they can.
+/// The rows of `key` (`tooltip` or `flyout`; `details` of one of those rows), at most `max`; rows of
+/// a type this version doesn't know are left out, so newer files still show what they can.
 fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
     let Some(list) = v.get(key).filter(|l| !l.is_null()) else { return Ok(Vec::new()) };
     let list = list.as_array().ok_or_else(|| format!("\"{key}\" isn't a list"))?;
@@ -335,6 +351,10 @@ fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
         }
         let label = clean(row["label"].as_str().unwrap_or_default(), MAX_NAME);
         let state = State::named(row["state"].as_str());
+        let moment = |key: &str| {
+            let wrong = || format!("{}: \"{key}\" must be a time like 2026-11-18T23:00:00+01:00", at());
+            time(&row[key]).ok_or_else(wrong)
+        };
         let words = |key: &str| clean(row[key].as_str().unwrap_or_default(), MAX_TEXT);
         let value = match row["type"].as_str() {
             Some("progress") => {
@@ -350,23 +370,15 @@ fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
                 };
                 Value::Progress { fraction, text }
             }
-            Some("time") => {
-                let at_time = || format!("{}: \"value\" must be a time like 2026-11-18T23:00:00+01:00", at());
-                Value::Time(time(&row["value"]).ok_or_else(at_time)?)
-            }
+            Some("time") => Value::Time(moment("value")?),
+            Some("elapsed") => Value::Elapsed(moment("value")?),
             Some("text") => Value::Text(clean(
                 row["value"].as_str().ok_or_else(|| format!("{}: \"value\" must be text", at()))?,
                 MAX_TEXT,
             )),
             Some("counts") => Value::Counts(counts(&row["value"]).map_err(|why| format!("{}: {why}", at()))?),
             Some("status") => {
-                let since =
-                    match &row["since"] {
-                        Json::Null => None,
-                        s => Some(time(s).ok_or_else(|| {
-                            format!("{}: \"since\" must be a time like 2026-11-18T23:00:00+01:00", at())
-                        })?),
-                    };
+                let since = if row["since"].is_null() { None } else { Some(moment("since")?) };
                 let word = words("value");
                 if word.is_empty() {
                     return Err(format!("{}: \"value\" must be text", at()));
@@ -376,9 +388,17 @@ fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
             Some("group") => Value::Group(words("value")),
             // A type of a later version.
             Some(_) => continue,
-            None => return Err(format!("{}: no \"type\" (text, progress, time, status, counts or group)", at())),
+            None => {
+                return Err(format!("{}: no \"type\" (text, progress, time, elapsed, status, counts or group)", at()));
+            }
         };
-        out.push(Row { label, value, state });
+        // One level only: a detail's own details are left out.
+        let details = if key == "details" {
+            Vec::new()
+        } else {
+            rows(row, "details", MAX_DETAILS).map_err(|why| format!("{}: {why}", at()))?
+        };
+        out.push(Row { label, value, state, details });
     }
     Ok(out)
 }
@@ -628,6 +648,32 @@ mod tests {
         assert_eq!((e.stale_after, e.changed), (Some(600), 100));
     }
 
+    /// What a runner works on, for one: rows as anywhere, one level deep, and a clock that runs.
+    #[test]
+    fn a_row_has_details_one_level_deep() {
+        let file = |details: &str| {
+            let row = format!(r#"{{"label":"build-1","type":"status","value":"active","details":{details}}}"#);
+            parse(&format!(r#"{{"version":1,"id":"a","label":"A","flyout":[{row}]}}"#), 0)
+        };
+        let e = file(
+            r#"[{"label":"unit-tests","type":"group","value":"group/web"},
+                {"label":"Running for","type":"elapsed","value":"1970-01-01T00:01:40Z","details":[{"type":"text","value":"x"}]},
+                {"label":"Later","type":"dial","value":1}]"#,
+        )
+        .unwrap();
+        let details = &e.flyout[0].details;
+        assert_eq!(details.len(), 2, "a type of a later version is left out");
+        assert_eq!((details[1].text(113), details[1].text(100 + 3725)), ("13s".into(), "1h 02m".into()));
+        assert_eq!((details[1].text_by_minute(113), details[0].text_by_minute(0)), ("0m".into(), "group/web".into()));
+        assert!(details[1].details.is_empty());
+        assert!(file("null").unwrap().flyout[0].details.is_empty());
+        let wrong = |details: &str| file(details).unwrap_err();
+        assert!(wrong("5").starts_with("\"flyout\" row 1: \"details\" isn't a list"));
+        assert!(wrong(r#"[{"type":"elapsed","value":5}]"#).contains("\"details\" row 1: \"value\" must be a time"));
+        let many = vec![r#"{"type":"text","value":"x"}"#; MAX_DETAILS + 1].join(",");
+        assert!(wrong(&format!("[{many}]")).contains("at most 16"));
+    }
+
     #[test]
     fn shows_those_switched_on_and_says_what_each_file_is() {
         crate::i18n::set(crate::i18n::Choice::English);
@@ -782,7 +828,7 @@ mod tests {
 
     #[test]
     fn times_count_down_and_up() {
-        let row = |at| Row { label: String::new(), value: Value::Time(at), state: State::Plain };
+        let row = |at| Row { label: String::new(), value: Value::Time(at), state: State::Plain, details: Vec::new() };
         assert_eq!(row(1000 + 2 * 3600 + 5 * 60).text(1000), "in 2h 05m");
         assert_eq!(row(1000 - 5 * 60).text(1000), "5m ago");
     }

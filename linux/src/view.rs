@@ -407,7 +407,7 @@ fn extension_line(row: &ExtensionRow, now: i64) -> String {
     match &row.value {
         ExtensionValue::Group(value) if value.is_empty() => row.label.clone(),
         ExtensionValue::Group(value) => format!("{} · {value}", row.label),
-        _ => format!("{}: {}", row.label, row.text(now)),
+        _ => format!("{}: {}", row.label, row.text_by_minute(now)),
     }
 }
 

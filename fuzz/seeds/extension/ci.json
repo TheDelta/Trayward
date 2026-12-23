@@ -40,7 +40,19 @@
       "type": "status",
       "value": "active",
       "detail": "2 jobs",
-      "state": "busy"
+      "state": "busy",
+      "details": [
+        {
+          "label": "unit-tests",
+          "type": "group",
+          "value": "group/web"
+        },
+        {
+          "label": "Running for",
+          "type": "elapsed",
+          "value": "2026-12-20T08:00:00Z"
+        }
+      ]
     },
     {
       "label": "old-runner",
