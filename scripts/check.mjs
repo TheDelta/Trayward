@@ -59,6 +59,7 @@ const all = [
         ],
         // Every crate in the exe ships its license text (the release's THIRD-PARTY-LICENSES.txt)
         ["Third-party licenses", [python, "scripts/licenses.py"]],
+        ["Third-party licenses (trayward-ci)", [python, "scripts/licenses.py", "--addon"]],
       ]
     : []),
   ["Prettier (format)", node("prettier", "--check", "."), node("prettier", "--write", ".")],
@@ -154,6 +155,8 @@ const hints = {
   "cargo-deny (trayward-ci)":
     "update the crate named above, or allow it in deny.toml with a reason",
   "Third-party licenses": "add the license text of the crate named above (scripts/licenses.py)",
+  "Third-party licenses (trayward-ci)":
+    "add the license text of the crate named above (scripts/licenses.py)",
   "CSpell (spelling)": "fix the word, or add it to cspell.config.yaml",
   "actionlint (workflows)": "fix the workflow named above",
   "zizmor (workflow security)": "fix the workflow named above",

@@ -242,6 +242,36 @@ class Prepare(unittest.TestCase):
         )
         self.assertIn("pkgver=1.1.0\npkgrel=1\n", self.read("packaging/arch/PKGBUILD"))
 
+    def test_the_add_on_gets_the_same_version(self):
+        self.files("1.0.0")
+        crate = '[package]\nname = "trayward-ci"\nversion = "0.1.0"\n\n[dependencies]\n'
+        lock = (
+            '[[package]]\nname = "serde"\nversion = "0.1.0"\n\n'
+            '[[package]]\nname = "trayward-ci"\nversion = "0.1.0"\n'
+        )
+        release.write(self.root, "addons/trayward-ci/Cargo.toml", crate)
+        release.write(self.root, "addons/trayward-ci/Cargo.lock", lock)
+        for version in ("1.1.0-rc.1", "1.1.0"):  # a candidate too
+            release.set_version(self.root, version)
+            self.assertEqual(release.current_version(self.root), version)
+            self.assertEqual(
+                self.read("addons/trayward-ci/Cargo.toml"), crate.replace("0.1.0", version)
+            )
+            self.assertEqual(
+                self.read("addons/trayward-ci/Cargo.lock"),
+                lock.replace(
+                    '"trayward-ci"\nversion = "0.1.0"', f'"trayward-ci"\nversion = "{version}"'
+                ),
+            )
+
+    def test_says_which_crate_has_no_version(self):
+        self.files("1.0.0")
+        release.write(
+            self.root, "addons/trayward-ci/Cargo.toml", '[package]\nname = "trayward-ci"\n'
+        )
+        with self.assertRaisesRegex(SystemExit, "addons/trayward-ci/Cargo.toml has no version"):
+            release.set_version(self.root, "1.1.0")
+
     def test_a_pre_release_keeps_its_lines_under_unreleased(self):
         self.files("1.0.0")
         release.prepare(self.root, "1.1.0-rc.1")
@@ -291,6 +321,21 @@ class Prepare(unittest.TestCase):
         else:  # before the first release
             self.assertTrue(release.section(text, "Unreleased"))
         self.assertTrue(release.repo_url(self.root).startswith("https://github.com/"))
+        # The add-on is released with the app, under its version
+        addon = release.package_field(
+            release.read(ROOT, "addons/trayward-ci/Cargo.toml"), "version"
+        )
+        self.assertEqual(addon.group(1), version)
+
+    def test_one_rust_builds_everything_published(self):
+        rust = {
+            name: re.findall(
+                r'^  RUST: "([^"]+)"$', release.read(ROOT, f".github/workflows/{name}.yaml"), re.M
+            )
+            for name in ("release", "linux-packages", "trayward-ci")
+        }
+        self.assertEqual(len(rust["release"]), 1)
+        self.assertEqual(set(map(tuple, rust.values())), {tuple(rust["release"])}, rust)
 
     def test_the_first_release_may_keep_the_version(self):
         self.assertEqual(release.bump("0.1.0", "0.1.0", first=True), "0.1.0")

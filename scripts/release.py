@@ -12,7 +12,8 @@
     python scripts/release.py check-bump         # warns if the notes need a bigger bump
 
 `prepare` adds the pull requests since the last release to [Unreleased] and bumps the
-version (in Cargo.toml and Cargo.lock, a final one also in the packages' recipes); a
+version (in Cargo.toml and Cargo.lock, the app's and the add-on trayward-ci's, a final one
+also in the packages' recipes); a
 final version also gets its own section and
 compare link. Bumps work like npm's, except that release candidates start at rc.1.
 The first release may keep the version Cargo.toml has.
@@ -44,6 +45,9 @@ PACKAGING = (
     ("packaging/rpm/trayward.spec", r"^(Version:\s+)\S+"),
     ("packaging/arch/PKGBUILD", r"^(pkgver=)\S+"),
 )
+# The crates that carry the version, each with its Cargo.lock: the app, whose Cargo.toml is the
+# source, and the add-on, which is released with it
+CRATES = ("", "addons/trayward-ci/")
 PRE = ("prepatch", "preminor", "premajor")
 
 
@@ -129,19 +133,29 @@ def repo_url(root):
     return m.group(1).rstrip("/") if m else ""
 
 
-def set_version(root, version):
-    """The version in Cargo.toml's [package], in Cargo.lock's entry for it, and (a final one)
-    in the Linux packages' recipes."""
-    text = read(root, VERSION_FILE)
+def set_crate_version(root, folder, version):
+    """The version of the crate in `folder` ("" or "addons/…/")."""
+    manifest, locked = folder + VERSION_FILE, folder + LOCK_FILE
+    text = read(root, manifest)
     m = package_field(text, "version")
-    write(root, VERSION_FILE, f"{text[: m.start(1)]}{version}{text[m.end(1) :]}")
+    if not m:
+        sys.exit(f'{manifest} has no version = "x.y.z" in [package]')
+    write(root, manifest, f"{text[: m.start(1)]}{version}{text[m.end(1) :]}")
     name = package_field(text, "name")
-    if name and os.path.exists(os.path.join(root, LOCK_FILE)):
-        lock = read(root, LOCK_FILE)
+    if name and os.path.exists(os.path.join(root, locked)):
+        lock = read(root, locked)
         entry = re.compile(
             rf'^(\[\[package\]\]\nname = "{re.escape(name.group(1))}"\nversion = ")[^"]*"', re.M
         )
-        write(root, LOCK_FILE, entry.sub(lambda e: f'{e.group(1)}{version}"', lock, count=1))
+        write(root, locked, entry.sub(lambda e: f'{e.group(1)}{version}"', lock, count=1))
+
+
+def set_version(root, version):
+    """The version in Cargo.toml's [package] and in Cargo.lock's entry for it, the app's and the
+    add-on's, and (a final one) in the Linux packages' recipes."""
+    for folder in CRATES:
+        if os.path.exists(os.path.join(root, folder, VERSION_FILE)):
+            set_crate_version(root, folder, version)
     if "-" in version:
         return
     for recipe, pattern in PACKAGING:

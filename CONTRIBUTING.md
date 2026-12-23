@@ -223,8 +223,8 @@ Nobody tags by hand:
    release candidate (below) or an exact version. It adds a line to `[Unreleased]`
    in `CHANGELOG.md` for every pull request merged since the last release (sorted
    into 🚀 Features, 🐛 Fixes, … by their titles, with authors and fixed issues),
-   sets the version in `Cargo.toml` and `Cargo.lock` (a final one also in the packages'
-   recipes, `packaging/`), and opens the pull request
+   sets the version in `Cargo.toml` and `Cargo.lock`, the app's and the add-on `trayward-ci`'s (a final
+   one also in the packages' recipes, `packaging/`), and opens the pull request
    "chore(release): v1.2.0" with the notes.
 2. Check the notes and squash merge. To change them, edit `CHANGELOG.md` on that
    branch: reword lines, add highlights at the top, and **describe breaking
@@ -239,9 +239,9 @@ Nobody tags by hand:
    notes, so the release pull request's "Release notes" check fails. Run Prepare
    release again with the same version (it replaces the branch, so edits made there
    are lost), or add the line to `CHANGELOG.md` on the branch.
-3. The merge publishes the release: `trayward.exe` is built on Windows and attached
-   to the GitHub release with its SHA-256 sum, the crates' licenses and a build provenance attestation,
-   and the tag is created.
+3. The merge publishes the release: `trayward.exe`, the Linux packages and the add-on `trayward-ci`
+   (Windows and Linux) are built and attached to the GitHub release with their SHA-256 sums, the
+   crates' licenses and a build provenance attestation, and the tag is created.
 
 The first release may keep the version `Cargo.toml` already has: run Prepare release
 with that exact version (e.g. `0.1.0`).

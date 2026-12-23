@@ -4,6 +4,7 @@
     python scripts/licenses.py                 # checks that every crate has its license text
     python scripts/licenses.py --out FILE      # writes THIRD-PARTY-LICENSES.txt for a release
     python scripts/licenses.py --linux --out FILE   # the same for the Linux programs (packaging/)
+    python scripts/licenses.py --addon --out FILE   # and for the add-on trayward-ci, both systems'
 
 The release workflow attaches the file to the release, next to the exe; the README and
 the About page link to it. The crates are the ones `Cargo.lock` pins for the Windows
@@ -22,13 +23,21 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The published exe's platform, whatever system this runs on
-TARGET = "x86_64-pc-windows-msvc"
-# The package the exe is built from, and the workspace's own crates (Trayward's license)
-APP = "trayward"
-# The Linux programs (`trayward`, `trayward-gtk`): their package, with every feature (the windows)
-LINUX_TARGET = "x86_64-unknown-linux-gnu"
-LINUX_APP = "trayward-linux"
+# The published programs' platforms, whatever system this runs on
+WINDOWS, LINUX = "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"
+# What gets a file: its workspace's folder, the package it's built from (with every feature), its
+# platforms, and how the file calls it
+PRODUCTS = {
+    "exe": ("", "trayward", [WINDOWS], "trayward.exe is"),
+    "linux": ("", "trayward-linux", [LINUX], "trayward and trayward-gtk are"),
+    # One file for its two programs
+    "addon": (
+        os.path.join("addons", "trayward-ci"),
+        "trayward-ci",
+        [WINDOWS, LINUX],
+        "Its add-on trayward-ci (for Windows and for Linux) is",
+    ),
+}
 # License, copying and notice files as crates name them (LICENSE-MIT, license-apache-2.0, COPYING…)
 LICENSE_FILE = re.compile(
     r"^(license|licence|copying|notice|unlicense|copyright)([-_.].*)?$", re.IGNORECASE
@@ -74,7 +83,7 @@ licenses, whose texts are among those below.
 """
 
 
-def metadata(root, target=TARGET):
+def metadata(root, target=WINDOWS):
     """`cargo metadata` for `target` (with every feature), with the versions Cargo.lock pins."""
     args = [
         "metadata",
@@ -98,12 +107,13 @@ def metadata(root, target=TARGET):
     return json.loads(out.stdout)
 
 
-def crates(meta, app=APP):
+def crates(meta, app="trayward"):
     """The third-party packages the app is built from: what it depends on and what
     builds it (build scripts, macros), not what only its tests use. Sorted by name."""
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    own = set(meta["workspace_members"])
+    # Trayward's own: the workspace's, and the core where another workspace uses it (by its path)
+    own = {i for i, p in packages.items() if p.get("source") is None}
     start = next(i for i, p in packages.items() if p["name"] == app and i in own)
     seen, todo = {start}, [start]
     while todo:
@@ -114,6 +124,13 @@ def crates(meta, app=APP):
                 todo.append(dep["pkg"])
     found = [packages[i] for i in seen if i not in own]
     return sorted(found, key=lambda p: (p["name"], p["version"]))
+
+
+def every_crate(systems, app):
+    """The crates of every system the app is built for (`metadata` of each), each once.
+    Sorted by name."""
+    found = {p["id"]: p for meta in systems for p in crates(meta, app)}
+    return sorted(found.values(), key=lambda p: (p["name"], p["version"]))
 
 
 def clean(text):
@@ -161,18 +178,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--root", default=ROOT, help="the repository (default: this one)")
     parser.add_argument("--out", help="write the file here (default: only check)")
-    parser.add_argument("--linux", action="store_true", help="the Linux programs, not the exe")
+    which = parser.add_mutually_exclusive_group()
+    for name, text in (("linux", "the Linux programs"), ("addon", "the add-on trayward-ci")):
+        which.add_argument(
+            f"--{name}",
+            dest="product",
+            action="store_const",
+            const=name,
+            default="exe",
+            help=f"{text}, not the exe",
+        )
     args = parser.parse_args()
 
-    if args.linux:
-        meta, app, programs = (
-            metadata(args.root, LINUX_TARGET),
-            LINUX_APP,
-            "trayward and trayward-gtk are",
-        )
-    else:
-        meta, app, programs = metadata(args.root), APP, "trayward.exe is"
-    found = [(p, texts(p)) for p in crates(meta, app)]
+    folder, app, targets, programs = PRODUCTS[args.product]
+    root = os.path.join(args.root, folder)
+    found = [(p, texts(p)) for p in every_crate((metadata(root, t) for t in targets), app)]
     missing = [f"{p['name']} {p['version']}" for p, files in found if not files]
     if missing:
         sys.exit(

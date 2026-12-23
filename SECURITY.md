@@ -50,8 +50,8 @@ usage, so security problems matter even though it is a small app. In scope, for 
 - on Linux (experimental): the tray's D-Bus interfaces doing or telling another program what only
   the settings window or the GNOME extension may ask, the GNOME extension itself, and secrets kept
   anywhere but in the keyring,
-- the published `trayward.exe` or Linux packages not matching this repository's code (each release
-  has a build provenance attestation).
+- the published `trayward.exe`, Linux packages or add-on `trayward-ci` not matching this repository's
+  code (each release has a build provenance attestation).
 
 Out of scope: vulnerabilities in Claude Code, Codex CLI, GitHub Copilot, VS Code, Windows or other software
 Trayward works with (please report those to their vendors).

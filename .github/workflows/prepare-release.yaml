@@ -87,7 +87,8 @@ jobs:
           python-version: "3.13"
 
       # The token reads authors and closed issues for the changelog
-      # Cargo.toml, Cargo.lock, CHANGELOG.md, and the Linux packages' recipes (a final version)
+      # Cargo.toml and Cargo.lock (the app's and the add-on's), CHANGELOG.md, and the Linux
+      # packages' recipes (a final version)
       - name: Bump the version and CHANGELOG.md
         id: bump
         env:
@@ -112,7 +113,7 @@ jobs:
       - name: Only the version and the notes changed
         run: |
           # (The first release may keep Cargo.toml's version: fewer is fine.)
-          known='Cargo\.toml|Cargo\.lock|CHANGELOG\.md|packaging/rpm/trayward\.spec|packaging/arch/PKGBUILD'
+          known='(addons/trayward-ci/)?Cargo\.(toml|lock)|CHANGELOG\.md|packaging/rpm/trayward\.spec|packaging/arch/PKGBUILD'
           other=$(git diff --name-only | grep -vxE "$known" | paste -sd' ' - || true)
           if [ -n "$other" ]; then
             echo "::error::The release would change more than the version, the notes and the packages' recipes: $other"
@@ -183,7 +184,8 @@ jobs:
             [ -s bump.md ] && cat bump.md
             [ -f spelling.md ] && cat spelling.md
             echo "Merging this pull request releases **v$VERSION**: the tag and the GitHub"
-            echo "release with trayward.exe are created from the merge commit."
+            echo "release with trayward.exe, the Linux packages and the add-on trayward-ci are"
+            echo "created from the merge commit."
             echo
             echo "The notes below were generated from the pull requests since the last release."
             echo "Edit \`CHANGELOG.md\` on this branch before merging to reword them, add highlights"

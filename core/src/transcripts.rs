@@ -226,8 +226,8 @@ pub(crate) fn once_key(kind: u8, id: &str) -> u64 {
     fnv1a(std::iter::once(kind).chain(id.bytes()))
 }
 
-/// FNV-1a, a hash that never changes.
-pub(crate) fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+/// FNV-1a, a hash that never changes (the add-on `trayward-ci` names files with it).
+pub fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
     bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 

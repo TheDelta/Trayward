@@ -1,0 +1,93 @@
+# The add-on trayward-ci (addons/trayward-ci) as a release has it: one program for Windows and one
+# for Linux, each a single file.
+#
+# Called by CI (each pull request's programs, kept a week: download them from the run's artifacts)
+# and by release.yaml (attached to the release).
+name: Add-on trayward-ci
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Rust that builds the published programs: the same as release.yaml's RUST
+  RUST: "1.100.0"
+
+jobs:
+  build:
+    name: trayward-ci (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            os: windows-2025
+            file: trayward-ci.exe
+          # The oldest system it's for: a program runs with this C library or a newer one
+          - system: linux
+            os: ubuntu-24.04
+            file: trayward-ci-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash # Git Bash on Windows
+    env:
+      SYSTEM: ${{ matrix.system }}
+      FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust ${{ env.RUST }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          rustc --version
+
+      - name: System libraries
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libdbus-1-dev libssl-dev
+
+      - name: Tests
+        run: cargo test --manifest-path addons/trayward-ci/Cargo.toml --locked
+
+      - name: Build
+        run: |
+          cargo build --release --manifest-path addons/trayward-ci/Cargo.toml --locked
+          mkdir dist
+          built=addons/trayward-ci/target/release/trayward-ci
+          if [ "$SYSTEM" = windows ]; then built="$built.exe"; fi
+          cp "$built" "dist/$FILE"
+          "dist/$FILE" --version
+
+      # One program for every distribution: only libraries that are the same on all of them. The
+      # core can use OpenSSL (another version on Fedora than on Ubuntu); the add-on must not.
+      - name: Needs nothing but the C library and D-Bus
+        if: matrix.system == 'linux'
+        run: |
+          needed=$(readelf -d "dist/$FILE" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+          echo "$needed"
+          other=$(echo "$needed" | grep -vxE 'libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-x86-64\.so\.2|libdbus-1\.so\.3' | paste -sd' ' - || true)
+          if [ -n "$other" ]; then
+            echo "::error::trayward-ci links $other, which isn't the same on every distribution. Something in the add-on calls a part of the core that needs it (OpenSSL: a hash, HTTPS): do without that part"
+            exit 1
+          fi
+
+      # One file for both programs, made once
+      - name: Third-party licenses
+        if: matrix.system == 'linux'
+        run: python3 scripts/licenses.py --addon --out dist/trayward-ci-THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trayward-ci-${{ matrix.system }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

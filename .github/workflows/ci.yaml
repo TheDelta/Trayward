@@ -175,6 +175,11 @@ jobs:
     name: Linux
     uses: ./.github/workflows/linux-packages.yaml # zizmor: ignore[self-repository] actionlint knows only ./
 
+  # The add-on's programs, as a release builds them
+  trayward-ci:
+    name: Add-on
+    uses: ./.github/workflows/trayward-ci.yaml # zizmor: ignore[self-repository] actionlint knows only ./
+
   # The crates against RustSec's advisories, the allowed licenses and sources (deny.toml)
   dependencies:
     name: Rust dependencies
@@ -196,7 +201,9 @@ jobs:
 
       # The release attaches the crates' license texts: each crate must ship one
       - name: Third-party licenses
-        run: python3 scripts/licenses.py
+        run: |
+          python3 scripts/licenses.py
+          python3 scripts/licenses.py --addon
 
   rust:
     name: Rust (${{ matrix.role }})
