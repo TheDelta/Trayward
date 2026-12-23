@@ -530,7 +530,7 @@ test("a session's live view: its feed, following the end, New below, back", asyn
   assert.equal(h.d.getElementById("live-meta").textContent, "shop");
   assert.match(
     h.d.getElementById("live-state").textContent,
-    /^Needs you: Needs you · 2m · 2 agents$/,
+    /^Needs you: Needs you · 2m · 2 subagents$/,
   );
   const waiting = h.d.getElementById("waiting");
   assert.equal(waiting.getAttribute("aria-live"), "polite");

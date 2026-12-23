@@ -154,7 +154,7 @@ pub fn build(s: &State) -> Flyout {
         buttons.push(json!({ "icon": "settings", "name": t("Settings"), CLICK: clicks.add(Action::Settings) }));
     }
     let limits: Vec<Value> = s.limits.iter().map(|l| provider(l, s)).collect();
-    let statuses = s.sessions.iter().map(|r| r.row.state);
+    let states = s.sessions.iter().map(|r| (r.row.state, r.row.agents));
     let sessions: Vec<Value> = s.sessions.iter().map(|r| session(r, s.now, &mut clicks)).collect();
     let mut sections = Vec::new();
     if let Some(until) = s.snoozed_until {
@@ -187,7 +187,7 @@ pub fn build(s: &State) -> Flyout {
         "error": s.error,
         "sessions": {
             "title": t("Sessions"),
-            "note": text::counts(statuses),
+            "note": text::counts(states),
             "none": t("No agent sessions."),
             "recent": t("Recent"),
             "rows": sessions,
@@ -230,8 +230,7 @@ fn tip(s: &State) -> Vec<Value> {
     if let Some(mail) = s.mailbox {
         rows.push(row(t("Mailbox"), mail.summary(), if mail.unread() > 0 { "warn" } else { "plain" }));
     }
-    let active = text::counts(s.sessions.iter().map(|r| r.row.state).filter(|state| *state != Status::Idle));
-    rows.push(row(t("Sessions"), if active.is_empty() { t("None active").to_string() } else { active }, "plain"));
+    rows.push(row(t("Sessions"), text::active(s.sessions.iter().map(|r| (r.row.state, r.row.agents))), "plain"));
     if let (Some(_), Some(at)) = (&s.error, s.updated_at) {
         let when = timefmt::local_time(at, true);
         rows.push(row(t("Updated"), f("{0} (refresh failed)", &[&when]), "warn"));
@@ -419,7 +418,7 @@ fn session(s: &Session, now: i64, clicks: &mut Clicks) -> Value {
         "details": mailbox::mark(&r.details, s.mail),
         "icon": if s.vscode { "vscode" } else { "terminal" },
         "tag": tag,
-        "agents": (r.agents > 0).then(|| text::agents_label(r.agents)),
+        "agents": (r.agents > 0).then(|| text::subagents_label(r.agents)),
         "cache": cache,
         "missed": missed,
         "faded": s.archived && r.state != Status::NeedsInput,
@@ -694,6 +693,19 @@ mod tests {
         let only = [rows::claude_limits(&Usage { five_hour: None, ..usage }, false, true, None, NOW)];
         let v = sent(&State { limits: &only, ..empty() });
         assert_eq!(v["limits"][0]["rows"][0]["lines"][1]["text"], "No 5-hour limit on this plan");
+    }
+
+    /// The subagents count with the sessions that work, in the heading and in the tooltip.
+    #[test]
+    fn subagents_count_with_the_sessions_that_work() {
+        lang::set(Choice::English);
+        let mut sessions = [row("a", Status::Working), row("b", Status::Done)];
+        (sessions[0].row.agents, sessions[1].row.agents) = (2, 1);
+        let v = sent(&State { sessions: &sessions, ..empty() });
+        assert_eq!(v["sessions"]["note"], "1 working + 3 subagents · 1 done");
+        assert_eq!(v["sessions"]["rows"][0]["agents"], "2 subagents");
+        let tip = v["tip"].as_array().unwrap().iter().find(|r| r["label"] == "Sessions").unwrap();
+        assert_eq!(tip["value"], "1 working + 3 subagents · 1 done");
     }
 
     #[test]

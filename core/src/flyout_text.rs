@@ -188,9 +188,14 @@ pub fn prediction(plan: &forecast::Plan) -> (String, Option<forecast::Pace>) {
     }
 }
 
-/// "1 agent", "3 agents".
+/// "1 agent", "3 agents": a session's subagents where there's little room (the taskbar).
 pub fn agents_label(n: usize) -> String {
     if n == 1 { t("1 agent").to_string() } else { f("{0} agents", &[&n]) }
+}
+
+/// "1 subagent", "3 subagents": the badge of a session's row.
+pub fn subagents_label(n: usize) -> String {
+    if n == 1 { t("1 subagent").to_string() } else { f("{0} subagents", &[&n]) }
 }
 
 /// Time left on a cache: `52m`, then `4:09` in the last ten minutes.
@@ -202,10 +207,26 @@ pub fn cache_time(secs: i64) -> String {
     }
 }
 
-/// How many sessions stand how, for the heading above them: `1 needs you · 2 working · 1 idle`.
-pub fn counts(sessions: impl IntoIterator<Item = Status>) -> String {
-    let sessions: Vec<Status> = sessions.into_iter().collect();
-    let count = |s: Status| sessions.iter().filter(|r| **r == s).count();
+/// `n` in the text for one or for several. Where English has the same words for both, the one for
+/// several ends with a space: it's a text of its own for the translation (German "arbeitet",
+/// "arbeiten").
+fn one_or_many(one: &'static str, many: &'static str, n: usize) -> String {
+    f(if n == 1 { one } else { many }, &[&n]).trim_end().to_string()
+}
+
+/// The tooltip's "Sessions" row: how those that aren't idle stand, in the states the flyout shows.
+pub fn active(sessions: impl IntoIterator<Item = (Status, usize)>) -> String {
+    let said = counts(sessions.into_iter().filter(|(s, _)| *s != Status::Idle));
+    if said.is_empty() { t("None active").to_string() } else { said }
+}
+
+/// How many sessions stand how, for the heading above them, each with the state it shows and how
+/// many subagents it has running: `1 needs you · 2 working + 3 subagents · 1 idle`. The subagents of
+/// all sessions are with those that work, also of one that's done or waits for the user.
+pub fn counts(sessions: impl IntoIterator<Item = (Status, usize)>) -> String {
+    let sessions: Vec<(Status, usize)> = sessions.into_iter().collect();
+    let count = |s: Status| sessions.iter().filter(|r| r.0 == s).count();
+    let subagents: usize = sessions.iter().map(|r| r.1).sum();
     // One and several: the verb changes in German ("braucht" / "brauchen").
     let parts: Vec<String> = [
         (Status::NeedsInput, "{0} needs you", "{0} need you"),
@@ -216,7 +237,12 @@ pub fn counts(sessions: impl IntoIterator<Item = Status>) -> String {
     .iter()
     .filter_map(|&(s, one, many)| {
         let n = count(s);
-        (n > 0).then(|| f(if n == 1 { one } else { many }, &[&n]).trim_end().to_string())
+        let said = (n > 0).then(|| one_or_many(one, many, n));
+        match said {
+            _ if s != Status::Working || subagents == 0 => said,
+            Some(working) => Some(format!("{working} + {}", subagents_label(subagents))),
+            None => Some(one_or_many("{0} subagent working", "{0} subagents working", subagents)),
+        }
     })
     .collect();
     parts.join(" · ")
@@ -332,10 +358,32 @@ mod tests {
     fn counts_and_names() {
         i18n::set(Choice::English);
         assert_eq!((agents_label(1), agents_label(3)), ("1 agent".to_string(), "3 agents".to_string()));
+        assert_eq!((subagents_label(1), subagents_label(3)), ("1 subagent".to_string(), "3 subagents".to_string()));
         assert_eq!((cache_time(3000), cache_time(249)), ("50m".to_string(), "4:09".to_string()));
         let all = [Status::NeedsInput, Status::Working, Status::Done, Status::Working, Status::Idle, Status::Done];
-        assert_eq!(counts(all), "1 needs you · 2 working · 2 done · 1 idle");
-        assert_eq!(counts([Status::NeedsInput, Status::NeedsInput]), "2 need you");
+        assert_eq!(counts(all.map(|s| (s, 0))), "1 needs you · 2 working · 2 done · 1 idle");
+        assert_eq!(counts([(Status::NeedsInput, 0); 2]), "2 need you");
         assert_eq!(counts([]), "");
+    }
+
+    #[test]
+    fn counts_the_subagents_with_those_that_work() {
+        i18n::set(Choice::English);
+        // A done session's subagents work on, and so do those of one that waits for the user.
+        let all = [(Status::Working, 2), (Status::Working, 0), (Status::Done, 1), (Status::NeedsInput, 0)];
+        assert_eq!(counts(all), "1 needs you · 2 working + 3 subagents · 1 done");
+        assert_eq!(counts([(Status::Working, 1)]), "1 working + 1 subagent");
+        // Only subagents work.
+        assert_eq!(counts([(Status::Done, 1), (Status::Idle, 0)]), "1 subagent working · 1 done · 1 idle");
+        assert_eq!(counts([(Status::Done, 2)]), "2 subagents working · 1 done");
+    }
+
+    #[test]
+    fn the_tooltip_leaves_idle_sessions_out() {
+        i18n::set(Choice::English);
+        let all = [Status::Idle, Status::Done, Status::Working, Status::Working].map(|s| (s, 0));
+        assert_eq!(active(all), "2 working · 1 done");
+        assert_eq!(active([(Status::Idle, 0), (Status::Working, 3)]), "1 working + 3 subagents");
+        assert_eq!((active([(Status::Idle, 0)]), active([])), ("None active".into(), "None active".into()));
     }
 }

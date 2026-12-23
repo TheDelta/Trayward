@@ -301,7 +301,7 @@ test("the status shows limits and sessions as the flyout does", () => {
     [parts(buttons[0], "sr"), parts(buttons[0], "title"), parts(buttons[0], "tag")],
     [["Needs you: "], ["Checkout flow redesign"], ["shop"]],
   );
-  assert.match(buttons[0].textContent, /Needs you · 2m · 2 agents/);
+  assert.match(buttons[0].textContent, /Needs you · 2m · 2 subagents/);
   assert.match(buttons[0].textContent, /Waiting for you: Claude needs your permission to use Bash/);
   assert.match(buttons[0].textContent, /Wait for the pipeline/);
   // Its state in its colour; one that needs you urgently stands out.
@@ -348,7 +348,7 @@ test("an empty or failed status says so", () => {
   assert.equal(page.percent(null), "–");
   assert.equal(
     page.stateLine({ state: "idle", since: NOW - 7200, agents: 1 }, NOW, TEXTS),
-    "2h · 1 agent",
+    "2h · 1 subagent",
   );
   assert.equal(page.stateLine({ state: "done" }, NOW, TEXTS), "Done · now");
   const odd = page.renderStatus(

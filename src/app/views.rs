@@ -199,20 +199,7 @@ impl App {
             }
             rows.push((i18n::t("Mailbox").to_string(), self.mailbox.summary()));
         }
-        let [needs, done, working] = self.session_counts();
-        let mut parts = Vec::new();
-        // The flyout's templates; "… " (with a space) is the plural.
-        for (n, one, many) in [
-            (needs, "{0} needs you", "{0} need you"),
-            (working, "{0} working", "{0} working "),
-            (done, "{0} done", "{0} done "),
-        ] {
-            if n > 0 {
-                parts.push(i18n::f(if n == 1 { one } else { many }, &[&n]).trim_end().to_string());
-            }
-        }
-        let sessions = if parts.is_empty() { i18n::t("None active").to_string() } else { parts.join(" · ") };
-        rows.push((i18n::t("Sessions").to_string(), sessions));
+        rows.push((i18n::t("Sessions").to_string(), flyout_text::active(self.shown_states())));
         if let Some(until) = self.snoozed_until.filter(|u| *u > t) {
             let (label, line) = crate::snooze::row(until);
             rows.push((label.to_string(), line));
@@ -324,6 +311,15 @@ impl App {
         let listed: Vec<&Session> = self.sessions.iter().filter(|s| self.listed(s)).collect();
         let others: Vec<Status> = self.other_sessions().map(|(s, _)| s.status).collect();
         crate::mqtt::counts(&listed, &others, |s| self.cache_expiring(s), now_ms())
+    }
+
+    /// The sessions the flyout lists, for the tooltip: the state each shows there (one that's done
+    /// stays so while its subagents run) and how many subagents it has running.
+    fn shown_states(&self) -> Vec<(Status, usize)> {
+        let at = now_ms();
+        let claude = self.sessions.iter().filter(|s| self.listed(s));
+        let claude = claude.map(|s| (s.shown_status(at), s.running_agents(at)));
+        claude.chain(self.other_sessions().map(|(s, _)| (s.status, 0))).collect()
     }
 
     /// The needs-you dot glows with a slow pulse and shakes briefly every few seconds.

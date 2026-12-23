@@ -177,9 +177,11 @@ All of it in detail below.
   with the 5-hour limit in the taskbar. The flyout's title opens your usage page on
   claude.ai (with what Trayward can't read, such as limit resets).
 - **Every session, on Windows and in WSL:** title, status, VS Code window, model,
-  context size, tokens written, running agents, and a 🕒 timer for the prompt cache
+  context size, tokens written, running subagents, and a 🕒 timer for the prompt cache
   (answer before it runs out and Claude doesn't have to re-read the whole
   conversation).
+- **How many agents work:** next to "Sessions", with the subagents of all sessions
+  ("2 working + 3 subagents · 1 done"); the taskbar's tooltip says it too.
 - 👀 **Watching:** a session that finished its turn but left something running in
   the background (a command, a monitor, a background agent, a scheduled wake-up) says
   so.
