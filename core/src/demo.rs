@@ -474,7 +474,7 @@ fn made_up_tool(rng: &mut Rng, p: &Project, spec: &Spec, cwd: &str, last: bool) 
     if last {
         return ("Bash", json!({"command": rng.pick(p.commands)}));
     }
-    let file = |rng: &mut Rng| in_folder(cwd, rng.pick(p.files));
+    let file = |rng: &mut Rng| in_folder(cwd, rng.pick::<&str>(p.files));
     match rng.range(0, 9) {
         0..=3 => ("Bash", json!({"command": rng.pick(p.commands)})),
         4 | 5 => ("Read", json!({"file_path": file(rng)})),
