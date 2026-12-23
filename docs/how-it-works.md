@@ -238,7 +238,8 @@ doesn't attach itself. For the second or two of a switch it starts itself once m
 (`trayward.exe trayward-terminal <pid> …`, see `terminal.rs`), which attaches, finds the window,
 selects the tab or shows the terminal, writes one line saying what it found and ends. If the
 terminal closes right then, only the helper ends with it, and the switch says the session has
-ended. A Ctrl+C or Ctrl+Break in that console meanwhile is ignored by the helper. The argument is
+ended. A process that ended meanwhile is told by its start time, so the helper never attaches to
+another one that got its id. A Ctrl+C or Ctrl+Break in that console meanwhile is ignored by the helper. The argument is
 Trayward's own and can change with any version.
 
 ## Statistics

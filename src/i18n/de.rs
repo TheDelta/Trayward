@@ -594,6 +594,7 @@ Vom Handy antworten einschalten?"),
     // From terminal.rs:
     ("Couldn't find this session's terminal in VS Code. Is its terminal panel open?", "Das Terminal dieser Sitzung wurde in VS Code nicht gefunden. Ist der Terminalbereich offen?"),
     ("Couldn't look at the terminal: {0}", "Das Terminal konnte nicht angesehen werden: {0}"),
+    ("Windows doesn't let Trayward look at this session's terminal. Does it run as administrator?", "Windows lässt Trayward das Terminal dieser Sitzung nicht ansehen. Läuft es als Administrator?"),
     ("Couldn't find the terminal window of this session.", "Das Terminalfenster dieser Sitzung wurde nicht gefunden."),
     ("Windows didn't let Trayward bring the terminal to the front.", "Windows hat Trayward nicht erlaubt, das Terminal nach vorne zu holen."),
     ("WSL didn't run it", "WSL hat es nicht ausgeführt"),

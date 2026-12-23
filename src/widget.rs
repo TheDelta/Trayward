@@ -31,15 +31,16 @@ use crate::settings;
 use crate::taskbars::{self, Display, Taskbar};
 use crate::theme::{self, Color, Palette};
 use crate::uia;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CLR_INVALID, GetDC, GetPixel, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowExW, GW_CHILD, GetForegroundWindow, GetWindow, GetWindowRect, HWND_TOP,
-    IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    CreateWindowExW, DestroyWindow, FindWindowExW, GA_ROOT, GW_CHILD, GW_HWNDNEXT, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowRect, HWND_TOP, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetWindowPos, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -1273,24 +1274,71 @@ impl Bar {
     /// The taskbar's background colour, read from the screen at (`x`, `y`):
     /// just past the widget, near the taskbar's outer edge (where button
     /// highlights don't reach). Re-read now and then; the taskbar can be
-    /// translucent.
+    /// translucent. While something covers it there, or it's off the screen (it
+    /// hides by itself), its last colour stays.
     fn taskbar_color(&mut self, x: i32, y: i32) -> Color {
         if let Some((at, c)) = self.sampled {
             if at.elapsed() < std::time::Duration::from_secs(10) {
                 return c;
             }
         }
-        // SAFETY: screen DC obtained and released here.
+        // SAFETY: plain queries; the screen DC is obtained and released here.
         let c = unsafe {
-            let dc = GetDC(None);
-            let px = GetPixel(dc, x, y);
-            ReleaseDC(None, dc);
-            px
+            let there = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+            (there == GetAncestor(self.taskbar, GA_ROOT)).then(|| {
+                let dc = GetDC(None);
+                let px = GetPixel(dc, x, y);
+                ReleaseDC(None, dc);
+                px.0
+            })
         };
-        let color =
-            if c.0 == CLR_INVALID { theme::palette(theme::system_dark()).surface } else { Color::from_gdi(c.0) };
-        self.sampled = Some((std::time::Instant::now(), color));
-        color
+        match c.filter(|&c| c != CLR_INVALID) {
+            Some(c) => {
+                let color = Color::from_gdi(c);
+                self.sampled = Some((std::time::Instant::now(), color));
+                color
+            }
+            None => self.sampled.map_or_else(|| theme::palette(theme::system_dark()).surface, |(_, c)| c),
+        }
+    }
+
+    /// The other Trayward's widget on this taskbar (the demo runs next to the real one), in
+    /// screen pixels, if there is one.
+    fn other_widget(&self) -> Option<RECT> {
+        let mut after = None;
+        // SAFETY: plain window queries, with a valid out-pointer; a window that closes meanwhile
+        // just isn't found.
+        unsafe {
+            while let Ok(w) = FindWindowExW(Some(self.taskbar), after, CLASS, PCWSTR::null()) {
+                let mut r = RECT::default();
+                if w != self.hwnd && IsWindowVisible(w).as_bool() && GetWindowRect(w, &mut r).is_ok() {
+                    return Some(r);
+                }
+                after = Some(w);
+            }
+        }
+        None
+    }
+
+    /// Whether the widget is above the taskbar's own content. The other Trayward's widget may be
+    /// above it: each raising itself over the other, they would flicker.
+    fn on_top(&self) -> bool {
+        // SAFETY: plain window queries; a window that closes meanwhile ends the walk.
+        unsafe {
+            let mut top = GetWindow(self.taskbar, GW_CHILD);
+            while let Ok(w) = top {
+                if w == self.hwnd {
+                    return true;
+                }
+                let mut class = [0u16; 32];
+                let n = usize::try_from(GetClassNameW(w, &mut class)).unwrap_or(0);
+                if class.get(..n) != Some(CLASS.as_wide()) {
+                    return false;
+                }
+                top = GetWindow(w, GW_HWNDNEXT);
+            }
+        }
+        false
     }
 
     /// DPI the widget was last drawn at.
@@ -1307,6 +1355,9 @@ impl Bar {
         let buttons_right = edges.and_then(|e| e.buttons_right);
         // The Widgets button's place (screen pixels), when the widget goes there.
         let slot = edges.and_then(|e| e.widgets).filter(|_| opts.place == settings::Place::Widgets);
+        // The demo goes next to the real one, not over it.
+        let other = crate::demo::active().then(|| self.other_widget()).flatten();
+        let slot = slot.filter(|&(left, right)| other.is_none_or(|o| o.right <= left || o.left >= right));
         // SAFETY: Win32 window calls on handles we check for validity first.
         unsafe {
             let mut tb = RECT::default();
@@ -1335,8 +1386,10 @@ impl Bar {
                 tray = RECT { left: tb.right, ..tb };
             }
             let h = tb.bottom - tb.top;
+            let bare = tray.left + 2;
 
             let gap = (2.0 * scale) as i32;
+            tray.left = before(tray.left, other.map(|o| (o.left, o.right)), 4 * gap);
             let mut model = model.clone();
             model.bars = match opts.bars {
                 settings::Bars::Always => true,
@@ -1354,7 +1407,7 @@ impl Bar {
             };
             // On the Widgets button always: the weather underneath mustn't show through.
             let solid = opts.solid || slot.is_some();
-            model.background = if solid { Some(self.taskbar_color(tray.left + 2, tb.bottom - 2)) } else { None };
+            model.background = if solid { Some(self.taskbar_color(bare, tb.bottom - 2)) } else { None };
 
             // Too wide for the Widgets button: left out step by step (`fit`), in pixels,
             // then said in DIPs for the settings.
@@ -1383,7 +1436,7 @@ impl Bar {
                 None => (tray.left - tb.left - width - gap).max(0),
             };
             let pos = (x, 0, width, h);
-            let on_top = GetWindow(taskbar, GW_CHILD).is_ok_and(|c| c == hwnd);
+            let on_top = self.on_top();
             if pos != self.pos || !on_top || !IsWindowVisible(hwnd).as_bool() {
                 // Stay above the taskbar's own content.
                 let _ = SetWindowPos(hwnd, Some(HWND_TOP), pos.0, pos.1, pos.2, pos.3, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1399,6 +1452,7 @@ impl Bar {
     /// on other displays' taskbars).
     fn update_column(&mut self, model: &Model, opts: &Options, edges: Option<uia::Edges>, tb: &RECT, dpi: u32) {
         let (taskbar, hwnd) = (self.taskbar, self.hwnd);
+        let other = crate::demo::active().then(|| self.other_widget()).flatten();
         let scale = dpi as f32 / 96.0;
         // SAFETY: Win32 window calls on handles checked by the caller.
         unsafe {
@@ -1416,11 +1470,13 @@ impl Bar {
             .unwrap_or(tb.bottom - (12.0 * scale) as i32);
             let width = tb.right - tb.left;
             let gap = (2.0 * scale) as i32;
+            let bare = tray_top + 2;
+            let tray_top = before(tray_top, other.map(|o| (o.top, o.bottom)), 4 * gap);
 
             self.fit = None;
             let mut model = model.clone();
             (model.bars, model.slim, model.shine, model.pinned) = (false, None, None, None);
-            model.background = if opts.solid { Some(self.taskbar_color(tb.right - 2, tray_top + 2)) } else { None };
+            model.background = if opts.solid { Some(self.taskbar_color(tb.right - 2, bare)) } else { None };
 
             // A wide taskbar (one with labels) takes the widget as at the bottom, two
             // lines high, when it fits; else everything stacks in a column. Back to two
@@ -1449,7 +1505,7 @@ impl Bar {
 
             let y = (tray_top - tb.top - height - gap).max(0);
             let pos = (0, y, width, height);
-            let on_top = GetWindow(taskbar, GW_CHILD).is_ok_and(|c| c == hwnd);
+            let on_top = self.on_top();
             if pos != self.pos || !on_top || !IsWindowVisible(hwnd).as_bool() {
                 // Stay above the taskbar's own content.
                 let _ = SetWindowPos(hwnd, Some(HWND_TOP), pos.0, pos.1, pos.2, pos.3, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1457,6 +1513,12 @@ impl Bar {
             }
         }
     }
+}
+
+/// Where the room for the widget ends: at `tray` (the tray area's near edge), or before the
+/// other Trayward's widget (from, to) when that one sits there (at most `near` from it).
+fn before(tray: i32, other: Option<(i32, i32)>, near: i32) -> i32 {
+    other.filter(|&(from, to)| from < tray && (tray - to).abs() <= near).map_or(tray, |(from, _)| from)
 }
 
 /// How high the widget is on a side taskbar wide enough for its two lines.
@@ -1570,6 +1632,15 @@ mod tests {
         let wide = column(None, &mon(vec![cell("CPU", "9%"), cell("RAM", "71.6 GB")]), 200.0).unwrap();
         let wide_ram = column(None, &mon(vec![cell("RAM", "71.6 GB")]), 200.0).unwrap();
         assert!((wide - wide_ram - MON_ROW).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_demo_goes_next_to_the_real_widget() {
+        assert_eq!(before(3000, None, 8), 3000);
+        assert_eq!(before(3000, Some((2850, 2998)), 8), 2850);
+        // On the Widgets button, away from the tray: not in the way.
+        assert_eq!(before(3000, Some((200, 390)), 8), 3000);
+        assert_eq!(before(3000, Some((3000, 3005)), 8), 3000);
     }
 
     #[test]

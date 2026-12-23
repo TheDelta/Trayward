@@ -149,14 +149,22 @@ impl Collector {
         configs.into_iter().next()
     }
 
-    /// Name of the VS Code window holding `cwd`.
-    fn window_name(&mut self, distro: Option<&str>, cwd: &str, user_template: Option<&str>) -> Option<String> {
+    /// Name of the VS Code window holding `cwd`. `user_template` gives the user's own
+    /// `window.title`: asked only when the name is looked up again.
+    fn window_name(
+        &mut self,
+        distro: Option<&str>,
+        cwd: &str,
+        user_template: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
         let key = (distro.map(str::to_string), cwd.to_string());
         if let Some((at, name)) = self.names.get(&key) {
             if at.elapsed() < NAME_TTL {
                 return name.clone();
             }
         }
+        let user_template = user_template();
+        let user_template = user_template.as_deref();
         let locks: Vec<vscode::IdeLock> =
             self.configs_for(distro).iter().flat_map(|c| vscode::read_locks(c, distro.is_none())).collect();
         let folder = match distro {
@@ -345,10 +353,10 @@ impl Collector {
         };
 
         // The demo's window names don't follow the user's own `window.title`.
-        let user_template = if crate::demo::active() { None } else { vscode::user_window_title() };
+        let user_template = || (!crate::demo::active()).then(vscode::running_window_title).flatten();
         let mut workspaces = Vec::new();
         for (id, cwd, distro) in &targets {
-            let name = self.window_name(distro.as_deref(), cwd, user_template.as_deref());
+            let name = self.window_name(distro.as_deref(), cwd, user_template);
             if self.reported_names.get(id) != Some(&name) {
                 self.reported_names.insert(id.clone(), name.clone());
                 workspaces.push((id.clone(), name));
@@ -527,16 +535,16 @@ mod tests {
         std::fs::write(config.join("ide").join("1.lock"), lock.to_string()).unwrap();
         let mut c = Collector::new(&config);
         let cwd = app.join("src").display().to_string();
-        assert_eq!(c.window_name(None, &cwd, None).as_deref(), Some("my-app"));
-        assert_eq!(c.window_name(None, &cwd, Some("🧩 ${rootName}")).as_deref(), Some("my-app"), "kept");
+        assert_eq!(c.window_name(None, &cwd, || None).as_deref(), Some("my-app"));
+        assert_eq!(c.window_name(None, &cwd, || Some("🧩 ${rootName}".into())).as_deref(), Some("my-app"), "kept");
         c.names.clear();
-        assert_eq!(c.window_name(None, &cwd, Some("🧩 ${rootName}")).as_deref(), Some("🧩 my-app"));
+        assert_eq!(c.window_name(None, &cwd, || Some("🧩 ${rootName}".into())).as_deref(), Some("🧩 my-app"));
         // A distribution this pass doesn't read: no locks, no name.
-        assert_eq!(c.window_name(Some("Ubuntu"), "/home/u/app", None), None);
+        assert_eq!(c.window_name(Some("Ubuntu"), "/home/u/app", || None), None);
         // An old name is looked up again.
         let old = Instant::now().checked_sub(NAME_TTL * 2).unwrap();
         c.names.insert((None, cwd.clone()), (old, Some("old".into())));
-        assert_eq!(c.window_name(None, &cwd, None).as_deref(), Some("my-app"));
+        assert_eq!(c.window_name(None, &cwd, || None).as_deref(), Some("my-app"));
     }
 
     /// The GPG key timer: nothing is run again before it's due.

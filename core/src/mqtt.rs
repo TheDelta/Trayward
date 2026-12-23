@@ -783,11 +783,11 @@ impl<R: Fn(Status)> Link<R> {
     /// The settings' "Test": the answer is reported in any case, they wait for it.
     fn test(&mut self) -> bool {
         self.last_status = None;
-        let Some(c) = &mut self.conn else {
+        if self.conn.is_none() {
             self.next_try = Instant::now();
             return false;
-        };
-        let lost = c.ping().is_err();
+        }
+        let lost = self.ping();
         if !lost {
             self.status(Ok(()));
         }
@@ -796,13 +796,31 @@ impl<R: Fn(Status)> Link<R> {
 
     /// Nothing to send for a while: a ping keeps the connection, and tells whether it's still there.
     fn keep_alive(&mut self) -> bool {
-        self.conn.as_mut().is_some_and(|c| c.last_sent.elapsed() >= PING_EVERY && c.ping().is_err())
+        self.conn.as_ref().is_some_and(|c| c.last_sent.elapsed() >= PING_EVERY) && self.ping()
     }
 
     fn lost(&mut self) {
         self.conn = None;
         self.status(Err(i18n::t("connection lost").into()));
-        self.next_try = Instant::now() + Duration::from_secs(BACKOFF.first().copied().unwrap_or(1));
+        self.wait_longer();
+    }
+
+    /// The next try comes after a wait, longer each time until a connection has held.
+    fn wait_longer(&mut self) {
+        let wait = BACKOFF.get(self.failures).or(BACKOFF.last()).copied().unwrap_or(1);
+        self.next_try = Instant::now() + Duration::from_secs(wait);
+        self.failures += 1;
+    }
+
+    /// Pings the broker, if connected. Returns whether the connection was lost over it. One
+    /// that answers has held: a broker that takes a connection only to drop it doesn't.
+    fn ping(&mut self) -> bool {
+        let Some(c) = &mut self.conn else { return false };
+        let lost = c.ping().is_err();
+        if !lost {
+            self.failures = 0;
+        }
+        lost
     }
 
     /// Connects, when there's a broker, no connection and it's time to try.
@@ -814,13 +832,10 @@ impl<R: Fn(Status)> Link<R> {
         match Conn::open(broker, &self.node).and_then(|c| self.greet(c)) {
             Ok(c) => {
                 self.conn = Some(c);
-                self.failures = 0;
                 self.status(Ok(()));
             }
             Err(e) => {
-                let wait = BACKOFF.get(self.failures).or(BACKOFF.last()).copied().unwrap_or(1);
-                self.next_try = Instant::now() + Duration::from_secs(wait);
-                self.failures += 1;
+                self.wait_longer();
                 self.status(Err(e));
             }
         }
@@ -1246,6 +1261,31 @@ mod tests {
         let got = handle.join().unwrap();
         // CONNECT, online, the two configs, two pings.
         assert_eq!(got, [0x10, 0x31, 0x31, 0x31, 0xC0, 0xC0]);
+    }
+
+    #[test]
+    fn waits_longer_for_a_broker_that_takes_a_connection_and_drops_it() {
+        let (mut link, _status) = new_link();
+        for wait in [5, 10, 30] {
+            let (broker, handle) = stand_in(Some([0x20, 2, 0, 0]), Vec::new());
+            link.broker = Some(broker);
+            link.next_try = Instant::now();
+            link.connect();
+            assert!(link.conn.is_some());
+            link.lost();
+            let left = link.wait();
+            assert!(left <= Duration::from_secs(wait) && left > Duration::from_secs(wait - 2), "{left:?} of {wait}");
+            let _ = handle.join();
+        }
+        // One that answers a ping has held: the next wait is short again.
+        let (broker, handle) = stand_in(Some([0x20, 2, 0, 0]), vec![[0xD0, 0x00]]);
+        link.broker = Some(broker);
+        link.next_try = Instant::now();
+        link.connect();
+        assert!(!link.command(Command::Test));
+        link.lost();
+        assert!(link.wait() <= Duration::from_secs(5));
+        let _ = handle.join();
     }
 
     #[test]

@@ -142,7 +142,12 @@ pub fn switch_to(config_dir: &Path, target: &Target) -> Result<(), String> {
                 // No lock: find the window by its title.
                 let missing = find_folder(&locks, &target.cwd, true).err().unwrap_or_default();
                 let pid = target.ide_pid.filter(|p| vscode_exe(*p).is_ok()).or_else(main_pid).ok_or(missing.clone())?;
-                let folder = folder_by_window(pid, &target.cwd, user_window_title().as_deref()).ok_or(missing)?;
+                let folder = folder_by_window(
+                    pid,
+                    &target.cwd,
+                    user_window_title(&vscode_exe(pid)?.to_string_lossy()).as_deref(),
+                )
+                .ok_or(missing)?;
                 (pid, folder)
             };
             (pid, vscode_exe(pid)?, vec![folder])
