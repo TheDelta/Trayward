@@ -1,0 +1,822 @@
+//! Tests of what the app does with its events, on a bus of their own (`test_bus.rs`).
+
+use super::*;
+use crate::test_bus::{Bus, Calls, Dir, Service, notifications, wait};
+use trayward_core::forge::{Branch, Change, Checks};
+
+/// An app as the program has one, but reading and writing nothing of the user's: its folders
+/// are the test's, no reader runs, and its notifications go to a stand-in on a bus of its own.
+struct Test {
+    app: App,
+    events: Receiver<Event>,
+    collector: Receiver<collector::Request>,
+    mqtt: Receiver<mqtt::Command>,
+    conn: LocalConnection,
+    shown: Calls,
+    _desktop: Service,
+    _bus: Bus,
+    _dir: Dir,
+}
+
+impl Test {
+    /// None where there's no `dbus-daemon` (CI has one).
+    fn new(prefs: Prefs) -> Option<Test> {
+        let bus = Bus::start()?;
+        let (desktop, shown) = notifications(&bus);
+        let dir = Dir::new("app");
+        let (events, received) = channel();
+        let (collector, requests) = channel();
+        let (mqtt, commands) = channel();
+        let flag = || Arc::new(AtomicBool::new(false));
+        let (mail, own) = (files::Mail::new(&prefs), files::Own::new(&prefs));
+        let mut app = App::of(Parts {
+            // A folder that isn't there: Claude Code isn't used here, nothing is asked online.
+            config_dir: dir.path().join("claude"),
+            saved: store::Saved::default(),
+            prefs,
+            autostart: false,
+            collector,
+            code: None,
+            windows: None,
+            switch: None,
+            // Nothing of VS Code's on this PC is read.
+            archived: || None,
+            keyring: false,
+            mqtt: mqtt::Publisher::new(mqtt),
+            readers: Readers { codex: flag(), copilot: flag(), quota: flag(), poke: flag() },
+            web: None,
+            forges: Forges {
+                on: flag(),
+                poke: Arc::new(AtomicU64::new(0)),
+                folders: Arc::default(),
+                last: forge::Snapshot::default(),
+            },
+            monitor_on: Arc::default(),
+            mail,
+            own,
+            events,
+        });
+        // Long enough ago that what comes is news.
+        app.started = Instant::now().checked_sub(alerts::STARTUP_QUIET * 2).unwrap();
+        app.changed = false;
+        Some(Test {
+            app,
+            events: received,
+            collector: requests,
+            mqtt: commands,
+            conn: bus.local(),
+            shown,
+            _desktop: desktop,
+            _bus: bus,
+            _dir: dir,
+        })
+    }
+
+    /// The notifications' summaries shown so far (waiting a moment for them).
+    fn shown(&self, count: usize) -> Vec<String> {
+        self.conn.channel().flush();
+        wait(|| self.shown.lock().unwrap().len() >= count);
+        self.shown.lock().unwrap().iter().map(|(_, args)| args.clone()).collect()
+    }
+
+    /// A hook's event for session `id`.
+    fn hook(&mut self, id: &str, event: &str, kind: Option<&str>) {
+        let m = HookMessage {
+            event: event.into(),
+            session_id: id.into(),
+            cwd: format!("/home/me/{id}"),
+            at_ms: os::now_ms(),
+            notification_type: kind.map(str::to_string),
+            title: Some(format!("Work on {id}")),
+            ..HookMessage::default()
+        };
+        self.app.handle(Event::Hook(Box::new(m)), &self.conn);
+    }
+}
+
+fn change(number: u64, state: forge::State, checks: Option<Checks>) -> Change {
+    Change {
+        forge: forge::Forge::GitLab,
+        number,
+        title: "Fix the login".into(),
+        url: format!("https://gitlab.example/shop/-/merge_requests/{number}"),
+        project: "team/shop".into(),
+        state,
+        draft: false,
+        checks,
+        checks_at: 0,
+        updated: 0,
+        branch: "fix-login".into(),
+    }
+}
+
+fn other(id: &str, status: Status) -> codex::Session {
+    codex::Session {
+        id: id.into(),
+        cwd: format!("/home/me/{id}"),
+        title: "Tidy up".into(),
+        status,
+        since: 0,
+        model: Some("gpt".into()),
+        context_tokens: 0,
+    }
+}
+
+#[test]
+fn sessions_that_change_are_announced_with_one_sound() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.hook("a", "UserPromptSubmit", None);
+    t.hook("b", "UserPromptSubmit", None);
+    assert!(t.shown(0).is_empty(), "working is no news");
+    t.hook("a", "Notification", Some("permission_prompt"));
+    t.hook("b", "Stop", None);
+    let shown = t.shown(2);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown[0].contains("needs you") && shown[0].contains("message-new-instant"), "{}", shown[0]);
+    assert!(shown[1].contains("is done"), "{}", shown[1]);
+    // The menu: the one that needs you first.
+    let view = t.app.view();
+    let text = format!("{:?}", view.menu);
+    assert!(text.find("Needs you").unwrap_or(usize::MAX) < text.find("Done").unwrap_or(0), "{text}");
+    // Opening the menu counts the done one as seen; nothing to open it with here.
+    t.app.act(Action::Opened);
+    t.app.act(Action::Open("a".into()));
+    assert!(t.app.saved.sessions.get("b").is_some());
+    // With notifications off, nothing shows.
+    t.app.prefs.notifications = false;
+    t.hook("a", "Stop", None);
+    assert_eq!(t.shown(3).len(), 2);
+}
+
+/// Without the windows' program there's no Welcome to show: it's kept for the start that has it.
+#[test]
+fn welcome_waits_for_the_windows_program() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.greet(true);
+    assert_eq!(t.app.prefs.settings_version, 0);
+    // Seen already: nothing is kept again.
+    t.app.windows = Some(PathBuf::from("/bin/true"));
+    t.app.prefs.settings_version = trayward_core::welcome::SETTINGS_VERSION;
+    t.app.greet(false);
+    assert_eq!(t.app.settings.saving, 0);
+}
+
+#[test]
+fn the_other_agents_sessions_show_and_are_announced() {
+    let prefs = Prefs { codex: true, copilot: true, copilot_limit: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    let snap = codex::Snapshot { sessions: vec![other("c1", Status::Working)], ..Default::default() };
+    t.app.handle(Event::Codex(Box::new(snap)), &t.conn);
+    let snap = codex::Snapshot { sessions: vec![other("c1", Status::NeedsInput)], ..Default::default() };
+    t.app.handle(Event::Codex(Box::new(snap)), &t.conn);
+    t.app.handle(Event::Copilot(vec![other("p1", Status::Working)]), &t.conn);
+    t.app.handle(Event::Copilot(vec![other("p1", Status::Done)]), &t.conn);
+    let shown = t.shown(2);
+    assert!(shown[0].contains("Codex in c1 needs you"), "{shown:?}");
+    assert!(shown[1].contains("Copilot in p1 is done"), "{shown:?}");
+    let view = format!("{:?}", t.app.view().menu);
+    assert!(view.contains("Codex · c1") && view.contains("Copilot · p1"), "{view}");
+    let status = t.app.web_status();
+    let ids: Vec<&str> = status.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["c1", "p1"], "in the menu's order");
+    let report = t.app.mqtt_report();
+    assert_eq!(report.counts, [1, 0, 0], "done ones of other agents aren't counted");
+    assert_eq!(t.app.forge_folders(), ["/home/me/c1", "/home/me/p1"]);
+    // Copilot's limit: kept when asked, and warned about near its end.
+    let limit = usage::Limit { used: 97.0, resets_at: Some(now() + 86_400) };
+    let quota = copilot::Quota {
+        kind: copilot::Kind::Premium,
+        limit,
+        remaining: 9.0,
+        entitlement: 300.0,
+        plan: Some("Pro".into()),
+        at: now(),
+    };
+    t.app.handle(Event::CopilotQuota(Ok(Some(quota))), &t.conn);
+    t.app.handle(Event::CopilotQuota(Err("gh isn't there".into())), &t.conn);
+    assert!(t.app.copilot_quota.is_some(), "a failed answer keeps the last");
+    assert_eq!(t.app.other_limits().len(), 1);
+    assert!(t.shown(3).len() >= 3, "the limit's warning");
+    // Switched off, they're gone from the menu.
+    t.app.prefs.codex = false;
+    t.app.prefs.copilot = false;
+    assert!(t.app.other_limits().is_empty() && t.app.other_sessions().next().is_none());
+}
+
+#[test]
+fn a_reading_of_the_usage_warns_and_one_that_failed_says_why() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    let weekly = usage::Limit { used: 96.0, resets_at: Some(now() + 3 * 86_400) };
+    let five = usage::Limit { used: 20.0, resets_at: Some(now() + 3600) };
+    let u = Usage { five_hour: Some(five), weekly: Some(weekly), fable: None };
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::Asked(Some("Max".into()))), &t.conn);
+    assert_eq!(t.app.saved.usage, Some(u));
+    assert!(!t.shown(1).is_empty(), "the weekly limit's warning");
+    let status = t.app.web_status();
+    assert_eq!(status.limits[0].rows.len(), 2);
+    assert!(t.app.view().label.contains("96"));
+    t.app.publish_mqtt();
+    // A failed reading keeps the numbers and says why.
+    t.app.handle(Event::Fetched(Err(FetchError::BadResponse), refresh::Plan::NotAsked), &t.conn);
+    assert!(t.app.problem.is_some() && t.app.saved.usage.is_some());
+    // Claude Code not used here: nothing to show.
+    t.app.handle(Event::Fetched(Err(FetchError::NotUsed), refresh::Plan::NotAsked), &t.conn);
+    assert_eq!(t.app.saved.usage, None);
+    assert!(t.app.web_status().limits.is_empty());
+    // The next reading: asked on a thread, in a folder that isn't there (nothing online).
+    t.app.next_fetch = os::steady();
+    t.app.tick(&t.conn);
+    assert!(t.app.fetching);
+    // The tick asks other readers too: their answers may come first.
+    let until = Instant::now() + Duration::from_secs(5);
+    let (read, plan) = loop {
+        let event = t.events.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
+        if let Event::Fetched(read, plan) = event {
+            break (read, plan);
+        }
+    };
+    assert_eq!((&read, &plan), (&Err(FetchError::NotUsed), &refresh::Plan::NotAsked));
+    t.app.handle(Event::Fetched(read, plan), &t.conn);
+    assert!(!t.app.fetching);
+    assert!(t.collector.try_iter().count() >= 1, "the sessions were asked for too");
+}
+
+#[test]
+fn a_weekly_window_that_ended_is_kept_with_its_days() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    // Readings of last week's window, which reset an hour ago.
+    let ended = now() - 3600;
+    let sample = |at: i64, used: f64| forecast::Sample { at, used, resets_at: Some(ended), plan: None };
+    t.app.saved.history = vec![sample(ended - 6 * 86_400, 10.0), sample(ended - 7200, 70.0)];
+    let weekly = usage::Limit { used: 2.0, resets_at: Some(ended + forecast::WEEK) };
+    let u = Usage { five_hour: None, weekly: Some(weekly), fable: None };
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
+    assert_eq!(t.app.saved.limit_weeks.len(), 1);
+    assert_eq!((t.app.saved.limit_weeks[0].resets_at, t.app.saved.limit_weeks[0].used), (ended, 70.0));
+    // Once only.
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
+    assert_eq!(t.app.saved.limit_weeks.len(), 1);
+}
+
+/// A read of the settings overtaken by the menu's save, or by a later change, isn't taken.
+#[test]
+fn older_settings_never_come_back() {
+    let mut file = SettingsFile { wanted: true, ..SettingsFile::default() };
+    assert!(file.start_read() && !file.start_read(), "one at a time");
+    assert!(file.read_is_current());
+    // The menu changes a setting while they're read.
+    file.wanted = true;
+    assert!(file.start_read());
+    file.saving = 1;
+    assert!(!file.read_is_current() && !file.start_read(), "not before it's saved");
+    file.saving = 0;
+    assert!(file.start_read());
+    // Saved again in the window meanwhile.
+    file.wanted = true;
+    assert!(!file.read_is_current() && file.start_read() && file.read_is_current());
+    assert!(!file.start_read(), "nothing more to read");
+}
+
+/// A shorter interval brings the next refresh forward; another setting doesn't.
+#[test]
+fn only_a_shorter_interval_refreshes_sooner() {
+    let Some(mut t) = Test::new(Prefs { interval_secs: 600, ..Prefs::default() }) else { return };
+    let asked = os::steady() + Duration::from_secs(3600);
+    t.app.next_fetch = asked;
+    t.app.apply_prefs(Prefs { interval_secs: 600, notifications: false, ..Prefs::default() });
+    assert_eq!(t.app.next_fetch, asked);
+    t.app.apply_prefs(Prefs { interval_secs: 900, ..Prefs::default() });
+    assert_eq!(t.app.next_fetch, asked, "a longer one waits as it was");
+    t.app.apply_prefs(Prefs { interval_secs: 120, ..Prefs::default() });
+    assert!(t.app.next_fetch <= os::steady() + Duration::from_secs(120));
+}
+
+/// Away: a session that's done goes to the phone, with its last reply once its transcript has
+/// been read past the change; at the PC, nothing does.
+#[test]
+fn a_push_waits_for_the_last_reply() {
+    let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    t.app.push = push::Config::from_address("https://ntfy.sh/a-topic");
+    // One that asks nothing: the test says how long nobody used the PC.
+    t.app.idle = idle::Watch::spawn();
+    assert!(t.app.push.is_some());
+    t.app.idle.set_secs(Some(5));
+    t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+    assert!(t.app.away.is_empty(), "the user is here");
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+    assert!(!t.app.away.is_empty());
+}
+
+#[test]
+fn a_limit_free_again_and_the_week_are_told() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    // Nearly used up and warned about, then reset.
+    let weekly = usage::Limit { used: 99.0, resets_at: Some(now() + 3 * 86_400) };
+    let u = Usage { five_hour: None, weekly: Some(weekly), fable: None };
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
+    let warned = t.shown(1).len();
+    let reset = usage::Limit { used: 99.0, resets_at: Some(now() - 1) };
+    t.app.saved.usage = Some(Usage { weekly: Some(reset), ..u });
+    t.app.next_fetch = os::steady() + Duration::from_secs(600);
+    t.app.announce_freed(&t.conn);
+    assert!(t.shown(warned + 1).len() > warned, "free again");
+    assert!(t.app.next_fetch <= os::steady(), "then fresh numbers");
+    let week = alerts::Week { prompts: 12, sessions: 3, ..alerts::Week::default() };
+    t.app.week_pending = Some(0);
+    t.app.handle(Event::Week(1_700_000_000, Box::new(week)), &t.conn);
+    assert_eq!(t.app.saved.summary_week, Some(1_700_000_000));
+    assert_eq!(t.app.week_pending, None);
+    assert!(t.shown(warned + 2).len() > warned + 1, "last week's summary");
+}
+
+#[test]
+fn a_waiting_sessions_cache_is_warned_about_once() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.hook("a", "UserPromptSubmit", None);
+    t.hook("a", "Notification", Some("permission_prompt"));
+    let before = t.shown(1).len();
+    let mut stats = t.app.saved.sessions.get("a").unwrap().stats.clone();
+    stats.cache_expires_at = Some(now() + 300);
+    t.app.saved.sessions.set_stats("a", stats);
+    t.app.warn_caches(&t.conn);
+    t.app.warn_caches(&t.conn);
+    let shown = t.shown(before + 2);
+    assert_eq!(shown.len(), before + 1, "{shown:?}");
+    assert!(shown[before].contains("cache expires in 5m"), "{}", shown[before]);
+}
+
+#[test]
+fn merge_requests_show_in_the_menu_and_by_their_sessions() {
+    let prefs = Prefs { forge: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    t.hook("a", "UserPromptSubmit", None);
+    let mut snap = forge::Snapshot::default();
+    let branch = Branch {
+        name: "fix-login".into(),
+        change: Some(change(42, forge::State::Open, None)),
+        checks: Some(Checks::Failed),
+        checks_at: 0,
+    };
+    snap.sessions.insert("/home/me/a".into(), branch);
+    snap.mine.push(change(42, forge::State::Open, Some(Checks::Failed)));
+    t.app.handle(Event::Forge(Box::new(snap.clone())), &t.conn);
+    let line = t.app.branch_line("/home/me/a", "Work on a").unwrap();
+    assert!(line.contains("!42"), "{line}");
+    assert!(format!("{:?}", t.app.view().menu).contains("!42"));
+    // Merged: said in a notification, unless that's switched off (it is here: nothing opens).
+    t.app.prefs.forge_notify = false;
+    let mut merged = snap.clone();
+    merged.mine[0].state = forge::State::Merged;
+    t.app.on_forge(merged.clone());
+    assert_eq!(t.app.forges.last, merged);
+    // The window's state: each tool and the line above them.
+    let state = t.app.window_state();
+    assert_eq!(state.forge.tools.len(), 2);
+    assert!(state.dialogs.is_empty());
+    // Off: no branch lines, no requests in the menu.
+    t.app.prefs.forge = false;
+    assert_eq!(t.app.branch_line("/home/me/a", "Work on a"), None);
+    // The folders go to the reader once, sorted and without repeats; the same again asks nothing.
+    t.app.forges.set_folders(vec!["/b".into(), String::new(), "/a".into(), "/b".into()]);
+    t.app.forges.set_folders(vec!["/a".into(), "/b".into()]);
+    assert_eq!(*t.app.forges.folders.lock().unwrap(), ["/a", "/b"]);
+    assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 1);
+    t.app.request(Request::Recheck);
+    assert_eq!(t.app.forges.poke.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn the_menus_clicks_do_what_they_say() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.act(Action::Refresh);
+    assert!(t.collector.try_recv().is_ok_and(|r| r.force), "read now");
+    // No windows' program, no tracking, no web companion: nothing happens, nothing breaks.
+    for action in [
+        Action::Settings,
+        Action::Statistics,
+        Action::Pair,
+        Action::Live("a".into()),
+        Action::Live("../x".into()),
+        Action::Hooks,
+        Action::Link("http://example.org".into()),
+    ] {
+        t.app.act(action);
+    }
+    for request in
+        [Request::Web(crate::web::Ask::Pair), Request::LiveLook("a".into()), Request::LiveAnswer("a".into(), 1, None)]
+    {
+        t.app.request(request);
+    }
+    assert_eq!(t.app.live.following(), ["a"]);
+    // The live view's session waits in no tmux: nothing is read or pressed.
+    t.hook("a", "Notification", Some("permission_prompt"));
+    t.app.look_live();
+    assert!(t.events.try_recv().is_err());
+    let dialog = trayward_core::web::screen::Dialog {
+        options: vec![trayward_core::web::screen::Choice { number: 1, label: "Yes".into(), typed: false }],
+        ..Default::default()
+    };
+    t.app.handle(Event::LiveDialog("a".into(), Some(Box::new(dialog)), 0), &t.conn);
+    t.app.handle(Event::LiveDialog("a".into(), None, 0), &t.conn);
+    t.app.handle(
+        Event::LiveAnswered(Box::new(("a".into(), "Yes".into(), trayward_core::terminal::Typed::Gone))),
+        &t.conn,
+    );
+    assert!(t.shown(1).iter().any(|s| s.contains("Not answered: Yes")));
+    t.app.act(Action::Quit);
+    assert!(t.app.quit);
+}
+
+/// Opening the menu counts as having seen what's done, and a session seen stays among the
+/// done ones (`Done · now`), as on Windows; its cache is still warned about and told to MQTT.
+#[test]
+fn a_session_seen_stays_among_the_done_ones() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.hook("a", "Stop", None);
+    t.hook("b", "UserPromptSubmit", None);
+    t.app.act(Action::Opened);
+    assert_eq!(t.app.saved.sessions.get("a").map(|s| s.status), Some(Status::Idle), "seen");
+    let menu = format!("{:?}", t.app.view().menu);
+    let (working, done) = (menu.find("b · Working · now"), menu.find("a · Done · now"));
+    assert!(working.is_some() && done.is_some() && working < done, "{menu}");
+    // Its cache runs out soon: it still waits for the user.
+    let expires = now() + 120;
+    let mut stats = t.app.saved.sessions.get("a").unwrap().stats.clone();
+    stats.cache_expires_at = Some(expires);
+    t.app.saved.sessions.set_stats("a", stats);
+    let report = t.app.mqtt_report();
+    assert_eq!(report.caches, [("a".to_string(), expires)]);
+    assert_eq!(report.counts, [0, 1, 1]);
+    t.app.warn_caches(&t.conn);
+    assert!(t.shown(1).iter().any(|s| s.contains("a: cache expires in 2m")), "{:?}", t.shown(1));
+}
+
+/// What's done off the loop (a file read or written) comes back to it.
+#[test]
+fn work_off_the_loop_comes_back_to_it() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.off_loop(|| 41 + 1, |app, n, _| app.autostart = n == 42);
+    let back = t.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    t.app.handle(back, &t.conn);
+    assert!(t.app.autostart);
+}
+
+#[test]
+fn the_mailbox_shows_whats_unread_while_on() {
+    use trayward_core::mailbox::{Inbox, Message, Snapshot};
+    use trayward_core::status::Tone;
+    trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+    let Some(mut t) = Test::new(Prefs { mailbox: true, ..Prefs::default() }) else { return };
+    // Switched on: looked for until its reader answers.
+    assert_eq!(t.app.window_state().mailbox.line.tone, Tone::Busy);
+    t.hook("shop", "UserPromptSubmit", None);
+    let message =
+        Message { path: PathBuf::new(), from: Some("api".into()), topic: "dns".into(), at: now(), reply: false };
+    let snap = Snapshot {
+        root: Some(PathBuf::from("/m")),
+        inboxes: vec![Inbox {
+            name: "shop".into(),
+            path: PathBuf::from("/m/shop"),
+            unread: vec![message],
+            unread_count: 1,
+            done: 0,
+            last_done: None,
+        }],
+    };
+    t.app.handle(Event::Mailbox(Box::new(snap.clone())), &t.conn);
+    // The folder found is kept for the next start.
+    assert_eq!(t.app.saved.mailbox_found.as_deref(), Some("/m"));
+    let menu = format!("{:?}", t.app.view().menu);
+    assert!(menu.contains("Mailbox · 1 unread") && menu.contains("shop · Working · now · ✉ 1"), "{menu}");
+    let state = t.app.window_state().mailbox;
+    assert_eq!((state.line.tone, state.line.text.as_str()), (Tone::Good, "✓ Found: /m"));
+    assert_eq!((state.inboxes.len(), state.inboxes[0].session), (1, true));
+    // Clicking an inbox opens only a folder that's there.
+    t.app.act(Action::Folder(PathBuf::from("/m/shop")));
+    t.app.act(Action::Folder(PathBuf::from("relative")));
+
+    // Another folder set: looked for again, nothing of the old one shown meanwhile; one set by
+    // hand isn't kept as found.
+    let before = t.app.prefs.clone();
+    let set = Prefs { mailbox_dir: Some("/n".into()), ..before.clone() };
+    t.app.mail.set(&before, &set);
+    t.app.prefs = set.clone();
+    assert!(t.app.view().menu.iter().all(|e| !format!("{e:?}").contains("Mailbox")));
+    let other = Snapshot { root: Some(PathBuf::from("/n")), inboxes: Vec::new() };
+    t.app.handle(Event::Mailbox(Box::new(other)), &t.conn);
+    assert_eq!(t.app.saved.mailbox_found.as_deref(), Some("/m"));
+    assert_eq!(t.app.window_state().mailbox.line.text, "✓ /n");
+    t.app.handle(Event::Mailbox(Box::default()), &t.conn);
+    assert_eq!(t.app.window_state().mailbox.line.text, "Not there: /n");
+
+    // Off: nothing of it, also not what its reader sends just after.
+    let off = Prefs { mailbox: false, ..set.clone() };
+    t.app.mail.set(&set, &off);
+    t.app.prefs = off;
+    assert!(!t.app.mail.on.load(Ordering::Relaxed) && t.app.mail.poke.load(Ordering::Relaxed));
+    t.app.handle(Event::Mailbox(Box::new(snap)), &t.conn);
+    assert_eq!(t.app.mailbox_shown(), None);
+    assert_eq!(t.app.window_state().mailbox, state::Mailbox::default());
+    assert!(!format!("{:?}", t.app.view().menu).contains('✉'));
+}
+
+#[test]
+fn the_users_extensions_show_and_do_nothing_else() {
+    use trayward_core::extensions::{File, Snapshot};
+    trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+    let prefs = Prefs { own_extensions: true, extensions_on: vec!["nas-backup".into()], ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    let file = r#"{"version": 1, "id": "nas-backup", "label": "Backup",
+        "flyout": [{"label": "Photos", "type": "text", "value": "Copying", "link": "https://x"}]}"#;
+    let other = r#"{"version": 1, "id": "other", "label": "Other",
+        "flyout": [{"label": "Lights", "type": "text", "value": "On"}]}"#;
+    let snap = Snapshot {
+        dir: Some(PathBuf::from("/x")),
+        files: vec![
+            File { name: "backup.json".into(), read: trayward_core::extensions::parse(file, now()) },
+            File { name: "other.json".into(), read: trayward_core::extensions::parse(other, now()) },
+            File { name: "bad.json".into(), read: Err("not JSON".into()) },
+        ],
+        more: 0,
+    };
+    t.app.handle(Event::Extensions(Box::new(snap.clone())), &t.conn);
+    let menu = t.app.view().menu;
+    assert!(menu.contains(&view::Entry::Info("Photos: Copying".into())), "{menu:?}");
+    // Only the one switched on.
+    assert!(!format!("{menu:?}").contains("Lights"));
+    // Nothing it says opens, runs or sends anything: no notification, nothing to click.
+    assert!(!format!("{menu:?}").contains("https://x"));
+    assert!(t.shown(0).is_empty() && t.events.try_recv().is_err());
+    let state = t.app.window_state().extensions;
+    let ids: Vec<Option<&str>> = state.files.iter().map(|f| f.id.as_deref()).collect();
+    assert_eq!(ids, [Some("nas-backup"), Some("other"), None]);
+    assert_eq!(state.files[2].detail, "not JSON");
+    assert!(state.dir.is_some());
+
+    // Switched off: the folder is no longer read, nothing of it kept or shown.
+    let before = t.app.prefs.clone();
+    let off = Prefs { own_extensions: false, ..before.clone() };
+    t.app.own.set(&before, &off);
+    t.app.prefs = off.clone();
+    assert!(!t.app.own.on.load(Ordering::Relaxed) && t.app.own.poke.load(Ordering::Relaxed));
+    t.app.handle(Event::Extensions(Box::new(snap)), &t.conn);
+    assert!(t.app.extensions_shown().is_empty() && t.app.window_state().extensions.files.is_empty());
+    // The same settings again: nothing to look at anew.
+    t.app.own.poke.store(false, Ordering::Relaxed);
+    t.app.own.set(&off, &off);
+    assert!(!t.app.own.poke.load(Ordering::Relaxed));
+}
+
+#[test]
+fn phones_type_only_where_the_desktop_says_how_long_the_pc_is_idle() {
+    use trayward_core::terminal::{Press, Typed};
+    let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };
+    t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
+    assert!(t.app.idle_wanted(), "asked for phones typing, away mode off");
+    // A session in a terminal that takes keys.
+    let m = HookMessage {
+        event: "UserPromptSubmit".into(),
+        session_id: "a".into(),
+        cwd: "/home/me/a".into(),
+        at_ms: os::now_ms(),
+        entrypoint: Some("cli".into()),
+        claude_pid: Some(4242),
+        claude_started: Some(7),
+        ..HookMessage::default()
+    };
+    t.app.handle(Event::Hook(Box::new(m)), &t.conn);
+    t.app.sending.reach.reach(crate::send::Place::of(4242, 7));
+    let offered = |t: &Test| t.app.web_status().sessions.iter().find(|s| s.id == "a").is_some_and(|s| s.terminal);
+    // Not asked yet, or the desktop says: offered, and "in use" is someone at the PC.
+    assert!(offered(&t));
+    let in_use = t.app.why_not_typed(Press::Text, &Typed::InUse).unwrap();
+    assert!(in_use.contains("in use"), "{in_use}");
+    assert_eq!(t.app.window_state().idle, None);
+    // KDE Plasma on Wayland, sway: not offered, and why says so.
+    t.app.idle.set_known(Some(false));
+    assert!(!offered(&t));
+    assert_eq!(t.app.window_state().idle, Some(false));
+    for press in [Press::Text, Press::Answer] {
+        let why = t.app.why_not_typed(press, &Typed::InUse).unwrap();
+        assert!(why.contains("doesn't say how long"), "{why}");
+    }
+    assert_eq!(t.app.why_not_typed(Press::Text, &Typed::Sent), None);
+    t.app.idle.set_known(Some(true));
+    assert!(offered(&t));
+}
+
+#[test]
+fn a_phones_job_that_cant_be_done_is_refused_and_said() {
+    let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };
+    t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
+    assert!(t.app.web_sending());
+    t.hook("a", "Notification", Some("permission_prompt"));
+    let phone = trayward_core::web::router::Phone { id: "d1".into(), name: "Pixel".into() };
+    let (reply, answer) = channel();
+    let job = web::page::Job::Stop("a".into(), phone);
+    // Come too late: the phone was told it failed, so nothing is done, and the PC says so.
+    let late = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    t.app.handle(Event::WebJob(Box::new(job.clone()), reply, late), &t.conn);
+    assert!(answer.recv_timeout(Duration::from_secs(1)).unwrap().is_err());
+    let shown = t.shown(2);
+    assert!(shown.iter().any(|s| s.contains("Pixel")), "{shown:?}");
+    // Its terminal found to be one that can't be used: said once, with why.
+    let place = crate::send::Place::of(4242, 7);
+    t.app.sending.reach.refuse(place, "typing into GNU screen needs version 5 or newer");
+    let had = t.shown(0).len();
+    t.app.say_refused(&t.conn);
+    let shown = t.shown(had + 1);
+    let said = shown.last().is_some_and(|s| s.contains("Phones can't type into") && s.contains("version 5"));
+    assert!(shown.len() == had + 1 && said, "{shown:?}");
+    t.app.say_refused(&t.conn);
+    assert_eq!(t.shown(had + 1).len(), had + 1, "once");
+    // A job's keys that went through: the session may take the next.
+    t.app.sending.press("a");
+    t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);
+    assert!(!t.app.sending.pressing("a"));
+    // The PIN gone: phones may type no more.
+    t.app.handle(Event::WebPin(None), &t.conn);
+    t.app.handle(Event::WebFeed("a".into(), 1, serde_json::Value::Null), &t.conn);
+    assert!(!t.app.web_sending());
+    t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
+}
+
+/// What phones did and tried goes into the activity log, as on Windows: wrong PINs, a right
+/// lost (said on the PC too), a request to pair answered, an answer with what it approved;
+/// the window clears it, and old entries go by themselves.
+#[test]
+fn what_phones_did_is_logged() {
+    use trayward_core::web::activity::{Entry, Kind};
+    use trayward_core::web::companion::Report;
+    use trayward_core::web::pairing::Asking;
+    use trayward_core::web::router::{Answer, Phone};
+    use trayward_core::web::screen::{Choice, Dialog};
+    trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+    let Some(mut t) = Test::new(Prefs { web: true, ..Prefs::default() }) else { return };
+    let report = |t: &mut Test, r: Report| t.app.handle(Event::Web(Box::new(r)), &t.conn);
+    // Without the companion (the demo's case) nothing is logged.
+    report(&mut t, Report::WrongPin(Phone::default(), 4));
+    assert!(t.app.saved.web_activity.is_empty());
+    let store = t._dir.path().join("certs");
+    t.app.web = Some(crate::web::Web::start_in(&store.to_string_lossy(), Vec::new(), |_| {}));
+    let phone = Phone { id: "d1".into(), name: "Pixel".into() };
+    report(&mut t, Report::WrongPin(phone.clone(), 2));
+    report(&mut t, Report::SendTaken(phone.clone()));
+    assert!(t.shown(1).iter().any(|s| s.contains("Pixel may no longer send text: 5 wrong PINs")));
+    // A phone asks to pair and is allowed in the window: logged once the companion says it counted.
+    let asking =
+        Asking { name: "iPad".into(), from: "192.168.1.31".parse().unwrap(), expires: i64::MAX, check: "1".into() };
+    report(&mut t, Report::Asking(Some(asking)));
+    t.app.request(Request::Web(crate::web::Ask::Answer(true, "1".into())));
+    report(&mut t, Report::Asking(None));
+    report(&mut t, Report::Answered { allow: true, counted: true });
+    // A dialog read for a phone, then answered: what the answer approved.
+    t.hook("a", "Notification", Some("permission_prompt"));
+    let dialog = Dialog {
+        text: vec!["Bash command".into(), "npm test".into()],
+        options: vec![Choice { number: 1, label: "Yes".into(), typed: false }],
+        ..Default::default()
+    };
+    let key = dialog.key().unwrap();
+    t.app.handle(Event::after(crate::send::After::Read(dialog)), &t.conn);
+    let answer = Answer { number: 1, label: "Yes".into(), key, text: None, tab: None };
+    let job = web::page::Job::Answer("a".into(), answer, phone);
+    t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);
+    let log: Vec<(Kind, bool, String)> =
+        t.app.saved.web_activity.entries.iter().map(|e| (e.kind, e.done, e.what.clone())).collect();
+    assert_eq!(
+        log,
+        [
+            (Kind::WrongPin, false, "2".to_string()),
+            (Kind::SendTaken, false, "5".to_string()),
+            (Kind::Pair, true, String::new()),
+            (Kind::Answered, true, "Yes · Bash command · npm test".to_string()),
+        ]
+    );
+    assert_eq!(t.app.saved.web_activity.entries[3].session, "a", "its name, as on Windows");
+    t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
+    // Old entries go on the tick; the window's Clear log forgets the rest.
+    let old = Entry { device: "Old".into(), ..Entry::new(Kind::Stopped, os::now_ms()) };
+    t.app.saved.web_activity.add(old, os::now_ms());
+    t.app.saved.web_activity.entries.last_mut().unwrap().at = 0;
+    t.app.tick(&t.conn);
+    assert_eq!(t.app.saved.web_activity.len(), 4, "a month old: gone");
+    t.app.request(Request::Web(crate::web::Ask::ClearLog));
+    assert!(t.app.saved.web_activity.is_empty());
+    // Forgetting the companion clears it too.
+    report(&mut t, Report::WrongPin(Phone::default(), 1));
+    t.app.prefs.web = true;
+    t.app.prefs.web_send = true;
+    t.app.web_pin = web::send::Pin::new("a long enough pin 4711").ok();
+    t.app.request(Request::Web(crate::web::Ask::Forget));
+    assert!(t.app.saved.web_activity.is_empty());
+    assert!(!t.app.prefs.web && !t.app.prefs.web_send && t.app.web_pin.is_none(), "off, and it stays off");
+    if let Some(web) = t.app.web.take() {
+        web.stop();
+    }
+}
+
+#[test]
+fn the_readers_answers_are_kept() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.handle(Event::Push(None), &t.conn);
+    t.app.handle(Event::MqttPassword(Some("secret".into())), &t.conn);
+    assert_eq!(t.app.mqtt_password.as_deref(), Some("secret"));
+    assert!(!t.app.window_state().keyring_locked);
+    t.app.handle(Event::KeyringLocked(true), &t.conn);
+    assert!(t.app.window_state().keyring_locked, "the windows offer to unlock it");
+    t.app.handle(Event::Mqtt(Err("refused".into())), &t.conn);
+    t.app.handle(Event::Mqtt(Err("refused".into())), &t.conn);
+    assert_eq!(t.app.mqtt_error.as_deref(), Some("refused"));
+    // The monitor's second: only while it's on.
+    let sample = trayward_core::sysmon::Sample::default();
+    t.app.handle(Event::Monitor(Box::new(sample)), &t.conn);
+    assert!(t.app.monitor.is_none());
+    t.app.prefs.monitor.on = true;
+    t.app.prefs.monitor.cpu = true;
+    t.app.handle(Event::Monitor(Box::new(sample)), &t.conn);
+    assert!(t.app.monitor.is_some());
+    // A snapshot of the sessions: taken in, and their folders to the reader of requests.
+    let snap = collector::Snapshot { listed_at_ms: os::now_ms(), ..Default::default() };
+    t.app.handle(Event::Snapshot(Box::new(snap)), &t.conn);
+    t.app.request_snapshot(false);
+    assert!(t.collector.try_recv().is_ok_and(|r| !r.force && !r.gpg));
+    // Away mode with a push service, but nobody counts as away here: nothing goes.
+    t.app.prefs.away = true;
+    t.app.push_away("x needs you", away::Kind::NeedsYou, Some("a"));
+    t.app.send_away(None);
+    assert!(t.app.away.is_empty());
+    assert_eq!(t.app.sound(Kind::Done), Sound::Play(Kind::Done));
+    t.app.prefs.sounds = false;
+    assert_eq!(t.app.sound(Kind::NeedsYou), Sound::Silent);
+    t.app.configure_web();
+    t.app.save();
+    // MQTT switched on with a broker: it's handed the broker (with the password) and the state.
+    t.app.prefs.mqtt = true;
+    t.app.prefs.mqtt_broker = Some("mqtt://me@127.0.0.1:1883".into());
+    t.app.configure_mqtt();
+    assert!(t.app.mqtt.broker().is_some_and(|b| b.password.as_deref() == Some("secret")));
+    assert!(t.mqtt.try_iter().count() >= 2, "the broker, then the state");
+}
+
+#[test]
+fn opens_the_windows_and_vs_code_with_their_programs() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    // A program that does nothing, in their places.
+    t.app.windows = Some(PathBuf::from("/bin/true"));
+    t.app.code = Some(PathBuf::from("/bin/true"));
+    for action in [Action::Settings, Action::Statistics, Action::Pair, Action::Live("a".into())] {
+        t.app.act(action);
+    }
+    let m = HookMessage {
+        event: "UserPromptSubmit".into(),
+        session_id: "v".into(),
+        cwd: "/home/me/v".into(),
+        at_ms: os::now_ms(),
+        entrypoint: Some("claude-vscode".into()),
+        ..HookMessage::default()
+    };
+    t.app.handle(Event::Hook(Box::new(m.clone())), &t.conn);
+    let s = t.app.saved.sessions.get("v").unwrap();
+    assert!(t.app.opens_in_vscode(s));
+    assert!(t.app.view().menu.iter().any(|e| matches!(e, view::Entry::Action(_, Action::Open(id)) if id == "v")));
+    t.app.act(Action::Open("v".into()));
+    // A folder that isn't a whole path: never handed to `code`, which could take it for an option.
+    let m = HookMessage { cwd: "--help".into(), ..m };
+    t.app.handle(Event::Hook(Box::new(m)), &t.conn);
+    assert_eq!(t.app.saved.sessions.get("v").unwrap().cwd, "--help");
+    t.app.open_in_vscode("v");
+    // The other agents' readers look as the settings say: Copilot's limit is asked for at once.
+    let prefs = Prefs { codex: true, copilot: true, copilot_limit: true, ..Prefs::default() };
+    t.app.readers.set(&prefs);
+    assert!(t.app.readers.poke.load(Ordering::Relaxed) && t.app.readers.codex.load(Ordering::Relaxed));
+    t.app.readers.set(&Prefs::default());
+}
+
+#[test]
+fn last_weeks_summary_is_counted_once_when_due() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    let offsets = timefmt::offsets();
+    let this_monday = alerts::week_of(now(), &offsets);
+    // Monday at 07:00: not yet; at 10:00, last week's summary is counted.
+    t.app.summarize_week_at(this_monday + 7 * 3600);
+    assert_eq!(t.app.week_pending, None, "due from 08:00");
+    t.app.summarize_week_at(this_monday + 10 * 3600);
+    assert_eq!(t.app.week_pending, Some(this_monday));
+    let monday = this_monday;
+    // Counted once: while it's counted, not again.
+    t.app.summarize_week_at(this_monday + 10 * 3600);
+    let event = t.events.recv_timeout(Duration::from_secs(10)).unwrap();
+    let Event::Week(of, week) = event else { panic!("not a week") };
+    assert_eq!(of, monday);
+    t.app.handle(Event::Week(of, week), &t.conn);
+    assert_eq!(t.app.saved.summary_week, Some(monday));
+    t.app.summarize_week_at(this_monday + 20 * 3600);
+    assert_eq!(t.app.week_pending, None, "given once a week");
+    // Switched off: none.
+    t.app.prefs.week_summary = false;
+    t.app.summarize_week_at(this_monday + 7 * 86_400 + 10 * 3600);
+    assert_eq!(t.app.week_pending, None);
+}

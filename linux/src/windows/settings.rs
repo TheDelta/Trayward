@@ -7,7 +7,7 @@
 //! a "?" to its help. Each change is saved at once and the tray told; one that couldn't be saved
 //! is said, and its switch or choice goes back. The demo changes nothing of the user's.
 
-use super::pages::{self, PAGES};
+use super::pages::{self, PAGES, Which};
 use super::{frame, tell_tray, toast};
 use crate::i18n::{f, t, tr};
 use crate::prefs::{INTERVALS, Language, Prefs, WARN_FIVE_HOUR, WARN_WEEKLY};
@@ -255,19 +255,22 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let (window, toasts) = frame(app, t("Trayward settings"), (920, 720), &header, &split, true);
     let settings = Settings::new(&toasts);
 
-    let general = adw::PreferencesPage::new();
-    fill(&general, &settings);
-    let mut built: Vec<(&pages::Page, gtk::Widget)> = vec![(&PAGES[0], general.upcast())];
-    for page in PAGES.iter().skip(1) {
-        let content: gtk::Widget = match page.name {
-            "extensions" => extensions_page(&settings, &stack).upcast(),
-            "monitor" => one(super::monitor::group(&settings)).upcast(),
-            "forge" => super::forge::page(&settings).upcast(),
-            "away" => one(super::away::group(&settings)).upcast(),
-            "mqtt" => one(super::mqtt::group(&settings)).upcast(),
-            "mailbox" => super::extensions::mailbox_page(&settings).upcast(),
-            "web" => one(super::web::group(&settings)).upcast(),
-            _ => super::extensions::custom_page(&settings).upcast(),
+    let mut built: Vec<(&pages::Page, gtk::Widget)> = Vec::new();
+    for page in &PAGES {
+        let content: gtk::Widget = match page.which {
+            Which::General => {
+                let general = adw::PreferencesPage::new();
+                fill(&general, &settings);
+                general.upcast()
+            }
+            Which::Extensions => extensions_page(&settings, &stack).upcast(),
+            Which::Monitor => one(super::monitor::group(&settings)).upcast(),
+            Which::Forge => super::forge::page(&settings).upcast(),
+            Which::Away => one(super::away::group(&settings)).upcast(),
+            Which::Mqtt => one(super::mqtt::group(&settings)).upcast(),
+            Which::Mailbox => super::extensions::mailbox_page(&settings).upcast(),
+            Which::Web => one(super::web::group(&settings)).upcast(),
+            Which::Custom => super::extensions::custom_page(&settings).upcast(),
         };
         built.push((page, content));
     }
@@ -589,38 +592,64 @@ fn gpg_timer(s: &Settings) -> adw::SwitchRow {
 
 /// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
 pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
-    let dir = usage::config_dir();
-    // The demo reads nothing of the user's: it starts off.
-    let on = !demo::active() && crate::hooks::state(&dir) == tracking::State::On;
-    let row = switch(
+    outside_switch(
+        s,
         t("Claude Code hooks"),
         t("Sessions show as working, needing you or done the moment they are, through hooks in Claude Code's settings"),
-        on,
-    );
-    let me = s.clone();
-    let back = Rc::new(Cell::new(false));
-    let quiet = back.clone();
+        Outside {
+            read: || hooks::state(&usage::config_dir()) == tracking::State::On,
+            set: |on| crate::program::tray().and_then(|tray| tracking::set_for(&usage::config_dir(), on, &tray)),
+            failed: |e| f("Couldn't change the Claude Code hooks: {0}", &[&e]),
+            menu: |menu| menu.hooks,
+        },
+    )
+}
+
+/// A switch kept elsewhere than in Trayward's settings: how it's read and set (both on a thread:
+/// its file can be on a slow drive), what's said when that failed, and how the tray's menu has it.
+struct Outside {
+    read: fn() -> bool,
+    set: fn(bool) -> Result<(), String>,
+    failed: fn(&str) -> String,
+    menu: fn(&crate::state::Menu) -> Option<bool>,
+}
+
+/// The row of a switch kept elsewhere: off until it's read. The demo reads and changes nothing of
+/// the user's.
+fn outside_switch(s: &Settings, title: &str, subtitle: &str, kept: Outside) -> adw::SwitchRow {
+    let row = switch(title, subtitle, false);
+    let quiet = Rc::new(Cell::new(false));
+    if !demo::active() {
+        // Not to be switched before it says how it stands.
+        row.set_sensitive(false);
+        let (shown, still) = (row.downgrade(), quiet.clone());
+        glib::spawn_future_local(async move {
+            let on = gio::spawn_blocking(kept.read).await.unwrap_or(false);
+            if let Some(row) = shown.upgrade() {
+                show_quietly(&row, &still, on);
+                row.set_sensitive(true);
+            }
+        });
+    }
+    let (me, back) = (s.clone(), quiet.clone());
     row.connect_active_notify(move |row| {
         if demo::active() || back.get() {
             return;
         }
-        // Claude Code's settings are read and written on a thread: the window goes on meanwhile.
-        let (dir, on, row, me, back) = (dir.clone(), row.is_active(), row.downgrade(), me.clone(), back.clone());
+        let (on, row, me, back) = (row.is_active(), row.downgrade(), me.clone(), back.clone());
         glib::spawn_future_local(async move {
             let set =
-                gio::spawn_blocking(move || crate::program::tray().and_then(|tray| tracking::set_for(&dir, on, &tray)))
-                    .await
-                    .unwrap_or_else(|_| Err(t("Failed").to_string()));
+                gio::spawn_blocking(move || (kept.set)(on)).await.unwrap_or_else(|_| Err(t("Failed").to_string()));
             if let Err(e) = set {
-                me.toast(&f("Couldn't change the Claude Code hooks: {0}", &[&e]));
+                me.toast(&(kept.failed)(&e));
                 if let Some(row) = row.upgrade() {
-                    flip_back(&row, &back);
+                    show_quietly(&row, &back, !on);
                 }
             }
             tell_tray();
         });
     });
-    follow_menu(&row, &quiet, |menu| menu.hooks);
+    follow_menu(&row, &quiet, kept.menu);
     row
 }
 
@@ -631,46 +660,32 @@ fn follow_menu(row: &adw::SwitchRow, quiet: &Rc<Cell<bool>>, of: fn(&crate::stat
     super::follow_state(row, move |state| {
         let (Some(now), Some(row)) = (of(&state.menu), shown.upgrade()) else { return };
         if row.is_active() != now && !quiet.get() {
-            quiet.set(true);
-            row.set_active(now);
-            quiet.set(false);
+            show_quietly(&row, &quiet, now);
         }
     });
 }
 
-/// Puts a switch whose change failed back as it was, without acting on that (`back`).
-fn flip_back(row: &adw::SwitchRow, back: &Rc<Cell<bool>>) {
-    back.set(true);
-    row.set_active(!row.is_active());
-    back.set(false);
+/// Puts a switch to `on` without acting on that (`quiet`): as it's kept, or back after a change
+/// that failed.
+fn show_quietly(row: &adw::SwitchRow, quiet: &Rc<Cell<bool>>, on: bool) {
+    quiet.set(true);
+    row.set_active(on);
+    quiet.set(false);
 }
 
 /// Start at login: the XDG autostart entry.
 pub(super) fn start_at_login(s: &Settings) -> adw::SwitchRow {
-    let on = !demo::active() && autostart::enabled();
-    let row = switch(t("Start at login"), t("Starts Trayward when you log in"), on);
-    let me = s.clone();
-    let back = Rc::new(Cell::new(false));
-    let quiet = back.clone();
-    row.connect_active_notify(move |row| {
-        if demo::active() || back.get() {
-            return;
-        }
-        let (on, row, me, back) = (row.is_active(), row.downgrade(), me.clone(), back.clone());
-        glib::spawn_future_local(async move {
-            let set =
-                gio::spawn_blocking(move || autostart::set(on)).await.unwrap_or_else(|_| Err(t("Failed").to_string()));
-            if let Err(e) = set {
-                me.toast(&f("Start at login couldn't be changed: {0}", &[&e]));
-                if let Some(row) = row.upgrade() {
-                    flip_back(&row, &back);
-                }
-            }
-            tell_tray();
-        });
-    });
-    follow_menu(&row, &quiet, |menu| menu.autostart);
-    row
+    outside_switch(
+        s,
+        t("Start at login"),
+        t("Starts Trayward when you log in"),
+        Outside {
+            read: autostart::enabled,
+            set: autostart::set,
+            failed: |e| f("Start at login couldn't be changed: {0}", &[&e]),
+            menu: |menu| menu.autostart,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -5,9 +5,24 @@
 
 use crate::prefs::Prefs;
 
+/// Which page: the window builds each by it, so a new one can't be forgotten there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    General,
+    Extensions,
+    Monitor,
+    Forge,
+    Away,
+    Mqtt,
+    Mailbox,
+    Web,
+    Custom,
+}
+
 /// A page of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
+    pub which: Which,
     /// Its name, as a start asks for it (`trayward-gtk forge`).
     pub name: &'static str,
     /// Its title (English; the window shows it translated).
@@ -23,39 +38,63 @@ const SETTINGS_DOC: &str = "docs/settings.md";
 /// The pages, in the order the sidebar lists them (Windows' order).
 pub const PAGES: [Page; 9] = [
     Page {
+        which: Which::General,
         name: "general",
         title: "General",
         icon: "preferences-system-symbolic",
         help: ("docs/linux.md", "Settings and statistics"),
     },
     Page {
+        which: Which::Extensions,
         name: "extensions",
         title: "Extensions",
         icon: "application-x-addon-symbolic",
         help: (SETTINGS_DOC, "Extensions page"),
     },
     Page {
+        which: Which::Monitor,
         name: "monitor",
         title: "System monitor",
         icon: "computer-symbolic",
         help: (SETTINGS_DOC, "System monitor page"),
     },
     Page {
+        which: Which::Forge,
         name: "forge",
         title: "GitLab and GitHub",
         icon: "network-server-symbolic",
         help: (SETTINGS_DOC, "GitLab and GitHub page"),
     },
-    Page { name: "away", title: "Away mode", icon: "phone-symbolic", help: (SETTINGS_DOC, "Away page") },
-    Page { name: "mqtt", title: "MQTT", icon: "network-transmit-receive-symbolic", help: (SETTINGS_DOC, "MQTT page") },
-    Page { name: "mailbox", title: "Mailbox", icon: "mail-unread-symbolic", help: (SETTINGS_DOC, "Mailbox page") },
     Page {
+        which: Which::Away,
+        name: "away",
+        title: "Away mode",
+        icon: "phone-symbolic",
+        help: (SETTINGS_DOC, "Away page"),
+    },
+    Page {
+        which: Which::Mqtt,
+        name: "mqtt",
+        title: "MQTT",
+        icon: "network-transmit-receive-symbolic",
+        help: (SETTINGS_DOC, "MQTT page"),
+    },
+    Page {
+        which: Which::Mailbox,
+        name: "mailbox",
+        title: "Mailbox",
+        icon: "mail-unread-symbolic",
+        help: (SETTINGS_DOC, "Mailbox page"),
+    },
+    Page {
+        which: Which::Web,
         name: "web",
         title: "Web companion",
         icon: "web-browser-symbolic",
         help: (SETTINGS_DOC, "Web companion page"),
     },
     Page {
+        which: Which::Custom,
         name: "custom",
         title: "Custom extensions",
         icon: "text-x-generic-symbolic",
@@ -70,16 +109,16 @@ pub fn page(name: &str) -> Option<&'static Page> {
 
 /// Whether page `name` shows with the settings `p`: an optional feature's only while it's on.
 pub fn shown(name: &str, p: &Prefs) -> bool {
-    match name {
-        "monitor" => p.monitor.on,
-        "forge" => p.forge,
-        "away" => p.away,
-        "mqtt" => p.mqtt,
-        "mailbox" => p.mailbox,
-        "web" => p.web,
-        "custom" => p.own_extensions,
-        name => page(name).is_some(),
-    }
+    page(name).is_some_and(|page| match page.which {
+        Which::General | Which::Extensions => true,
+        Which::Monitor => p.monitor.on,
+        Which::Forge => p.forge,
+        Which::Away => p.away,
+        Which::Mqtt => p.mqtt,
+        Which::Mailbox => p.mailbox,
+        Which::Web => p.web,
+        Which::Custom => p.own_extensions,
+    })
 }
 
 /// The page the settings open on when page `asked` is asked for: it, while it shows; an optional

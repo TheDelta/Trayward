@@ -257,10 +257,12 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   timefmt.rs         time formats
 linux/src/           the Linux app (experimental: docs/linux.md), a library and two programs, empty on other systems:
   lib.rs             what the two share
-  main.rs, app/      `trayward-linux` (installed as `trayward`), the tray: its state and what each event does
-                     (app/mod.rs: refreshing, sessions, notifications, the menu's clicks, away mode, MQTT,
-                     the other agents; tested; app/files.rs: the session mailbox and the user's own
-                     extensions), its wiring (app/run.rs: the bus, the readers, the loop)
+  main.rs, app/      `trayward-linux` (installed as `trayward`), the tray (tested in app/tests.rs):
+                     app/mod.rs, its state and what each event does; app/show.rs, what it shows made from
+                     that state; app/news.rs, what it tells the user (notifications, limit warnings, away
+                     mode); app/act.rs, what clicks do and the settings file; app/network.rs, the web
+                     companion and MQTT; app/files.rs, the session mailbox and the user's own extensions;
+                     app/run.rs, its wiring (the bus, the readers, the loop)
   prefs.rs           its settings (~/.config/trayward/settings.json), read and written by both programs
   program.rs         the tray's program, which the hooks and the autostart entry run (also from the windows)
   idle.rs            how long nobody used the PC (GNOME's idle monitor, the screensaver interface), on a thread
