@@ -425,9 +425,14 @@ fn parse_remote(url: &str) -> Option<Repo> {
         let (host, path) = rest.split_once('/')?;
         (host.split(':').next()?, path)
     } else {
-        // scp-like: user@host:path
+        // scp-like: user@host:path. As git does, a path is told apart by a slash before the
+        // colon, a drive (`C:/src/p`) by its one letter.
         let rest = url.rsplit_once('@').map_or(url, |(_, r)| r);
-        rest.split_once(':')?
+        let (host, path) = rest.split_once(':')?;
+        if host.len() == 1 || host.contains(['/', '\\']) {
+            return None;
+        }
+        (host, path)
     };
     let host = host.to_ascii_lowercase();
     let path = path.trim_end_matches('/').trim_end_matches(".git").trim_matches('/').to_string();
@@ -1205,6 +1210,9 @@ mod tests {
         let r = parse_remote("https://user@GitLab.Example.com/group/project/").unwrap();
         assert_eq!(r.host, "gitlab.example.com");
         assert!(parse_remote("/local/path").is_none());
+        for local in ["C:/src/group/project.git", r"C:\src\group\project", "./a:b/c/d", r"..\a:b/c/d", "/srv/a:b/c/d"] {
+            assert!(parse_remote(local).is_none(), "{local}");
+        }
         // Hosts that aren't GitLab are left alone.
         assert!(parse_remote("git@bitbucket.org:team/repo.git").is_none());
         assert!(parse_remote("https://dev.azure.com/org/project/_git/repo").is_none());
