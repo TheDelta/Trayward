@@ -77,7 +77,7 @@ impl Own {
 impl Own {
     /// The programs of those with options are told which are switched on.
     fn tell(&mut self, prefs: &Prefs) {
-        self.last.tell(|id| prefs.own_extensions && prefs.extensions_on.iter().any(|on| on == id));
+        self.last.tell(prefs.own_extensions, &prefs.extensions_on);
     }
 }
 

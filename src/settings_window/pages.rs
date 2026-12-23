@@ -989,7 +989,7 @@ fn extension_options(l: &mut Layout, e: &crate::extensions::Extension, file: &st
         };
     }
     let note = l.g.wrapped(
-        t("Trayward keeps what you pick in a file beside the extension's. The program reads it there, at its next update."),
+        t("Your program follows what you pick here at its next update."),
         12.0,
         NORMAL,
         WIDTH - NAV_W - 2.0 * PAD - 8.0,

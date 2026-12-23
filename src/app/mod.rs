@@ -799,8 +799,7 @@ impl App {
             Event::Extensions(snap) => {
                 self.extensions = *snap;
                 // One read just before they were switched off tells no program it's on.
-                let p = &self.prefs;
-                self.extensions.tell(|id| p.own_extensions && p.extensions_on.iter().any(|on| on == id));
+                self.extensions.tell(self.prefs.own_extensions, &self.prefs.extensions_on);
                 self.refresh_views();
             }
             Event::PickOption(id, option, pick) => {

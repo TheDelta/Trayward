@@ -72,6 +72,11 @@ pub(super) fn parse(v: &Json) -> Result<Vec<Setting>, String> {
     let mut out: Vec<Setting> = Vec::new();
     for (i, o) in list.iter().enumerate() {
         let wrong = |what: &str| format!("\"options\" {}: {what}", i + 1);
+        // One of a later version first: what else is in it follows that version's rules.
+        let kind = o["type"].as_str().ok_or_else(|| wrong("no \"type\" (switch or choice)"))?;
+        if !matches!(kind, "switch" | "choice") {
+            continue;
+        }
         let id = o["id"].as_str().filter(|id| valid_id(id));
         let id = id.ok_or_else(|| wrong("\"id\" must be lower-case letters, digits or hyphens"))?;
         if out.iter().any(|known| known.id == id) {
@@ -81,13 +86,10 @@ pub(super) fn parse(v: &Json) -> Result<Vec<Setting>, String> {
         if label.is_empty() {
             return Err(wrong("no \"label\""));
         }
-        let kind = match o["type"].as_str() {
-            Some("switch") => {
-                Kind::Switch(o["default"].as_bool().ok_or_else(|| wrong("\"default\" must be true or false"))?)
-            }
-            Some("choice") => choice(o).map_err(|e| wrong(&e))?,
-            Some(_) => continue,
-            None => return Err(wrong("no \"type\" (switch or choice)")),
+        let kind = if kind == "switch" {
+            Kind::Switch(o["default"].as_bool().ok_or_else(|| wrong("\"default\" must be true or false"))?)
+        } else {
+            choice(o).map_err(|e| wrong(&e))?
         };
         let description = clean(o["description"].as_str().unwrap_or_default(), MAX_TEXT);
         out.push(Setting { id: id.to_string(), label, description, kind });
@@ -124,7 +126,12 @@ pub(super) fn load(dir: &Path, id: &str, options: &mut [Setting]) -> Option<bool
     let path = path(dir, id);
     // A file, not a link elsewhere.
     let meta = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file() && m.len() <= MAX_BYTES);
-    let v: Json = meta.and_then(|_| read_limited(&path).ok()).and_then(|t| serde_json::from_str(&t).ok())?;
+    apply(&meta.and_then(|_| read_limited(&path).ok())?, options)
+}
+
+/// Takes the picks in the file's `text` into `options`, those they offer; and its `on`.
+pub(crate) fn apply(text: &str, options: &mut [Setting]) -> Option<bool> {
+    let v: Json = serde_json::from_str(text).ok()?;
     for option in options {
         let pick = match &v["options"][option.id.as_str()] {
             Json::Bool(on) => Pick::On(*on),
@@ -161,11 +168,8 @@ pub fn save(dir: &Path, id: &str, options: &[Setting], on: bool) -> Result<(), S
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    let temp = path.with_extension("options-tmp");
-    std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e])
-    })
+    crate::os::replace_file(path, &path.with_extension("options-tmp"), text.as_bytes())
+        .map_err(|e| crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e]))
 }
 
 /// Files still to be written: the newest text of each.
@@ -189,13 +193,13 @@ fn save_soon(dir: &Path, id: &str, options: &[Setting], on: bool) {
 }
 
 impl Snapshot {
-    /// Tells the programs which of their extensions are switched on, where that changed or they
-    /// weren't told yet: one that's off needs no work done for it. Only those that offer options
-    /// have such a file.
-    pub fn tell(&mut self, on: impl Fn(&str) -> bool) {
+    /// Tells the programs which of their extensions are switched on (`on` and `ids`, as for
+    /// [`Snapshot::shown`]), where that changed or they weren't told yet: one that's off needs no
+    /// work done for it. Only those that offer options have such a file.
+    pub fn tell(&mut self, on: bool, ids: &[String]) {
         let Some(dir) = self.dir.clone() else { return };
         for e in self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).filter(|e| !e.options.is_empty()) {
-            let now = on(&e.id);
+            let now = on && ids.contains(&e.id);
             if e.told != Some(now) {
                 e.told = Some(now);
                 save_soon(&dir, &e.id, &e.options, now);
@@ -222,7 +226,7 @@ mod tests {
         {"id":"runners","label":"Runners","description":"Whose","type":"choice","default":"auto",
          "choices":[{"value":"auto","label":"Automatic"},{"value":"none"}]},
         {"id":"quiet","label":"Quiet","type":"switch","default":false},
-        {"id":"later","label":"Later","type":"slider"}]}"#;
+        {"type":"slider","id":"Any Name"}]}"#;
 
     fn options(list: &str) -> Result<Vec<Setting>, String> {
         extensions::parse(&format!(r#"{{"version":1,"id":"a","label":"A","options":{list}}}"#), 0).map(|e| e.options)
@@ -295,9 +299,9 @@ mod tests {
         let read = || extensions::read(&dir, &mut std::collections::HashMap::new());
         let mut snap = read();
         // Told once that it's off (a new one is), then that it's on.
-        snap.tell(|_| false);
+        snap.tell(true, &[]);
         written(&dir, "ci", &json!({"version":1,"id":"ci","on":false,"options":{"runners":"auto","quiet":false}}));
-        snap.tell(|id| id == "ci");
+        snap.tell(true, &["ci".into()]);
         snap.pick("ci", "runners", &Pick::Value("none".into()));
         snap.pick("ci", "quiet", &Pick::On(true));
         snap.pick("ci", "gone", &Pick::On(true));
@@ -330,7 +334,7 @@ mod tests {
             files: vec![File { name: "a".into(), read: extensions::parse(FILE, 0) }],
             ..Snapshot::default()
         };
-        none.tell(|_| true);
+        none.tell(true, &["ci".into()]);
         none.pick("ci", "quiet", &Pick::On(true));
         assert_eq!(none.extensions().next().unwrap().told, None);
         let _ = std::fs::remove_dir_all(&dir);

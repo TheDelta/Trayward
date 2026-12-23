@@ -277,8 +277,10 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 - **Your own extensions** (off until you switch them on, in the settings' Extensions page), as on
   Windows ([extensions.md](extensions.md)): programs of yours write a JSON file into
   `~/.local/share/trayward/extensions/`, and its rows show in the menu and the tooltip, each file
-  once you switch it on. Trayward only reads the files: nothing in them is run, opened or sent
-  anywhere, and nothing they show can be clicked.
+  once you switch it on. If it offers options, its row in the settings unfolds to them, and Trayward
+  writes what you pick beside the file, as `<id>.options`, for the program to read. The files
+  themselves it only reads: nothing in them is run, opened or sent anywhere, and nothing they show
+  can be clicked.
 - **Claude Code hooks** (instant feedback), a switch in the menu: adds hooks to Claude Code's settings
   (`~/.claude/settings.json`) that run `trayward trayward-hook`, so a session shows as working,
   needing you or done the moment it does, as on Windows. Without them the states come from

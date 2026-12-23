@@ -29,7 +29,7 @@ impl App {
         self.mailbox_on.store(p.mailbox, Ordering::Relaxed);
         self.extensions_on.store(p.own_extensions, Ordering::Relaxed);
         // The programs of those with options are told which are switched on.
-        self.extensions.tell(|id| p.own_extensions && p.extensions_on.iter().any(|on| on == id));
+        self.extensions.tell(p.own_extensions, &p.extensions_on);
         if p.own_extensions != self.prefs.own_extensions {
             self.extensions = extensions::Snapshot::default();
             self.extensions_poke.store(true, Ordering::Relaxed);

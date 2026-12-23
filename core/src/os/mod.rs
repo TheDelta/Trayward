@@ -392,6 +392,19 @@ fn runnable(path: &std::path::Path) -> bool {
     }
 }
 
+/// Writes a file whole: to `temp` beside it first, then renamed over the old one, so nobody reads
+/// half of it. It's on disk before that: a power cut right after the rename must not leave an
+/// empty file.
+pub fn replace_file(path: &std::path::Path, temp: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let written = std::fs::File::create(temp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(temp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(temp);
+    })
+}
+
 /// Bytes as lowercase hex digits, two to a byte (a hash, a random name).
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| [b >> 4, b & 15]).filter_map(|d| char::from_digit(u32::from(d), 16)).collect()
