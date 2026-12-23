@@ -689,10 +689,20 @@ fn project_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// Where the demo's files are. On Linux everybody's temporary files share one folder, and one user
+/// can't replace another's demo there: each has their own.
+pub fn base() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Ok(me) = std::fs::metadata("/proc/self") {
+        return std::env::temp_dir().join(format!("trayward-demo-{}", std::os::unix::fs::MetadataExt::uid(&me)));
+    }
+    std::env::temp_dir().join("trayward-demo")
+}
+
 /// Writes the demo folder and switches the app to it. Call before anything
 /// reads Claude Code's folder.
 pub fn start() {
-    let base = std::env::temp_dir().join("trayward-demo");
+    let base = base();
     let _ = std::fs::remove_dir_all(&base);
     let now = crate::os::now_ms() / 1000;
     let utc_offset = crate::timefmt::utc_offset(now);

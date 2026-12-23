@@ -43,7 +43,7 @@ pub const PAGES: [Page; 11] = [
         which: Which::General,
         name: "general",
         title: "General",
-        icon: "preferences-system-symbolic",
+        icon: "emblem-system-symbolic",
         help: ("docs/linux.md", "Settings and statistics"),
     },
     Page {
@@ -57,7 +57,7 @@ pub const PAGES: [Page; 11] = [
         which: Which::Limits,
         name: "limits",
         title: "Limits",
-        icon: "speedometer-symbolic",
+        icon: "dialog-warning-symbolic",
         help: (SETTINGS_DOC, "Limits page"),
     },
     Page {
@@ -71,14 +71,14 @@ pub const PAGES: [Page; 11] = [
         which: Which::Monitor,
         name: "monitor",
         title: "System monitor",
-        icon: "computer-symbolic",
+        icon: "power-profile-performance-symbolic",
         help: (SETTINGS_DOC, "System monitor page"),
     },
     Page {
         which: Which::Forge,
         name: "forge",
         title: "GitLab and GitHub",
-        icon: "network-server-symbolic",
+        icon: "insert-link-symbolic",
         help: (SETTINGS_DOC, "GitLab and GitHub page"),
     },
     Page {
@@ -92,7 +92,7 @@ pub const PAGES: [Page; 11] = [
         which: Which::Mqtt,
         name: "mqtt",
         title: "MQTT",
-        icon: "network-transmit-receive-symbolic",
+        icon: "go-home-symbolic",
         help: (SETTINGS_DOC, "MQTT page"),
     },
     Page {
@@ -106,7 +106,7 @@ pub const PAGES: [Page; 11] = [
         which: Which::Web,
         name: "web",
         title: "Web companion",
-        icon: "web-browser-symbolic",
+        icon: "network-wireless-symbolic",
         help: (SETTINGS_DOC, "Web companion page"),
     },
     Page {
@@ -121,6 +121,12 @@ pub const PAGES: [Page; 11] = [
 /// The page named `name`.
 pub fn page(name: &str) -> Option<&'static Page> {
     PAGES.iter().find(|p| p.name == name)
+}
+
+/// Whether `name` is an optional feature's page, there only while that's on.
+pub fn of_extension(name: &str) -> bool {
+    let at = |name: &str| PAGES.iter().position(|p| p.name == name);
+    at(name) > at("extensions")
 }
 
 /// Whether page `name` shows with the settings `p`: an optional feature's only while it's on.
@@ -193,6 +199,18 @@ pub fn live_id(args: &[String]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// GNOME's icons change their names now and then; a page without one has a "missing" sign.
+    /// (Checked where GNOME's icons are installed.)
+    #[test]
+    fn every_page_has_an_icon_gnome_has() {
+        let Ok(kinds) = std::fs::read_dir("/usr/share/icons/Adwaita/symbolic") else { return };
+        let kinds: Vec<_> = kinds.flatten().map(|k| k.path()).collect();
+        for page in &PAGES {
+            let file = format!("{}.svg", page.icon);
+            assert!(kinds.iter().any(|k| k.join(&file).is_file()), "{file}");
+        }
+    }
+
     #[test]
     fn an_optional_features_page_shows_while_its_on() {
         let mut p = Prefs::default();
@@ -208,6 +226,8 @@ mod tests {
         p.web = true;
         p.own_extensions = true;
         assert!(PAGES.iter().all(|page| shown(page.name, &p)));
+        let under: Vec<_> = PAGES.iter().filter(|page| of_extension(page.name)).map(|page| page.name).collect();
+        assert_eq!(under, ["monitor", "forge", "away", "mqtt", "mailbox", "web", "custom"]);
         assert_eq!(opens_on("forge", &p), "forge");
         assert_eq!(opens_on("web", &p), "web");
     }
