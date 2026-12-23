@@ -9,10 +9,12 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint,
+    MonitorFromRect, MonitorFromWindow,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, IsWindowVisible};
 use windows::core::{PCWSTR, w};
 
@@ -82,6 +84,22 @@ pub fn popup(anchor: &RECT, w: i32, h: i32, margin: i32, beside: bool) -> (i32, 
     }
     let (screen, work) = (mi.monitorInfo.rcMonitor, mi.monitorInfo.rcWork);
     place(popup_edge(anchor, &screen, &work), anchor, &work, w, h, margin, beside)
+}
+
+/// Where a popup opens while no widget is placed, as [`popup`] takes it: the bottom right corner
+/// of the main display, and its scaling.
+pub fn main_corner() -> (RECT, u32) {
+    // SAFETY: plain queries with valid out-pointers.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(monitor, &mut mi.monitorInfo);
+        let RECT { right, bottom, .. } = mi.monitorInfo.rcMonitor;
+        let (mut dpi, mut same) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        (RECT { left: right - 1, top: bottom - 1, right, bottom }, dpi)
+    }
 }
 
 /// The edge a popup opens from: the one the taskbar takes from the work area,
@@ -446,8 +464,6 @@ mod tests {
     /// stays on one and every taskbar's display gets a name.
     #[test]
     fn reads_the_displays_there_are() {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
         assert!(monitor_count() >= 1);
         let found = list();
         // The main taskbar first.
@@ -459,6 +475,10 @@ mod tests {
         let (x, y) = popup(&anchor, 300, 200, 12, false);
         let (bx, by) = popup(&anchor, 300, 200, 12, true);
         assert!(x > -100_000 && y > -100_000 && bx > -100_000 && by > -100_000);
+        // Without a widget: on the main display, which starts at 0, 0.
+        let (corner, dpi) = main_corner();
+        let (x, y) = popup(&corner, 300, 200, 12, false);
+        assert!(x >= 0 && y >= 0 && x < corner.right && y < corner.bottom && dpi >= 96);
         // SAFETY: a plain query.
         let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
         assert!(!gdi_name(monitor.0 as isize).is_empty());
