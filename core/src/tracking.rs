@@ -433,7 +433,10 @@ mod tests {
         let linked = std::os::windows::fs::symlink_file(&real, settings_path(&dir));
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(&real, settings_path(&dir));
-        // Windows makes links only in developer mode or as an administrator.
+        // Windows makes links only in developer mode or as an administrator (as in CI).
+        if cfg!(unix) || std::env::var_os("CI").is_some() {
+            linked.as_ref().unwrap();
+        }
         if linked.is_ok() {
             set(&dir, true).unwrap();
             assert!(std::fs::symlink_metadata(settings_path(&dir)).unwrap().file_type().is_symlink());

@@ -81,7 +81,7 @@ impl App {
         let priority = p.push_priority(event);
         // The reply is read from the transcript, which may lag behind a hook's event:
         // the push waits until the transcript has been read past it (see `send_away`).
-        match session.filter(|_| p.away_reply && p.transcripts && event.with_reply()) {
+        match session.filter(|_| event.sends_reply(p.away_reply, p.transcripts)) {
             None => self.send_push(config, line, None, priority, false),
             Some(id) => {
                 let after_ms = self.read_at.unwrap_or_else(now_ms);

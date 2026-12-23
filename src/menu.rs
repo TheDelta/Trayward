@@ -32,8 +32,6 @@ const ID_SNOOZE: usize = 20;
 /// Demo mode: the plans, from this id on (`demo::PLANS`).
 const ID_DEMO_PLAN: usize = 100;
 
-/// Shows the menu at the mouse. `snoozed_until`: notifications are snoozed until then (unix seconds).
-/// `update`: a newer release.
 /// How the menu lines up with the point it opens at, and the taskbar the point is on (the
 /// menu stays off it): above a taskbar at the bottom, below one at the top, beside one at
 /// the left or right.
@@ -45,18 +43,23 @@ fn placement(pt: POINT) -> (TRACK_POPUP_MENU_FLAGS, Option<RECT>) {
             continue;
         }
         if (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y) {
-            let align = match crate::taskbars::edge(t.hwnd, &r) {
-                Edge::Bottom => TPM_BOTTOMALIGN | TPM_VERTICAL,
-                Edge::Top => TPM_TOPALIGN | TPM_VERTICAL,
-                Edge::Left => TPM_LEFTALIGN,
-                Edge::Right => TPM_RIGHTALIGN,
-            };
-            return (align, Some(r));
+            return (align(crate::taskbars::edge(t.hwnd, &r)), Some(r));
         }
     }
     (TPM_BOTTOMALIGN, None)
 }
 
+fn align(edge: Edge) -> TRACK_POPUP_MENU_FLAGS {
+    match edge {
+        Edge::Bottom => TPM_BOTTOMALIGN | TPM_VERTICAL,
+        Edge::Top => TPM_TOPALIGN | TPM_VERTICAL,
+        Edge::Left => TPM_LEFTALIGN,
+        Edge::Right => TPM_RIGHTALIGN,
+    }
+}
+
+/// Shows the menu at the mouse. `snoozed_until`: notifications are snoozed until then (unix
+/// seconds). `update`: a newer release.
 pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Option<&crate::update::Release>) {
     let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     // SAFETY: the menu is created and destroyed here; TrackPopupMenu runs modally.
@@ -150,5 +153,19 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
             app::dispatch(Event::DemoPlan(id - ID_DEMO_PLAN));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The menu opens away from the taskbar, whichever edge that is on.
+    #[test]
+    fn opens_away_from_the_taskbar() {
+        assert_eq!(align(Edge::Bottom), TPM_BOTTOMALIGN | TPM_VERTICAL);
+        assert_eq!(align(Edge::Top), TPM_TOPALIGN | TPM_VERTICAL);
+        assert_eq!(align(Edge::Left), TPM_LEFTALIGN);
+        assert_eq!(align(Edge::Right), TPM_RIGHTALIGN);
     }
 }
