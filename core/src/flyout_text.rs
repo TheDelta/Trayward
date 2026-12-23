@@ -142,6 +142,24 @@ pub fn pace_tone(p: forecast::Pace) -> Tone {
     }
 }
 
+/// Today's use of its budget, for the tooltip, and whether that's too much (over the budget, or
+/// over its pace by now): `3.2 % of 14 % daily budget`.
+pub fn day_budget(plan: &forecast::Plan) -> (String, bool) {
+    let day = plan.today_day();
+    let pct = |v: f64| if v < 9.95 { format!("{v:.1} %") } else { format!("{v:.0} %") };
+    let fast = plan.today_over_pace();
+    let budget = pct(day.budget);
+    let line = match day.used {
+        Some(used) if day.over() => {
+            f("{0} of {1} daily budget · {2} over", &[&pct(used), &budget, &pct(used - day.budget)])
+        }
+        Some(used) if fast => f("{0} of {1} daily budget · over pace", &[&pct(used), &budget]),
+        Some(used) => f("{0} of {1} daily budget", &[&pct(used), &budget]),
+        None => f("{0} daily budget", &[&budget]),
+    };
+    (line, day.over() || fast)
+}
+
 /// The forecast under the weekly bar, with the pace whose colour it takes
 /// (none: plain): this week's use per day and where it ends at the reset, or,
 /// early in the week, the past weeks'.
@@ -290,6 +308,24 @@ mod tests {
         plan.days[1].begin = plan.days[1].end - 26 * 3600;
         let (_, note, _) = day_tip(&plan, 1, "Tue");
         assert!(note.starts_with('(') && note.contains(" – ") && note.ends_with(')'), "{note}");
+    }
+
+    #[test]
+    fn todays_budget_in_one_line() {
+        i18n::set(Choice::English);
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        let today = plan.today;
+        plan.days[today].begin = NOW - 12 * 3600;
+        plan.days[today].end = NOW + 12 * 3600;
+        plan.days[today].budget = 15.0;
+        let mut said = |used| {
+            plan.days[today].used = used;
+            day_budget(&plan)
+        };
+        assert_eq!(said(Some(3.2)), ("3.2 % of 15 % daily budget".into(), false));
+        assert_eq!(said(Some(10.0)), ("10 % of 15 % daily budget · over pace".into(), true));
+        assert_eq!(said(Some(16.0)), ("16 % of 15 % daily budget · 1.0 % over".into(), true));
+        assert_eq!(said(None), ("15 % daily budget".into(), false));
     }
 
     #[test]

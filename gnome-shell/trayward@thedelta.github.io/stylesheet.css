@@ -211,6 +211,11 @@
   font-size: 11px;
 }
 
+.trayward-tip-rule {
+  height: 1px;
+  margin: 4px 0;
+}
+
 .trayward-tip-box {
   border-width: 1px;
   border-radius: 8px;
@@ -363,7 +368,8 @@
   background-color: rgba(96, 205, 255, 0.22);
 }
 
-.trayward-dark .trayward-rule {
+.trayward-dark .trayward-rule,
+.trayward-dark .trayward-tip-rule {
   background-color: rgba(255, 255, 255, 0.1);
 }
 
@@ -567,7 +573,8 @@
   background-color: rgba(0, 95, 184, 0.22);
 }
 
-.trayward-light .trayward-rule {
+.trayward-light .trayward-rule,
+.trayward-light .trayward-tip-rule {
   background-color: rgba(0, 0, 0, 0.08);
 }
 

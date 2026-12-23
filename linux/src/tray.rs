@@ -298,8 +298,8 @@ impl ItemState {
     }
 
     /// The view for the extension: the bars with their levels, the label, the tooltip's
-    /// lines the menu doesn't have (the top bar has no tooltip: the extension shows them atop the menu)
-    /// and the menu's entries with the ids a click names.
+    /// lines the menu doesn't have (an extension from before the flyout shows them atop the menu),
+    /// the flyout with the tooltip's rows, and the menu's entries with the ids a click names.
     fn panel_json(&self) -> serde_json::Value {
         let level = |used: Option<f64>| {
             used.map(|u| match Level::of(u) {

@@ -84,6 +84,10 @@ pub const DE: Table = &[
     ("Only the first {0} files (by name) are read", "Nur die ersten {0} Dateien (nach Name) werden gelesen"),
     ("Not updated for {0}", "Seit {0} nicht aktualisiert"),
     // From flyout_text.rs:
+    ("{0} of {1} daily budget · {2} over", "{0} von {1} Tagesbudget · {2} darüber"),
+    ("{0} of {1} daily budget · over pace", "{0} von {1} Tagesbudget · über dem Soll"),
+    ("{0} of {1} daily budget", "{0} von {1} Tagesbudget"),
+    ("{0} daily budget", "{0} Tagesbudget"),
     ("Prediction: after a few hours of history", "Prognose: nach ein paar Stunden Verlauf"),
     ("Prediction: {0}%/day", "Prognose: {0}%/Tag"),
     ("Prediction: ~{0}%/day (past weeks)", "Prognose: ~{0}%/Tag (letzte Wochen)"),
@@ -461,6 +465,11 @@ pub const DE: Table = &[
     ("Up to {0}% of your weekly limit", "Bis zu {0}% deines Wochenlimits"),
     ("Fable", "Fable"),
     // Used by both apps' windows (not the core's own texts):
+    ("{0} · resets {1}", "{0} · Reset {1}"),
+    ("Plan", "Plan"),
+    ("None active", "Keine aktiv"),
+    ("Updated", "Aktualisiert"),
+    ("{0} (refresh failed)", "{0} (Aktualisierung fehlgeschlagen)"),
     ("Usage", "Nutzung"),
     ("of {0}% even pace", "von {0}% Soll"),
     ("(Today: {0})", "(Heute: {0})"),

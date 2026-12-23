@@ -8,11 +8,12 @@ use crate::view::Action;
 use serde_json::{Map, Value, json};
 use trayward_core::extensions::{self, Extension};
 use trayward_core::flyout_text::{self as text, Tone};
-use trayward_core::forecast::Plan;
+use trayward_core::forecast::{Pace, Plan};
 use trayward_core::forge::{self, Checks};
 use trayward_core::gpg::Countdown;
 use trayward_core::sessions::{self, Status};
 use trayward_core::transcripts::Fill;
+use trayward_core::usage::Limit;
 use trayward_core::web::data::{self, Provider};
 use trayward_core::{mailbox, timefmt};
 
@@ -72,6 +73,8 @@ pub struct State<'a> {
     pub busy: bool,
     pub error: Option<String>,
     pub limits: &'a [data::Limits],
+    /// The other agents' limits, by name (`Codex weekly`), for the tooltip.
+    pub others: &'a [(String, Limit)],
     /// The weekly limit split into its days, when its reset is known.
     pub week: Option<Plan>,
     pub sessions: &'a [Session],
@@ -154,11 +157,6 @@ pub fn build(s: &State) -> Flyout {
     }
     sections.extend(s.mailbox.filter(|m| m.root.is_some()).map(|m| inboxes(m, s.now, &mut clicks)));
     sections.extend(s.extensions.iter().filter(|e| !e.flyout.is_empty()).map(|e| extension(e, s.now)));
-    if !s.monitor.is_empty() {
-        let rows: Vec<Value> =
-            s.monitor.iter().map(|(name, value)| json!({ "label": name, "value": value, "tone": "dim" })).collect();
-        sections.push(json!({ "title": t("System monitor"), "rows": rows }));
-    }
     sections.extend(s.gpg.as_ref().map(gpg));
     let body = json!({
         "title": t("Usage"),
@@ -176,8 +174,68 @@ pub fn build(s: &State) -> Flyout {
             "rows": sessions,
         },
         "sections": sections,
+        "tip": tip(s),
     });
     Flyout { body, clicks: clicks.0 }
+}
+
+/// The top bar's tooltip, row by row, as Windows' widget has it: the limits, today's budget, the
+/// plan, the sessions; then the user's own extensions and the system monitor, each under a line.
+fn tip(s: &State) -> Vec<Value> {
+    let row = |label: &str, value: String, tone: &str| json!({ "label": label, "value": value, "tone": tone });
+    let limit = |used: f64, resets_at: Option<i64>| {
+        let used = format!("{used:.0} %");
+        match resets_at.filter(|r| *r > s.now) {
+            Some(r) => f("{0} · resets {1}", &[&used, &timefmt::local_time(r, r - s.now >= 86_400)]),
+            None => used,
+        }
+    };
+    let mut rows = Vec::new();
+    for l in s.limits.iter().filter(|l| l.provider == Provider::Claude) {
+        for (i, r) in l.rows.iter().enumerate() {
+            let Some(used) = r.used else { continue };
+            // The weekly one is yellow when the week (or today) is over its pace.
+            let over = i == 0 && s.week.is_some_and(|p| p.standing() > Pace::Under);
+            rows.push(row(&r.label, limit(used, r.resets_at), if over { "warn" } else { level_tone(used) }));
+        }
+        if let Some(plan) = &s.week {
+            let (line, over) = text::day_budget(plan);
+            rows.push(row(t("Today"), line, if over { "warn" } else { "plain" }));
+        }
+        rows.extend(l.plan.clone().map(|plan| row(t("Plan"), plan, "plain")));
+    }
+    for (name, l) in s.others {
+        let used = l.used_at(s.now);
+        rows.push(row(name, limit(used, l.resets_at), level_tone(used)));
+    }
+    if let Some(mail) = s.mailbox {
+        rows.push(row(t("Mailbox"), mail.summary(), if mail.unread() > 0 { "warn" } else { "plain" }));
+    }
+    let active = text::counts(s.sessions.iter().map(|r| r.row.state).filter(|state| *state != Status::Idle));
+    rows.push(row(t("Sessions"), if active.is_empty() { t("None active").to_string() } else { active }, "plain"));
+    if let (Some(_), Some(at)) = (&s.error, s.updated_at) {
+        let when = timefmt::local_time(at, true);
+        rows.push(row(t("Updated"), f("{0} (refresh failed)", &[&when]), "warn"));
+    }
+    for e in s.extensions.iter().filter(|e| !e.tooltip.is_empty()) {
+        rows.push(json!({ "rule": true }));
+        let stale = e.stale_note(s.now);
+        rows.push(json!({ "label": e.label, "heading": true, "value": stale, "tone": "warn" }));
+        if stale.is_none() {
+            rows.extend(e.tooltip.iter().map(|r| {
+                let mut row = extension_row(r, false, s.now);
+                if r.state == extensions::State::Plain {
+                    row["tone"] = "plain".into();
+                }
+                row
+            }));
+        }
+    }
+    if !s.monitor.is_empty() {
+        rows.push(json!({ "rule": true }));
+        rows.extend(s.monitor.iter().map(|(name, value)| row(name, value.clone(), "plain")));
+    }
+    rows
 }
 
 /// One provider's limits: Claude's under the flyout's own heading, the others' each under theirs.
@@ -479,6 +537,7 @@ mod tests {
             busy: false,
             error: None,
             limits: &[],
+            others: &[],
             week: None,
             sessions: &[],
             mine: &[],
@@ -613,19 +672,44 @@ mod tests {
         let text = r#"{"version": 1, "id": "backup", "label": "Backup",
             "flyout": [{"label": "Photos", "type": "progress", "value": 64, "state": "warn"}]}"#;
         let backup = trayward_core::extensions::parse(text, NOW).unwrap();
+        let v = sent(&State { extensions: &[&backup], gpg: Some(gpg), error: Some("No network".into()), ..empty() });
+        let s = &v["sections"];
+        assert_eq!((&s[0]["title"], &s[0]["rows"][0]["bar"]["fill"]), (&"Backup".into(), &0.64.into()));
+        assert!(s[0]["rows"][0]["id"].is_null(), "an extension's rows can't be clicked");
+        assert_eq!((&s[1]["rows"][0]["icon"], &s[1]["rows"][0]["bar"]["fill"]), (&"unlocked".into(), &0.5.into()));
+        assert_eq!(v["error"], "No network");
+    }
+
+    /// The top bar's tooltip: Windows' rows; what's not known is left out.
+    #[test]
+    fn the_tooltip_says_the_limits_and_the_sessions() {
+        lang::set(Choice::English);
+        let week = Limit { used: 46.0, resets_at: Some(NOW + 3 * 86_400) };
+        let usage = Usage { weekly: Some(week), five_hour: Some(Limit { used: 31.0, resets_at: None }), fable: None };
+        let limits = [rows::claude_limits(&usage, false, true, Some("Max".into()), NOW)];
+        let text = r#"{"version": 1, "id": "backup", "label": "Backup",
+            "tooltip": [{"label": "Photos", "type": "progress", "value": 64}]}"#;
+        let backup = trayward_core::extensions::parse(text, NOW).unwrap();
+        let sessions = [row("a", Status::NeedsInput), row("b", Status::Idle)];
         let v = sent(&State {
+            limits: &limits,
+            week: Some(forecast::plan(&[], 46.0, NOW + 3 * 86_400, NOW)),
+            others: &[("Codex weekly".into(), Limit { used: 96.0, resets_at: None })],
+            sessions: &sessions,
             extensions: &[&backup],
-            gpg: Some(gpg),
             monitor: vec![("CPU".into(), "24 %".into())],
             error: Some("No network".into()),
             ..empty()
         });
-        let s = &v["sections"];
-        assert_eq!((&s[0]["title"], &s[0]["rows"][0]["bar"]["fill"]), (&"Backup".into(), &0.64.into()));
-        assert!(s[0]["rows"][0]["id"].is_null(), "an extension's rows can't be clicked");
-        assert_eq!((&s[1]["rows"][0]["label"], &s[1]["rows"][0]["value"]), (&"CPU".into(), &"24 %".into()));
-        assert_eq!((&s[2]["rows"][0]["icon"], &s[2]["rows"][0]["bar"]["fill"]), (&"unlocked".into(), &0.5.into()));
-        assert_eq!(v["error"], "No network");
+        let tip = v["tip"].as_array().unwrap();
+        let labels: Vec<&str> = tip.iter().map(|r| r["label"].as_str().unwrap_or("—")).collect();
+        let first = ["Weekly", "5-hour", "Today", "Plan", "Codex weekly", "Sessions", "Updated"];
+        assert_eq!(labels, [&first[..], &["—", "Backup", "Photos", "—", "CPU"]].concat());
+        assert!(tip[0]["value"].as_str().is_some_and(|t| t.starts_with("46 % · resets ")), "{}", tip[0]);
+        assert_eq!((&tip[1]["value"], &tip[4]["tone"]), (&"31 %".into(), &"bad".into()));
+        assert_eq!((&tip[5]["value"], &tip[9]["bar"]["fill"]), (&"1 needs you".into(), &0.64.into()));
+        assert!(tip[8]["heading"] == true && tip[7]["rule"] == true);
+        assert_eq!(sent(&empty())["tip"][0]["value"], "None active");
     }
 
     #[test]

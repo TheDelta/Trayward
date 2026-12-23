@@ -549,6 +549,7 @@ impl App {
             busy: self.fetching,
             error: status.error,
             limits: &status.limits,
+            others: &self.other_limits(),
             week: self.week_plan(at / 1000),
             sessions: &rows,
             mine: if self.prefs.forge { &self.forges.last.mine } else { &[] },

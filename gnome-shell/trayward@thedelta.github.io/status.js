@@ -182,6 +182,7 @@ export function flyout(v) {
       recent: text(sessions.recent) ?? "",
       rows: list(sessions.rows, session),
     },
+    tip: list(v.tip, (r) => ({ ...row(r), rule: r.rule === true, heading: r.heading === true })),
     sections: list(v.sections, (s) => ({
       title: text(s.title),
       note: text(s.note),
@@ -216,7 +217,7 @@ export function tipPlace(at, tip, area, gap = 6) {
 
 /**
  * The menu's items with the status's details atop them, as lines to read and a separator: the
- * top bar has no tooltip, so what Trayward's tooltip says that its menu doesn't (the system
+ * menu of a Trayward that sends no flyout, so what its tooltip says that its menu doesn't (the system
  * monitor's detail, the extensions' rows) goes there. Their ids are negative: never one the app
  * names.
  */

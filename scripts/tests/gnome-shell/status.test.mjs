@@ -227,6 +227,11 @@ const flyout = {
       },
     ],
   },
+  tip: [
+    { label: "Weekly", value: "46 %", tone: "warn" },
+    { rule: true },
+    { label: "Backup", heading: true },
+  ],
   sections: [{ title: "Backup", rows: [{ label: "Photos", value: "64%", bar: { fill: 0.64 } }] }],
 };
 
@@ -242,6 +247,12 @@ test("reads the flyout the app sends", () => {
   assert.equal(week.today.text, "(Today: 3.2%)");
   const [row] = f.sessions.rows;
   assert.deepEqual([row.id, row.live.id, row.pills[0].id, row.icon], [3, 9, 5, "vscode"]);
+  const said = f.tip.map((r) => [r.label, r.value, r.tone, r.rule, r.heading]);
+  assert.deepEqual(said, [
+    ["Weekly", "46 %", "warn", false, false],
+    [null, null, "plain", true, false],
+    ["Backup", null, "plain", false, true],
+  ]);
   assert.deepEqual(f.sections[0].rows[0].bar, { fill: 0.64, tone: "plain" });
 });
 
