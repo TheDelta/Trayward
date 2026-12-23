@@ -1817,33 +1817,37 @@ The core, in `core/src/`:
 
 The Linux app (experimental, [linux.md](linux.md)), in `linux/src/`:
 
-| File           | Contents                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------ |
-| `lib.rs`       | What the two programs share; empty on other systems                                              |
-| `main.rs`      | The program `trayward`, the tray                                                                 |
-| `prefs.rs`     | The settings (`~/.config/trayward/settings.json`), which both programs read and write            |
-| `bin/gtk.rs`   | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows                  |
-| `windows/`     | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view                 |
-| `app/`         | Its state and loop, running the core's decisions: refreshing, sessions, notifications            |
-| `view.rs`      | What the tray shows: the bars, the label, the tooltip, the menu                                  |
-| `flyout.rs`    | The flyout of the GNOME Shell extension, as JSON: Windows' flyout, worded by the core's rules    |
-| `tray.rs`      | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)           |
-| `icon.rs`      | The icon: the two limits drawn as bars                                                           |
-| `notify.rs`    | Notifications over `org.freedesktop.Notifications`                                               |
-| `autostart.rs` | "Start at login": the XDG autostart entry                                                        |
-| `hooks.rs`     | Claude Code hooks: the hook mode's messages over a Unix socket                                   |
-| `switch.rs`    | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                            |
-| `x11.rs`       | X11's window list and activation, through the system's libX11 loaded at run time                 |
-| `signals.rs`   | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                                |
-| `i18n.rs`      | Its German (`i18n/de.rs`), on top of the core's                                                  |
-| `program.rs`   | The tray's program, which the hooks and the autostart entry run (also from the windows)          |
-| `idle.rs`      | How long nobody used the PC (and whether the desktop says), for away mode and typing             |
-| `web.rs`       | The web companion as the tray runs it, and its state for the settings window (`Web1`)            |
-| `send.rs`      | Typing from a phone into a session in tmux, screen, kitty or WezTerm, as the core checks         |
-| `state.rs`     | What the tray tells its windows (`App1.State`, `Web1.State`): status lines, live dialogs         |
-| `app/files.rs` | The session mailbox and the user's own extensions: the core's readers, what they read            |
-| `live.rs`      | The live views' dialogs on the tray's side: each open one's own, read and answered               |
-| `sysmon.rs`    | The system monitor's readings: `/proc`, the network adapters, the disks, AMD's and NVIDIA's GPUs |
+| File             | Contents                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| `lib.rs`         | What the two programs share; empty on other systems                                              |
+| `main.rs`        | The program `trayward`, the tray                                                                 |
+| `prefs.rs`       | The settings (`~/.config/trayward/settings.json`), which both programs read and write            |
+| `bin/gtk.rs`     | The program `trayward-gtk` (feature `gtk`): the settings and statistics windows                  |
+| `windows/`       | Those windows in GTK 4 and libadwaita: the settings, the statistics, a live view                 |
+| `app/`           | Its state and loop, running the core's decisions (`app/mod.rs`); its parts are listed below      |
+| `view.rs`        | What the tray shows: the bars, the label, the tooltip, the menu                                  |
+| `flyout.rs`      | The flyout of the GNOME Shell extension, as JSON: Windows' flyout, worded by the core's rules    |
+| `tray.rs`        | The tray icon over D-Bus: a StatusNotifierItem and its menu (`com.canonical.dbusmenu`)           |
+| `icon.rs`        | The icon: the two limits drawn as bars                                                           |
+| `notify.rs`      | Notifications over `org.freedesktop.Notifications`                                               |
+| `autostart.rs`   | "Start at login": the XDG autostart entry                                                        |
+| `hooks.rs`       | Claude Code hooks: the hook mode's messages over a Unix socket                                   |
+| `switch.rs`      | Switching to a session's window: KWin's scripting on KDE, EWMH on X11                            |
+| `x11.rs`         | X11's window list and activation, through the system's libX11 loaded at run time                 |
+| `signals.rs`     | SIGTERM, SIGINT and SIGHUP end it as Quit does, so it saves first                                |
+| `i18n.rs`        | Its German (`i18n/de.rs`), on top of the core's                                                  |
+| `program.rs`     | The tray's program, which the hooks and the autostart entry run (also from the windows)          |
+| `idle.rs`        | How long nobody used the PC (and whether the desktop says), for away mode and typing             |
+| `web.rs`         | The web companion as the tray runs it, and its state for the settings window (`Web1`)            |
+| `send.rs`        | Typing from a phone into a session in tmux, screen, kitty or WezTerm, as the core checks         |
+| `state.rs`       | What the tray tells its windows (`App1.State`, `Web1.State`): status lines, live dialogs         |
+| `app/show.rs`    | What the tray shows, made from its state: the view, the flyout, the settings' status lines       |
+| `app/news.rs`    | What it tells the user: sessions, limit warnings, the weekly summary, away mode's pushes         |
+| `app/act.rs`     | What the menu's, the flyout's and the windows' clicks do; the settings file read and saved       |
+| `app/network.rs` | The web companion with what its phones ask for, and MQTT                                         |
+| `app/files.rs`   | The session mailbox and the user's own extensions: the core's readers, what they read            |
+| `live.rs`        | The live views' dialogs on the tray's side: each open one's own, read and answered               |
+| `sysmon.rs`      | The system monitor's readings: `/proc`, the network adapters, the disks, AMD's and NVIDIA's GPUs |
 
 Trayward's GNOME Shell extension, in `gnome-shell/trayward@thedelta.github.io/` (JavaScript):
 `extension.js` draws the app's status in the top bar (the app sends it as JSON, `Panel1` in
