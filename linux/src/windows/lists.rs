@@ -3,16 +3,17 @@
 //! longest turns and the common failures. A long list shows its first [`SHOWN`] matches (the
 //! search finds the rest).
 
-use super::format::{count, duration};
+use super::format::count;
 use super::statistics::{self, row};
 use crate::i18n::{f, t};
 use adw::prelude::*;
+use gtk::glib;
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use trayward_core::export as csv;
 use trayward_core::lists::{CallSort, FileSort, Order};
-use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
+use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, Turn};
 use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
 
@@ -49,7 +50,11 @@ pub struct List<T, O> {
 struct Filters<T> {
     all: Vec<Filter<T>>,
     first: usize,
+    over: Over,
 }
+
+/// What a list shows over its rows with the filter at a place picked; it can pick another.
+type Over = Box<dyn Fn(usize, &Rc<dyn Fn(usize)>) -> Option<gtk::Widget>>;
 
 /// One of them: its name in the choice, the page's title while it's picked, the rows it takes.
 struct Filter<T> {
@@ -93,9 +98,9 @@ impl<T> List<T, NoOrder> {
 }
 
 impl<T, O> List<T, O> {
-    /// With a choice of which rows it shows.
-    fn filtered(self, all: Vec<Filter<T>>, first: usize) -> List<T, O> {
-        List { filter: Some(Filters { all, first }), ..self }
+    /// With a choice of which rows it shows, and what's `over` them.
+    fn filtered(self, all: Vec<Filter<T>>, first: usize, over: Over) -> List<T, O> {
+        List { filter: Some(Filters { all, first, over }), ..self }
     }
 
     /// With a button that saves it as CSV, `kind` in the file's name.
@@ -127,6 +132,8 @@ pub fn page<T: 'static, O: Order>(
     // A list with filters has them in a row of their own, with its order: tools' names are long.
     let choices = gtk::Box::builder().spacing(8).visible(filter.is_some()).build();
     content.append(&choices);
+    let above = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+    content.append(&above);
     let note = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
     note.add_css_class("dim-label");
     content.append(&note);
@@ -141,11 +148,12 @@ pub fn page<T: 'static, O: Order>(
     let by = Rc::new(Cell::new(sort.as_ref().map(|s| (s.first, s.first.most_first()))));
     let sorter = sort.as_ref().map(|s| s.sort);
     let all = items.len();
-    let filter = filter.map(|f| (Rc::new(f.all), Rc::new(Cell::new(f.first))));
+    let filter = filter.map(|f| (Rc::new(f.all), Rc::new(Cell::new(f.first)), f.over));
     // Hands `then` what the list shows, in its order: the rows that match the search, sorted.
     let with_found: Found<T> = {
         // (Weak: the field keeps what's called when it changes, which would keep the field.)
-        let (search, by, filter) = (search.downgrade(), by.clone(), filter.clone());
+        let filter = filter.as_ref().map(|(all, at, _)| (all.clone(), at.clone()));
+        let (search, by) = (search.downgrade(), by.clone());
         Rc::new(move |then| {
             let query = search.upgrade().map(|s| s.text().trim().to_string()).unwrap_or_default();
             let filter = filter.as_ref().and_then(|(all, at)| all.get(at.get()));
@@ -178,12 +186,35 @@ pub fn page<T: 'static, O: Order>(
             });
         })
     };
-    if let Some((filters, at)) = filter {
+    if let Some((filters, at, over)) = filter {
         let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
         let choice = drop_down(&names, at.get());
         choice.set_tooltip_text(Some(t("Show only")));
         choice.set_hexpand(true);
         let refill = fill.clone();
+        // (Later: what picks is itself replaced by it. Weak: the choice keeps what holds this.)
+        let to = choice.downgrade();
+        let pick: Rc<dyn Fn(usize)> = Rc::new(move |i| {
+            let to = to.clone();
+            glib::idle_add_local_once(move || {
+                if let (Some(to), Ok(i)) = (to.upgrade(), u32::try_from(i)) {
+                    to.set_selected(i);
+                }
+            });
+        });
+        let above = above.downgrade();
+        let show_over = move |i: usize| {
+            let Some(above) = above.upgrade() else { return };
+            while let Some(old) = above.first_child() {
+                above.remove(&old);
+            }
+            let shown = over(i, &pick);
+            above.set_visible(shown.is_some());
+            if let Some(shown) = shown {
+                above.append(&shown);
+            }
+        };
+        show_over(at.get());
         choice.connect_selected_notify(move |c| {
             let Some((i, filter)) = usize::try_from(c.selected()).ok().and_then(|i| Some((i, filters.get(i)?))) else {
                 return;
@@ -194,6 +225,7 @@ pub fn page<T: 'static, O: Order>(
             if let Some(page) = page {
                 page.set_title(&filter.title);
             }
+            show_over(i);
             refill();
         });
         choices.append(&choice);
@@ -286,11 +318,21 @@ fn way_icon(most_first: bool) -> &'static str {
 /// the rows don't). A call of a list of all sessions opens its session, over `nav`.
 pub fn calls_page(calls: Vec<CallRow>, title: &str, filter: &CallFilter, nav: &adw::NavigationView) -> gtk::Widget {
     let mut filters = stats_text::call_filters(&calls);
+    let groups = stats_text::failure_groups(&calls);
+    filters.extend(groups.iter().map(|g| {
+        let name = format!("{}  {}", g.signature, stats_text::num(g.count.into()));
+        (CallFilter::Error(g.signature.clone()), name)
+    }));
     let first = filters.iter().position(|(f, _)| f == filter).unwrap_or_else(|| {
         // Failures alike, or a tool called too seldom to be among the choices: one more.
         filters.push((filter.clone(), filter.title()));
         filters.len() - 1
     });
+    let picks: Vec<CallFilter> = filters.iter().map(|(f, _)| f.clone()).collect();
+    let over = move |i: usize, pick: &Rc<dyn Fn(usize)>| {
+        let picked = picks.get(i).filter(|f| f.groups_failures() && !groups.is_empty())?;
+        Some(failures_over(&groups, picked, &picks, pick))
+    };
     let filters = filters
         .into_iter()
         .map(|(filter, name)| Filter {
@@ -301,7 +343,7 @@ pub fn calls_page(calls: Vec<CallRow>, title: &str, filter: &CallFilter, nav: &a
         .collect();
     let (title, nav) = (title.to_string(), nav.downgrade());
     let list = List::searched(trayward_core::lists::call_matches)
-        .filtered(filters, first)
+        .filtered(filters, first, Box::new(over))
         .sorted(CallSort::Newest, trayward_core::lists::sort_calls)
         .saved("tool-calls", move |rows| csv::calls(rows, &title));
     page(calls, list, move |c| {
@@ -314,6 +356,32 @@ pub fn calls_page(calls: Vec<CallRow>, title: &str, filter: &CallFilter, nav: &a
             }
         })
     })
+}
+
+/// The failures by kind over a list of failed calls: a click lists only those, a second one all
+/// that failed again.
+fn failures_over(
+    groups: &[Failure],
+    picked: &CallFilter,
+    filters: &[CallFilter],
+    pick: &Rc<dyn Fn(usize)>,
+) -> gtk::Widget {
+    let all = statistics::group(t("Common failures"));
+    all.set_description(Some(t("Click one to list only those")));
+    for g in groups {
+        let row = failure_row(g);
+        if *picked == CallFilter::Error(g.signature.clone()) {
+            row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
+        }
+        let next = picked.picked(&g.signature);
+        if let Some(i) = filters.iter().position(|f| *f == next) {
+            let pick = pick.clone();
+            row.set_activatable(true);
+            row.connect_activated(move |_| pick(i));
+        }
+        all.add(&row);
+    }
+    all.upcast()
 }
 
 /// A tool call: its tool and what it did, its session and when, its error under it; all of it when
@@ -401,10 +469,11 @@ pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
 
 // ---------- turns and failures ----------
 
-/// A turn: its prompt, its session and when, how long it took.
-pub fn turn_row(r: &TurnRow) -> adw::ActionRow {
-    let prompt = r.turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    row(&prompt, Some(&format!("{} · {}", r.title, super::format::when(r.turn.at))), &duration(r.turn.secs))
+/// A turn: its prompt, its `session` (none on that session's own page) and when, how long it took.
+pub fn turn_row(turn: &Turn, session: Option<&str>) -> adw::ActionRow {
+    let prompt = turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<String> = session.map(str::to_string).into_iter().chain([super::format::when(turn.at)]).collect();
+    row(&prompt, Some(&about.join(" · ")), &stats_text::turn_time(turn.secs))
 }
 
 /// Failures that look alike: what they have in common, the latest one's error, how many.

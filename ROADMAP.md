@@ -46,8 +46,6 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   - out of experimental, once it has been used every day on real desktops (GNOME, KDE Plasma)
     for a while (what still needs a look is under To investigate).
   - the GNOME Shell extension tried on the Shell versions it lists besides 51.
-  - more in the windows (`trayward-gtk`): the Windows app's statistics that
-    docs/linux.md lists under "What's not there yet".
   - a phone typing into sessions in other terminals than tmux, GNU screen, kitty and WezTerm
     (which work): the others take no keys from outside (Fedora's kernel turns off TIOCSTI);
     zellij's actions reach only the pane in focus, so it waits for a way to name one. To evaluate: a

@@ -9,11 +9,16 @@ use crate::i18n::t;
 use adw::prelude::*;
 use gtk::cairo;
 use std::rc::Rc;
+use trayward_core::forecast::WEEK;
+use trayward_core::os;
 use trayward_core::setup::Part;
-use trayward_core::stats_text::StartPart;
+use trayward_core::stats_text::{Slice, StartPart, TokenKind};
+use trayward_core::week_chart::WeekChart;
 
 /// The bars' and the line's colour: GNOME's blue.
 const ACCENT: (f64, f64, f64) = (0.21, 0.52, 0.89);
+/// A colour and how opaque it is.
+pub type Rgba = (f64, f64, f64, f64);
 /// How high a chart is drawn.
 const HEIGHT: i32 = 120;
 /// A heat map's row.
@@ -68,7 +73,8 @@ pub fn line(
     let area = gtk::DrawingArea::builder().content_height(HEIGHT).hexpand(true).has_tooltip(true).build();
     let at: Vec<f64> = points.iter().map(|(x, _)| *x).collect();
     area.connect_query_tooltip(move |area, x, _, _, shown| {
-        let i = super::plot::nearest(&at, f64::from(area.width()), f64::from(x));
+        let span = (at.first().copied().unwrap_or(0.0), at.last().copied().unwrap_or(0.0));
+        let i = super::plot::nearest(&at, span, f64::from(area.width()), f64::from(x));
         let Some(text) = i.and_then(&tip) else { return false };
         shown.set_text(Some(&text));
         true
@@ -92,7 +98,7 @@ pub fn line(
 }
 
 /// A starting context's parts' colours, GNOME's, told apart on light and dark.
-fn part_color(part: Part) -> (f64, f64, f64, f64) {
+fn part_color(part: Part) -> Rgba {
     match part {
         Part::System => (0.21, 0.52, 0.89, 1.0),
         Part::Skills => (0.57, 0.25, 0.67, 1.0),
@@ -105,12 +111,50 @@ fn part_color(part: Part) -> (f64, f64, f64, f64) {
     }
 }
 
-/// A session's starting context, as on Windows: a bar of its parts, and a line for each with its
-/// colour, name, size and share.
-pub fn parts(parts: &[StartPart]) -> gtk::Widget {
+/// A kind of tokens' colour.
+fn token_color(kind: TokenKind) -> Rgba {
+    match kind {
+        TokenKind::CacheRead => (0.21, 0.52, 0.89, 1.0),
+        TokenKind::CacheWrite => (0.90, 0.65, 0.04, 1.0),
+        TokenKind::Input => (0.5, 0.5, 0.5, 1.0),
+        TokenKind::Output => (0.18, 0.76, 0.49, 1.0),
+        TokenKind::Agents => (0.18, 0.76, 0.49, 0.5),
+    }
+}
+
+/// A subagent's dot: blue while it `runs`, else grey.
+pub fn running_color(runs: bool) -> Rgba {
+    if runs { (ACCENT.0, ACCENT.1, ACCENT.2, 1.0) } else { (0.5, 0.5, 0.5, 1.0) }
+}
+
+/// A dot of `color`.
+pub fn dot((r, g, b, a): Rgba) -> gtk::DrawingArea {
+    let dot = gtk::DrawingArea::builder().content_width(10).content_height(10).valign(gtk::Align::Center).build();
+    dot.set_draw_func(move |_, cr, width, height| {
+        let (w, h) = (f64::from(width), f64::from(height));
+        cr.set_source_rgba(r, g, b, a);
+        cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    });
+    dot
+}
+
+/// A session's starting context by its parts.
+pub fn start_parts(parts: &[StartPart]) -> gtk::Widget {
+    slices(parts, part_color)
+}
+
+/// A session's tokens by kind.
+pub fn token_parts(parts: &[Slice<TokenKind>]) -> gtk::Widget {
+    slices(parts, token_color)
+}
+
+/// A whole's parts, as on Windows: a bar of them, and a line for each with its colour, name, size
+/// and share.
+fn slices<K: Copy>(parts: &[Slice<K>], color: fn(K) -> Rgba) -> gtk::Widget {
     let area = gtk::DrawingArea::builder().content_height(10).hexpand(true).build();
     let shares: Vec<f64> = parts.iter().map(|p| p.share).collect();
-    let colors: Vec<_> = parts.iter().map(|p| part_color(p.part)).collect();
+    let colors: Vec<_> = parts.iter().map(|p| color(p.part)).collect();
     area.set_draw_func(move |_, cr, width, height| {
         for (at, (r, g, b, a)) in super::plot::segments(&shares, f64::from(width)).into_iter().zip(&colors) {
             let Some((x, w)) = at else { continue };
@@ -121,14 +165,7 @@ pub fn parts(parts: &[StartPart]) -> gtk::Widget {
     });
     let lines = gtk::Grid::builder().column_spacing(12).row_spacing(6).build();
     for (row, p) in (0..).zip(parts) {
-        let dot = gtk::DrawingArea::builder().content_width(10).content_height(10).valign(gtk::Align::Center).build();
-        let (r, g, b, a) = part_color(p.part);
-        dot.set_draw_func(move |_, cr, width, height| {
-            let (w, h) = (f64::from(width), f64::from(height));
-            cr.set_source_rgba(r, g, b, a);
-            cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
-        });
+        let dot = dot(color(p.part));
         let name = gtk::Label::builder().label(p.name).xalign(0.0).hexpand(true).build();
         let size = gtk::Label::builder().label(&p.size).xalign(1.0).build();
         size.add_css_class("numeric");
@@ -144,6 +181,92 @@ pub fn parts(parts: &[StartPart]) -> gtk::Widget {
     all.append(&area);
     all.append(&lines);
     all.upcast()
+}
+
+/// The weekly limit over its week (which ends at `reset`), as on Windows: what's used so far, the
+/// even pace as a diagonal, and the weeks before it in grey, fainter the older.
+pub fn week(chart: &WeekChart, reset: i64, now: i64) -> gtk::Widget {
+    let area = gtk::DrawingArea::builder().content_height(HEIGHT).hexpand(true).has_tooltip(true).build();
+    let span = ((reset - WEEK) as f64, reset as f64);
+    let shown = chart.clone();
+    area.set_draw_func(move |area, cr, width, height| {
+        let size = (f64::from(width), f64::from(height));
+        let (r, g, b) = ink(area);
+        let place = |x: f64, used: f64| super::plot::place((x, used), span, 100.0, size);
+        // The points as a path; whether there's a line to draw.
+        let path = |points: &mut dyn Iterator<Item = (f64, f64)>| {
+            let mut n = 0;
+            for (x, y) in points {
+                if n == 0 {
+                    cr.move_to(x, y)
+                } else {
+                    cr.line_to(x, y)
+                }
+                n += 1;
+            }
+            n > 1
+        };
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.set_source_rgba(r, g, b, 0.15);
+        cr.rectangle(0.0, size.1 - 1.0, size.0, 1.0);
+        let _ = cr.fill();
+        cr.set_line_width(1.2);
+        cr.set_source_rgba(r, g, b, 0.3);
+        path(&mut [(0.0, size.1), (size.0, 0.0)].into_iter());
+        let _ = cr.stroke();
+        for (points, faint) in shown.earlier.iter().zip([0.5, 0.35, 0.2]) {
+            cr.set_source_rgba(r, g, b, faint);
+            path(&mut points.iter().map(|(into, used)| place(span.0 + *into as f64, *used)));
+            let _ = cr.stroke();
+        }
+        let points: Vec<(f64, f64)> = shown.samples.iter().map(|(at, used)| place(*at as f64, *used)).collect();
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+        if path(&mut points.iter().copied()) {
+            cr.line_to(last.0, size.1);
+            cr.line_to(first.0, size.1);
+            cr.close_path();
+            cr.set_source_rgba(ACCENT.0, ACCENT.1, ACCENT.2, 0.15);
+            let _ = cr.fill();
+            path(&mut points.iter().copied());
+            cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+        }
+        // Where it stands now.
+        cr.new_path();
+        cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
+        cr.arc(place(now as f64, 0.0).0, last.1, 4.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    });
+    let shown = chart.clone();
+    let at: Vec<f64> = shown.samples.iter().map(|(at, _)| *at as f64).collect();
+    area.connect_query_tooltip(move |area, x, _, _, tip| {
+        let i = super::plot::nearest(&at, span, f64::from(area.width()), f64::from(x));
+        let Some((at, used)) = i.and_then(|i| shown.samples.get(i)) else { return false };
+        tip.set_text(Some(&format!("{}\n{}", os::local_time(*at, true), shown.lines(*at, *used).join("\n"))));
+        true
+    });
+    under(&area, chart.legend(), &chart.end())
+}
+
+/// The lines from a box on the left, in the middle, to each of `count` boxes on the right, `gap`
+/// apart: `width` pixels wide.
+pub fn branches(count: usize, width: i32, gap: i32) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder().content_width(width).build();
+    area.set_draw_func(move |area, cr, width, height| {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let middles = super::plot::middles(count, f64::from(gap), h);
+        let (Some(first), Some(last)) = (middles.first(), middles.last()) else { return };
+        let (r, g, b) = ink(area);
+        cr.set_source_rgba(r, g, b, 0.3);
+        cr.rectangle(0.0, h / 2.0, w / 2.0, 1.0);
+        cr.rectangle(w / 2.0, *first, 1.0, last - first + 1.0);
+        for y in &middles {
+            cr.rectangle(w / 2.0, *y, w / 2.0, 1.0);
+        }
+        let _ = cr.fill();
+    });
+    area
 }
 
 /// When in the week Claude was busy: a row per weekday (Monday first), a cell per hour, darker
@@ -250,7 +373,7 @@ pub fn days(week: &trayward_core::forecast::LimitWeek, now: i64) -> gtk::Widget 
 fn under(chart: &impl IsA<gtk::Widget>, first: &str, last: &str) -> gtk::Widget {
     let names = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     for (text, align) in [(first, 0.0), (last, 1.0)] {
-        let label = gtk::Label::builder().label(text).xalign(align).hexpand(true).build();
+        let label = gtk::Label::builder().label(text).xalign(align).hexpand(true).wrap(true).build();
         label.add_css_class("caption");
         label.add_css_class("dim-label");
         names.append(&label);
