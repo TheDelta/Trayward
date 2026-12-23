@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "gitlab",
+  "label": "GitLab · gitlab.example.com",
+  "icon": "gitlab",
+  "position": "after-changes",
+  "tooltip": [
+    { "label": "Runners", "type": "status", "value": "active", "detail": "4 of 6", "state": "busy" }
+  ],
+  "flyout": [
+    {
+      "label": "Pipelines",
+      "type": "counts",
+      "value": [
+        { "label": "pending", "value": 3, "state": "warn" },
+        { "label": "running", "value": 5, "state": "busy" }
+      ]
+    },
+    { "label": "Runners", "type": "group", "value": "1 active · 1 offline" },
+    {
+      "label": "build-1",
+      "type": "status",
+      "value": "active",
+      "detail": "2 jobs",
+      "state": "busy"
+    },
+    {
+      "label": "old-runner",
+      "type": "status",
+      "value": "offline",
+      "since": "2026-12-20T08:00:00Z",
+      "state": "off"
+    }
+  ],
+  "stale_after": 180
+}

@@ -54,24 +54,76 @@ One file per extension, UTF-8, with the extension `.json`:
 | `label`       | yes      | The extension's name: its card in the settings, its heading in the tooltip and the flyout. Up to 40 characters.                                        |
 | `description` | no       | What it is, on its card in the settings. Up to 100 characters.                                                                                         |
 | `tooltip`     | no       | Rows for the widget's tooltip, at most 8.                                                                                                              |
-| `flyout`      | no       | Rows for the flyout, under the extension's label, at most 8.                                                                                           |
+| `flyout`      | no       | Rows for the flyout, under the extension's label, at most 20.                                                                                          |
+| `icon`        | no       | `gitlab` or `github`: that logo before the label in the flyout on Windows. Only these two, never a picture of your own.                                |
+| `position`    | no       | `after-changes`: in the flyout right after your merge and pull requests. Without it, after the mailbox.                                                |
 | `stale_after` | no       | Seconds. When the file hasn't changed for longer, it's shown as out of date (see below).                                                               |
 
 ### Rows
 
-Each row has a `label` (up to 40 characters), a `type`, a `value`, and optionally a `state`.
+Each row has a `label` (up to 40 characters), a `type`, mostly a `value`, and optionally a `state`.
 
-| `type`     | `value`                                                        | Shown                                                                                                                         |
-| ---------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `progress` | A number, out of `max` (default 100)                           | A bar, and the percentage beside it, or `text` instead when given ("412 of 640 GB"). Below 0 or above `max` stays in the bar. |
-| `time`     | A time with its time zone: `2026-11-18T23:00:00+01:00` or `…Z` | How long until it (`in 2h 05m`) or since it (`5m ago`). Trayward counts it every second: no need to write the file for that.  |
-| `text`     | Text, up to 100 characters                                     | As written.                                                                                                                   |
+| `type`     | `value`                                                                              | Shown                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `progress` | A number, out of `max` (default 100)                                                 | A bar, and the percentage beside it, or `text` instead when given ("412 of 640 GB"). Below 0 or above `max` stays in the bar.                    |
+| `time`     | A time with its time zone: `2026-11-18T23:00:00+01:00` or `…Z`                       | How long until it (`in 2h 05m`) or since it (`5m ago`). Trayward counts it every second: no need to write the file for that.                     |
+| `text`     | Text, up to 100 characters                                                           | As written.                                                                                                                                      |
+| `status`   | A word or two: `active`, `offline`                                                   | A dot and the word in the state's colour, then in grey `detail` (text: "2 jobs") and the time since `since` (a time as above: "3d"), when given. |
+| `counts`   | A list of 1 to 4 numbers, each `{ "label": "pending", "value": 3, "state": "warn" }` | The numbers side by side, each in its own colour (on Windows with a dot): "3 pending", "5 running". A 0 is grey, whatever its state.             |
+| `group`    | Text (optional)                                                                      | The label as a small heading for the rows after it, `value` beside it ("4 active").                                                              |
 
-`state` colours the value (and the bar): `ok` green, `warn` yellow, `bad` red. Without it, the value
-has the usual colour and the bar the accent colour.
+`state` colours the value (and the bar, or the dot): `ok` green, `warn` yellow, `bad` red, `busy` blue
+(under way), `off` grey (paused, switched off). Without it, the value has the usual colour and the bar
+the accent colour.
 
-A row of a type this Trayward doesn't know is left out, so a file written for a newer version still
-shows what it can. Other fields are ignored (a `link` is never opened).
+A row of a type this Trayward doesn't know is left out, and a `state`, `icon` or `position` it doesn't
+know counts as none, so a file written for a newer version still shows what it can. Other fields are
+ignored (a `link` is never opened).
+
+A CI server, for example, with its runners and pipelines:
+
+```json
+{
+  "version": 1,
+  "id": "gitlab",
+  "label": "GitLab · gitlab.example.com",
+  "icon": "gitlab",
+  "position": "after-changes",
+  "flyout": [
+    {
+      "label": "Pipelines",
+      "type": "counts",
+      "value": [
+        { "label": "pending", "value": 3, "state": "warn" },
+        { "label": "running", "value": 5, "state": "busy" }
+      ]
+    },
+    { "label": "Runners", "type": "group", "value": "1 active · 1 idle" },
+    {
+      "label": "build-1",
+      "type": "status",
+      "value": "active",
+      "detail": "2 jobs",
+      "state": "busy"
+    },
+    { "label": "build-2", "type": "status", "value": "idle", "state": "ok" },
+    {
+      "label": "old-runner",
+      "type": "status",
+      "value": "offline",
+      "since": "2026-12-20T08:00:00Z",
+      "state": "bad"
+    }
+  ],
+  "stale_after": 180
+}
+```
+
+### Older versions
+
+Trayward 0.4.0 and older read version 1 too, but don't know everything above. They leave out `status`,
+`counts` and `group` rows and ignore `icon` and `position`. They don't show a file at all that has more
+than 8 rows in `flyout`, or `busy` or `off` on a `progress`, `time` or `text` row.
 
 Text is shown as written but for control characters and invisible direction marks, which are taken
 out; longer text is cut with "…".
@@ -87,8 +139,8 @@ current. Write the file again even when nothing changed if you want it to count 
 
 - At most 5 files are read (by name); the settings say when there are more.
 - A file over 64 KB isn't read.
-- 8 rows each for the tooltip and the flyout; texts as above. A file with more rows in one of them,
-  or with a `state` other than the three above, isn't shown: the settings say what's wrong with it.
+- 8 rows for the tooltip, 20 for the flyout; texts as above. A file with more rows in one of them isn't
+  shown: the settings say what's wrong with it.
 
 ## Writing the file
 

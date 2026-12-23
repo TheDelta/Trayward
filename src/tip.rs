@@ -64,6 +64,8 @@ pub enum Ink {
     Good,
     Warn,
     Bad,
+    Busy,
+    Dim,
 }
 
 /// Lays out the tip and returns its size in DIPs. With a canvas it also draws.
@@ -110,6 +112,8 @@ fn render(c: Option<&Canvas>, m: &Model) -> Result<(f32, f32)> {
                 Ink::Good => pal.done,
                 Ink::Warn => pal.warn,
                 Ink::Bad => pal.crit,
+                Ink::Busy => pal.working,
+                Ink::Dim => pal.text_dim,
             };
             let mut x = value_x(i, label.width);
             if let Some(fill) = look.bar {
@@ -329,7 +333,8 @@ mod tests {
             (5, Look { ink: Ink::Warn, bar: Some(0.0) }),
             (6, Look { ink: Ink::Good, bar: Some(1.5) }),
             (7, Look { ink: Ink::Bad, bar: None }),
-            (8, Look { ink: Ink::Good, bar: None }),
+            (8, Look { ink: Ink::Busy, bar: None }),
+            (11, Look { ink: Ink::Dim, bar: None }),
             (1, Look { ink: Ink::Bad, bar: None }),
         ];
         for dark in [true, false] {

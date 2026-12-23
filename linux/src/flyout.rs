@@ -164,8 +164,10 @@ pub fn build(s: &State) -> Flyout {
     if !s.mine.is_empty() {
         sections.push(mine(s.mine, &mut clicks));
     }
+    let own = |at| s.extensions.iter().filter(move |e| e.position == at && !e.flyout.is_empty());
+    sections.extend(own(extensions::Position::AfterChanges).map(|e| extension(e, s.now)));
     sections.extend(s.mailbox.filter(|m| m.root.is_some()).map(|m| inboxes(m, s.now, &mut clicks)));
-    sections.extend(s.extensions.iter().filter(|e| !e.flyout.is_empty()).map(|e| extension(e, s.now)));
+    sections.extend(own(extensions::Position::Last).map(|e| extension(e, s.now)));
     sections.extend(s.gpg.as_ref().map(gpg));
     // As on Windows a newer release comes last: what's new, and the way to pass it over.
     if let Some(release) = s.update {
@@ -483,13 +485,15 @@ fn extension(e: &Extension, now: i64) -> Value {
 
 fn extension_row(row: &extensions::Row, stale: bool, now: i64) -> Value {
     use extensions::{State as S, Value as V};
-    let ink = match row.state {
+    let tone = |state| match state {
         _ if stale => "dim",
-        S::Plain => "dim",
+        S::Plain | S::Off => "dim",
         S::Ok => "good",
         S::Warn => "warn",
         S::Bad => "bad",
+        S::Busy => "accent",
     };
+    let ink = tone(row.state);
     let bar = match row.value {
         V::Progress { fraction, .. } => {
             let ink = if row.state == S::Plain && !stale { "accent" } else { ink };
@@ -497,7 +501,21 @@ fn extension_row(row: &extensions::Row, stale: bool, now: i64) -> Value {
         }
         _ => None,
     };
-    json!({ "label": row.label, "value": row.text(now), "tone": ink, "bar": bar })
+    let mut out = json!({ "label": row.label, "value": row.text(now), "tone": ink, "bar": bar });
+    match &row.value {
+        V::Status { .. } => out["dot"] = ink.into(),
+        V::Group(_) => out["strong"] = true.into(),
+        // Each number in its own colour; `value` says them all in one.
+        V::Counts(counts) => {
+            let number = |c: &extensions::Count| {
+                let state = c.shown_state();
+                json!({ "text": c.text(), "tone": if state == S::Plain && !stale { "plain" } else { tone(state) } })
+            };
+            out["counts"] = counts.iter().map(number).collect();
+        }
+        V::Progress { .. } | V::Time(_) | V::Text(_) => {}
+    }
+    out
 }
 
 fn gpg(key: &Countdown) -> Value {
@@ -718,6 +736,36 @@ mod tests {
         assert!(s[0]["rows"][0]["id"].is_null(), "an extension's rows can't be clicked");
         assert_eq!((&s[1]["rows"][0]["icon"], &s[1]["rows"][0]["bar"]["fill"]), (&"unlocked".into(), &0.5.into()));
         assert_eq!(v["error"], "No network");
+    }
+
+    /// A CI server's extension: right after the requests, its rows each in their own way.
+    #[test]
+    fn an_extension_with_numbers_and_statuses() {
+        lang::set(Choice::English);
+        let text = r#"{"version": 1, "id": "ci", "label": "GitLab", "position": "after-changes", "flyout": [
+            {"type": "counts", "label": "Pipelines", "value": [
+                {"label": "pending", "value": 3, "state": "warn"}, {"label": "failed", "value": 0, "state": "bad"},
+                {"label": "open", "value": 2}]},
+            {"type": "group", "label": "Runners", "value": "1 active"},
+            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs", "state": "busy"}]}"#;
+        let ci = trayward_core::extensions::parse(text, NOW).unwrap();
+        let last = Extension { label: "Backup".into(), position: extensions::Position::Last, ..ci.clone() };
+        let mail = mailbox::Snapshot { root: Some("/x/mail".into()), ..Default::default() };
+        let v = sent(&State { extensions: &[&last, &ci], mailbox: Some(&mail), ..empty() });
+        let titles: Vec<&str> = v["sections"].as_array().unwrap().iter().filter_map(|s| s["title"].as_str()).collect();
+        assert_eq!(titles, ["GitLab", "Mailbox", "Backup"]);
+        let rows = &v["sections"][0]["rows"];
+        let counts = json!([
+            { "text": "3 pending", "tone": "warn" }, { "text": "0 failed", "tone": "dim" }, { "text": "2 open", "tone": "plain" },
+        ]);
+        assert_eq!((&rows[0]["counts"], &rows[0]["value"]), (&counts, &"3 pending · 0 failed · 2 open".into()));
+        assert_eq!((&rows[1]["strong"], &rows[1]["value"]), (&true.into(), &"1 active".into()));
+        assert_eq!((&rows[2]["dot"], &rows[2]["value"]), (&"accent".into(), &"active · 2 jobs".into()));
+        // Out of date: all of it grey.
+        let old = Extension { stale_after: Some(60), changed: NOW - 3600, ..ci };
+        let v = sent(&State { extensions: &[&old], ..empty() });
+        let rows = &v["sections"][0]["rows"];
+        assert_eq!((&rows[0]["counts"][0]["tone"], &rows[2]["dot"]), (&"dim".into(), &"dim".into()));
     }
 
     /// The top bar's tooltip: Windows' rows; what's not known is left out.

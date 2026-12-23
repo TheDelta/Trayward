@@ -41,6 +41,8 @@ function extension(n) {
   let state;
   if (done >= 100) state = "ok";
   else if (done >= 80) state = "warn";
+  const pending = n % 4;
+  const jobs = 1 + (n % 3);
   return {
     version: 1,
     id: "example",
@@ -56,6 +58,24 @@ function extension(n) {
       { label: "Videos", type: "text", value: "Share offline", state: "bad" },
       { label: "Started", type: "time", value: zoned(started) },
       { label: "Next run", type: "time", value: zoned(nextRun) },
+      {
+        label: "Pipelines",
+        type: "counts",
+        value: [
+          { label: "pending", value: pending, state: "warn" },
+          { label: "running", value: jobs, state: "busy" },
+        ],
+      },
+      { label: "Runners", type: "group", value: "1 active · 1 idle" },
+      {
+        label: "build-1",
+        type: "status",
+        value: "active",
+        detail: jobs === 1 ? "1 job" : `${jobs} jobs`,
+        state: "busy",
+      },
+      { label: "build-2", type: "status", value: "idle", state: "ok" },
+      { label: "docker", type: "status", value: "paused", since: zoned(started), state: "off" },
     ],
     stale_after: 60,
   };
