@@ -71,7 +71,7 @@ Each row has a `label` (up to 40 characters), a `type`, mostly a `value`, and op
 | ---------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `progress` | A number, out of `max` (default 100)                                                 | A bar, and the percentage beside it, or `text` instead when given ("412 of 640 GB"). Below 0 or above `max` stays in the bar.                    |
 | `time`     | A time with its time zone: `2026-11-18T23:00:00+01:00` or `…Z`                       | How long until it (`in 2h 05m`) or since it (`5m ago`). Trayward counts it every second: no need to write the file for that.                     |
-| `elapsed`  | A time as above                                                                      | How long it's been going on, counted every second: `13s`, `4m 05s`, `1h 02m`.                                                                    |
+| `elapsed`  | A time as above                                                                      | How long it's been going on, counted while it shows: `13s`, `4m 05s`, `1h 02m` (on Linux in minutes, but for a row's details).                   |
 | `text`     | Text, up to 100 characters                                                           | As written.                                                                                                                                      |
 | `status`   | A word or two: `active`, `offline`                                                   | A dot and the word in the state's colour, then in grey `detail` (text: "2 jobs") and the time since `since` (a time as above: "3d"), when given. |
 | `counts`   | A list of 1 to 4 numbers, each `{ "label": "pending", "value": 3, "state": "warn" }` | The numbers side by side, each in its own colour (on Windows with a dot): "3 pending", "5 running". A 0 is grey, whatever its state.             |
@@ -83,7 +83,7 @@ the accent colour.
 
 A row of the flyout can have `details`: up to 16 more rows, of the same types, that show in a tooltip
 while the row is pointed at (in the flyout on Windows and GNOME). Write them with the rest: nothing is
-asked for at that moment. Details have no details of their own.
+asked for at that moment. While the file is [out of date](#out-of-date) they don't show. Details have no details of their own.
 
 ```json
 {

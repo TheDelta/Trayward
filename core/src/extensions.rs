@@ -154,6 +154,15 @@ impl Row {
         }
     }
 
+    /// [`Row::text`] for what's sent anew each time it changes (the Linux tray's menu and flyout): how
+    /// long something has been going on in minutes, not every second.
+    pub fn text_by_minute(&self, now: i64) -> String {
+        match self.value {
+            Value::Elapsed(at) => crate::timefmt::duration(now - at),
+            _ => self.text(now),
+        }
+    }
+
     /// What a status says after its word: `2 jobs · 3d` (empty for every other row).
     pub fn more(&self, now: i64) -> String {
         let Value::Status { detail, since, .. } = &self.value else { return String::new() };
@@ -326,8 +335,8 @@ fn counts(v: &Json) -> Result<Vec<Count>, String> {
         .collect()
 }
 
-/// The rows of `key` (`tooltip` or `flyout`; `details` of one of those rows), at most `max`; rows of a type this version
-/// doesn't know are left out, so newer files still show what they can.
+/// The rows of `key` (`tooltip` or `flyout`; `details` of one of those rows), at most `max`; rows of
+/// a type this version doesn't know are left out, so newer files still show what they can.
 fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
     let Some(list) = v.get(key).filter(|l| !l.is_null()) else { return Ok(Vec::new()) };
     let list = list.as_array().ok_or_else(|| format!("\"{key}\" isn't a list"))?;
@@ -342,6 +351,10 @@ fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
         }
         let label = clean(row["label"].as_str().unwrap_or_default(), MAX_NAME);
         let state = State::named(row["state"].as_str());
+        let moment = |key: &str| {
+            let wrong = || format!("{}: \"{key}\" must be a time like 2026-11-18T23:00:00+01:00", at());
+            time(&row[key]).ok_or_else(wrong)
+        };
         let words = |key: &str| clean(row[key].as_str().unwrap_or_default(), MAX_TEXT);
         let value = match row["type"].as_str() {
             Some("progress") => {
@@ -357,27 +370,15 @@ fn rows(v: &Json, key: &str, max: usize) -> Result<Vec<Row>, String> {
                 };
                 Value::Progress { fraction, text }
             }
-            Some("time") => {
-                let at_time = || format!("{}: \"value\" must be a time like 2026-11-18T23:00:00+01:00", at());
-                Value::Time(time(&row["value"]).ok_or_else(at_time)?)
-            }
-            Some("elapsed") => {
-                let at_time = || format!("{}: \"value\" must be a time like 2026-11-18T23:00:00+01:00", at());
-                Value::Elapsed(time(&row["value"]).ok_or_else(at_time)?)
-            }
+            Some("time") => Value::Time(moment("value")?),
+            Some("elapsed") => Value::Elapsed(moment("value")?),
             Some("text") => Value::Text(clean(
                 row["value"].as_str().ok_or_else(|| format!("{}: \"value\" must be text", at()))?,
                 MAX_TEXT,
             )),
             Some("counts") => Value::Counts(counts(&row["value"]).map_err(|why| format!("{}: {why}", at()))?),
             Some("status") => {
-                let since =
-                    match &row["since"] {
-                        Json::Null => None,
-                        s => Some(time(s).ok_or_else(|| {
-                            format!("{}: \"since\" must be a time like 2026-11-18T23:00:00+01:00", at())
-                        })?),
-                    };
+                let since = if row["since"].is_null() { None } else { Some(moment("since")?) };
                 let word = words("value");
                 if word.is_empty() {
                     return Err(format!("{}: \"value\" must be text", at()));
@@ -663,6 +664,7 @@ mod tests {
         let details = &e.flyout[0].details;
         assert_eq!(details.len(), 2, "a type of a later version is left out");
         assert_eq!((details[1].text(113), details[1].text(100 + 3725)), ("13s".into(), "1h 02m".into()));
+        assert_eq!((details[1].text_by_minute(113), details[0].text_by_minute(0)), ("0m".into(), "group/web".into()));
         assert!(details[1].details.is_empty());
         assert!(file("null").unwrap().flyout[0].details.is_empty());
         let wrong = |details: &str| file(details).unwrap_err();

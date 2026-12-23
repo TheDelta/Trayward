@@ -38,8 +38,9 @@ On GNOME the numbers show next to the bars: `42% 60%`.
 It draws what the running Trayward shows (it reads nothing else, and shows nothing while
 Trayward doesn't run): the limits with the week's days and the forecast, the sessions, your merge
 and pull requests, the mailbox, your own extensions and the GPG key, in Windows' dark or light
-colours as your desktop's style says. Pointing at a day says what it used of its budget, and at a
-session shows the button for its live view. Pointing at
+colours as your desktop's style says. Pointing at a day says what it used of its budget, at a
+session shows the button for its live view, and at a row of your own extensions its details, if it
+has any. Pointing at
 Trayward in the top bar shows the tooltip Windows' widget has: the limits, today's budget, the
 sessions. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
 Claude Code hooks, Start at login), Pair a phone and Quit. It also brings a session's window to the front when you click it: GNOME on

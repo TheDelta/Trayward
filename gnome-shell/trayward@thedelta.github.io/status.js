@@ -80,6 +80,26 @@ const said = (v) => {
   return t === null ? null : { text: t, tone: tone(v.tone), id: clickOf(v.id) };
 };
 
+/** A text that may say how long something has been going on: `since` (Unix seconds), or null. */
+const counted = (v) => {
+  const line = said(v);
+  return line && { ...line, since: Number.isInteger(v.since) ? v.since : null };
+};
+
+/** How long `secs` are, as the app words it (timefmt.rs, elapsed): `13s`, `4m 05s`, `1h 02m`. */
+export function elapsed(secs) {
+  const s = Math.max(0, Math.floor(secs));
+  const two = (n) => String(n).padStart(2, "0");
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m`;
+}
+
+/** What a tooltip's line says at `now` (Unix seconds). */
+export function lineText(line, now) {
+  return Number.isInteger(line.since) ? `${line.text} ${elapsed(now - line.since)}` : line.text;
+}
+
 function day(v) {
   return {
     name: text(v.name) ?? "",
@@ -150,7 +170,8 @@ function row(v) {
     below: text(v.below),
     bar: bar ? { fill: share(v.bar.fill), tone: tone(v.bar.tone) } : null,
     // More about it, while it's pointed at.
-    tip: v.tip && text(v.tip.title) ? { title: v.tip.title, lines: list(v.tip.lines, said) } : null,
+    tip:
+      v.tip && text(v.tip.title) ? { title: v.tip.title, lines: list(v.tip.lines, counted) } : null,
   };
 }
 

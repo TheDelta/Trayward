@@ -380,6 +380,7 @@ pub type Hit = crate::hits::Hit<Action, usize>;
 /// A tooltip: where it points (x, y: below what it's about; `above`: that
 /// thing's top, for when there's no room below), its title and its lines
 /// (`true`: a warning).
+#[derive(Default)]
 struct Tip {
     x: f32,
     y: f32,
@@ -585,13 +586,13 @@ pub fn render<'a>(
     let title_hovered = hits.next_hovered();
     if title_hovered {
         hits.tip = Some(Tip {
-            rows: Vec::new(),
             x: tx + tw / 2.0,
             y: y + rh,
             above: y - 3.0,
             title: t("Opens your usage on claude.ai").to_string(),
             note: String::new(),
             lines: Vec::new(),
+            ..Tip::default()
         });
     }
     if let Some(c) = c {
@@ -627,13 +628,13 @@ pub fn render<'a>(
         };
         if hovered {
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: hx + hw / 2.0,
                 y: y + rh,
                 above: y - 3.0,
                 title: name.clone(),
                 note: String::new(),
                 lines: vec![(line.to_string(), Ink::Dim)],
+                ..Tip::default()
             });
         }
         if let Some(c) = c {
@@ -1059,13 +1060,13 @@ fn session_row(
         hits.help(t("What its agent writes, as it writes it"));
         if live_hovered {
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: live_x + close_w / 2.0,
                 y: y + h,
                 above: y,
                 title: t("Live view").to_string(),
                 note: String::new(),
                 lines: vec![(t("What its agent writes, as it writes it").to_string(), Ink::Dim)],
+                ..Tip::default()
             });
         }
     }
@@ -1104,13 +1105,13 @@ fn session_row(
         hits.help(ch.tip.title.clone());
         if hovered {
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: pill_x + w / 2.0,
                 y: line_y + h + 4.0,
                 above: line_y - 2.0,
                 title: ch.tip.title.clone(),
                 note: String::new(),
                 lines: ch.tip.lines(now),
+                ..Tip::default()
             });
         }
         if let Some(c) = hits.canvas {
@@ -1434,13 +1435,13 @@ fn week_bar(
         hits.help(said.join(". "));
         if hovered {
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: x + w / 2.0,
                 y: y + H + 3.0 + label_h + 6.0,
                 above: y - 6.0,
                 title,
                 note,
                 lines,
+                ..Tip::default()
             });
         }
         if let Some(c) = c {
@@ -1598,13 +1599,13 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], no
         if hovered {
             let tip = ChangeTip::of(ch, state_text);
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: WIDTH - PAD - state.width / 2.0,
                 y: y + h + 2.0,
                 above: y,
                 title: tip.title.clone(),
                 note: String::new(),
                 lines: tip.lines(now),
+                ..Tip::default()
             });
         }
         if let Some(c) = hits.canvas {
@@ -1671,7 +1672,8 @@ fn extension(
     }
     y += head.height + 6.0;
     for (i, row) in e.flyout.iter().enumerate() {
-        if !row.details.is_empty() {
+        // Not of a file that's out of date: what goes on now is no longer known.
+        if !row.details.is_empty() && stale.is_none() {
             let end = extension_row(g, None, pal, row, stale.is_some(), i == 0, now, y)?;
             details_of(hits, pal, row, now, (y - 2.0, end - 2.0));
         }
@@ -1847,13 +1849,13 @@ fn mailbox(
         hits.help(newest_text.clone().unwrap_or_default());
         if hovered {
             hits.tip = Some(Tip {
-                rows: Vec::new(),
                 x: WIDTH / 2.0,
                 y: y + h + 2.0,
                 above: y,
                 title: f("{0} · {1} unread", &[&inbox.name, &inbox.unread_count]),
                 note: String::new(),
                 lines: sender_lines(inbox, now),
+                ..Tip::default()
             });
         }
         if let Some(c) = hits.canvas {
@@ -2694,7 +2696,7 @@ mod tests {
             let l = drawn(&m, None, &View::default());
             let of = |h: &&Hit| h.desc.name.starts_with("build-1: active");
             let rows: Vec<(usize, &Hit)> = l.hits.iter().enumerate().filter(|(_, h)| of(h)).collect();
-            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.len(), 1, "not the one that's out of date");
             assert!(!l.hits.iter().any(|h| h.desc.name.contains("build-2")));
             for (i, h) in rows {
                 assert_eq!((&h.action, focusable(h)), (&Action::Note, false));

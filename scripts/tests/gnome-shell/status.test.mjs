@@ -6,7 +6,9 @@ import { test } from "node:test";
 import {
   BAR_WIDTH,
   barWidths,
+  elapsed,
   levelClass,
+  lineText,
   menuItems,
   parseStatus,
   partWidth,
@@ -292,6 +294,21 @@ test("reads the flyout the app sends", () => {
       ["Started: 15:12", "dim"],
     ],
   );
+});
+
+test("a line counts how long something has been going on", () => {
+  const says = [-5, 13, 60, 245, 3599, 3725, 90_060].map(elapsed);
+  assert.deepEqual(says, ["0s", "13s", "1m 00s", "4m 05s", "59m 59s", "1h 02m", "25h 01m"]);
+  assert.equal(lineText({ text: "Running for:", since: 100 }, 345), "Running for: 4m 05s");
+  assert.equal(lineText({ text: "unit-tests", since: null }, 345), "unit-tests");
+  assert.equal(lineText({ text: "Refresh" }, 345), "Refresh");
+  const line = (since) => ({
+    rows: [{ label: "a", tip: { title: "a", lines: [{ text: "x", since }] } }],
+  });
+  const read = (since) =>
+    parseStatus(JSON.stringify({ flyout: { ...flyout, sections: [line(since)] } })).flyout
+      .sections[0].rows[0].tip.lines[0].since;
+  assert.deepEqual([read(100), read("100"), read(undefined)], [100, null, null]);
 });
 
 test("snoozing gets a submenu beside More, not inside it", () => {
