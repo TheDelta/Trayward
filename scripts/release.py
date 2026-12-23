@@ -363,16 +363,31 @@ def release_section(text, version):
     )
 
 
-def git(root, *args):
-    """What `git args` writes in `root`, without the newline at its end; None when it fails."""
+def git(root, *args, given=None):
+    """What `git args` writes in `root`, without the newline at its end; None when it fails.
+    What comes from outside goes in as `given`, its input: an argument could be an option."""
     done = subprocess.run(  # noqa: S603  # fixed arguments, no shell
         ["git", *args],  # noqa: S607  # git from PATH
         cwd=root,
+        input=given,
+        encoding="utf-8",
         capture_output=True,
-        text=True,
         check=False,
     )
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def tags(root):
+    return (git(root, "tag", "--list", "v*") or "").split()
+
+
+def file_at(root, commit, path):
+    """`path` as it was at `commit`; None when there's no such commit, or no such file in it."""
+    if not COMMIT.fullmatch(commit):
+        return None
+    said = git(root, "cat-file", "--batch", given=f"{commit}:{path}\n")
+    head, _, text = (said or "").partition("\n")
+    return text if " blob " in head else None
 
 
 def is_release(root, ref_type, ref_name, before="", message=""):
@@ -388,16 +403,16 @@ def is_release(root, ref_type, ref_name, before="", message=""):
     release_title = f"chore(release): v{version}"
     if title != release_title and not title.startswith(release_title + " "):
         return False, f"Not a release commit ({title}): nothing to release."
-    # Only a commit's full id: anything else could be an option to git.
-    if not COMMIT.fullmatch(before) or git(root, "cat-file", "-e", before + "^{commit}") is None:
+    cargo = file_at(root, before, VERSION_FILE)
+    if cargo is None:
         why = "No previous commit to compare with: nothing to release"
         return False, f"{why} (push a tag to release by hand)."
-    if git(root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}") is not None:
+    if f"v{version}" in tags(root):
         return False, f"v{version} is already tagged: nothing to release."
-    was = package_field(git(root, "show", f"{before}:{VERSION_FILE}") or "", "version")
+    was = package_field(cargo, "version")
     old = was and was.group(1)
     # The first release may keep the version it has.
-    if old == version and git(root, "tag", "--list", "v[0-9]*"):
+    if old == version and any(tag[1:2].isdigit() for tag in tags(root)):
         return False, f"Version unchanged ({version}): nothing to release."
     return True, f"Version {old or '?'} -> {version}: releasing v{version}."
 
@@ -417,7 +432,7 @@ def refused(version, tagged, at_head):
 def check_can_release(root, version):
     """Fails, saying why, if `version` can't be released from the commit checked out."""
     parse(version)
-    tagged = git(root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}") is not None
+    tagged = f"v{version}" in tags(root)
     at_head = (git(root, "tag", "--points-at", "HEAD", "--list", "v*") or "").split()
     why = refused(version, tagged, at_head)
     if why:
