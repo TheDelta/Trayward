@@ -108,6 +108,7 @@ pub fn load() -> Saved {
             // Not all of it readable (cut off, or from a newer version): set
             // aside, not overwritten by the next save, so it can be recovered.
             // What could be read is used.
+            crate::log::error("state", "state.json couldn't be read whole: set aside as state.bad.json");
             let _ = std::fs::rename(&path, path.with_extension("bad.json"));
             found.map(|(saved, _)| saved).unwrap_or_default()
         }
@@ -233,7 +234,8 @@ fn save(saved: &Saved) {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension("json.tmp");
-    let _ = crate::os::replace_file(&path, &tmp, &bytes);
+    let written = crate::os::replace_file(&path, &tmp, &bytes).map_err(|e| format!("state.json not saved: {e}"));
+    crate::log::state("state", written.err().as_deref());
 }
 
 #[cfg(test)]

@@ -575,6 +575,8 @@ pub struct Prefs {
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
     pub update_check: bool,
+    /// How much goes into the log file (`trayward.log`).
+    pub log: crate::log::Level,
     /// The flyout's "Turn on hooks for instant feedback" while they're off; its × puts it
     /// away for good (the switch stays in Settings → Sessions).
     pub hooks_tip: bool,
@@ -771,6 +773,7 @@ impl Prefs {
             priorities: crate::away::Priorities::default(),
             push: None,
             update_check: true,
+            log: crate::log::Level::default(),
             hooks_tip: true,
             keep_stats: true,
             mqtt: false,
@@ -865,6 +868,7 @@ pub fn prefs() -> Prefs {
         },
         push: push_config(),
         update_check: on("UpdateCheck"),
+        log: read_dword("LogLevel").map(crate::log::Level::from_number).unwrap_or_default(),
         hooks_tip: on("HooksTip"),
         keep_stats: on("KeepStats"),
         // Off unless switched on: it connects to the broker.
@@ -972,6 +976,7 @@ pub fn set_prefs(p: &Prefs) {
     }
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
+    write_dword("LogLevel", u32::from(p.log.number()));
     write_dword("HooksTip", u32::from(p.hooks_tip));
     write_dword("KeepStats", u32::from(p.keep_stats));
     write_dword("Mqtt", u32::from(p.mqtt));

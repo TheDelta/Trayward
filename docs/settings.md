@@ -1183,3 +1183,22 @@ right away. Details: [Update check](how-it-works.md#update-check).
 The folder `trayward.exe` is in. **Open** shows it there in Explorer, for replacing it with a newer
 version (exit Trayward first: right-click → Exit) or for moving it. Moved, it only needs to be
 started once from its new place: "Start with Windows" and the hooks then point there by themselves.
+
+### Log
+
+How much Trayward writes to its log file, `trayward.log`, for finding out what went wrong:
+
+- **Off:** nothing.
+- **Errors** (the default): what failed (the usage, MQTT, a push, the web companion …) or takes far
+  too long (the system monitor's readings on a busy PC), once until it changes, and crashes with
+  their place in the code.
+- **Info:** also what works again, and tools given up on because they didn't finish.
+- **Debug:** also each time the usage is asked for, and each tool Trayward runs to read something
+  (`git`, `glab`, `gh`, `gpg`, `wsl`) with how long it took.
+
+Unless it's off, each start and end is written too, and a start says when the run before it didn't
+end properly. The file is next to `trayward.exe`, or in `%LOCALAPPDATA%\Trayward` when that folder
+can't be written to. **Open** shows it. It holds no tokens, sessions' names, projects or texts; an
+error can name a server you set up, and is in the app's language where the settings show it too. A full log (1 MB) becomes `trayward.old.log`, replacing the one
+before. Nothing is sent anywhere: to report a problem, look through it and attach what matters.
+Details: [Log](how-it-works.md#log).

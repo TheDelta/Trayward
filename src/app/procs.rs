@@ -23,7 +23,7 @@ use crate::stats_window::{self, StatsWindow};
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, post_boxed};
 use crate::{
-    codex, collector, copilot, extensions, forge, i18n, mailbox, menu, settings, store, theme, tip, tracking, uia,
+    codex, collector, copilot, extensions, forge, i18n, log, mailbox, menu, settings, store, theme, tip, tracking, uia,
     usage,
 };
 use std::collections::{HashMap, VecDeque};
@@ -73,6 +73,12 @@ pub fn run() {
     // SAFETY: process start-up: single-instance mutex, COM, window classes, windows.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // First of all, so what goes wrong from here on is logged. The demo keeps none.
+        if !crate::demo::active() {
+            let by_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+            let folders: Vec<PathBuf> = by_exe.into_iter().chain(trayward_core::os::data_dir()).collect();
+            log::start(&folders, settings::prefs().log, super::ABOUT);
+        }
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         for (class, proc_, style) in [
@@ -100,6 +106,8 @@ pub fn run() {
         let Ok(ctl) =
             CreateWindowExW(WS_EX_TOOLWINDOW, control_class(), APP_NAME, WS_POPUP, 0, 0, 0, 0, None, None, None, None)
         else {
+            log::error("app", "its window couldn't be made, so it can't run");
+            log::end();
             return;
         };
 
@@ -344,6 +352,7 @@ pub fn run() {
             app.save();
             app.writer.flush();
         }
+        log::end();
     }
 }
 
@@ -465,8 +474,10 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(1)
         }
         WM_ENDSESSION => {
+            // 0: the shutdown was called off, and Trayward runs on (and logs on).
             if wp.0 != 0 {
                 flush_state();
+                log::end();
             }
             LRESULT(0)
         }

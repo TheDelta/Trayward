@@ -751,6 +751,10 @@ impl App {
                 let exe = std::env::current_exe().ok();
                 exe.as_deref().and_then(std::path::Path::parent).map(|d| d.display().to_string()).unwrap_or_default()
             },
+            log_file: match crate::demo::active() {
+                true => Some(format!(r"{DEMO_EXE_DIR}\{}", crate::log::NAME)),
+                false => crate::log::path().map(|p| p.display().to_string()),
+            },
             taskbars: self.widget_options.taskbars,
             chosen: self.widget_options.chosen.clone(),
             displays: self

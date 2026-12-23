@@ -24,6 +24,7 @@ mode) and your MQTT broker.
 - [Away mode](#away-mode)
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
 - [Update check](#update-check)
+- [Log](#log)
 - [Taskbar placement](#taskbar-placement)
 - [Source code map](#source-code-map)
 
@@ -1661,6 +1662,35 @@ On Linux it's the same check (`core/src/update.rs`: when it's due, what it says)
 the General page. There the release shows as the flyout's last lines, in the tooltip and in the menu,
 and a notification tells about it once per version.
 
+## Log
+
+`trayward.log` (`core/src/log.rs`), next to the exe or, when that folder can't be written to, in
+Trayward's data folder; how much is in Settings → About → Log (`LogLevel`, Errors by default). The
+Windows app only: the demo, the hook mode and the Linux app keep none.
+
+- **A line** is the time (UTC), its kind, the part it's about and what happened:
+  `2026-12-23T13:45:34.120Z ERROR usage: RateLimited`. Tokens (`forge::redact`) and the
+  home folder's path are taken out, and what's too long is cut; whoever logs something leaves out
+  sessions' names, projects and texts.
+- **A failure that repeats** (`log::state`) is logged once, and again only when it changes or, with
+  Info, when it works again. Switching something off is neither (`log::forget`).
+- **`glab` and `gh`:** a host a session's project is on, or Trayward has a token for, has no working
+  login or gives no answer. Which host, and what it said, stays out: it can name projects.
+- **Crashes:** a panic is logged with its place in the code and the kind of panic, not the text it
+  stumbled over, before the process ends. Each run writes `START` first and `END` last; a start that
+  finds the last run without its `END` says so (a log begun because the one before was full has a
+  `START … goes on` for the run it continues). That also covers what Trayward can't log itself:
+  a crash in a system library, or being ended by the system or in Task Manager.
+- **A shutdown** writes `END` only once Windows really ends the session: it can be called off, and
+  then the run goes on.
+- **The system monitor** says when reading the GPU or the disk takes over 3 seconds, while it's
+  still at it, and when Windows gives no value at all.
+- **Written on a thread of its own**, so nothing waits for the disk; ending waits (a second at
+  most) until everything is written. At 1 MB the file becomes `trayward.old.log`; while a program
+  keeps it from being renamed it grows to 2 MB, and then starts over.
+- **Two Windows users** who run the same exe at once share its log: a start can then take the other's
+  run for one that didn't end properly.
+
 ## Taskbar placement
 
 Windows 11 has no supported way to add things to the taskbar. The widget is a small transparent
@@ -1799,6 +1829,7 @@ The core, in `core/src/`:
 | `i18n.rs`          | English and German: the language; the core's German in `i18n/de.rs`                                                                                   |
 | `fuzzing.rs`       | The fuzzer's entry points (`fuzz/`): every parser of outside input                                                                                    |
 | `docs.rs`          | Where the docs' headings are on GitHub: the settings' help, on both systems                                                                           |
+| `log.rs`           | The log file: levels, each run's start and end, crashes, nothing private in it                                                                        |
 | `stats.rs`         | Statistics from transcripts, prices, disk usage                                                                                                       |
 | `setup.rs`         | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                                                      |
 | `keep.rs`          | Kept statistics: sessions' numbers after Claude Code deletes their transcripts                                                                        |

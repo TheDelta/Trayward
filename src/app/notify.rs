@@ -398,6 +398,7 @@ impl App {
             .flatten()
             .map(|b| crate::mqtt::Broker { password: settings::mqtt_password(), ..b });
         if self.mqtt.configure(broker) {
+            crate::log::forget("mqtt");
             self.mqtt_status = None;
             self.publish_mqtt_state();
         }

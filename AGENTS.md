@@ -200,6 +200,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   transcripts.rs     incremental transcript reading (title, model, tokens, agents, watchers)
   jsonl.rs           append-only JSON-lines files, read as they grow (transcripts, Copilot's events)
   live.rs            the live view's feed of one transcript, and the thread that reads it while it's open
+  log.rs             the log file (trayward.log): levels, each run's start and end, panics, nothing private in it
   rich.rs            Markdown for the live view: pulldown-cmark's events into blocks and styled spans; images
                      as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
@@ -452,6 +453,10 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
 - **The demo shows nothing of the user's**, not even in the settings it starts with:
   addresses (MQTT broker, push service) read through `settings::private_string`, and its
   control window has its own class, so hooks of real sessions never reach it.
+- **The log** (`log.rs`, docs/how-it-works.md "Log"): what can fail says so through `log::state`
+  or `log::outcome` (once until it changes) or `log::error`. It's on (Errors) by default, unlike
+  other new settings: a crash is only worth something in the log the first time it happens. Never a session's
+  name, a project, a path in one or a text: errors that could hold one are logged by their kind.
 - **The state file must stay readable by newer versions:** every stored struct takes a
   missing field as its default (`#[serde(default)]`), and `store::load` keeps what it can
   read of a damaged file, setting the file aside as `state.bad.json`.

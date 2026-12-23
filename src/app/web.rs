@@ -332,7 +332,18 @@ impl App {
             self.log_web(entry);
         }
         match report {
-            Report::State(state) => self.web_state = state,
+            Report::State(state) => {
+                use crate::web::companion::Phase;
+                match &state.phase {
+                    // As in the code, in no language.
+                    Phase::Failed(failure) => crate::log::state("web", Some(&format!("{failure:?}"))),
+                    Phase::Listening(_) => crate::log::state("web", None),
+                    // Not listening (yet): nothing that works again.
+                    Phase::Starting | Phase::NoNetwork => {}
+                    Phase::Off => crate::log::forget("web"),
+                }
+                self.web_state = state;
+            }
             Report::Devices(devices) => {
                 self.web_devices = devices;
                 self.save();

@@ -441,5 +441,6 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
+- **The log file** (Settings → About → Log on Windows).
 
 What comes when is in the [roadmap](../ROADMAP.md).

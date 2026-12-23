@@ -518,7 +518,7 @@ cargo build --release
 | Mailbox           | Off by default · its folder: found, or pasted                                                                                                                                                                                                                                                |
 | Web companion     | Experimental, off by default · where it listens and its port · pair a phone (QR code) · the paired devices (remove one or all) · the certificate (new, or forget everything)                                                                                                                 |
 | Custom extensions | Off by default · the folder your programs write to · each extension found, switched on one by one                                                                                                                                                                                            |
-| About             | Version and the update check · where the exe is · who made it · source code, report a problem                                                                                                                                                                                                |
+| About             | Version and the update check · where the exe is · the log file · who made it · source code, report a problem                                                                                                                                                                                 |
 
 Every setting has a **?** after its name: rest the mouse on it for a short explanation,
 click it for the full one in the [settings help](docs/settings.md).
@@ -562,17 +562,19 @@ of its own.
   name), and what you switch on: the sessions' repositories (`.git`: branch and remote for
   merge requests, the last signed commit for the GPG timer), your git and GnuPG settings
   for the GPG timer, the mailbox folder and your own extensions' files. All read-only.
-- **Writes** only its own folder `%LOCALAPPDATA%\Trayward` (its state `state.json`, kept
+- **Writes** its own folder `%LOCALAPPDATA%\Trayward` (its state `state.json`, kept
   statistics in `kept` while **Keep statistics** is on (with the starts of your prompts and the
   commands that ran), and the folder `extensions` once
   your own extensions are switched on, with what you pick for the options they offer), with the web companion on its certificates and keys (in
   your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the
   GitLab and GitHub tokens you gave it (in Windows Credential Manager, as `trayward:gitlab:<host>`
   and `trayward:github:<host>`), the "Start with Windows" entry, CSV files you export (to Downloads), the demo's made-up data
-  (`%TEMP%\trayward-demo`), and (only if you turn on Claude Code hooks) its own hook entries
+  (`%TEMP%\trayward-demo`), its log `trayward.log` next to the exe, or in its own folder when that one can't be written to,
+  and the full one before it, `trayward.old.log` (failures and crashes, without
+  tokens, sessions' names or texts; Settings → About → Log switches it off), and (only if you turn on Claude Code hooks) its own hook entries
   in `~/.claude/settings.json`. Turning them off removes exactly those entries.
 - **Starts** VS Code (to open a session), Explorer (to show a folder, only one on a
-  drive or in WSL), your browser (for a link you click), `wsl.exe` (to list running
+  drive or in WSL), your browser (for a link you click), your text editor (for the log), `wsl.exe` (to list running
   distributions and, for a session in WSL you switch to, send text or answer from your phone, to
   find its terminal), `glab` and `gh` (if you switch merge requests on; `gh` also for
   Copilot's monthly limit) and, for the GPG timer, `git`, `gpg`, `gpgconf` and

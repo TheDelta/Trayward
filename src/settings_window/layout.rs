@@ -601,9 +601,30 @@ impl Layout<'_> {
         select: Select,
         options: &[(String, Action, bool)],
     ) -> Result<f32> {
+        self.select_and_button_card(y, h, title, desc, select, options, None)
+    }
+
+    /// A card `h` high with a drop-down list on the right and, in front of it, a button of its own (if any).
+    #[allow(clippy::too_many_arguments, reason = "a card's place, height, texts, list and button")]
+    pub(super) fn select_and_button_card(
+        &mut self,
+        y: f32,
+        h: f32,
+        title: &str,
+        desc: &str,
+        select: Select,
+        options: &[Choice],
+        button: Option<Choice>,
+    ) -> Result<f32> {
         let bw = self.select_w(options)?;
-        let (x, y, w) = self.card(y, h, title, desc, false, bw)?;
-        self.select_box(x + w - 18.0 - bw, y + h / 2.0, (bw, 30.0), select, options, None)?;
+        let before = match &button {
+            Some((label, action, _)) => self.button_w(label, action)? + BUTTON_SPACE,
+            None => 0.0,
+        };
+        let (x, y, w) = self.card(y, h, title, desc, false, bw + before)?;
+        let (bx, cy) = (x + w - 18.0 - bw, y + h / 2.0);
+        self.buttons(bx - before, cy, button.as_slice())?;
+        self.select_box(bx, cy, (bw, 30.0), select, options, None)?;
         Ok(h + GAP)
     }
 

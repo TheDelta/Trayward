@@ -20,6 +20,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Later
 
+- **The log on Linux:** the core's (`log.rs`) is there; the Linux app would start it and get the
+  setting on its General page.
 - **Code signing:** a signed exe, so SmartScreen doesn't warn and Smart App Control doesn't block
   it.
 - **Published packages**, so Trayward installs and updates with the system's own tools (each

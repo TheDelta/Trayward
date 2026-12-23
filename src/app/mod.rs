@@ -64,6 +64,8 @@ fn control_class() -> PCWSTR {
 const APP_NAME: PCWSTR = w!("Trayward");
 /// This version (`Cargo.toml`). The core is told: its own `Cargo.toml` hasn't got it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What runs, for the log.
+const ABOUT: &str = concat!("Trayward ", env!("CARGO_PKG_VERSION"), ", Windows");
 
 /// The folder the demo says trayward.exe is in (Settings → About): where the README
 /// suggests putting it, for a user who isn't anyone.
@@ -641,6 +643,7 @@ impl App {
             Event::TipDue => self.show_tip(),
             Event::Pushed(r) => {
                 use settings_window::{Status, Tone};
+                crate::log::outcome("push", &r.1);
                 let status = match *r {
                     (true, Ok(())) => Some(Status::new(Tone::Good, i18n::t("Sent: have a look at your phone"))),
                     (_, Err(e)) => Some(Status::bad(i18n::f("Not sent: {0}", &[&e]))),
@@ -680,6 +683,7 @@ impl App {
                 }
             }
             Event::MqttStatus(s) => {
+                crate::log::outcome("mqtt", &s);
                 self.mqtt_status = Some(*s);
                 self.refresh_settings();
             }
@@ -697,6 +701,7 @@ impl App {
             Event::Update(r) => {
                 self.update_checking = false;
                 self.update_checked = Some(now());
+                crate::log::outcome("update", &r);
                 match *r {
                     Ok(u) => {
                         self.update = u;
@@ -807,6 +812,13 @@ impl App {
                 self.refresh_views();
             }
             Event::CopilotQuota(result) => {
+                match &result {
+                    // Not what GitHub says: it can name the account.
+                    Err(_) => crate::log::state("copilot", Some("gh gave no monthly limit")),
+                    Ok(Some(_)) => crate::log::state("copilot", None),
+                    // Switched off, or no plan with a limit.
+                    Ok(None) => crate::log::forget("copilot"),
+                }
                 // A failed try keeps the last numbers; the settings say why.
                 match result {
                     Ok(quota) => {
@@ -1273,6 +1285,19 @@ impl App {
 
     fn on_fetched(&mut self, r: Fetched) {
         self.fetching = false;
+        let why = match &r.usage {
+            // Not used on this PC: nothing is wrong.
+            Ok(_) | Err(FetchError::NotUsed) => None,
+            // How long to wait changes each time: it's the same failure.
+            Err(FetchError::RateLimited(_)) => Some("RateLimited".to_string()),
+            // As in the code, in no language.
+            Err(e) => Some(format!("{e:?}")),
+        };
+        crate::log::state("usage", why.as_deref());
+        crate::log::debug("usage", || match &r.usage {
+            Ok(_) => "asked, answered".to_string(),
+            Err(e) => format!("asked, failed: {e:?}"),
+        });
         let asked = if r.plan_tried { refresh::Plan::Asked(r.plan) } else { refresh::Plan::NotAsked };
         let wait = self.refresh.fetched(&r.usage, asked, &mut self.plan, &mut self.history, self.interval, now());
         match r.usage {

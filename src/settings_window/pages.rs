@@ -28,6 +28,8 @@ const COMPACT_CARD_H: f32 = 49.0;
 const EXTENSION_CARD_H: f32 = 42.0;
 /// The Providers page's cards: up to seven.
 const PROVIDERS_CARD_H: f32 = 56.0;
+/// The About page's cards: six of them, and the note below.
+const ABOUT_CARD_H: f32 = 52.0;
 /// The Taskbar page's cards: six of them, and the displays below.
 const TASKBAR_CARD_H: f32 = 48.0;
 
@@ -519,6 +521,7 @@ pub(super) fn render<'a>(
             }
         }
         page::ABOUT => {
+            const H: f32 = ABOUT_CARD_H;
             let version = crate::app::VERSION;
             // "Version … is out" (blue), or how the check went.
             l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
@@ -526,9 +529,10 @@ pub(super) fn render<'a>(
             let mut options: Vec<_> =
                 m.update.iter().map(|u| ("Download".to_string(), Action::Open(u.url.clone()), true)).collect();
             options.push(("Check now".to_string(), Action::CheckNow, false));
-            y += l.buttons_card(y, &format!("Trayward {version}"), &desc, &options)?;
-            y += l.toggle_card(
+            y += l.buttons_card_h(y, H, &format!("Trayward {version}"), &desc, &options)?;
+            y += l.toggle_card_h(
                 y,
+                H,
                 "Check for updates",
                 "Once a day, asks GitHub for the newest release",
                 p.update_check,
@@ -536,17 +540,18 @@ pub(super) fn render<'a>(
             )?;
             // The exe's folder (a long one shows in full on hover); Open selects the exe in it.
             let options = [("Open".to_string(), Action::ShowExe, false)];
-            y += l.buttons_card(y, "Location", &m.exe_dir, &options)?;
+            y += l.buttons_card_h(y, H, "Location", &m.exe_dir, &options)?;
+            y += log_card(&mut l, y, H, m)?;
             let repo = crate::update::REPO_URL;
             let options = [("Open".to_string(), Action::Open(AUTHOR_URL.into()), false)];
-            y += l.buttons_card(y, &crate::i18n::f("Made by {0}", &[&AUTHOR]), "github.com/TheDelta", &options)?;
+            y += l.buttons_card_h(y, H, &crate::i18n::f("Made by {0}", &[&AUTHOR]), "github.com/TheDelta", &options)?;
             let options = [
                 ("Open".to_string(), Action::Open(repo.into()), false),
                 ("Report a problem".to_string(), Action::Open(format!("{repo}/issues/new/choose")), false),
                 // The licenses of the crates this version is built from, with its release.
                 ("Licenses".to_string(), Action::Open(crate::update::licenses_url(crate::app::VERSION)), false),
             ];
-            y += l.buttons_card(y, "Source code", "On GitHub · MIT license", &options)?;
+            y += l.buttons_card_h(y, H, "Source code", "On GitHub · MIT license", &options)?;
             let note = l.g.wrapped(
                 t("Trayward is an independent project: not made by, affiliated with or endorsed by Anthropic, OpenAI, GitHub, Microsoft, GitLab or anyone else whose products it works with. Claude, Codex, Copilot and all other names and logos are trademarks of their owners."),
                 12.0,
@@ -1011,6 +1016,34 @@ pub(super) fn language_card(l: &mut Layout, y: f32, h: f32, p: &settings::Prefs)
     l.select_card_h(y, h, "Language", "System: Windows' display language", Select::Language, &options)
 }
 
+/// The Log card (About): how much is logged, and Open, which shows the file. A list instead of joined
+/// segments: next to Open they'd leave the file's path no room.
+fn log_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    use crate::log::Level;
+    let options = Level::ALL.map(|level| {
+        let name = match level {
+            Level::Off => "Off",
+            Level::Errors => "Errors",
+            Level::Info => "Info",
+            Level::Debug => "Debug",
+        };
+        (name.to_string(), Action::LogLevel(level), m.prefs.log == level)
+    });
+    // The path only when it isn't the folder the Location card shows.
+    let desc = match m.log_file.as_deref() {
+        Some(file) if std::path::Path::new(file).parent() == Some(std::path::Path::new(&m.exe_dir)) => {
+            "In trayward.log, next to trayward.exe"
+        }
+        Some(file) => file,
+        None => {
+            l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
+            "No folder it can be written to"
+        }
+    };
+    let open = m.log_file.as_ref().map(|_| ("Open".to_string(), Action::OpenLog, false));
+    l.select_and_button_card(y, h, "Log", desc, Select::Log, &options, open)
+}
+
 /// The Away page's card with a push service's priority for each kind of push: a
 /// drop-down list each for "needs you", "done" and "cache runs out", Default (none
 /// sent) and then the priorities the service takes.
@@ -1397,6 +1430,24 @@ mod tests {
 "
             )
         );
+    }
+
+    /// The Log card says where the file is, and has no Open when there's no place for one.
+    #[test]
+    fn the_log_card_says_where_the_file_is() {
+        i18n::set(Choice::English);
+        let shown = |file: Option<&str>| {
+            let m = Model { log_file: file.map(Into::into), ..model() };
+            let hits = render(None, &m, page::ABOUT, None, None, None, None).unwrap().hits;
+            gfx::take_cut();
+            let list = hits.iter().find(|h| h.action == Action::Select(Select::Log)).unwrap().desc.clone();
+            (list.help, list.value, hits.iter().any(|h| h.action == Action::OpenLog))
+        };
+        let by_exe = shown(Some(r"C:\Users\you\AppData\Local\Programs\Trayward\trayward.log"));
+        assert_eq!(by_exe, ("In trayward.log, next to trayward.exe".into(), "Errors".into(), true));
+        let elsewhere = r"C:\Users\you\AppData\Local\Trayward\trayward.log";
+        assert_eq!(shown(Some(elsewhere)).0, elsewhere);
+        assert_eq!(shown(None), ("No folder it can be written to".into(), "Errors".into(), false));
     }
 
     /// Lays out and draws a page into memory, as the window paints it. What's drawn

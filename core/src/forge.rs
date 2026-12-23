@@ -747,6 +747,7 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
     }
     let asked_hosts: Vec<(Forge, String)> = hosts.keys().cloned().collect();
     let mut snap = Snapshot { tools: logins.tools(&asked_hosts), ..Default::default() };
+    let mut silent = Vec::new();
     for ((forge, host), list) in hosts {
         if forge == Forge::GitLab && !logins.check(forge, &host).ok {
             continue;
@@ -760,7 +761,10 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
         }
         let ask =
             |q: &str| run_for(forge, &host, &["api", "graphql", "--hostname", &host, "-f", &format!("query={q}")]);
-        let Some((branches, mine)) = ask_in_parts(forge, &asked, ask) else { continue };
+        let Some((branches, mine)) = ask_in_parts(forge, &asked, ask) else {
+            silent.push(forge);
+            continue;
+        };
         for (folder, path, branch) in &list {
             let i = asked.iter().position(|(p, b)| p == path && b == branch).unwrap_or(0);
             if let Some(Some((change, checks))) = branches.get(i) {
@@ -777,8 +781,29 @@ fn fetch(folders: &[String], logins: &mut Logins) -> Snapshot {
         let projects: Vec<&str> = list.iter().map(|(_, path, _)| path.as_str()).collect();
         snap.mine.extend(mine.into_iter().filter(|c| in_projects(c, &projects)));
     }
+    for forge in [Forge::GitLab, Forge::GitHub] {
+        match trouble(forge, &snap.tools, &asked_hosts, &silent) {
+            None if !asked_hosts.iter().any(|(f, _)| *f == forge) => {}
+            why => crate::log::state(program(forge), why),
+        }
+    }
     sort_mine(&mut snap.mine);
     snap
+}
+
+/// What the log says of a forge's tool, if anything is wrong: a host in `asked` (the sessions'
+/// projects are there) or with Trayward's token has no working login, or one of its hosts gave no
+/// answer (`silent`). Not which host, nor what it said: that can name the user's own projects.
+fn trouble(forge: Forge, tools: &Tools, asked: &[(Forge, String)], silent: &[Forge]) -> Option<&'static str> {
+    let tool = match forge {
+        Forge::GitLab => &tools.glab,
+        Forge::GitHub => &tools.gh,
+    };
+    let needed = |h: &Host| h.token || asked.iter().any(|(f, name)| *f == forge && name.eq_ignore_ascii_case(&h.name));
+    if tool.hosts.iter().any(|h| !h.ok && needed(h)) {
+        return Some("no working login on a host a session's project is on, or Trayward has a token for");
+    }
+    silent.contains(&forge).then_some("a host gave no answer about merge or pull requests")
 }
 
 /// Asks a host (`ask` runs a query) for `asked`'s branches in parts: many sessions'
@@ -794,13 +819,14 @@ fn ask_in_parts(
         match ask(&query(forge, part, n == 0))
             .and_then(|a| serde_json::from_str::<Value>(&a).map_err(|e| e.to_string()))
         {
-            Ok(answer) => {
+            // (Without `data` it's an error: a token that was revoked, a host that's down.)
+            Ok(answer) if answer["data"].is_object() => {
                 let (b, m) = parse(forge, &answer, part.len());
                 branches.extend(b);
                 mine.extend(m);
                 answered = true;
             }
-            Err(_) => branches.extend(std::iter::repeat_n(None, part.len())),
+            _ => branches.extend(std::iter::repeat_n(None, part.len())),
         }
     }
     answered.then_some((branches, mine))
@@ -853,10 +879,12 @@ pub fn spawn(
                     (true, true) => crate::demo::forge(&list),
                     (true, false) => fetch(&list, &mut logins),
                     // Off: nothing is run; only whether the tools are there is told.
-                    (false, demo) => Snapshot {
-                        tools: if demo { crate::demo::tools(false) } else { Tools::found() },
-                        ..Default::default()
-                    },
+                    (false, demo) => {
+                        crate::log::forget("glab");
+                        crate::log::forget("gh");
+                        let tools = if demo { crate::demo::tools(false) } else { Tools::found() };
+                        Snapshot { tools, ..Default::default() }
+                    }
                 };
                 asked_at = Some(Instant::now());
                 // Asked to (a token was pasted or removed): told even when nothing changed.
@@ -1307,6 +1335,24 @@ mod tests {
         assert_eq!(mine.len(), 1);
         // Nothing answered at all: nothing to show for the host.
         assert!(ask_in_parts(Forge::GitHub, &asked, |_| Err("no login".into())).is_none());
+        let revoked = json!({"message": "Bad credentials", "status": "401"}).to_string();
+        assert!(ask_in_parts(Forge::GitHub, &asked, |_| Ok(revoked.clone())).is_none());
+    }
+
+    /// The log hears of what the sessions' projects need, not of a tool that's only installed.
+    #[test]
+    fn says_what_is_wrong_with_a_tool() {
+        let host = |name: &str, ok, token| Host { name: name.into(), ok, token, expires: None };
+        let gh = |hosts| Tools { gh: Tool { hosts, ..Tool::default() }, ..Tools::default() };
+        let asked = [(Forge::GitHub, "GitHub.com".to_string())];
+        let (none, own) = (gh(vec![host(GITHUB, false, false)]), gh(vec![host(GITHUB, false, true)]));
+        assert_eq!(trouble(Forge::GitHub, &none, &[], &[]), None, "installed, but not needed");
+        assert!(trouble(Forge::GitHub, &none, &asked, &[]).is_some_and(|why| why.starts_with("no working login")));
+        assert!(trouble(Forge::GitHub, &own, &[], &[]).is_some(), "Trayward's token doesn't work");
+        assert_eq!(trouble(Forge::GitLab, &none, &asked, &[]), None);
+        let fine = gh(vec![host(GITHUB, true, false)]);
+        assert_eq!(trouble(Forge::GitHub, &fine, &asked, &[Forge::GitLab]), None);
+        assert!(trouble(Forge::GitHub, &fine, &asked, &[Forge::GitHub]).is_some_and(|why| why.contains("no answer")));
     }
 
     #[test]

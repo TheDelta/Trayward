@@ -98,15 +98,20 @@ impl trayward_core::sysmon::Sampler for Sampler {
             let now = cpu_times();
             out.cpu = self.cpu.zip(now).and_then(|(a, b)| busy_percent(a, b));
             self.cpu = now;
+            log_reading("monitor (CPU)", now.is_some());
         }
         if bits & RAM != 0 {
-            if let Some((used, total)) = memory() {
+            let memory = memory();
+            log_reading("monitor (memory)", memory.is_some());
+            if let Some((used, total)) = memory {
                 out.ram = Some((used / total * 100.0) as f32);
                 out.ram_bytes = Some((used, total));
             }
         }
         if bits & NET != 0 {
-            if let Some(adapters) = net_bytes() {
+            let adapters = net_bytes();
+            log_reading("monitor (network)", adapters.is_some());
+            if let Some(adapters) = adapters {
                 let now = Instant::now();
                 if let Some((then, before)) = &self.net {
                     let secs = now.duration_since(*then).as_secs_f64().max(0.1);
@@ -132,10 +137,12 @@ impl trayward_core::sysmon::Sampler for Sampler {
             q.collect();
             if bits & DISK != 0 {
                 out.disk = q.disk_busy();
+                log_reading("monitor (disk counters)", out.disk.is_some());
                 (out.disk_read, out.disk_write) = q.disk_rates();
             }
             if bits & GPU != 0 {
                 out.gpu = q.gpu_busy();
+                log_reading("monitor (GPU counters)", out.gpu.is_some());
                 let cards = self.cards.get_or_insert_with(video_cards);
                 out.vram = q.vram().and_then(|items| main_vram(&items, cards));
             }
@@ -144,6 +151,11 @@ impl trayward_core::sysmon::Sampler for Sampler {
         }
         out
     }
+}
+
+/// For the log: whether Windows gave a value.
+fn log_reading(area: &str, there: bool) {
+    trayward_core::log::state(area, (!there).then_some("Windows gives no value"));
 }
 
 fn filetime(t: windows::Win32::Foundation::FILETIME) -> u64 {
