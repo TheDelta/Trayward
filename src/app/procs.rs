@@ -850,20 +850,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             dispatch(Event::StatsPaint);
             LRESULT(0)
         }
@@ -987,20 +974,7 @@ unsafe extern "system" fn live_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             live(Input::Resized);
             LRESULT(0)
         }
@@ -1087,26 +1061,27 @@ unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             pair(Input::Paint);
             LRESULT(0)
         }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+/// WM_DPICHANGED: the window takes the rectangle Windows suggests (none when another program
+/// posted the message).
+fn take_suggested(hwnd: HWND, lp: LPARAM) {
+    if lp.0 == 0 {
+        return;
+    }
+    // SAFETY: for WM_DPICHANGED, lParam (not null) points to the suggested window rectangle.
+    let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+    // SAFETY: our own window.
+    let _ = unsafe {
+        SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)
+    };
 }
 
 unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1239,20 +1214,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             // Its text fields too: they are windows of their own, at the old size.
             dispatch(Event::SettingsRescale);
             LRESULT(0)
