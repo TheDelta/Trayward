@@ -280,6 +280,15 @@ fn line_time(line: &str) -> Option<i64> {
     crate::timefmt::parse_rfc3339(rest.split('"').next()?)
 }
 
+/// A count of tokens in an agent's file, 0 when there's none: no more than any model takes, so
+/// that a damaged number doesn't overflow what it's added to.
+pub(crate) fn token_count(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0).min(1 << 32)
+}
+
+/// The longest a prompt cache can last that's taken as one.
+const CACHE_TTL_MAX: i64 = 24 * 3600;
+
 /// A time as Claude Code writes it (`"1h"`, `"5m"`), in seconds: a request's cache lifetime
 /// (`promptCacheRequested`), when a monitor expires.
 fn duration_secs(s: &str) -> Option<i64> {
@@ -445,7 +454,7 @@ impl Parser {
             }
         });
         if ttl.is_some() && newest {
-            self.cache_ttl = ttl;
+            self.cache_ttl = ttl.map(|t| t.min(CACHE_TTL_MAX));
         }
         if let Some(model) = m["model"].as_str().filter(|s| s.starts_with("claude") && newest) {
             self.model = Some(model.to_string());
@@ -456,7 +465,7 @@ impl Parser {
         }
         let u = &m["usage"];
         if u.is_object() {
-            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            let n = |k: &str| token_count(&u[k]);
             if newest {
                 self.context_tokens =
                     n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
@@ -592,7 +601,7 @@ impl Parser {
         }
     }
 
-    fn stats(&self) -> Stats {
+    pub(crate) fn stats(&self) -> Stats {
         Stats {
             title: self.custom_title.clone().or_else(|| self.ai_title.clone()),
             model: self.model.clone(),
@@ -1301,6 +1310,17 @@ mod tests {
         assert_eq!((duration_secs("30s"), duration_secs("5d")), (Some(30), None));
         // Numbers too big for the time: none, not an overflow.
         assert_eq!(duration_secs("9223372036854775807h"), None);
+        // Numbers no transcript has don't overflow what they're added to.
+        let mut p = Parser::default();
+        for id in ["a", "b"] {
+            let max = u64::MAX;
+            p.line(&format!(
+                r#"{{"type":"assistant","timestamp":"2026-11-11T14:10:00Z","promptCacheRequested":"9223372036854775807s","message":{{"id":"{id}","usage":{{"input_tokens":{max},"cache_read_input_tokens":{max},"output_tokens":{max}}}}}}}"#
+            ));
+        }
+        let s = p.stats();
+        assert_eq!((s.context_tokens, s.output_tokens), (2 << 32, 2 << 32));
+        assert_eq!(s.cache_expires_at, Some(1_794_406_200 + CACHE_TTL_MAX));
     }
 
     #[test]
