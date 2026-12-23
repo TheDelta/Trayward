@@ -2206,13 +2206,22 @@ fn buckets(mut hourly: HashMap<i64, Activity>, from: i64, to: i64, offset: Offse
 /// Every week with a prompt or a reply in it, the latest first, summed up like
 /// the overview of that week (Monday 00:00 to Monday 00:00, local time).
 pub fn weeks(roots: &[Source], offset: Offset) -> Vec<crate::alerts::Week> {
+    weeks_until(roots, offset, crate::os::now_ms() / 1000 + DAY)
+}
+
+/// The first week looked at: before Claude Code (2020). A damaged time in a transcript (the
+/// year 1, or 9999) would take thousands of weeks to go through.
+const WEEKS_FROM: i64 = 1_577_836_800;
+
+/// [`weeks`], none that starts after `until`.
+fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alerts::Week> {
     let mut by: HashMap<i64, (u32, Summary)> = HashMap::new();
     for found in transcripts(roots, 0) {
         let Some(s) = found.stats() else { continue };
         let (Some(first), Some(last)) = (s.first_at, s.last_at) else { continue };
         let agents = found.agents();
-        let mut start = crate::alerts::week_of(first, offset);
-        while start <= last {
+        let mut start = crate::alerts::week_of(first.max(WEEKS_FROM), offset);
+        while start <= last.min(until) {
             let end = crate::alerts::next_week(start, offset);
             let mut sum = s.summary(start, end);
             (sum.agent_output, sum.agent_cost) = agent_work(&agents, start, end);
@@ -2901,7 +2910,22 @@ mod tests {
         assert_eq!((with_failed.summary.files_changed, with_failed.summary.files_read), (0, 1));
         assert_eq!(files(&roots, 0, now).len(), 1);
         std::fs::remove_file(&other).unwrap();
-        let all = weeks(&roots, &|_| 0);
+        // Damaged times don't make weeks (nor thousands of steps to them).
+        let damaged = ["0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z"];
+        std::fs::write(&other, damaged.map(|at| assistant(at, at, 1, 0, "") + "\n").concat()).unwrap();
+        let mut asked = 0;
+        let count = std::cell::RefCell::new(&mut asked);
+        weeks_until(
+            &roots,
+            &|_| {
+                **count.borrow_mut() += 1;
+                0
+            },
+            now,
+        );
+        assert!(asked < 10_000, "{asked}");
+        std::fs::remove_file(&other).unwrap();
+        let all = weeks_until(&roots, &|_| 0, now);
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].start, all[0].sessions, all[0].prompts, all[0].tokens), (1_794_182_400, 1, 1, 140));
         assert!((all[0].cost - o.summary.total_cost()).abs() < 1e-9);
