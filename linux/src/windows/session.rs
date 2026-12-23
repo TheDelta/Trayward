@@ -4,7 +4,7 @@
 
 use super::format::{self, count, duration};
 use super::statistics::{self, TOP};
-use crate::i18n::t;
+use crate::i18n::{f, t};
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use trayward_core::stats::{self, SessionData};
@@ -31,8 +31,8 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
 }
 
 /// One session's page: its numbers, when it ran, what it started with, its tools and lists, its
-/// models and subagents, the space its files take, the command that resumes it in its folder (not once its transcript is gone), and its
-/// live view while it runs (`running`; Copilot's have none).
+/// models and subagents, the space its files take, the command that resumes it in its folder (not
+/// once its transcript is gone), and its live view while it runs (`running`; Copilot's have none).
 fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gtk::Widget {
     let content = statistics::content();
     let s = &d.summary;
@@ -53,7 +53,8 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
     about.add(&statistics::row(t("At API prices"), None, &stats::dollars(s.total_cost())));
     about.add(&statistics::row(t("Time working"), None, &duration(s.working_secs())));
     about.add(&statistics::row(t("Tool calls"), None, &count(u64::from(s.tool_calls))));
-    about.add(&statistics::row(t("Errors"), None, &count(u64::from(s.errors))));
+    let errors = statistics::row(t("Errors"), None, &count(u64::from(s.errors)));
+    about.add(&if s.errors > 0 { opens_calls(errors, d, CallFilter::Failed, nav) } else { errors });
     if s.added + s.removed > 0 {
         about.add(&statistics::row(
             t("Lines added and removed"),
@@ -72,12 +73,17 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
         let name = |p: Option<&(i64, u64)>| {
             p.map(|(at, n)| format!("{} · {}", format::when(*at), tokens(*n))).unwrap_or_default()
         };
-        let line = super::charts::line(points, &name(d.context.first()), &name(d.context.last()));
+        let read = d.context.clone();
+        let tip = move |i: usize| {
+            let (at, n) = read.get(i)?;
+            Some(format!("{}\n{}", format::when(*at), f("{0} tokens of context", &[&tokens(*n)])))
+        };
+        let line = super::charts::line(points, tip, &name(d.context.first()), &name(d.context.last()));
         context.add(&statistics::card(&line));
         content.append(&context);
     }
     content.append(&starting(d));
-    content.append(&setup(d));
+    content.append(&statistics::setup("", &stats_text::session_setup_rows(d)));
     if !d.stats.calls.is_empty() {
         content.append(&tools(d, nav));
         content.append(&lists(d, nav));
@@ -104,11 +110,9 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
     if !d.storage.is_empty() {
         let storage = statistics::group(t("Space on disk"));
         for u in &d.storage {
-            storage.add(&statistics::row(
-                &trayward_core::lists::session_file_label(u),
-                None,
-                &stats::bytes(u.size.bytes),
-            ));
+            let label = trayward_core::lists::session_file_label(u);
+            let row = statistics::row(&label, None, &stats::bytes(u.size.bytes));
+            storage.add(&super::reveal::shows(row, &u.path));
         }
         content.append(&storage);
     }
@@ -156,19 +160,6 @@ fn starting(d: &SessionData) -> adw::PreferencesGroup {
     group
 }
 
-/// What a session loaded: skills, MCP servers, agent types, instructions, memory.
-fn setup(d: &SessionData) -> adw::PreferencesGroup {
-    let group = statistics::group(t("Setup"));
-    let rows = stats_text::session_setup_rows(d);
-    if rows.is_empty() {
-        group.add(&statistics::row(t("Not in this transcript."), None, ""));
-    }
-    for (name, value) in &rows {
-        group.add(&statistics::row(name, None, value));
-    }
-    group
-}
-
 /// The tools a session used most, each opening its calls.
 fn tools(d: &SessionData, nav: &adw::NavigationView) -> adw::PreferencesGroup {
     let group = statistics::group(t("Tools"));
@@ -196,19 +187,15 @@ fn lists(d: &SessionData, nav: &adw::NavigationView) -> adw::PreferencesGroup {
     group
 }
 
-/// `row`, opening the session's tool calls that `filter` takes.
+/// `row`, opening the session's tool calls, those `filter` takes shown first.
 fn opens_calls(row: adw::ActionRow, d: &SessionData, filter: CallFilter, nav: &adw::NavigationView) -> adw::ActionRow {
     let (stats, nav) = (d.stats.clone(), nav.clone());
     statistics::opens(row, move || {
-        let (stats, taken) = (stats.clone(), filter.clone());
+        let (stats, filter) = (stats.clone(), filter.clone());
         let title = stats.display_title();
-        let work = move || {
-            let mut calls = stats::session_calls(&stats);
-            calls.retain(|c| taken.takes(&c.call));
-            calls
-        };
-        statistics::push(&nav, &filter.title(), work, move |c: &Vec<stats::CallRow>, _| {
-            super::lists::calls_page(c.clone(), &title)
+        let work = move || stats::session_calls(&stats);
+        statistics::push(&nav, &filter.title(), work, move |c: &Vec<stats::CallRow>, nav| {
+            super::lists::calls_page(c.clone(), &title, &filter, nav)
         });
     })
 }

@@ -44,6 +44,14 @@ pub fn segments(shares: &[f64], width: f64) -> Vec<Option<(f64, f64)>> {
         .collect()
 }
 
+/// Which of `points`, scaled as [`scale`] does across `width` pixels, is nearest to `x`.
+pub fn nearest(points: &[f64], width: f64, x: f64) -> Option<usize> {
+    let (from, to) = (points.first()?, points.last()?);
+    let at = from + x / width.max(1.0) * (to - from).max(1.0);
+    let away = |p: &f64| (p - at).abs();
+    points.iter().enumerate().min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b))).map(|(i, _)| i)
+}
+
 /// How dark a heat cell of `n` is against the busiest `max`: from 0.25 for one, 1 for the busiest.
 pub fn shade(n: u32, max: u32) -> f64 {
     if n == 0 || max == 0 {
@@ -77,6 +85,16 @@ mod tests {
         assert_eq!(slot_at(100.0, 100.0, 4), None);
         assert_eq!(slot_at(-1.0, 100.0, 4), None);
         assert_eq!(slot_at(10.0, 100.0, 0), None);
+    }
+
+    #[test]
+    fn finds_the_point_under_the_pointer() {
+        let at = [1000.0, 1100.0, 2000.0];
+        assert_eq!(nearest(&at, 200.0, 0.0), Some(0));
+        assert_eq!(nearest(&at, 200.0, 25.0), Some(1));
+        assert_eq!(nearest(&at, 200.0, 199.0), Some(2));
+        assert_eq!(nearest(&[5.0], 200.0, 120.0), Some(0));
+        assert_eq!(nearest(&[], 200.0, 10.0), None);
     }
 
     #[test]

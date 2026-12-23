@@ -144,6 +144,7 @@ pub const DE: Table = &[
     ("a session works there", "eine Sitzung arbeitet dort"),
     // From windows/lists.rs:
     ("Search", "Suchen"),
+    ("Show only", "Nur zeigen"),
     ("1 change", "1 Änderung"),
     ("{0} changes", "{0} Änderungen"),
     ("read once", "einmal gelesen"),
@@ -188,6 +189,8 @@ pub const DE: Table = &[
     ("At API prices", "Zu API-Preisen"),
     ("Time working", "Arbeitszeit"),
     ("Errors", "Fehler"),
+    // From windows/reveal.rs:
+    ("Show in its folder", "In seinem Ordner zeigen"),
     // From windows/settings.rs:
     ("Trayward settings", "Trayward-Einstellungen"),
     ("Switched on, an extension adds its page to the list on the left, or its part of the menu.", "Eingeschaltet fügt eine Erweiterung ihre Seite links in die Liste ein, oder ihren Teil des Menüs."),
@@ -213,6 +216,10 @@ pub const DE: Table = &[
     ("Starts Trayward when you log in", "Startet Trayward, wenn du dich anmeldest"),
     ("Start at login couldn't be changed: {0}", "„Beim Anmelden starten“ ließ sich nicht ändern: {0}"),
     // From windows/statistics.rs:
+    ("Replies", "Antworten"),
+    ("Turns", "Runden"),
+    ("How much Claude read before each session's first reply; median {0}", "Wie viel Claude vor der ersten Antwort jeder Sitzung gelesen hat; Median {0}"),
+    ("As of the latest session", "Stand der letzten Sitzung"),
     ("Busiest hours", "Die geschäftigsten Stunden"),
     ("Prompts and replies by weekday and hour", "Prompts und Antworten nach Wochentag und Stunde"),
     ("When Claude wrote", "Wann Claude geschrieben hat"),

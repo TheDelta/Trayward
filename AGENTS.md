@@ -286,7 +286,8 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      the window, General and Extensions; notifications.rs, limits.rs, their pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
-                     welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
+                     welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV;
+                     reveal.rs, a list's file in the file manager; live.rs, a
                      session's live view and its dialog, feed.rs what changes in it; format.rs, its texts)
   flyout.rs          the GNOME extension's flyout as JSON: what Windows' flyout shows, worded here; its clicks
                      are the menu's entries

@@ -57,10 +57,22 @@ pub fn bars(values: Vec<f64>, tips: Vec<String>, first: &str, last: &str) -> gtk
     under(&area, first, last)
 }
 
-/// A line through `points` (x and y as they come, both scaled to the area), and the first and
-/// last point's names under it.
-pub fn line(points: Vec<(f64, f64)>, first: &str, last: &str) -> gtk::Widget {
-    let area = gtk::DrawingArea::builder().content_height(HEIGHT).hexpand(true).build();
+/// A line through `points` (x and y as they come, x growing, both scaled to the area), each with
+/// its tooltip (`tip`, by its place), and the first and last point's names under it.
+pub fn line(
+    points: Vec<(f64, f64)>,
+    tip: impl Fn(usize) -> Option<String> + 'static,
+    first: &str,
+    last: &str,
+) -> gtk::Widget {
+    let area = gtk::DrawingArea::builder().content_height(HEIGHT).hexpand(true).has_tooltip(true).build();
+    let at: Vec<f64> = points.iter().map(|(x, _)| *x).collect();
+    area.connect_query_tooltip(move |area, x, _, _, shown| {
+        let i = super::plot::nearest(&at, f64::from(area.width()), f64::from(x));
+        let Some(text) = i.and_then(&tip) else { return false };
+        shown.set_text(Some(&text));
+        true
+    });
     area.set_draw_func(move |area, cr, width, height| {
         let (w, h) = (f64::from(width), f64::from(height));
         let (r, g, b) = ink(area);

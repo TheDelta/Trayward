@@ -23,6 +23,7 @@ mod mqtt;
 mod notifications;
 mod pages;
 mod plot;
+mod reveal;
 mod session;
 mod settings;
 mod statistics;
