@@ -30,6 +30,7 @@ import changelog  # scripts/changelog.py, next to this script
 
 # x.y.z, then a pre-release like rc.1 (dot-separated identifiers)
 NUMBER = r"(0|[1-9]\d*)"
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 SEMVER = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 # Cargo.toml's [package] table, up to the next table
 PACKAGE = re.compile(r"^\[package\]\n(?:(?!\[).*\n)*(?:(?!\[).+)?", re.M)
@@ -365,7 +366,8 @@ def release_section(text, version):
 def git(root, *args):
     """What `git args` writes in `root`, without the newline at its end; None when it fails."""
     done = subprocess.run(  # noqa: S603  # fixed arguments, no shell
-        ["git", "-C", root, *args],  # noqa: S607  # git from PATH
+        ["git", *args],  # noqa: S607  # git from PATH
+        cwd=root,
         capture_output=True,
         text=True,
         check=False,
@@ -386,7 +388,8 @@ def is_release(root, ref_type, ref_name, before="", message=""):
     release_title = f"chore(release): v{version}"
     if title != release_title and not title.startswith(release_title + " "):
         return False, f"Not a release commit ({title}): nothing to release."
-    if not before or git(root, "cat-file", "-e", before + "^{commit}") is None:
+    # Only a commit's full id: anything else could be an option to git.
+    if not COMMIT.fullmatch(before) or git(root, "cat-file", "-e", before + "^{commit}") is None:
         why = "No previous commit to compare with: nothing to release"
         return False, f"{why} (push a tag to release by hand)."
     if git(root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}") is not None:
@@ -413,6 +416,7 @@ def refused(version, tagged, at_head):
 
 def check_can_release(root, version):
     """Fails, saying why, if `version` can't be released from the commit checked out."""
+    parse(version)
     tagged = git(root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}") is not None
     at_head = (git(root, "tag", "--points-at", "HEAD", "--list", "v*") or "").split()
     why = refused(version, tagged, at_head)

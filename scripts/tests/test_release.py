@@ -138,6 +138,8 @@ class Releases(unittest.TestCase):
         self.assertFalse(self.on_main(before, "chore: bump the version"))
         self.assertFalse(self.on_main(before, title + "0"))
         self.assertFalse(self.on_main(before, ""))
+        for odd in ["", "main", "--help", before[:12]]:
+            self.assertFalse(self.on_main(odd, title), odd)
         # Nothing to compare with: a new branch, or a commit that's gone.
         self.assertFalse(self.on_main("0" * 40, title))
         self.assertFalse(self.on_main("", title))
