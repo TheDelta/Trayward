@@ -355,7 +355,13 @@ pub struct Sessions {
 const HIDDEN_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// Notification types that mean Claude is blocked on the user.
-const NEEDS_INPUT: &[&str] = &["permission_prompt", "elicitation_dialog", "agent_needs_input"];
+const NEEDS_INPUT: &[&str] = &[
+    "permission_prompt",
+    "worker_permission_prompt",
+    "elicitation_dialog",
+    "elicitation_url_dialog",
+    "agent_needs_input",
+];
 
 /// How long a hooked session that went idle waits for its `Stop` hook before
 /// it counts as interrupted rather than done.
@@ -941,6 +947,18 @@ mod tests {
         assert_eq!(headline(&named, Status::Done), "shop is done");
         assert_eq!(headline(&named, Status::NeedsInput), "shop needs you");
         assert_eq!(Status::NeedsInput.label(), "Needs you");
+    }
+
+    /// Every kind of question Claude Code asks: its own permission, a worker's, an MCP server's.
+    #[test]
+    fn every_kind_of_question_needs_the_user() {
+        for kind in NEEDS_INPUT.iter().chain(&["idle_prompt"]) {
+            let mut s = Sessions::default();
+            s.apply(&msg("UserPromptSubmit", 1));
+            s.apply(&HookMessage { notification_type: Some((*kind).into()), ..msg("Notification", 2) });
+            let expected = if *kind == "idle_prompt" { Status::Working } else { Status::NeedsInput };
+            assert_eq!(status(&s), expected, "{kind}");
+        }
     }
 
     /// Every session that changed in one pass is announced (pushed, published), the ones
