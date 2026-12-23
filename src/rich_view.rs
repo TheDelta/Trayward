@@ -30,6 +30,8 @@ const CODE_PAD: f32 = 8.0;
 const CELL_SIZE: f32 = 12.5;
 const CELL_PAD: f32 = 6.0;
 const CELL_MAX: f32 = 260.0;
+/// The narrowest a column gets.
+const CELL_MIN: f32 = 8.0;
 
 /// Where a link's text is drawn (a rectangle per line it's on), and its address.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,7 +119,7 @@ impl Ctx<'_, '_> {
             // Inline code on a light background of its own.
             for &(start, len) in &s.code {
                 for (rx, ry, rw, rh) in t.ranges(start, len) {
-                    c.fill_round_rect(x + rx - 2.0, y + ry, rw + 4.0, rh, 3.0, self.pal.text.with_alpha(0.08));
+                    c.fill_round_rect(x + rx - 2.0, y + ry, rw + 4.0, rh, 3.0, self.pal.wash(self.pal.text, 0.08));
                 }
             }
             let mut colored: Vec<(u32, u32, Color)> =
@@ -159,7 +161,7 @@ impl Ctx<'_, '_> {
         let label_h = label.as_ref().map_or(0.0, |l| l.height + 2.0);
         let h = 6.0 + label_h + t.height + 6.0;
         if let Some(c) = self.c {
-            c.fill_round_rect(x, y, w, h, 6.0, self.pal.text.with_alpha(0.06));
+            c.fill_round_rect(x, y, w, h, 6.0, self.pal.wash(self.pal.text, 0.06));
             c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, self.pal.divider);
             if let Some(l) = &label {
                 c.text(l, x + CODE_PAD, y + 6.0, self.pal.text_dim);
@@ -172,34 +174,41 @@ impl Ctx<'_, '_> {
     /// A table: its columns as wide as their widest cell (up to [`CELL_MAX`]), narrower
     /// in proportion where they don't fit; a cell's text wraps in its column.
     fn table(&self, rows: &[Vec<String>], x: f32, y: f32, w: f32, ink: Color) -> Result<f32> {
-        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if cols == 0 {
+        let all = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if all == 0 {
             return Ok(0.0);
         }
+        // With more columns than there's room for: those that fit, then "…" for the rest.
+        let cols = all.min(((w / (CELL_MIN + 2.0 * CELL_PAD)) as usize).max(1));
+        let cell = |row: &[String], j: usize| -> String {
+            if all > cols && j + 1 == cols { "…".into() } else { row.get(j).cloned().unwrap_or_default() }
+        };
         let weight = |row: usize| if row == 0 { SEMIBOLD } else { NORMAL };
-        let mut widths = vec![1.0f32; cols];
+        let mut widths = vec![CELL_MIN; cols];
         for (r, row) in rows.iter().enumerate() {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = width.max(self.g.text(cell, CELL_SIZE, weight(r), None)?.width.min(CELL_MAX));
+            for (j, width) in widths.iter_mut().enumerate() {
+                *width = width.max(self.g.text(&cell(row, j), CELL_SIZE, weight(r), None)?.width.min(CELL_MAX));
             }
         }
-        let room = (w - cols as f32 * 2.0 * CELL_PAD).max(cols as f32 * 8.0);
+        let room = (w - cols as f32 * 2.0 * CELL_PAD).max(cols as f32 * CELL_MIN);
         let total: f32 = widths.iter().sum();
         if total > room {
-            widths.iter_mut().for_each(|width| *width = (*width * room / total).max(8.0));
+            // Each keeps the least; what's over is shared in proportion, and fills the room exactly.
+            let least = cols as f32 * CELL_MIN;
+            let share = ((room - least) / (total - least)).max(0.0);
+            widths.iter_mut().for_each(|width| *width = CELL_MIN + (*width - CELL_MIN) * share);
         }
         let table_w = widths.iter().sum::<f32>() + cols as f32 * 2.0 * CELL_PAD;
         let mut row_y = y;
         for (r, row) in rows.iter().enumerate() {
             let mut cells = Vec::with_capacity(cols);
             for (j, width) in widths.iter().enumerate() {
-                let cell = row.get(j).map_or("", String::as_str);
-                cells.push(self.g.wrapped(cell, CELL_SIZE, weight(r), *width)?);
+                cells.push(self.g.wrapped(&cell(row, j), CELL_SIZE, weight(r), *width)?);
             }
             let row_h = cells.iter().map(|t| t.height).fold(0.0, f32::max) + 8.0;
             if let Some(c) = self.c {
                 if r == 0 {
-                    c.fill_rect(x, row_y, table_w, row_h, self.pal.text.with_alpha(0.05));
+                    c.fill_rect(x, row_y, table_w, row_h, self.pal.wash(self.pal.text, 0.05));
                 } else {
                     c.fill_rect(x, row_y, table_w, 1.0, self.pal.divider);
                 }
@@ -327,6 +336,28 @@ mod tests {
         let wide = render(None, &theme::DARK, &doc, 0.0, 0.0, 520.0, theme::DARK.text, None).unwrap();
         let narrow = render(None, &theme::DARK, &doc, 0.0, 0.0, 140.0, theme::DARK.text, None).unwrap();
         assert!(narrow > wide);
+    }
+
+    /// More columns than there's room for: those that fit, and nothing past the entry's edge.
+    #[test]
+    fn a_table_with_many_columns_stays_in_its_entry() {
+        let row = |cell: &str| format!("|{}\n", format!(" {cell} |").repeat(40));
+        let doc = rich::parse(&(row("name") + &row("---") + &row("value")));
+        let (x, w, room) = (10, 200, 300);
+        let mut h = 0.0;
+        let px = gfx::testing::offscreen(room, 400, 96.0, |c| {
+            h = render(Some(c), &theme::DARK, &doc, x as f32, 0.0, w as f32, theme::DARK.text, None).unwrap();
+        })
+        .unwrap();
+        assert!(h > 0.0 && gfx::testing::drew(&px));
+        let past = |p: usize| (p % room as usize) > (x + w) as usize;
+        let outside: Vec<usize> = px
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(p, c)| past(*p) && gfx::testing::drew(c))
+            .map(|(p, _)| p % room as usize)
+            .collect();
+        assert_eq!(outside, Vec::<usize>::new());
     }
 
     #[test]

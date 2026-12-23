@@ -494,6 +494,8 @@ pub struct SettingsWindow {
     focus: Option<usize>,
     /// The keyboard was used (the focus ring shows) since the last click.
     keyboard: bool,
+    /// What the mouse button went down on (`Some(None)`: on nothing), until it goes up.
+    pressed: Option<Option<Action>>,
     /// Where each text field comes in the Tab order: before the hit at this index.
     field_at: Vec<(usize, Field)>,
     /// The open drop-down list's chosen option.
@@ -522,6 +524,7 @@ impl SettingsWindow {
             hover: None,
             focus: None,
             keyboard: false,
+            pressed: None,
             field_at: Vec::new(),
             chosen: None,
             form: None,
@@ -788,6 +791,19 @@ impl SettingsWindow {
     /// The mouse is over something to click (not over what only shows something).
     pub fn hovering(&self) -> bool {
         self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| h.desc.kind != hits::Kind::Info)
+    }
+
+    /// The mouse button went down at (`x`, `y`): a click only counts when it goes up on the same.
+    pub fn press(&mut self, x: i32, y: i32) {
+        self.pressed = Some(self.find(x, y).and_then(|i| self.hits.get(i)).map(|h| h.action.clone()));
+    }
+
+    /// The mouse button went up: a [`Self::click`], if it went down on the same area. A file
+    /// picker over the window closes on the second press of a double click, and what comes up
+    /// after it was never meant for this window.
+    pub fn release(&mut self, x: i32, y: i32) -> Option<Action> {
+        let on = self.find(x, y).and_then(|i| self.hits.get(i)).map(|h| h.action.clone());
+        (self.pressed.take()? == on).then(|| self.click(x, y))?
     }
 
     /// What a click at (`x`, `y`) does. A click on a drop-down list opens it;
@@ -1367,6 +1383,16 @@ mod tests {
         w.set_model(Model { dark: false, ..model() });
         assert_eq!(w.model().map(|m| m.dark), Some(false));
         w.paint(window.0);
+        // A click counts when the button went down and up on the same area.
+        let s = scale_of(window.0);
+        let hit = w.hits.iter().find(|h| h.action == Action::Autostart).unwrap();
+        let (x, y) = (((hit.x + 2.0) * s) as i32, ((hit.y + 2.0) * s) as i32);
+        assert_eq!(w.release(x, y), None, "it went down in another window");
+        w.press(-1, -1);
+        assert_eq!(w.release(x, y), None);
+        w.press(x, y);
+        assert_eq!(w.release(x, y), Some(Action::Autostart));
+        assert_eq!(w.release(x, y), None);
         // Its page's extension switched off while its form is open: the form is gone too.
         (w.page, w.form) = (page::MQTT, Some(Form::Broker { tls: false }));
         let off = Prefs { mqtt: false, ..model().prefs };

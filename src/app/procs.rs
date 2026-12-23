@@ -46,10 +46,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetTimer, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
-    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -850,20 +850,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             dispatch(Event::StatsPaint);
             LRESULT(0)
         }
@@ -987,20 +974,7 @@ unsafe extern "system" fn live_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             live(Input::Resized);
             LRESULT(0)
         }
@@ -1087,26 +1061,27 @@ unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             pair(Input::Paint);
             LRESULT(0)
         }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+/// WM_DPICHANGED: the window takes the rectangle Windows suggests (none when another program
+/// posted the message).
+fn take_suggested(hwnd: HWND, lp: LPARAM) {
+    if lp.0 == 0 {
+        return;
+    }
+    // SAFETY: for WM_DPICHANGED, lParam (not null) points to the suggested window rectangle.
+    let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
+    // SAFETY: our own window.
+    let _ = unsafe {
+        SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)
+    };
 }
 
 unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1140,9 +1115,14 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
             LRESULT(1)
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lp);
+            with(|a| a.settings.press(x, y));
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let (x, y) = mouse_pos(lp);
-            if let Some(Some(action)) = with(|a| a.settings.click(x, y)) {
+            if let Some(Some(action)) = with(|a| a.settings.release(x, y)) {
                 settings_click(hwnd, action);
             }
             LRESULT(0)
@@ -1239,20 +1219,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_DPICHANGED => {
-            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window rectangle.
-            let r = unsafe { &*(lp.0 as *const windows::Win32::Foundation::RECT) };
-            // SAFETY: our own window.
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            take_suggested(hwnd, lp);
             // Its text fields too: they are windows of their own, at the old size.
             dispatch(Event::SettingsRescale);
             LRESULT(0)

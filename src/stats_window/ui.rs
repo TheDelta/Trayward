@@ -215,10 +215,10 @@ impl Ui<'_> {
         if let Some(change) = &t.change {
             // Neutral colour: more isn't better or worse by itself.
             let d = self.text(&change.short(), 11.0, false, Some(w - 30.0))?;
-            c.text(&d, tx, y + 16.0 + v.height + l.height, self.pal.text_dim.with_alpha(0.85));
+            c.text(&d, tx, y + 16.0 + v.height + l.height, self.pal.faint(self.pal.text_dim, 0.85));
         }
         if let Some(chev) = chev {
-            let color = if hovered { self.pal.text } else { self.pal.text_dim.with_alpha(0.7) };
+            let color = if hovered { self.pal.text } else { self.pal.faint(self.pal.text_dim, 0.7) };
             c.text(&chev, x + w - 12.0 - chev.width, y + 12.0 + (v.height - chev.height) / 2.0 + 1.0, color);
         }
         if hovered && explained {
@@ -496,7 +496,7 @@ impl Ui<'_> {
             if let Some(c) = self.c {
                 let pal = self.pal;
                 if *selected {
-                    c.fill_round_rect(x, y, w, h, 6.0, pal.accent.with_alpha(0.18));
+                    c.fill_round_rect(x, y, w, h, 6.0, pal.wash(pal.accent, 0.18));
                     c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.accent);
                 } else if hovered {
                     c.fill_round_rect(x, y, w, h, 6.0, pal.row_hover.with_alpha(1.5));
@@ -692,7 +692,7 @@ pub(super) fn failure_row(
     let Some(c) = ui.c else { return Ok(()) };
     let pal = ui.pal;
     if selected {
-        c.fill_round_rect(x, y, w, h, 6.0, pal.crit.with_alpha(0.14));
+        c.fill_round_rect(x, y, w, h, 6.0, pal.wash(pal.crit, 0.14));
     } else if hovered {
         c.fill_round_rect(x, y, w, h, 6.0, pal.row_hover);
     }

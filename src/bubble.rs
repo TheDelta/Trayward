@@ -71,7 +71,7 @@ fn render(c: Option<&Canvas>, m: &Model) -> Result<(f32, f32)> {
     if let Some(c) = c {
         let color = if m.urgent { pal.crit } else { pal.status(m.status) };
         let cy = PAD + head.height / 2.0;
-        c.glow(PAD + 4.0, cy, 9.0, color.with_alpha(0.35));
+        c.glow(PAD + 4.0, cy, 9.0, pal.wash(color, 0.35));
         c.fill_circle(PAD + 4.0, cy, 4.0, color);
         c.text(&head, text_x, PAD, pal.text);
         if let Some(d) = &detail {
@@ -106,7 +106,7 @@ fn render_badge(c: Option<&Canvas>, m: &Model, b: &Badge, pal: &Palette) -> Resu
         c.fill_rect(0.0, 0.0, 3.0, h, tone);
         crate::logo::draw(c, b.forge, PAD, PAD + (head.height - LOGO) / 2.0, LOGO, pal);
         c.text(&head, text_x, PAD, pal.text);
-        c.fill_round_rect(text_x, line_y, pill_w, pill_h, pill_h / 2.0, tone.with_alpha(0.18));
+        c.fill_round_rect(text_x, line_y, pill_w, pill_h, pill_h / 2.0, pal.wash(tone, 0.18));
         c.text(&pill, text_x + 7.0, line_y + 2.0, tone);
         if let Some(d) = &detail {
             c.text(d, text_x + pill_w + 8.0, line_y + (pill_h - d.height) / 2.0, pal.text_dim);

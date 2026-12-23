@@ -113,7 +113,7 @@ pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &Session
         let tag = ui.text(t("archived"), 10.5, false, None)?;
         tag_w = tag.width + 14.0;
         let tx = x + 10.0 + text_w - tag_w;
-        c.fill_round_rect(tx, y + 8.0, tag.width + 10.0, tag.height + 2.0, 4.0, pal.track.with_alpha(0.6));
+        c.fill_round_rect(tx, y + 8.0, tag.width + 10.0, tag.height + 2.0, 4.0, pal.wash(pal.track, 0.6));
         c.text(&tag, tx + 5.0, y + 9.0, pal.text_dim);
     }
     let title = ui.text(&s.title, 13.0, true, Some(text_w - tag_w))?;
@@ -562,7 +562,7 @@ pub(super) fn storage_page(ui: &Ui, roots: &[Storage], y: f32) -> Result<f32> {
     for s in roots {
         let rows = s.entries.len().min(14);
         let h = 12.0 + 18.0 + 10.0 + rows as f32 * 26.0 + 10.0;
-        let note = format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display());
+        let note = format!("{} · {}", stats::bytes(s.total.bytes), crate::demo::shown_path(&s.dir));
         let cy = ui.card(X0, y, W, h, &s.label, &note, Some((t("Open"), Action::Open(s.dir.clone()))))?;
         let mut ry = cy - 3.0;
         for u in s.entries.iter().take(rows) {

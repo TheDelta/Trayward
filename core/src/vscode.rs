@@ -224,7 +224,7 @@ pub fn user_window_title() -> Option<String> {
 /// fixed part of its `window.title`, or the folder name.
 pub fn window_name(folder: &Path, user_template: Option<&str>) -> String {
     let root = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let workspace = std::fs::read_to_string(folder.join(".vscode").join("settings.json"))
+    let workspace = std::fs::read_to_string(crate::demo::on_disk(folder).join(".vscode").join("settings.json"))
         .ok()
         .and_then(|t| setting_string(&t, "window.title"));
     workspace.as_deref().or(user_template).and_then(|t| title_prefix(t, &root)).unwrap_or(root)

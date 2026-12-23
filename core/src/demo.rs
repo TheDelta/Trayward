@@ -33,6 +33,38 @@ pub fn dir() -> Option<&'static PathBuf> {
     DIR.get()
 }
 
+/// Where the made-up projects are said to be, and whose folder the demo's own is said to be: the
+/// real one, in the temporary folder, has the user's name in it.
+#[cfg(windows)]
+const PLACES: (&str, &str) = (r"C:\work", r"C:\Users\you");
+#[cfg(not(windows))]
+const PLACES: (&str, &str) = ("/home/you/work", "/home/you");
+
+/// The working folder of the made-up project in `folder`.
+fn work(folder: &str) -> String {
+    Path::new(PLACES.0).join(folder).display().to_string()
+}
+
+/// `path` as it's shown: in the demo without where the demo's folder really is.
+pub fn shown_path(path: &Path) -> String {
+    shown_in(dir().and_then(|d| d.parent()), path)
+}
+
+fn shown_in(base: Option<&Path>, path: &Path) -> String {
+    let own = base.and_then(|b| path.strip_prefix(b).ok());
+    own.map_or_else(|| path.display().to_string(), |rest| Path::new(PLACES.1).join(rest).display().to_string())
+}
+
+/// A session's working folder on disk: the demo's projects are in its own folder.
+pub fn on_disk(cwd: &Path) -> PathBuf {
+    disk_in(dir().and_then(|d| d.parent()), cwd)
+}
+
+fn disk_in(base: Option<&Path>, cwd: &Path) -> PathBuf {
+    let made_up = base.zip(cwd.strip_prefix(PLACES.0).ok());
+    made_up.map_or_else(|| cwd.to_path_buf(), |(base, rest)| base.join("projects").join(rest))
+}
+
 /// Weekly usage now, and when it resets.
 const WEEKLY_USED: f64 = 46.0;
 const WEEKLY_RESETS_IN: i64 = 2 * DAY + 7 * HOUR;
@@ -425,6 +457,11 @@ fn daytime(t: i64, utc_offset: i64) -> i64 {
     if (1..8).contains(&hour) { t - (hour + 1) * HOUR } else { t }
 }
 
+/// The file `name` (with slashes) in `folder`, as this system writes paths.
+fn in_folder(folder: &str, name: &str) -> String {
+    format!("{folder}/{name}").replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 /// The tool a made-up step calls, with its input. `last`: the session's last step.
 fn made_up_tool(rng: &mut Rng, p: &Project, spec: &Spec, cwd: &str, last: bool) -> (&'static str, Value) {
     if last && spec.agent_running {
@@ -437,7 +474,7 @@ fn made_up_tool(rng: &mut Rng, p: &Project, spec: &Spec, cwd: &str, last: bool) 
     if last {
         return ("Bash", json!({"command": rng.pick(p.commands)}));
     }
-    let file = |rng: &mut Rng| format!("{cwd}\\{}", rng.pick(p.files).replace('/', "\\"));
+    let file = |rng: &mut Rng| in_folder(cwd, rng.pick::<&str>(p.files));
     match rng.range(0, 9) {
         0..=3 => ("Bash", json!({"command": rng.pick(p.commands)})),
         4 | 5 => ("Read", json!({"file_path": file(rng)})),
@@ -677,7 +714,7 @@ fn generate(base: &Path, now: i64, utc_offset: i64) -> PathBuf {
             &workspace.join(".vscode").join("settings.json"),
             &json!({"window.title": format!("{} | ${{activeEditorShort}}", p.window)}).to_string(),
         );
-        let cwd = workspace.display().to_string();
+        let cwd = work(p.folder);
         let id = session_id(i);
         let lines = transcript(&mut rng, spec, &id, &cwd, now, utc_offset);
         write(
@@ -694,7 +731,7 @@ fn generate(base: &Path, now: i64, utc_offset: i64) -> PathBuf {
         }
     }
     // Subagents of the first session, for its agent map: two finished, one still running.
-    let cwd = base.join("projects").join(PROJECTS[SPECS[0].project].folder).display().to_string();
+    let cwd = work(PROJECTS[SPECS[0].project].folder);
     let dir = config.join("projects").join(project_folder(&cwd)).join(session_id(0)).join("subagents");
     for (n, (description, kind, minutes, running)) in [
         ("Find where the totals are computed", "Explore", 4, false),
@@ -732,7 +769,7 @@ fn generate(base: &Path, now: i64, utc_offset: i64) -> PathBuf {
     }
     // Memory files for two projects.
     for project in [0, 3] {
-        let cwd = base.join("projects").join(PROJECTS[project].folder).display().to_string();
+        let cwd = work(PROJECTS[project].folder);
         let memory = config.join("projects").join(project_folder(&cwd)).join("memory");
         for (name, text) in
             [("MEMORY.md", "- [Build](build.md)"), ("build.md", "Run the tests first."), ("style.md", "Short names.")]
@@ -950,7 +987,7 @@ pub fn copilot_dir() -> Option<PathBuf> {
 fn copilot(home: &Path, now: i64) {
     let id = "c0b1107a-0000-4000-8000-00000000c0b1";
     let start = now - 6 * MINUTE;
-    let cwd = std::env::temp_dir().join("trayward-demo").join("projects").join("docs").display().to_string();
+    let cwd = work("docs");
     let event = |kind: &str, data: Value, t: i64| json!({"type": kind, "data": data, "id": "demo", "timestamp": crate::timefmt::rfc3339(t), "parentId": null});
     let lines = [
         event("session.start", json!({"sessionId": id, "producer": "copilot-agent", "context": {"cwd": cwd}}), start),
@@ -998,7 +1035,7 @@ fn codex(home: &Path, now: i64) {
     for (id, project, prompt, ago, done) in sessions {
         let end = now - ago;
         let start = end - 4 * MINUTE;
-        let cwd = std::env::temp_dir().join("trayward-demo").join("projects").join(project).display().to_string();
+        let cwd = work(project);
         let at = |t: i64| crate::timefmt::rfc3339(t);
         let mut lines = vec![
             json!({"timestamp": at(start), "type": "session_meta", "payload": {"id": id, "timestamp": at(start), "cwd": cwd, "originator": "codex_cli_rs", "cli_version": "0.63.0"}}),
@@ -1036,10 +1073,9 @@ fn direct(config: &Path) {
     let now_ms = crate::os::now_ms();
     for (i, spec) in SPECS.iter().enumerate() {
         if spec.open == Some("busy") && !spec.agent_running {
-            let cwd = config.parent().unwrap_or(config).join("projects").join(PROJECTS[spec.project].folder);
             write(
                 &config.join("sessions").join(format!("{}.json", PID_BASE + i as u32)),
-                &session_entry(i, &session_id(i), &cwd.display().to_string(), "idle", now_ms),
+                &session_entry(i, &session_id(i), &work(PROJECTS[spec.project].folder), "idle", now_ms),
             );
         }
     }
@@ -1071,8 +1107,7 @@ impl Stream {
             return;
         }
         self.last = Some(std::time::Instant::now());
-        let base = dir().and_then(|d| d.parent()).map_or_else(|| PathBuf::from("demo"), Path::to_path_buf);
-        let cwd = base.join("projects").join(PROJECTS[SPECS[0].project].folder).display().to_string();
+        let cwd = work(PROJECTS[SPECS[0].project].folder);
         let line = stream_line(step, id, &cwd, crate::os::now_ms() / 1000);
         if let Ok(mut file) = std::fs::File::options().append(true).open(path) {
             use std::io::Write;
@@ -1113,7 +1148,7 @@ More in [the checkout notes](https://example.com/docs/checkout). ![The checkout 
 fn stream_line(step: u64, id: &str, cwd: &str, now: i64) -> Value {
     const BEATS: u64 = 12;
     let (round, beat) = (step / BEATS, step % BEATS);
-    let file = |name: &str| format!("{cwd}\\{}", name.replace('/', "\\"));
+    let file = |name: &str| in_folder(cwd, name);
     let tool_id = |n: u64| format!("toolu_demo_live{round}_{n}");
     let reply = |n: u64, content: Value| {
         json!({
@@ -1368,6 +1403,25 @@ mod tests {
         assert!(listed.iter().any(|v| v["status"] == "waiting"));
         assert!(config.join("ide").read_dir().unwrap().count() > 0);
 
+        // Nothing in it says where it really is (with the user's name): what's read from it shows.
+        let real = base.display().to_string().replace('\\', "\\\\");
+        let mut folders = vec![base.clone()];
+        while let Some(folder) = folders.pop() {
+            for e in std::fs::read_dir(&folder).unwrap().flatten() {
+                if e.path().is_dir() {
+                    folders.push(e.path());
+                } else {
+                    let text = std::fs::read_to_string(e.path()).unwrap();
+                    assert!(!text.contains(&real) && !text.contains("trayward-demo"), "{}", e.path().display());
+                }
+            }
+        }
+        assert_eq!(shown_in(Some(&base), &config), Path::new(PLACES.1).join(".claude").display().to_string());
+        assert_eq!(shown_in(Some(&base), Path::new("elsewhere")), "elsewhere");
+        // A project's window title is read from where its folder really is.
+        assert_eq!(disk_in(Some(&base), Path::new(&work("shop"))), base.join("projects").join("shop"));
+        assert_eq!(disk_in(None, Path::new("elsewhere")), Path::new("elsewhere"));
+
         // A transcript per session, each in its project's folder.
         let mut transcripts = 0;
         for dir in std::fs::read_dir(config.join("projects")).unwrap().flatten() {
@@ -1382,8 +1436,7 @@ mod tests {
             }
         }
         assert_eq!(transcripts, SPECS.len());
-        let shop =
-            config.join("projects").join(project_folder(&base.join("projects").join("shop").display().to_string()));
+        let shop = config.join("projects").join(project_folder(&work("shop")));
         let agents = shop.join(session_id(0)).join("subagents");
         assert_eq!(std::fs::read_dir(&agents).unwrap().count(), 6);
         let meta: Value =

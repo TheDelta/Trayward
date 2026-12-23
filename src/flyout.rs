@@ -356,6 +356,9 @@ pub struct View {
     pub scroll: f32,
     /// The list's visible height when it scrolls; `None`: it shows in full.
     pub list_max: Option<f32>,
+    /// Everything under the header scrolls (`list_max`: its visible height), not only the
+    /// list: the rest alone is higher than the screen.
+    pub all: bool,
 }
 
 /// What a layout pass returns.
@@ -367,6 +370,9 @@ pub struct Layout {
     /// Where the session list starts, and its rows' hits.
     pub list_top: f32,
     pub list_hits: std::ops::Range<usize>,
+    /// Where what's under the header starts, and its first hit.
+    pub body_top: f32,
+    pub body_first: usize,
 }
 
 pub type Hit = crate::hits::Hit<Action, usize>;
@@ -510,14 +516,13 @@ pub fn render<'a>(
     let note = match (m.refresh, refresh_hovered) {
         (Refresh::Busy(_), _) => t("Updating usage and sessions…").to_string(),
         (Refresh::Resting, true) => t("Just updated").to_string(),
-        (Refresh::Ready, true) => t("Update usage and sessions now").to_string(),
+        (Refresh::Ready, true) => t("Update now").to_string(),
         _ => match m.updated_at {
             Some(at) => f("Updated {0}", &[&timefmt::local_time(at, false)]),
             None => t("Not updated yet").into(),
         },
     };
     let note_text = note;
-    let note = g.text(&note_text, 12.0, NORMAL, None)?;
     let glyph = g.text("↻", 15.0, NORMAL, None)?;
     let gear = g.glyph('\u{E713}', 14.0)?;
     let (rw, rh) = (glyph.width + 12.0, title.height + 6.0);
@@ -527,6 +532,15 @@ pub fn render<'a>(
     let chart_w = chart.width + 12.0;
     let sx = gx - chart_w;
     let rx = sx - rw;
+    // Muted or snoozed: its sign after the plan, where the note, which changes as the refresh
+    // button is pointed at, doesn't move it. The note has what's left up to the button.
+    let plan_end = PAD
+        + title.width
+        + plan.as_ref().map_or(0.0, |(p, name)| 8.0 + 2.0 * crate::plan::margin(name) + p.width)
+        + 6.0;
+    let sign = m.hush.glyph().map(|glyph| g.glyph(glyph, 13.0)).transpose()?;
+    let sign_w = sign.as_ref().map_or(0.0, |s| s.width + 12.0);
+    let note = g.text(&note_text, 12.0, NORMAL, Some((rx - 4.0 - plan_end - sign_w - 4.0).max(20.0)))?;
     if let Some(c) = c {
         c.text(&note, rx - 4.0 - note.width, y + (title.height - note.height) / 2.0, pal.text_dim);
         if refresh_hovered && m.refresh == Refresh::Ready {
@@ -535,7 +549,7 @@ pub fn render<'a>(
         let gy = y + (title.height - glyph.height) / 2.0;
         match m.refresh {
             Refresh::Busy(angle) => c.text_rotated(&glyph, rx + 6.0, gy, pal.accent, f32::from(angle)),
-            Refresh::Resting => c.text(&glyph, rx + 6.0, gy, pal.text_dim.with_alpha(0.45)),
+            Refresh::Resting => c.text(&glyph, rx + 6.0, gy, pal.faint(pal.text_dim, 0.45)),
             Refresh::Ready => c.text(&glyph, rx + 6.0, gy, pal.text_dim),
         }
     }
@@ -586,11 +600,9 @@ pub fn render<'a>(
     };
     hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()), usage);
     hits.help(t("Opens your usage on claude.ai"));
-    // Muted or snoozed: its sign before "Updated …"; a click ends it.
-    if let Some(glyph) = m.hush.glyph() {
-        let sign = g.glyph(glyph, 13.0)?;
-        let hw = sign.width + 12.0;
-        let hx = rx - 4.0 - note.width - 4.0 - hw;
+    // The sign: a click ends it.
+    if let Some(sign) = sign {
+        let (hw, hx) = (sign_w, plan_end);
         let hovered = hits.next_hovered();
         let (name, line) = match m.hush {
             crate::settings::Hush::Snoozed => (
@@ -622,6 +634,16 @@ pub fn render<'a>(
         hits.help(line);
     }
     y += title.height + 10.0;
+
+    // Everything below scrolls when even the shortest list leaves no room for it.
+    let (body_top, body_first) = (y, hits.list.len());
+    let (body_max, list_max) = if v.all { (v.list_max, None) } else { (None, v.list_max) };
+    if let Some(h) = body_max {
+        if let Some(c) = c {
+            c.push_clip(0.0, body_top, WIDTH, h);
+        }
+        y -= v.scroll;
+    }
 
     // Limits. Plans without a 5-hour limit (e.g. Ultra) show only the weekly
     // one, unless a 5-hour limit is simulated.
@@ -801,9 +823,9 @@ pub fn render<'a>(
         if v.expanded { (active.len(), idle.len()) } else { (collapsed_active, collapsed_idle) };
     // When the flyout wouldn't fit on the screen, the rows scroll inside `list_max`.
     let list_top = y;
-    let scroll = if v.list_max.is_some() { v.scroll } else { 0.0 };
+    let scroll = if list_max.is_some() { v.scroll } else { 0.0 };
     let first_hit = hits.list.len();
-    if let (Some(c), Some(h)) = (c, v.list_max) {
+    if let (Some(c), Some(h)) = (c, list_max) {
         c.push_clip(0.0, list_top, WIDTH, h);
     }
     y -= scroll;
@@ -823,23 +845,9 @@ pub fn render<'a>(
     }
     let list_h = y - (list_top - scroll);
     let list_hits = first_hit..hits.list.len();
-    y = list_top + v.list_max.map_or(list_h, |h| h.min(list_h));
-    if let Some(h) = v.list_max {
-        // Rows scrolled out of view can't be clicked; their hits shrink to
-        // nothing (instead of going away, so hover indices stay the same).
-        for hit in hits.list.iter_mut().skip(first_hit) {
-            let (top, bottom) = (hit.y.max(list_top), (hit.y + hit.h).min(list_top + h));
-            hit.y = top;
-            hit.h = (bottom - top).max(0.0);
-        }
-        if let Some(c) = c {
-            c.pop_clip();
-            if list_h > h {
-                let thumb = (h * h / list_h).max(24.0);
-                let top = list_top + (h - thumb) * (scroll / (list_h - h)).clamp(0.0, 1.0);
-                c.fill_round_rect(WIDTH - 6.0, top, 3.0, thumb, 1.5, pal.text_dim.with_alpha(0.45));
-            }
-        }
+    y = list_top + list_max.map_or(list_h, |h| h.min(list_h));
+    if let Some(h) = list_max {
+        end_scrolling(&mut hits, first_hit, pal, list_top, h, list_h, scroll);
     }
     let not_shown = m.sessions.len() - active_shown - idle_shown;
     if not_shown > 0 {
@@ -918,14 +926,37 @@ pub fn render<'a>(
         hits.help(t("Claude Code hooks stay in Settings → Sessions"));
         y += h;
     }
-    let height = y + PAD - 4.0;
+    let mut height = y + PAD - 4.0;
+    if let Some(h) = body_max {
+        end_scrolling(&mut hits, body_first, pal, body_top, h, height + v.scroll - body_top, v.scroll);
+        height = body_top + h;
+    }
     if let (Some(c), Some(hit)) = (c, focus.and_then(|(i, _)| hits.list.get(i))) {
         frame::focus_ring(c, hit, pal.text);
     }
     if let (Some(c), Some(tip)) = (c, hits.tip.take()) {
         draw_tip(&g, c, pal, &tip, height)?;
     }
-    Ok(Layout { height, hits: hits.list, list_h, list_top, list_hits })
+    Ok(Layout { height, hits: hits.list, list_h, list_top, list_hits, body_top, body_first })
+}
+
+/// The end of a part that scrolls: `h` of its `content_h` show from `top` on, `scroll` down.
+fn end_scrolling(hits: &mut Hits, first: usize, pal: &Palette, top: f32, h: f32, content_h: f32, scroll: f32) {
+    // What's scrolled out of view can't be clicked; its hits shrink to
+    // nothing (instead of going away, so hover indices stay the same).
+    for hit in hits.list.iter_mut().skip(first) {
+        let (from, to) = (hit.y.max(top), (hit.y + hit.h).min(top + h));
+        hit.y = from;
+        hit.h = (to - from).max(0.0);
+    }
+    if let Some(c) = hits.canvas {
+        c.pop_clip();
+        if content_h > h {
+            let thumb = (h * h / content_h).max(24.0).min(h);
+            let y = top + (h - thumb) * (scroll / (content_h - h)).clamp(0.0, 1.0);
+            c.fill_round_rect(WIDTH - 6.0, y, 3.0, thumb, 1.5, pal.faint(pal.text_dim, 0.45));
+        }
+    }
 }
 
 /// What a screen reader says a session's row is: its title, state, window and tag,
@@ -1023,6 +1054,10 @@ fn session_row(
     // Archived sessions are faded, unless they need the user; the buttons are not.
     let fade = if row.archived && row.status != Status::NeedsInput { ARCHIVED_OPACITY } else { 1.0 };
     if let Some(c) = hits.canvas {
+        // Under everything else of the row: it's solid with a contrast theme.
+        if row_hovered {
+            c.fill_round_rect(x0, y, w, h, 6.0, pal.row_hover);
+        }
         c.set_opacity(fade);
         // What the user missed, at a glance: a faint red behind a waiting session
         // whose cache runs out (or ran out), a faint green behind one done and not
@@ -1032,7 +1067,7 @@ fn session_row(
                 Missed::Cache => pal.crit,
                 Missed::Done => pal.done,
             };
-            c.fill_round_rect(x0, y, w, h, 6.0, color.with_alpha(0.10));
+            c.fill_round_rect(x0, y, w, h, 6.0, pal.wash(color, 0.10));
         }
     }
 
@@ -1060,7 +1095,7 @@ fn session_row(
         }
         if let Some(c) = hits.canvas {
             let color = checks_color(pal, ch.checks, ch.merged);
-            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, color.with_alpha(if hovered { 0.26 } else { 0.14 }));
+            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(color, if hovered { 0.26 } else { 0.14 }));
             c.text(&t, pill_x + 6.0, line_y + 2.0, color);
         }
         pill_x += w + 6.0;
@@ -1076,7 +1111,7 @@ fn session_row(
         let (w, h) = (t.width + 12.0, t.height + 4.0);
         if let Some(c) = hits.canvas {
             let color = if fill.soon { pal.crit } else { pal.warn };
-            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, color.with_alpha(0.14));
+            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(color, 0.14));
             c.text(&t, pill_x + 6.0, line_y + 2.0, color);
         }
         pill_x += w + 6.0;
@@ -1098,7 +1133,7 @@ fn session_row(
         if let Some(t) = &agents {
             let (w, h) = (t.width + 10.0, t.height + 2.0);
             let x = x_end - AGENTS_GAP - w;
-            c.fill_round_rect(x, mid - h / 2.0, w, h, h / 2.0, pal.working.with_alpha(0.16));
+            c.fill_round_rect(x, mid - h / 2.0, w, h, h / 2.0, pal.wash(pal.working, 0.16));
             c.text(t, x + 5.0, mid - t.height / 2.0, pal.working);
         }
     };
@@ -1108,15 +1143,8 @@ fn session_row(
         .transpose()?;
     if let (Some(c), Some(t)) = (hits.canvas, &watch) {
         let (w, h) = (t.width + 12.0, t.height + 4.0);
-        c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.working.with_alpha(0.14));
+        c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(pal.working, 0.14));
         c.text(t, pill_x + 6.0, line_y + 2.0, pal.working);
-    }
-    if let Some(c) = hits.canvas {
-        if row_hovered {
-            c.set_opacity(1.0);
-            c.fill_round_rect(x0, y, w, h, 6.0, pal.row_hover);
-            c.set_opacity(fade);
-        }
     }
     let color = pal.status(row.status);
     let dot = |c: &Canvas, cy: f32| match row.status {
@@ -1128,7 +1156,7 @@ fn session_row(
     let status_color = match row.status {
         Status::Idle => pal.text_dim,
         Status::NeedsInput if row.urgent => pal.crit,
-        Status::Done if row.seen => color.with_alpha(0.75),
+        Status::Done if row.seen => pal.faint(color, 0.75),
         _ => color,
     };
     // Prompt cache timer, a clock and the time left like in the Claude Code
@@ -1140,7 +1168,7 @@ fn session_row(
             let warn = left <= CACHE_WARN_SECS;
             Some((cache_time(left), warn, if warn { pal.crit } else { pal.text_dim }))
         }
-        Some(_) if !compact => Some((t("expired").to_string(), false, pal.warn.with_alpha(0.65))),
+        Some(_) if !compact => Some((t("expired").to_string(), false, pal.faint(pal.warn, 0.65))),
         _ => None,
     };
     let cache = cache.map(|(t, warn, color)| g.text(&t, 12.0, NORMAL, None).map(|t| (t, warn, color))).transpose()?;
@@ -1156,7 +1184,7 @@ fn session_row(
                     w + 8.0,
                     t.height + 2.0,
                     4.0,
-                    pal.crit.with_alpha(0.10 + 0.25 * pulse),
+                    pal.wash(pal.crit, 0.10 + 0.25 * pulse),
                 );
             }
             c.clock(x + CLOCK / 2.0, y + t.height / 2.0, CLOCK / 2.0 - 0.5, color);
@@ -1171,7 +1199,7 @@ fn session_row(
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
         if let Some(t) = &tag {
             let (w, h) = (t.width + 10.0, t.height + 2.0);
-            c.stroke_round_rect(x + 0.5, mid - h / 2.0, w - 1.0, h, h / 2.0, 1.0, pal.text_dim.with_alpha(0.6));
+            c.stroke_round_rect(x + 0.5, mid - h / 2.0, w - 1.0, h, h / 2.0, 1.0, pal.faint(pal.text_dim, 0.6));
             c.text(t, x + 5.0, mid - t.height / 2.0, pal.text_dim);
         }
     };
@@ -1240,7 +1268,7 @@ fn session_row(
             // statistics purple, pin blue (a pinned session's pin stays blue).
             let button = |t: &gfx::Text, x: f32, hovered: bool, color: crate::theme::Color, on: bool| {
                 if hovered {
-                    c.fill_round_rect(x, y + 4.0, close_w, h - 8.0, 4.0, color.with_alpha(0.16));
+                    c.fill_round_rect(x, y + 4.0, close_w, h - 8.0, 4.0, pal.wash(color, 0.16));
                 }
                 let ink = if hovered || on { color } else { pal.text_dim };
                 c.text(t, x + (close_w - t.width) / 2.0, y + (h - t.height) / 2.0, ink);
@@ -1390,7 +1418,7 @@ fn week_bar(
         if let Some(c) = c {
             c.fill_round_rect(x, y, w.max(H), H, H / 2.0, pal.track);
             if ghosts[i] > 0.0 {
-                c.fill_round_rect(x, y, (w * ghosts[i]).max(H), H, H / 2.0, pal.accent.with_alpha(0.22));
+                c.fill_round_rect(x, y, (w * ghosts[i]).max(H), H, H / 2.0, pal.wash(pal.accent, 0.22));
             }
             let fill_color = ink(pal, day_tone(plan, i));
             let fill = fills[i].clamp(0.0, 1.0);
@@ -1469,7 +1497,8 @@ fn draw_tip(g: &gfx::Gfx, c: &Canvas, pal: &Palette, tip: &Tip, bottom: f32) -> 
     let y = if tip.y + h > bottom - 4.0 { (tip.above - h - 2.0).max(4.0) } else { tip.y };
     let x = tip.x;
     let left = (x - w / 2.0).clamp(PAD / 2.0, (WIDTH - PAD / 2.0 - w).max(PAD / 2.0));
-    c.fill_round_rect(left, y + 2.0, w, h, 6.0, crate::theme::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
+    let shadow = crate::theme::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    c.fill_round_rect(left, y + 2.0, w, h, 6.0, pal.wash(shadow, 0.25));
     c.fill_round_rect(left, y, w, h, 6.0, pal.card_hover);
     c.stroke_round_rect(left + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.0));
     c.text(&title, left + 10.0, y + 7.0, pal.text);
@@ -1805,7 +1834,7 @@ impl Flyout {
             keyboard: false,
             reveal: false,
             mouse: None,
-            view: View { expanded: false, scroll: 0.0, list_max: None },
+            view: View { expanded: false, scroll: 0.0, list_max: None, all: false },
             scale: 1.0,
             rect: (0, 0, 0, 0),
             hidden_at: None,
@@ -1888,23 +1917,33 @@ impl Flyout {
     }
 
     /// Lays out `model` in at most `room` DIPs of height: the session list
-    /// scrolls when everything doesn't fit. Returns the height, the hits and the view.
+    /// scrolls when everything doesn't fit, and all of it but the header when the rest
+    /// alone doesn't. Returns the height, the hits and the view.
     fn layout(&self, model: &Model, room: f32) -> Option<(f32, Vec<Hit>, View)> {
-        let mut view = View { list_max: None, ..self.view };
+        let mut view = View { list_max: None, all: false, ..self.view };
         let full = render(None, model, None, None, &view).ok()?;
         if full.height <= room {
             view.scroll = 0.0;
             return Some((full.height, full.hits, view));
         }
-        let visible = (full.list_h - (full.height - room)).max(MIN_LIST_H.min(full.list_h));
+        let shortest = MIN_LIST_H.min(full.list_h);
+        view.all = full.height - full.list_h + shortest > room;
+        // What scrolls: where it starts, its height and hits, and how much of it shows.
+        let (top, content_h, own, visible) = if view.all {
+            let visible = (room - full.body_top).max(MIN_LIST_H);
+            (full.body_top, full.height - full.body_top, full.body_first..full.hits.len(), visible)
+        } else {
+            let visible = (full.list_h - (full.height - room)).max(shortest);
+            (full.list_top, full.list_h, full.list_hits.clone(), visible)
+        };
         view.list_max = Some(visible);
         // The keyboard moved the focus onto a row: scrolled to show it (laid out in
         // full, the rows are where they are in the list).
-        let focused = self.focus.filter(|i| self.reveal && full.list_hits.contains(i)).and_then(|i| full.hits.get(i));
+        let focused = self.focus.filter(|i| self.reveal && own.contains(i)).and_then(|i| full.hits.get(i));
         if let Some(h) = focused {
-            view.scroll = hits::reveal(h.y - full.list_top, h.h, view.scroll, visible);
+            view.scroll = hits::reveal(h.y - top, h.h, view.scroll, visible);
         }
-        view.scroll = view.scroll.clamp(0.0, (full.list_h - visible).max(0.0));
+        view.scroll = view.scroll.clamp(0.0, (content_h - visible).max(0.0));
         let l = render(None, model, None, None, &view).ok()?;
         Some((l.height, l.hits, view))
     }
@@ -2481,6 +2520,41 @@ mod tests {
         }
     }
 
+    /// Pointing at a row covers none of it, also with a contrast theme, whose hover is solid.
+    #[test]
+    fn a_hovered_row_shows_its_request_with_a_contrast_theme() {
+        let pixels = |m: &Model, hover| {
+            let laid = render(None, m, hover, None, &View::default()).unwrap();
+            gfx::testing::offscreen(WIDTH as i32, laid.height.ceil() as i32, 96.0, |c| {
+                render(Some(c), m, hover, None, &View::default()).unwrap();
+            })
+            .unwrap()
+        };
+        let mut other = full();
+        for row in &mut other.sessions {
+            if let Some(ch) = &mut row.change {
+                ch.text = ch.text.chars().rev().collect();
+            }
+        }
+        let l = render(None, &full(), None, None, &View::default()).unwrap();
+        let row = l.hits.iter().position(|h| matches!(&h.action, Action::Session(_))).unwrap();
+        let hover = Some((row, l.hits[row].tag));
+        // Only this row's request can differ: the others' are the same.
+        let id = |a: &Action| if let Action::Session(id) = a { id.clone() } else { String::new() };
+        let own = id(&l.hits[row].action);
+        for (row, was) in other.sessions.iter_mut().zip(full().sessions) {
+            if row.id != own {
+                *row = was;
+            }
+        }
+        assert_ne!(other.sessions, full().sessions, "the row has a request");
+        assert_ne!(pixels(&full(), hover), pixels(&other, hover));
+        theme::with_contrast(|| {
+            assert_ne!(pixels(&full(), hover), pixels(&full(), None), "the hover shows");
+            assert_ne!(pixels(&full(), hover), pixels(&other, hover), "and the request on it");
+        });
+    }
+
     #[test]
     fn the_header_says_how_fresh_the_numbers_are() {
         let base = Model { sessions: Vec::new(), ..model() };
@@ -2493,6 +2567,23 @@ mod tests {
                 drawn(&m, Some((0, 0)), &View::default());
             }
         }
+        // In both languages next to a long plan name and the mute sign: nothing cut, and the
+        // sign stays where it is while the refresh button is pointed at.
+        for lang in [i18n::Choice::English, i18n::Choice::German] {
+            i18n::set(lang);
+            gfx::take_cut();
+            for refresh in [Refresh::Ready, Refresh::Busy(90), Refresh::Resting] {
+                let hush = crate::settings::Hush::Muted;
+                let m = Model { refresh, plan: Some("Max 20x".into()), hush, ..base.clone() };
+                let sign = |l: &Layout| l.hits.iter().find(|h| h.action == Action::EndHush).map(|h| h.x);
+                let at = sign(&drawn(&m, None, &View::default()));
+                assert_eq!(at, sign(&drawn(&m, Some((0, 0)), &View::default())));
+            }
+            // (The model's request has a title too long for its row.)
+            let cut: Vec<String> = gfx::take_cut().into_iter().filter(|t| !t.starts_with("shop · ")).collect();
+            assert_eq!(cut, Vec::<String>::new());
+        }
+        i18n::set(i18n::Choice::English);
         assert!(Refresh::Busy(0).is_busy() && !Refresh::Ready.is_busy() && !Refresh::Resting.is_busy());
         // Each plan's look, and none.
         for plan in [Some("Max 20x"), Some("Pro"), Some("Ultra"), None] {
@@ -2896,7 +2987,7 @@ mod tests {
         for (i, r) in m.sessions.iter_mut().enumerate() {
             r.id = format!("s{i}");
         }
-        let open = View { expanded: true, list_max: Some(200.0), scroll: 300.0 };
+        let open = View { expanded: true, list_max: Some(200.0), scroll: 300.0, all: false };
         let l = drawn_hovering_each(&m, &open);
         // Rows out of view can't be clicked.
         assert!(l.hits.iter().any(|h| matches!(h.action, Action::Session(_)) && h.h == 0.0));
@@ -3180,7 +3271,7 @@ mod tests {
             r.id = format!("s{i}");
         }
         f.view.expanded = true;
-        let (_, hits, view) = f.layout(&long, 500.0).unwrap();
+        let (_, hits, view) = f.layout(&long, 700.0).unwrap();
         (f.hits, f.view) = (hits, view);
         let rows: Vec<bool> = f.nodes().iter().filter(|n| n.desc.kind == Kind::Row).map(|n| n.hidden).collect();
         assert_eq!(rows.len(), 20);
@@ -3206,6 +3297,34 @@ mod tests {
         let day = f.hits.iter().position(|h| h.action == Action::Day(0)).unwrap();
         f.focus_on(day, "Day(0)");
         assert_eq!(f.focus, Some(settings));
+    }
+
+    /// Limits of every agent, requests, a mailbox: on a small screen more than fits without
+    /// any session. All of it but the header scrolls, down to the last link.
+    #[test]
+    fn everything_scrolls_when_the_rest_alone_is_higher_than_the_screen() {
+        let m = Model { hidden: 2, ..full() };
+        let mut f = Flyout::new();
+        let room = 400.0;
+        let (h, hits, view) = f.layout(&m, room).unwrap();
+        assert!(view.all && h <= room, "{h}");
+        let last = hits.iter().position(|h| h.action == Action::UnhideAll).unwrap();
+        assert_eq!(hits[last].h, 0.0, "below what shows");
+        assert!(hits.iter().any(|h| h.action == Action::Settings && h.h > 0.0));
+        (f.hits, f.view) = (hits, view);
+        assert!(f.wheel(-12_000));
+        let (h, hits, view) = f.layout(&m, room).unwrap();
+        assert!(hits[last].h > 0.0 && hits[last].y + hits[last].h <= h);
+        assert!(hits.iter().any(|h| h.action == Action::Settings && h.h > 0.0), "the header stays");
+        drawn(&m, None, &view);
+        // The keyboard gets there too.
+        (f.hits, f.view.scroll) = (hits, 0.0);
+        (f.focus, f.reveal) = (Some(last), true);
+        let (_, hits, view) = f.layout(&m, room).unwrap();
+        assert!(view.scroll > 0.0 && hits[last].h > 0.0);
+        // With more room only the list scrolls, as before.
+        let whole = render(None, &m, None, None, &View::default()).unwrap().height;
+        assert!(!f.layout(&m, whole - 10.0).unwrap().2.all);
     }
 
     #[test]

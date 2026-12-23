@@ -133,7 +133,7 @@ turns red: "compacts soon".
 
 **Long lists.** The flyout shows the first 12 sessions (8 of them active); **+N more** shows all of
 them and **Show fewer** goes back. When the flyout wouldn't fit on the screen, the list scrolls with
-the mouse wheel.
+the mouse wheel; when the rest alone is too high for it, everything under the header scrolls.
 
 All of these files are internal to Claude Code and undocumented, so Trayward reads them defensively
 and skips anything unexpected. Sessions whose process has exited disappear. Without hooks, a

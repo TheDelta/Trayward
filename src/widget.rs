@@ -944,15 +944,19 @@ pub struct GpgLeft {
     pub ending: bool,
 }
 
+/// How long displays that aren't known yet are looked at again, and how often.
+const SETTLE_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+const SETTLE_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The widgets, one on each taskbar it's shown on.
 pub struct Widgets {
     bars: Vec<Bar>,
     /// The taskbars last seen, and their displays (looked up when they change).
     seen: Vec<Taskbar>,
     displays: Vec<Display>,
-    /// Looks at the displays again this many more times while one of them isn't known
-    /// yet (its id only the GDI name): they may still be being set up.
-    unsettled: u8,
+    /// While a display isn't known yet (its id only the GDI name): until when they're looked at
+    /// again, as they may still be being set up, and when they last were.
+    unsettled: Option<(std::time::Instant, std::time::Instant)>,
     /// Button and clock positions per taskbar, from UI Automation.
     edges: Vec<uia::Edges>,
     hover: Option<HWND>,
@@ -966,7 +970,7 @@ impl Widgets {
             bars: Vec::new(),
             seen: Vec::new(),
             displays: Vec::new(),
-            unsettled: 0,
+            unsettled: None,
             edges: Vec::new(),
             hover: None,
             active: None,
@@ -1090,8 +1094,6 @@ impl Widgets {
         }
     }
 
-    /// Creates, moves and redraws the widgets, and removes those whose
-    /// taskbar is gone or no longer chosen.
     /// Draws the widgets again with `model`, as they are: for animation
     /// frames, which change nothing but the picture. Which taskbars there are
     /// is looked at by [`Self::update`], every second.
@@ -1104,21 +1106,27 @@ impl Widgets {
         }
     }
 
+    /// Creates, moves and redraws the widgets, and removes those whose
+    /// taskbar is gone or no longer chosen.
     pub fn update(&mut self, model: &Model, opts: &Options) {
         let now = taskbars::list();
-        if now != self.seen || self.unsettled > 0 {
-            let changed = now != self.seen;
+        let changed = now != self.seen;
+        let at = std::time::Instant::now();
+        // (This runs many times a second when something changes, as with the system monitor on.)
+        if changed || self.unsettled.is_some_and(|(_, looked)| at.duration_since(looked) >= SETTLE_EVERY) {
             self.displays = taskbars::describe(&now);
             self.seen = now;
-            // A display not known yet: looked at again every second, for half a minute.
-            self.unsettled = match (self.displays.iter().all(|d| d.known), changed) {
-                (true, _) => 0,
-                (false, true) => 30,
-                (false, false) => self.unsettled.saturating_sub(1),
-            };
+            let until = if changed { at + SETTLE_FOR } else { self.unsettled.map_or(at, |(until, _)| until) };
+            let settled = at >= until || self.displays.iter().all(|d| d.known);
+            self.unsettled = (!settled).then_some((until, at));
         }
-        let wanted: Vec<HWND> =
-            taskbars::pick(&self.displays, opts.taskbars, &opts.chosen).iter().map(|d| d.taskbar).collect();
+        let picked = if self.unsettled.is_some() {
+            let shown: Vec<HWND> = self.bars.iter().filter(|b| b.alive()).map(|b| b.taskbar).collect();
+            taskbars::pick_settling(&self.displays, opts.taskbars, &opts.chosen, &shown)
+        } else {
+            taskbars::pick(&self.displays, opts.taskbars, &opts.chosen)
+        };
+        let wanted: Vec<HWND> = picked.iter().map(|d| d.taskbar).collect();
         let (mut hover, mut active) = (self.hover, self.active);
         self.bars.retain_mut(|b| {
             let keep = wanted.contains(&b.taskbar) && b.alive();

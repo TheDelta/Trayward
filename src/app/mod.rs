@@ -1706,7 +1706,7 @@ impl App {
                     self.live.set_model(model);
                     self.look_live();
                 }
-                (true, None) => {}
+                (true, None) => self.live.set_dark(self.apps_dark),
             }
         }
         if self.settings.visible() {

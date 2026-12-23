@@ -243,6 +243,20 @@ fn banner_lines(v: &View) -> Option<(String, Option<String>)> {
     Some((wants, call))
 }
 
+/// How far the first entry in view (scrolled to `scroll`) is from where it was in `old`; the first
+/// one after it that's still there, when it isn't.
+fn moved(old: &Layout, new: &Layout, scroll: f32) -> f32 {
+    let entries = |l: &Layout| -> Vec<(u64, f32, f32)> {
+        l.hits
+            .iter()
+            .filter_map(|h| if let Action::Entry(seq) = h.action { Some((seq, h.y, h.y + h.h)) } else { None })
+            .collect()
+    };
+    let now: std::collections::HashMap<u64, f32> = entries(new).into_iter().map(|(seq, y, _)| (seq, y)).collect();
+    let shown = entries(old).into_iter().filter(|(_, _, end)| *end > scroll + old.list_top);
+    shown.filter_map(|(seq, y, _)| now.get(&seq).map(|n| n - y)).next().unwrap_or(0.0)
+}
+
 /// Lays out (and with a canvas draws) the window.
 fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
     let g = gfx::get()?;
@@ -327,7 +341,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             bx += bw + 8.0;
         }
         if let Some(c) = c {
-            c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.needs_input.with_alpha(0.16));
+            c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.wash(pal.needs_input, 0.16));
             c.fill_round_rect(PAD, y, 4.0, bh, 2.0, pal.needs_input);
             let tx = PAD + INSET + 14.0;
             c.fill_circle(PAD + INSET + 4.0, y + 10.0 + first.height / 2.0, 4.0, pal.needs_input);
@@ -397,7 +411,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
                 let eh = 8.0 + caption.height + 4.0 + body_h + 10.0;
                 if let Some(c) = canvas(eh) {
                     if prompt {
-                        c.fill_round_rect(x0, top, ew, eh, 8.0, pal.accent.with_alpha(0.12));
+                        c.fill_round_rect(x0, top, ew, eh, 8.0, pal.wash(pal.accent, 0.12));
                     }
                     c.text(&caption, x0 + INSET, top + 8.0, if prompt { pal.accent } else { pal.text_dim });
                     if let Some(time) = &time {
@@ -509,7 +523,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         let over = hovered(&hits);
         hits.push(Hit::new(nx, ny, nw, nh, Action::End, false).named(t("New below")));
         if let Some(c) = c {
-            let face = if over { pal.accent.with_alpha(0.85) } else { pal.accent };
+            let face = if over { pal.faint(pal.accent, 0.85) } else { pal.accent };
             c.fill_round_rect(nx, ny, nw, nh, nh / 2.0, face);
             c.text(&arrow, nx + 12.0, ny + (nh - arrow.height) / 2.0 + 1.0, pal.on_accent);
             c.text(&label, nx + 12.0 + arrow.width + 6.0, ny + (nh - label.height) / 2.0, pal.on_accent);
@@ -525,7 +539,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             let track = view - 16.0;
             let thumb = (track * view / content_h).max(40.0).min(track);
             let top = list_top + 8.0 + (track - thumb) * (v.scroll / (content_h - view)).clamp(0.0, 1.0);
-            c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.text_dim.with_alpha(0.45));
+            c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.faint(pal.text_dim, 0.45));
         }
     }
     // The link under the mouse: its address, over everything, below the mouse (above it
@@ -685,6 +699,13 @@ impl LiveWindow {
         self.relayout();
     }
 
+    /// The theme may have changed: what's shown, in it.
+    pub fn set_dark(&mut self, dark: bool) {
+        if let Some(model) = self.model.clone() {
+            self.set_model(Model { dark, ..model });
+        }
+    }
+
     /// The language changed: the title, and the layout.
     pub fn retranslate(&mut self) {
         if let (Some(hwnd), Some(m)) = (self.hwnd, &self.model) {
@@ -760,6 +781,11 @@ impl LiveWindow {
             let max = self.max_scroll();
             if self.follow {
                 (self.scroll, self.target) = (max, max);
+            } else {
+                // What's read stays where it is: a full feed drops its oldest entry for a new one.
+                let moved = moved(&old, &self.layout, self.scroll);
+                self.scroll = (self.scroll + moved).max(0.0);
+                self.target = (self.target + moved).max(0.0);
             }
             self.scroll = self.scroll.min(max);
             self.target = self.target.min(max);
@@ -1043,27 +1069,31 @@ mod tests {
             (model(Status::Done, None), Snapshot { found: Found::Missing, ..Snapshot::default() }),
             (model(Status::Done, None), Snapshot { found: Found::Read, ..Snapshot::default() }),
         ];
-        for (m, f) in cases {
+        for (m, f) in &cases {
+            theme::with_contrast(|| drawn_as_laid_out(m, f, true));
             for dark in [false, true] {
-                for (size, scale) in [((WIDTH, HEIGHT), 1.0), ((MIN_W, MIN_H), 1.5)] {
-                    let m = Model { dark, ..m.clone() };
-                    let mut w = window(m, f.clone());
-                    w.size = size;
-                    w.unseen = true;
-                    w.relayout();
-                    let v = w.view().unwrap();
-                    let (pw, ph) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
-                    let mut drawn = None;
-                    let px =
-                        gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
-                    assert!(gfx::testing::drew(&px));
-                    let drawn = drawn.unwrap();
-                    let actions = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), h.y)).collect::<Vec<_>>();
-                    assert_eq!(actions(&drawn), actions(&w.layout), "drawing pushes what layout does");
-                    // Everything fits across.
-                    assert!(w.layout.hits.iter().all(|h| h.x >= 0.0 && h.x + h.w <= size.0 + 0.5));
-                }
+                drawn_as_laid_out(m, f, dark);
             }
+        }
+    }
+
+    fn drawn_as_laid_out(m: &Model, f: &Snapshot, dark: bool) {
+        for (size, scale) in [((WIDTH, HEIGHT), 1.0), ((MIN_W, MIN_H), 1.5)] {
+            let m = Model { dark, ..m.clone() };
+            let mut w = window(m, f.clone());
+            w.size = size;
+            w.unseen = true;
+            w.relayout();
+            let v = w.view().unwrap();
+            let (pw, ph) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+            let mut drawn = None;
+            let px = gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
+            assert!(gfx::testing::drew(&px));
+            let drawn = drawn.unwrap();
+            let actions = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), h.y)).collect::<Vec<_>>();
+            assert_eq!(actions(&drawn), actions(&w.layout), "drawing pushes what layout does");
+            // Everything fits across.
+            assert!(w.layout.hits.iter().all(|h| h.x >= 0.0 && h.x + h.w <= size.0 + 0.5));
         }
     }
 
@@ -1294,6 +1324,18 @@ mod tests {
         assert!(w.unseen);
         w.scroll_by(1e9);
         assert!(w.follow && !w.unseen);
+        // A full feed: each new entry drops the oldest, and what's read stays where it is.
+        w.scroll_by(-600.0);
+        let place = |w: &LiveWindow| {
+            let entry = w.layout.hits.iter().find(|h| h.action == Action::Entry(30)).unwrap();
+            entry.y - w.scroll
+        };
+        let was = place(&w);
+        let mut full = feed(43);
+        full.entries.drain(..5);
+        w.set_feed(full);
+        assert!((place(&w) - was).abs() < 0.5, "{was} is now {}", place(&w));
+        assert!(!w.follow && w.scroll == w.target);
     }
 
     /// Tab goes through the buttons (Go to session, each entry's Copy), not the entries;

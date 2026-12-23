@@ -153,7 +153,7 @@ impl Snapshot {
                 crate::i18n::f("Only the first {0} files (by name) are read", &[&MAX_FILES]),
             );
         }
-        Status::new(Tone::Plain, self.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default())
+        Status::new(Tone::Plain, self.dir.as_deref().map(crate::demo::shown_path).unwrap_or_default())
     }
 }
 

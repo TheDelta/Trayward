@@ -226,7 +226,7 @@ pub fn set_tracking(on: bool) {
     if on {
         let text = i18n::f(
             "Trayward adds hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning them off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Claude Code hooks?",
-            &[&path.display()],
+            &[&crate::demo::shown_path(&path)],
         );
         if message(&text, MB_YESNO | MB_ICONINFORMATION) != IDYES {
             return;
