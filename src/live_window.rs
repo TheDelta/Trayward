@@ -243,6 +243,20 @@ fn banner_lines(v: &View) -> Option<(String, Option<String>)> {
     Some((wants, call))
 }
 
+/// How far the first entry in view (scrolled to `scroll`) is from where it was in `old`; the first
+/// one after it that's still there, when it isn't.
+fn moved(old: &Layout, new: &Layout, scroll: f32) -> f32 {
+    let entries = |l: &Layout| -> Vec<(u64, f32, f32)> {
+        l.hits
+            .iter()
+            .filter_map(|h| if let Action::Entry(seq) = h.action { Some((seq, h.y, h.y + h.h)) } else { None })
+            .collect()
+    };
+    let now: std::collections::HashMap<u64, f32> = entries(new).into_iter().map(|(seq, y, _)| (seq, y)).collect();
+    let shown = entries(old).into_iter().filter(|(_, _, end)| *end > scroll + old.list_top);
+    shown.filter_map(|(seq, y, _)| now.get(&seq).map(|n| n - y)).next().unwrap_or(0.0)
+}
+
 /// Lays out (and with a canvas draws) the window.
 fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
     let g = gfx::get()?;
@@ -685,6 +699,13 @@ impl LiveWindow {
         self.relayout();
     }
 
+    /// The theme may have changed: what's shown, in it.
+    pub fn set_dark(&mut self, dark: bool) {
+        if let Some(model) = self.model.clone() {
+            self.set_model(Model { dark, ..model });
+        }
+    }
+
     /// The language changed: the title, and the layout.
     pub fn retranslate(&mut self) {
         if let (Some(hwnd), Some(m)) = (self.hwnd, &self.model) {
@@ -760,6 +781,11 @@ impl LiveWindow {
             let max = self.max_scroll();
             if self.follow {
                 (self.scroll, self.target) = (max, max);
+            } else {
+                // What's read stays where it is: a full feed drops its oldest entry for a new one.
+                let moved = moved(&old, &self.layout, self.scroll);
+                self.scroll = (self.scroll + moved).max(0.0);
+                self.target = (self.target + moved).max(0.0);
             }
             self.scroll = self.scroll.min(max);
             self.target = self.target.min(max);
@@ -1298,6 +1324,18 @@ mod tests {
         assert!(w.unseen);
         w.scroll_by(1e9);
         assert!(w.follow && !w.unseen);
+        // A full feed: each new entry drops the oldest, and what's read stays where it is.
+        w.scroll_by(-600.0);
+        let place = |w: &LiveWindow| {
+            let entry = w.layout.hits.iter().find(|h| h.action == Action::Entry(30)).unwrap();
+            entry.y - w.scroll
+        };
+        let was = place(&w);
+        let mut full = feed(43);
+        full.entries.drain(..5);
+        w.set_feed(full);
+        assert!((place(&w) - was).abs() < 0.5, "{was} is now {}", place(&w));
+        assert!(!w.follow && w.scroll == w.target);
     }
 
     /// Tab goes through the buttons (Go to session, each entry's Copy), not the entries;
