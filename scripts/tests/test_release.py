@@ -264,6 +264,14 @@ class Prepare(unittest.TestCase):
                 ),
             )
 
+    def test_says_which_crate_has_no_version(self):
+        self.files("1.0.0")
+        release.write(
+            self.root, "addons/trayward-ci/Cargo.toml", '[package]\nname = "trayward-ci"\n'
+        )
+        with self.assertRaisesRegex(SystemExit, "addons/trayward-ci/Cargo.toml has no version"):
+            release.set_version(self.root, "1.1.0")
+
     def test_a_pre_release_keeps_its_lines_under_unreleased(self):
         self.files("1.0.0")
         release.prepare(self.root, "1.1.0-rc.1")
