@@ -17,6 +17,8 @@ const WIDTH = 388;
 const DAY = 52;
 const DAY_GAP = 4;
 const BAR_HEIGHT = 6;
+/** A bar in the tooltip. */
+const TIP_BAR = 60;
 
 const ICONS = {
   refresh: "view-refresh-symbolic",
@@ -102,6 +104,46 @@ const STATE_TONES = {
   seen: "good",
 };
 
+/** The rows of the top bar's tooltip: labels and values in two columns, a line between parts. */
+function tipRows(rows) {
+  const scale = scaleFactor();
+  const layout = new Clutter.GridLayout({ column_spacing: 14 * scale, row_spacing: 3 * scale });
+  const grid = new St.Widget({ layout_manager: layout });
+  rows.forEach((r, i) => {
+    if (r.rule) {
+      layout.attach(
+        new St.Widget({ style_class: "trayward-tip-rule", x_expand: true }),
+        0,
+        i,
+        2,
+        1,
+      );
+      return;
+    }
+    const name = fixed(
+      r.label ?? "",
+      r.heading ? "trayward-heading" : "trayward-strong trayward-t-dim",
+    );
+    layout.attach(name, 0, i, 1, 1);
+    const value = box();
+    if (r.bar) {
+      const rail = new St.Widget({
+        style_class: "trayward-rail",
+        layout_manager: new Clutter.FixedLayout(),
+        y_align: Clutter.ActorAlign.CENTER,
+        style: `width: ${TIP_BAR}px;`,
+      });
+      const width = partWidth(r.bar.fill, TIP_BAR, BAR_HEIGHT);
+      if (width > 0) rail.add_child(part(`trayward-part trayward-b-${r.bar.tone}`, width));
+      value.add_child(rail);
+    }
+    if (r.value)
+      value.add_child(fixed(r.value, `trayward-t-${r.tone}${r.bar ? " trayward-gap" : ""}`));
+    layout.attach(value, 1, i, 1, 1);
+  });
+  return grid;
+}
+
 /** A tooltip over everything, for what's pointed at: a title and lines, each in its tone. */
 export class Tip {
   _actor = null;
@@ -113,7 +155,7 @@ export class Tip {
   /** Shows `tip` ({ title, note, lines }) at `source`; it hides when that's no longer pointed at. */
   show(source, tip) {
     this.hide();
-    if (!tip.title && tip.lines.length === 0) return;
+    if (!tip.title && tip.lines.length === 0 && !tip.rows?.length) return;
     // The theme's class on the outside, as the stylesheet's colours go by what's around.
     const outer = new St.Bin({ style_class: this._theme(), reactive: false });
     const inner = box({ style_class: "trayward-tip-box" }, true);
@@ -123,6 +165,7 @@ export class Tip {
       if (tip.note) head.add_child(fixed(tip.note, "trayward-t-dim trayward-gap"));
       inner.add_child(head);
     }
+    if (tip.rows) inner.add_child(tipRows(tip.rows));
     for (const line of tip.lines) inner.add_child(fixed(line.text, `trayward-t-${line.tone}`));
     outer.set_child(inner);
     Main.layoutManager.addTopChrome(outer);
@@ -140,6 +183,11 @@ export class Tip {
     this._mapped = source.connect("notify::mapped", () => {
       if (!source.mapped) this.hide();
     });
+  }
+
+  /** Whether it shows at `source`. */
+  showsAt(source) {
+    return this._actor !== null && this._source === source;
   }
 
   hide() {

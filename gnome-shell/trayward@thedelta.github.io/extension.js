@@ -19,7 +19,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
-import { Flyout, box } from "./flyout.js";
+import { Flyout, Tip, box } from "./flyout.js";
 import {
   barWidths,
   levelClass,
@@ -32,6 +32,8 @@ import {
 } from "./status.js";
 
 const APP = "io.github.thedelta.Trayward";
+/** How long the pointer rests on the top bar's part before its tooltip shows (ms). */
+const TIP_DELAY = 400;
 /** The demo's (`trayward --demo`), which runs next to the real one. */
 const DEMO = "io.github.thedelta.Trayward.Demo";
 const PANEL = "io.github.thedelta.Trayward.Panel1";
@@ -124,6 +126,9 @@ const Indicator = GObject.registerClass(
       this._icons = icons;
       this._status = null;
       this._flyout = null;
+      this._tip = new Tip(() => this._theme());
+      this._tipTimer = 0;
+      this.connect("notify::hover", () => this._pointed());
       this._items = null;
       this._entries = [];
       const line = new St.BoxLayout({ style_class: "trayward-box" });
@@ -145,6 +150,7 @@ const Indicator = GObject.registerClass(
       this.add_child(line);
       // Opening the menu counts as having seen the sessions that are done, as in Trayward's own.
       this.menu.connect("open-state-changed", (_menu, open) => {
+        this._pointed();
         if (!open) {
           this._flyout?.tip.hide();
           return;
@@ -152,6 +158,24 @@ const Indicator = GObject.registerClass(
         this._proxy.OpenedAsync().catch(() => {});
         if (this._status?.flyout) this._showFlyout(this._status);
       });
+    }
+
+    /** The pointer came or went, or the flyout opened: the tooltip shows after a moment, or goes. */
+    _pointed() {
+      if (this._tipTimer) GLib.Source.remove(this._tipTimer);
+      this._tipTimer = 0;
+      this._tip.hide();
+      if (!this.hover || this.menu.isOpen) return;
+      this._tipTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIP_DELAY, () => {
+        this._tipTimer = 0;
+        this._showTip();
+        return GLib.SOURCE_REMOVE;
+      });
+    }
+
+    _showTip() {
+      const rows = this._status?.flyout?.tip ?? [];
+      this._tip.show(this, { title: "", lines: [], rows });
     }
 
     /** The flyout's colours, as Windows' dark and light: the desktop's style says which. */
@@ -222,6 +246,7 @@ const Indicator = GObject.registerClass(
       if (status.flyout) {
         // Made when it opens, and kept up to date only while it's open.
         if (this.menu.isOpen || !this._flyout) this._showFlyout(status);
+        if (this._tip.showsAt(this)) this._showTip();
         return;
       }
       const items = menuItems(status);
@@ -278,6 +303,9 @@ const Indicator = GObject.registerClass(
 
     /** However it goes: when Trayward ends, or with the whole top bar when the Shell does. */
     _onDestroy() {
+      if (this._tipTimer) GLib.Source.remove(this._tipTimer);
+      this._tipTimer = 0;
+      this._tip.hide();
       this._flyout?.tip.hide();
       this._flyout = null;
       super._onDestroy();

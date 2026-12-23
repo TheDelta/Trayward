@@ -25,7 +25,8 @@ pub struct View {
     /// The tooltip's lines.
     pub tooltip: Vec<String>,
     /// The tooltip's lines the menu doesn't have (the extensions' tooltip rows, the system
-    /// monitor's detail): where there's no tooltip (GNOME's top bar), they go at the menu's top.
+    /// monitor's detail): an extension from before the flyout
+    /// (`flyout`) shows them at the menu's top.
     pub details: Vec<String>,
     /// A session needs the user: the tray may make the icon stand out.
     pub attention: bool,
@@ -709,7 +710,7 @@ mod tests {
         );
         assert!(v.tooltip.contains(&"CPU: 24 %".to_string()), "{:?}", v.tooltip);
         assert!(v.tooltip.contains(&"RAM: 18.6 GB of 32.0 GB · 58 %".to_string()), "{:?}", v.tooltip);
-        // Where there's no tooltip (GNOME's top bar), the detail goes atop the menu: only it.
+        // For an extension without the flyout, the detail goes atop the menu: only it.
         assert!(v.details.contains(&"CPU: 24 %".to_string()) && v.details.iter().all(|d| v.tooltip.contains(d)));
         assert!(!v.details.iter().any(|d| d.starts_with("5-hour")), "the limits are in the menu already");
         // Shown the other ways: memory in GB, the disks' rates.

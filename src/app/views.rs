@@ -185,19 +185,8 @@ impl App {
             rows.push((i18n::t(label).to_string(), limit(five, false)));
         }
         if let Some(plan) = week {
-            let day = plan.today_day();
-            let pct = |v: f64| if v < 9.95 { format!("{v:.1} %") } else { format!("{v:.0} %") };
-            let fast = plan.today_over_pace();
-            let text = match day.used {
-                Some(used) if day.over() => i18n::f(
-                    "{0} of {1} daily budget · {2} over",
-                    &[&pct(used), &pct(day.budget), &pct(used - day.budget)],
-                ),
-                Some(used) if fast => i18n::f("{0} of {1} daily budget · over pace", &[&pct(used), &pct(day.budget)]),
-                Some(used) => i18n::f("{0} of {1} daily budget", &[&pct(used), &pct(day.budget)]),
-                None => i18n::f("{0} daily budget", &[&pct(day.budget)]),
-            };
-            if day.over() || fast {
+            let (text, over) = flyout_text::day_budget(&plan);
+            if over {
                 warnings.push(rows.len());
             }
             rows.push((i18n::t("Today").to_string(), text));
