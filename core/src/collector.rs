@@ -131,8 +131,13 @@ impl Collector {
         if configs.len() > 1 {
             match self.session_configs.get(id) {
                 Some((Some(known), _)) => return Some(known.clone()),
-                // Looked for recently and not found (a new session): not again yet.
-                Some((None, at)) if at.elapsed() < LOOK_AGAIN => return configs.into_iter().next(),
+                // Looked for recently and not found (a new session): only where its folder says.
+                Some((None, at)) if at.elapsed() < LOOK_AGAIN => {
+                    let direct = |c: &&PathBuf| crate::transcripts::find_direct(c, id, cwd).is_some();
+                    let Some(found) = configs.iter().find(direct).cloned() else { return configs.into_iter().next() };
+                    self.session_configs.insert(id.to_string(), (Some(found.clone()), Instant::now()));
+                    return Some(found);
+                }
                 _ => {}
             }
             let found = configs.iter().find(|c| crate::transcripts::find(c, id, cwd).is_some()).cloned();
@@ -475,7 +480,12 @@ mod tests {
         std::fs::write(&transcript, "{}\n").unwrap();
         assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user.clone()));
         std::fs::remove_file(&transcript).unwrap();
-        assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user));
+        assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user.clone()));
+        // Written since (a new session's first prompt), where its folder says: found at once.
+        let first = user.join("projects").join("-home-u-app").join("new.jsonl");
+        assert_eq!(c.config_of("new", "/home/u/app", Some("Ubuntu")), Some(root.clone()));
+        std::fs::write(&first, "{}\n").unwrap();
+        assert_eq!(c.config_of("new", "/home/u/app", Some("Ubuntu")), Some(user));
         // Looked for long ago: again.
         c.session_configs.insert("a".into(), (None, Instant::now().checked_sub(LOOK_AGAIN * 2).unwrap()));
         assert_eq!(c.config_of("a", "/home/u/app", Some("Ubuntu")), Some(root));

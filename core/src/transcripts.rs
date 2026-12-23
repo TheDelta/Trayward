@@ -633,13 +633,18 @@ pub(crate) fn project_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// The transcript where the session's folder says it is, once it's there.
+pub(crate) fn find_direct(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
+    let direct = config_dir.join("projects").join(project_folder(cwd)).join(format!("{id}.jsonl"));
+    direct.is_file().then_some(direct)
+}
+
 pub fn find(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
-    let projects = config_dir.join("projects");
-    let file = format!("{id}.jsonl");
-    let direct = projects.join(project_folder(cwd)).join(&file);
-    if direct.is_file() {
+    if let Some(direct) = find_direct(config_dir, id, cwd) {
         return Some(direct);
     }
+    let projects = config_dir.join("projects");
+    let file = format!("{id}.jsonl");
     // Not where the folder says (the project moved, or the folder isn't
     // known): the newest copy, as a moved project leaves one in each folder.
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -655,7 +660,8 @@ pub fn find(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
 /// Most bytes read from one transcript per pass; a huge backlog is read over
 /// several passes.
 const CHUNK: u64 = 32 * 1024 * 1024;
-/// How long to wait before looking for a transcript that wasn't there.
+/// How long to wait before looking through all folders again for a transcript that wasn't there.
+/// (A new session's comes with its first prompt, where its folder says: looked for every time.)
 const RETRY_FIND: Duration = Duration::from_secs(30);
 
 struct File {
@@ -726,8 +732,10 @@ impl Scanner {
                 file.cwd.clone_from(cwd);
                 file.reported = None;
             }
-            if file.path.is_none() && (file.reported.is_none() || file.looked.elapsed() >= RETRY_FIND) {
-                let found = find(config_dir, id, cwd);
+            let look_everywhere = file.reported.is_none() || file.looked.elapsed() >= RETRY_FIND;
+            let direct = if file.path.is_none() { find_direct(config_dir, id, cwd) } else { None };
+            if file.path.is_none() && (look_everywhere || direct.is_some()) {
+                let found = direct.or_else(|| find(config_dir, id, cwd));
                 if found.is_some() && found != file.read_from {
                     // Another file than was read so far: from its start.
                     *file = File { cwd: cwd.clone(), read_from: found.clone(), ..File::new() };
@@ -1250,9 +1258,11 @@ mod tests {
         let projects = dir.join("projects").join("C--p");
         std::fs::create_dir_all(&projects).unwrap();
         let file = projects.join("abc.jsonl");
-        std::fs::write(&file, format!("{}\n{{\"type\":\"ai-ti", assistant("m1", 10, (1, 0, 0), ""))).unwrap();
         let mut s = Scanner::default();
         let sessions = vec![("abc".to_string(), "C:/p".to_string(), dir.clone())];
+        // A new session has none until its first prompt: then it's read with the next pass.
+        assert_eq!(s.scan(&sessions)[0].1, Stats::default());
+        std::fs::write(&file, format!("{}\n{{\"type\":\"ai-ti", assistant("m1", 10, (1, 0, 0), ""))).unwrap();
         let first = s.scan(&sessions);
         assert_eq!(first[0].1.output_tokens, 10);
         assert_eq!(first[0].1.title, None);
