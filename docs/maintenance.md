@@ -132,7 +132,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   check: rustfmt, Clippy, Prettier, markdownlint, CSpell, Ruff lint + format,
   actionlint, zizmor, LF line endings, then the Rust tests and the release scripts'
   tests. CI's "Lint and checks" job runs it without Rust (`--no-rust`), and the Rust
-  jobs run the Rust part on Windows; `npm run format` fixes what can be fixed. Tools
+  jobs run the Rust part on Windows; `npm run format` runs only the
+  tools that fix files, without the other checks and the tests. Tools
   come from `node_modules` and `.venv` (or PATH), no activation needed.
 - **Workflows** (overview for humans: `.github/workflows/README.md`; keep it in step):
   - `ci.yaml` (push to main, pull requests, by hand): "Lint and checks" (Linux),

@@ -1,9 +1,11 @@
-// Every check CI runs; lists the failed ones at the end.
+// Every check CI runs; says at the end what failed and what to do.
 //   node scripts/check.mjs [--fix] [--no-tests] [--no-rust]
+// --fix (npm run format): run only what fixes files (formatting, simple lint), no other check.
 // --no-rust: leave out rustfmt, Clippy, the Rust docs, cargo-deny, the crates' licenses and the Rust
 // tests (CI runs them
 // in their own jobs).
 import { spawnSync } from "node:child_process";
+import { styleText } from "node:util";
 import { nodeTool, pyTool, root } from "./tools.mjs";
 
 const fix = process.argv.includes("--fix");
@@ -18,7 +20,7 @@ const py = (tool, ...args) => [pyTool(tool), ...args];
 const python = process.platform === "win32" ? "python" : "python3";
 
 // [name, check command, fix command (optional)]
-const steps = [
+const all = [
   ...(rust
     ? [
         ["rustfmt (format)", ["cargo", "fmt", "--check"], ["cargo", "fmt"]],
@@ -117,9 +119,28 @@ function lineEndings() {
   return bad.length ? `CRLF line endings in the index:\n${bad.join("\n")}` : "";
 }
 
+/** What to do about a failed check, where its fix (`npm run format`) isn't all of it. */
+const hints = {
+  "Clippy (lint)": "fix the warnings above",
+  "Rust docs": "fix the links and HTML in the doc comments above",
+  "cargo-deny (dependencies)":
+    "update the crate named above, or allow it in deny.toml with a reason",
+  "Third-party licenses": "add the license text of the crate named above (scripts/licenses.py)",
+  "CSpell (spelling)": "fix the word, or add it to cspell.config.yaml",
+  "actionlint (workflows)": "fix the workflow named above",
+  "zizmor (workflow security)": "fix the workflow named above",
+  "Line endings (LF)": "run `git add --renormalize .`",
+};
+
+// Without a terminal (CI's logs, a pipe) or with NO_COLOR, styleText leaves the text plain
+const seconds = (since) => styleText("dim", `${((Date.now() - since) / 1000).toFixed(1)} s`);
+const steps = fix ? all.filter(([, , fixCmd]) => fixCmd) : all;
 const failed = [];
-for (const [name, check, fixCmd] of steps) {
-  console.log(ci ? `::group::${name}` : `\n=== ${name}`);
+const begin = Date.now();
+for (const [n, [name, check, fixCmd]] of steps.entries()) {
+  const started = Date.now();
+  const count = styleText("dim", `[${n + 1}/${steps.length}]`);
+  console.log(ci ? `::group::${name}` : `\n${count} ${styleText("bold", name)}`);
   let ok;
   if (check === null) {
     const problem = lineEndings();
@@ -133,12 +154,21 @@ for (const [name, check, fixCmd] of steps) {
   }
   if (ci) console.log("::endgroup::");
   if (!ok) {
-    failed.push(name);
+    const left = fixCmd ? "run `npm run format`, then fix what it leaves" : "fix the test above";
+    failed.push([name, fix ? "fix what it says above by hand" : (hints[name] ?? left)]);
     if (ci) console.log(`::error::${name} failed`);
   }
+  const mark = ok ? styleText("green", "✓") : styleText("red", "✗ failed");
+  console.log(`${mark} ${ci ? `${name} ` : ""}${seconds(started)}`);
 }
 
-console.log(
-  failed.length ? `\nFailed: ${failed.join(", ")}` : `\nAll ${steps.length} checks passed.`,
-);
+const what = fix ? "fixers" : "checks";
+if (failed.length) {
+  const title = `✗ ${failed.length} of ${steps.length} ${what} failed`;
+  console.log(`\n${styleText(["bold", "red"], title)} ${seconds(begin)}`);
+  for (const [name, todo] of failed) console.log(`  ${styleText("bold", name)}: ${todo}`);
+} else {
+  const title = fix ? `✓ Ran all ${steps.length} fixers` : `✓ All ${steps.length} checks passed`;
+  console.log(`\n${styleText(["bold", "green"], title)} ${seconds(begin)}`);
+}
 process.exitCode = failed.length ? 1 : 0;

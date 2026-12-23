@@ -492,7 +492,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   `pull_request_target` and `workflow_run` workflows never run a pull request's code.
   zizmor checks the workflows. New releases of dependencies wait 3 days (Dependabot
   cooldown, `.npmrc`).
-- **`npm run check`** runs every check CI runs; `npm run format` fixes what it can.
+- **`npm run check`** runs every check CI runs; `npm run format` runs only what
+  fixes files (formatting, simple lint).
 - **Renaming a CI job** renames a required check: the `main` ruleset on GitHub must
   change with it.
 

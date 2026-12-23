@@ -106,7 +106,7 @@ before you start.
 
 ```powershell
 npm run check      # everything CI checks, then the tests
-npm run format     # fix what can be fixed automatically (formatting, simple lint)
+npm run format     # only fix what can be fixed automatically (formatting, simple lint)
 npm test           # only the tests (Rust, the release scripts, the web companion's page)
 npm run test:web   # only the page's tests, with their coverage
 npm run web-preview  # the web companion's page with made-up data on 127.0.0.1, for a browser
