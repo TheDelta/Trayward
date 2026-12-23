@@ -927,13 +927,19 @@ Switch on answering from the phone?",
         }
         Action::CheckNow => dispatch(Event::CheckUpdate),
         Action::KeepStats => {
-            p.keep_stats = !p.keep_stats;
-            // Switched off: what was kept goes too.
-            if !p.keep_stats {
-                crate::keep::set_enabled(false);
-                std::thread::spawn(crate::keep::delete_all);
+            // Switching it off deletes what can't be made again: asked first.
+            let ask = i18n::t(
+                "Switch off \"Keep statistics\"? What Trayward kept is deleted now: the numbers of sessions whose transcripts Claude Code has already deleted are gone for good. Sessions that still have their transcripts stay in the statistics.",
+            );
+            if !p.keep_stats || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
+                p.keep_stats = !p.keep_stats;
+                if !p.keep_stats {
+                    crate::keep::set_enabled(false);
+                    std::thread::spawn(crate::keep::delete_all);
+                }
+                set(p);
             }
-            set(p);
         }
         Action::Open(url) => open_url(&url),
         // Handled by the window: it opens and closes the list.
