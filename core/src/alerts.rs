@@ -65,6 +65,12 @@ impl Week {
     }
 }
 
+/// Whether two weeks' starts are the same week: after the PC's time zone changed, a week's
+/// Monday 00:00 is hours from where it was.
+fn same_week(a: i64, b: i64) -> bool {
+    (a - b).abs() < 86_400
+}
+
 /// How many weeks are saved (ten years).
 const WEEKS_KEPT: usize = 520;
 
@@ -78,9 +84,9 @@ pub const STARTUP_QUIET: std::time::Duration = std::time::Duration::from_secs(10
 /// it's new, and replaced when the new count found more. Returns whether
 /// anything changed.
 pub fn save_weeks(saved: &mut Vec<Week>, counted: &[Week], this_week: i64) -> bool {
-    let mut changed = false;
+    let mut changed = merge_same(saved);
     for week in counted.iter().filter(|w| w.start < this_week && w.prompts > 0) {
-        match saved.iter_mut().find(|s| s.start == week.start) {
+        match saved.iter_mut().find(|s| same_week(s.start, week.start)) {
             Some(s) if week.more_than(s) => *s = week.clone(),
             Some(_) => continue,
             None => saved.push(week.clone()),
@@ -94,14 +100,31 @@ pub fn save_weeks(saved: &mut Vec<Week>, counted: &[Week], this_week: i64) -> bo
     changed
 }
 
+/// Weeks saved twice (before they were told apart by [`same_week`]) become one: the count that
+/// found more. Returns whether there were any.
+fn merge_same(saved: &mut Vec<Week>) -> bool {
+    let before = saved.len();
+    let mut merged: Vec<Week> = Vec::with_capacity(before);
+    for week in saved.drain(..) {
+        match merged.iter_mut().find(|m| same_week(m.start, week.start)) {
+            Some(m) if week.more_than(m) => *m = week,
+            Some(_) => {}
+            None => merged.push(week),
+        }
+    }
+    *saved = merged;
+    saved.len() != before
+}
+
 /// What the statistics list: every week that was counted now or saved before,
-/// the latest first. Of a week that is both, the count that found more.
+/// the latest first. Of a week that is both, the count that found more, from where the
+/// week starts now.
 pub fn all_weeks(saved: &[Week], counted: Vec<Week>) -> Vec<Week> {
     let mut all = counted;
     for s in saved {
-        match all.iter_mut().find(|w| w.start == s.start) {
+        match all.iter_mut().find(|w| same_week(w.start, s.start)) {
             Some(w) if w.more_than(s) => {}
-            Some(w) => *w = s.clone(),
+            Some(w) => *w = Week { start: w.start, ..s.clone() },
             None => all.push(s.clone()),
         }
     }
@@ -159,7 +182,7 @@ pub fn summary_due(t: i64, offset: &dyn Fn(i64) -> i64, given: Option<i64>, run:
     // (By that Monday's own offset: on the Sunday the clocks change, today's is an hour off.)
     let monday = week_of(t, offset);
     let due = if crate::demo::active() { run >= DEMO_SUMMARY_AFTER } else { t >= monday + SUMMARY_AT };
-    (due && given != Some(monday)).then_some(monday)
+    (due && !given.is_some_and(|g| same_week(g, monday))).then_some(monday)
 }
 
 /// What the summary for the week starting `monday` tells, from `start` to `end`: the
@@ -563,7 +586,14 @@ mod tests {
 
     #[test]
     fn saves_weeks_that_are_over() {
-        let week = |start: i64, prompts: u32, tokens: u64| Week { start, prompts, tokens, ..Week::default() };
+        // (Weeks named by their number, not by where they start.)
+        let week = |n: i64, prompts: u32, tokens: u64| Week {
+            start: n * 7 * 86_400 / 100,
+            prompts,
+            tokens,
+            ..Week::default()
+        };
+        let save_weeks = |saved: &mut Vec<Week>, counted: &[Week], n: i64| save_weeks(saved, counted, n * 6048);
         let mut saved = Vec::new();
         // This week (it starts at 300) isn't over, and a week without prompts isn't saved.
         assert!(save_weeks(&mut saved, &[week(300, 9, 900), week(200, 5, 500), week(100, 0, 0)], 300));
@@ -580,6 +610,28 @@ mod tests {
         // Read from a state file of a version that saved less of a week.
         let old: Week = serde_json::from_str(r#"{"start":200,"prompts":5}"#).unwrap();
         assert_eq!(old, Week { start: 200, prompts: 5, ..Week::default() });
+    }
+
+    /// After a trip to another time zone every week's Monday starts at another time: still the
+    /// same weeks, listed, saved and summed up once.
+    #[test]
+    fn another_time_zone_makes_no_new_weeks() {
+        let monday = 1_793_577_600;
+        let week = |start: i64, prompts: u32| Week { start, prompts, ..Week::default() };
+        let mut saved = vec![week(monday, 5)];
+        let moved = monday - 9 * HOUR;
+        assert!(!save_weeks(&mut saved, &[week(moved, 5)], monday + 7 * 86_400));
+        assert_eq!(saved, [week(monday, 5)]);
+        // Listed from where it starts now, with the count that found more.
+        assert_eq!(all_weeks(&saved, vec![week(moved, 3)]), [week(moved, 5)]);
+        // Saved twice by an earlier version: once from now on.
+        let mut twice = vec![week(monday, 5), week(moved, 6), week(monday - 7 * 86_400, 1)];
+        assert!(save_weeks(&mut twice, &[], monday));
+        assert_eq!(twice, [week(moved, 6), week(monday - 7 * 86_400, 1)]);
+        // The summary given for it doesn't come again.
+        let east = |_: i64| 9 * HOUR;
+        let run = std::time::Duration::ZERO;
+        assert_eq!(summary_due(monday + 9 * HOUR, &east, Some(monday), run), None);
     }
 
     #[test]

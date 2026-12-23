@@ -69,7 +69,7 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
         sub.push(f("last used {0}", &[&when(last, now)]));
     }
     if let Some(first) = p.first_at {
-        sub.push(f("since {0}", &[&timefmt::local_date(first)]));
+        sub.push(f("since {0}", &[&timefmt::dated(first, now)]));
     }
     if p.errors > 0 {
         sub.push(plural(p.errors.into(), "{0} failed call", "{0} failed calls"));

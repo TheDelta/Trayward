@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use trayward_core::stats_text::Change;
 use windows::core::Result;
 
-use super::{A_MONDAY, Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
+use super::{Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
 
 /// What kind of control an area that does `action` is, for screen readers (rows of a
 /// list say so where they're laid out).
@@ -276,7 +276,8 @@ impl Ui<'_> {
             }
             if !b.label.is_empty() {
                 let t = self.text(&b.label, 11.0, lit, None)?;
-                let tx = (cx - t.width / 2.0).clamp(x - 6.0, x + w + 6.0 - t.width);
+                // (Not `clamp`: a label wider than the chart would panic.)
+                let tx = (cx - t.width / 2.0).max(x - 6.0).min(x + w + 6.0 - t.width);
                 c.text(&t, tx, y + h - label_h + 3.0, if lit { self.pal.text } else { self.pal.text_dim });
             }
         }
@@ -287,7 +288,7 @@ impl Ui<'_> {
     }
 
     /// A ranked list: name, a bar for the share of the largest, and the value.
-    /// Rows with an action are clickable.
+    /// Rows with an action (by the row's index: two can have the same name) are clickable.
     #[allow(clippy::too_many_arguments, reason = "position, width, items, rows, and two closures")]
     pub(super) fn ranked(
         &self,
@@ -297,7 +298,7 @@ impl Ui<'_> {
         items: &[(String, f64)],
         rows: usize,
         fmt: impl Fn(f64) -> String,
-        action: impl Fn(&str) -> Option<Action>,
+        action: impl Fn(usize) -> Option<Action>,
     ) -> Result<f32> {
         let max = items.first().map_or(1.0, |(_, v)| v.max(1.0));
         let mut y = y;
@@ -315,9 +316,9 @@ impl Ui<'_> {
                 value_w = value_w.max(self.text(&fmt(*v), 12.0, true, None)?.width);
             }
         }
-        for (name, v) in items.iter().take(rows) {
+        for (i, (name, v)) in items.iter().take(rows).enumerate() {
             let said = || format!("{name}: {}", fmt(*v));
-            let hovered = action(name).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a, said()));
+            let hovered = action(i).is_some_and(|a| self.hit(x - 8.0, y - 3.0, w + 16.0, 22.0, a, said()));
             if let Some(c) = self.c {
                 let value = self.text(&fmt(*v), 12.0, true, None)?;
                 let name_t = self.text(name, 12.0, false, Some(w * 0.42))?;
@@ -365,6 +366,8 @@ impl Ui<'_> {
         if pts.len() >= 2 {
             c.area(&pts, y + h, y, color.with_alpha(0.35), color.with_alpha(0.0));
             c.polyline(&pts, 1.8, color);
+        } else if let Some(&(px, py)) = pts.first() {
+            c.fill_circle(px, py, 3.5, color);
         }
         if let Some((mx, _)) = mouse {
             let width = (span.1 - span.0).max(1);
@@ -393,9 +396,10 @@ impl Ui<'_> {
         let cell = mouse.map(|(mx, my)| {
             ((((my - y) / (cell_h + gap)) as usize).min(6), (((mx - x - label_w) / (cell_w + gap)) as usize).min(23))
         });
-        for (d, row) in heat.iter().enumerate().take(7) {
+        let days = timefmt::weekday_names();
+        for (d, (row, day)) in heat.iter().zip(&days).enumerate() {
             let cy = y + d as f32 * (cell_h + gap);
-            let name = self.text(&timefmt::weekday(A_MONDAY + d as i64 * DAY), 11.0, false, None)?;
+            let name = self.text(day, 11.0, false, None)?;
             c.text(&name, x, cy + (cell_h - name.height) / 2.0, self.pal.text_dim);
             for (hr, &v) in row.iter().enumerate() {
                 let cx = x + label_w + hr as f32 * (cell_w + gap);
@@ -417,7 +421,7 @@ impl Ui<'_> {
         if let Some((d, hr)) = cell {
             // The grid is 7 × 24 by the core's making; anything else counts as nothing.
             let v = heat.get(d).and_then(|row| row.get(hr)).copied().unwrap_or(0);
-            let day = timefmt::weekday(A_MONDAY + d as i64 * DAY);
+            let day = days.get(d).map_or("", String::as_str);
             let cx = x + label_w + hr as f32 * (cell_w + gap) + cell_w / 2.0;
             let what = match v {
                 0 => t("Nothing").to_string(),
@@ -591,9 +595,13 @@ pub(super) use crate::timefmt::duration;
 
 pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, plural, turn_time};
 
-/// A point in time, with as much date as it needs.
+/// A point in time, with as much date as it needs: one of another year has that instead of
+/// the time of day.
 pub(super) fn when(t: i64, now: i64) -> String {
-    if now - t > 6 * DAY {
+    let date = timefmt::dated(t, now);
+    if date != timefmt::local_date(t) {
+        date
+    } else if now - t > 6 * DAY {
         format!("{} {}", timefmt::local_date(t), timefmt::local_time(t, false))
     } else {
         timefmt::local_time(t, now - t > 20 * HOUR)

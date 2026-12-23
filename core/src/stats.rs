@@ -1827,6 +1827,8 @@ pub struct Overview {
     pub summary: Summary,
     /// Hours with any activity.
     pub active_hours: u32,
+    /// The first of them.
+    pub first_at: Option<i64>,
     /// Length of one chart bucket (an hour, a day or a week).
     pub bucket: i64,
     /// Chart buckets, oldest first: (start, activity).
@@ -2112,7 +2114,8 @@ impl<'a> Tally<'a> {
                 *self.commands.entry(p).or_default() += 1;
             }
         }
-        match &c.path {
+        // A call that failed or was declined changed and read nothing.
+        match c.path.as_ref().filter(|_| c.error.is_none()) {
             Some(p) if c.edits() => drop(self.files.insert(p.clone())),
             Some(p) if c.tool == "Read" => drop(self.read.insert(p.clone())),
             _ => {}
@@ -2131,6 +2134,8 @@ impl<'a> Tally<'a> {
         o.summary.files_changed = files.len() as u32;
         o.summary.files_read = read.len() as u32;
         o.active_hours = hourly.values().filter(|a| a.prompts + a.replies > 0).count() as u32;
+        // (Things without a time of their own have the time 0.)
+        o.first_at = hourly.iter().filter(|(h, a)| **h > 0 && a.prompts + a.replies > 0).map(|(h, _)| *h).min();
         (o.bucket, o.buckets) = buckets(hourly, from, to, offset);
         o.tools = sorted(&tools);
         o.models = ModelUse::ranked(models);
@@ -2205,13 +2210,22 @@ fn buckets(mut hourly: HashMap<i64, Activity>, from: i64, to: i64, offset: Offse
 /// Every week with a prompt or a reply in it, the latest first, summed up like
 /// the overview of that week (Monday 00:00 to Monday 00:00, local time).
 pub fn weeks(roots: &[Source], offset: Offset) -> Vec<crate::alerts::Week> {
+    weeks_until(roots, offset, crate::os::now_ms() / 1000 + DAY)
+}
+
+/// The first week looked at: before Claude Code (2020). A damaged time in a transcript (the
+/// year 1, or 9999) would take thousands of weeks to go through.
+const WEEKS_FROM: i64 = 1_577_836_800;
+
+/// [`weeks`], none that starts after `until`.
+fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alerts::Week> {
     let mut by: HashMap<i64, (u32, Summary)> = HashMap::new();
     for found in transcripts(roots, 0) {
         let Some(s) = found.stats() else { continue };
         let (Some(first), Some(last)) = (s.first_at, s.last_at) else { continue };
         let agents = found.agents();
-        let mut start = crate::alerts::week_of(first, offset);
-        while start <= last {
+        let mut start = crate::alerts::week_of(first.max(WEEKS_FROM), offset);
+        while start <= last.min(until) {
             let end = crate::alerts::next_week(start, offset);
             let mut sum = s.summary(start, end);
             (sum.agent_output, sum.agent_cost) = agent_work(&agents, start, end);
@@ -2856,6 +2870,8 @@ mod tests {
         assert_eq!(o.summary.agent_output, 40);
         assert_eq!(o.bucket, DAY);
         assert_eq!(o.buckets.len(), 7);
+        // The first active hour, not the first bucket's start.
+        assert_eq!(o.first_at, Some(now - 2 * HOUR));
         assert_eq!(o.buckets[6].1.output, 100);
         assert_eq!(o.buckets[6].1.agent_output, 40);
         assert_eq!(o.projects[0].name, "proj");
@@ -2887,7 +2903,35 @@ mod tests {
         assert_eq!(files(&roots, 0, now)[0].path, "b.rs");
         assert_eq!(calls(&roots, 0, now).len(), 1);
         // Its week, from Monday 2026-11-09: the same sums as the overview's.
-        let all = weeks(&roots, &|_| 0);
+        // A declined edit and a failed read: no file more, as in the list of files.
+        let failed = |id: &str, name: &str| {
+            let call = format!(r#"{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"c.rs"}}}}"#);
+            let line = assistant(&format!("m-{id}"), "2026-11-11T10:00:06Z", 0, 0, &call);
+            let error = format!(r#"{{"tool_use_id":"{id}","type":"tool_result","is_error":true,"content":"no"}}"#);
+            format!("{line}\n{{\"type\":\"user\",\"message\":{{\"content\":[{error}]}}}}\n")
+        };
+        let other = folder.join("def.jsonl");
+        std::fs::write(&other, failed("w", "Write") + &failed("r", "Read")).unwrap();
+        let with_failed = overview(&roots, week, now, &|_| 0, &HashSet::new());
+        assert_eq!((with_failed.summary.files_changed, with_failed.summary.files_read), (0, 1));
+        assert_eq!(files(&roots, 0, now).len(), 1);
+        std::fs::remove_file(&other).unwrap();
+        // Damaged times don't make weeks (nor thousands of steps to them).
+        let damaged = ["0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z"];
+        std::fs::write(&other, damaged.map(|at| assistant(at, at, 1, 0, "") + "\n").concat()).unwrap();
+        let mut asked = 0;
+        let count = std::cell::RefCell::new(&mut asked);
+        weeks_until(
+            &roots,
+            &|_| {
+                **count.borrow_mut() += 1;
+                0
+            },
+            now,
+        );
+        assert!(asked < 10_000, "{asked}");
+        std::fs::remove_file(&other).unwrap();
+        let all = weeks_until(&roots, &|_| 0, now);
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].start, all[0].sessions, all[0].prompts, all[0].tokens), (1_794_182_400, 1, 1, 140));
         assert!((all[0].cost - o.summary.total_cost()).abs() < 1e-9);

@@ -147,11 +147,12 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         tools,
         8,
         |v| format!("{v:.0}"),
-        |name| {
+        |i| {
+            let (name, _) = tools.get(i)?;
             Some(Action::Go(Page::Calls {
                 session: id.clone(),
                 period: Period::All,
-                filter: Filter::Tool(name.into()),
+                filter: Filter::Tool(name.clone()),
             }))
         },
     )?;
@@ -189,9 +190,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         &items,
         ((h - 48.0) / 22.0) as usize,
         |v| format!("{v:.0}×"),
-        |name| {
-            changed.iter().find(|(n, _, _)| n == name).map(|(_, _, p)| Action::Reveal(local_path(p, distro.as_ref())))
-        },
+        |i| changed.get(i).map(|(_, _, p)| Action::Reveal(local_path(p, distro.as_ref()))),
     )?;
     y += h + GAP;
 

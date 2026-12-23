@@ -110,6 +110,29 @@ pub fn weekday(unix: i64) -> String {
     local_time(unix, true).split_whitespace().next().unwrap_or_default().to_string()
 }
 
+/// The weekdays' short names, Monday first, in the user's language.
+pub fn weekday_names() -> [String; 7] {
+    // Monday 2026-11-09 at noon, on the local clock (noon in UTC is the next day east of UTC+12).
+    const A_MONDAY: i64 = 1_794_225_600;
+    std::array::from_fn(|day| {
+        let noon = A_MONDAY + day as i64 * 86_400;
+        weekday(noon - utc_offset(noon))
+    })
+}
+
+/// The year of the local date `unix` falls on.
+pub fn local_year(unix: i64) -> String {
+    rfc3339(unix + utc_offset(unix)).chars().take(4).collect()
+}
+
+/// A local date as text says it at `now`: `3 Nov`, with its year when that would read as
+/// another one's (`3 Nov 2025` half a year later, in the next year).
+pub fn dated(unix: i64, now: i64) -> String {
+    let date = local_date(unix);
+    let year = local_year(unix);
+    if (now - unix).abs() > 180 * 86_400 && year != local_year(now) { format!("{date} {year}") } else { date }
+}
+
 /// UTC time as RFC 3339, e.g. `2026-11-12T03:15:00Z`.
 pub fn rfc3339(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
@@ -195,6 +218,27 @@ mod tests {
         assert_eq!(countdown(61), "2m");
         assert_eq!(countdown(3600 + 5 * 60), "1h 05m");
         assert_eq!(countdown(2 * 86_400 + 3 * 3600), "2d 3h");
+    }
+
+    #[test]
+    fn names_the_weekdays_from_monday() {
+        let names = weekday_names();
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 7);
+        // 2026-11-11 was a Wednesday, whatever this PC's time zone.
+        let noon = 1_794_398_400;
+        assert_eq!(names[2], weekday(noon - utc_offset(noon)));
+    }
+
+    #[test]
+    fn an_old_date_has_its_year() {
+        // 2026-11-12; a week before, and in the year before.
+        let now = 1_794_490_000;
+        assert_eq!(dated(now - 7 * 86_400, now), local_date(now - 7 * 86_400));
+        let old = now - 366 * 86_400;
+        assert_eq!(dated(old, now), format!("{} 2025", local_date(old)));
+        // Last December, in January: no other is meant.
+        let new_year = now + 60 * 86_400;
+        assert_eq!(dated(new_year - 20 * 86_400, new_year), local_date(new_year - 20 * 86_400));
     }
 
     #[test]

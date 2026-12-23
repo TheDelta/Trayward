@@ -107,10 +107,7 @@ pub(super) fn overview_page(
     ui.button(X0 + W - 330.0, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let since = match period {
         Period::Today => t("Today").to_string(),
-        Period::All => o
-            .buckets
-            .first()
-            .map_or(t("All time").into(), |(at, _)| f("Since {0}", &[&timefmt::local_date(*at + 12 * HOUR)])),
+        Period::All => o.first_at.map_or(t("All time").into(), |at| f("Since {0}", &[&timefmt::dated(at, v.m.now)])),
         p => f("Last {0}", &[&t(p.label())]),
     };
     let sessions_text = plural(o.sessions.into(), "{0} session", "{0} sessions");
@@ -163,7 +160,7 @@ pub(super) fn overview_page(
     if project.is_some() {
         // The project's sessions, by what they wrote.
         let rows: Vec<(String, f64)> = o.top.iter().map(|s| (s.title.clone(), s.output as f64)).collect();
-        let go = |title: &str| o.top.iter().find(|s| s.title == title).map(|s| Action::Go(Page::Session(s.id.clone())));
+        let go = |i: usize| o.top.get(i).map(|s| Action::Go(Page::Session(s.id.clone())));
         let cy = ui.card(right_x, y, right_w, CHART_H, t("Sessions"), t("tokens written"), None)?;
         ui.ranked(right_x + 16.0, cy, right_w - 32.0, &rows, 8, |v| tokens(v as u64), go)?;
         y += CHART_H + GAP;
@@ -172,7 +169,7 @@ pub(super) fn overview_page(
         // Each project leads to its own page.
         let projects: Vec<(String, f64)> = o.projects.iter().map(|p| (p.name.clone(), p.output as f64)).collect();
         let cy = ui.card(right_x, y, right_w, CHART_H, t("Projects"), t("tokens written"), None)?;
-        let go = |name: &str| Some(Action::Go(Page::Project { name: name.to_string(), period }));
+        let go = |i: usize| o.projects.get(i).map(|p| Action::Go(Page::Project { name: p.name.clone(), period }));
         ui.ranked(right_x + 16.0, cy, right_w - 32.0, &projects, 8, |v| tokens(v as u64), go)?;
         y += CHART_H + GAP;
         // The weekly limit over its window, against an even pace.
@@ -195,7 +192,10 @@ pub(super) fn overview_page(
         &tools,
         8,
         |v| format!("{v:.0}"),
-        |name| all.then(|| Action::Go(Page::Calls { session: None, period, filter: Filter::Tool(name.to_string()) })),
+        |i| {
+            let (name, _) = tools.get(i).filter(|_| all)?;
+            Some(Action::Go(Page::Calls { session: None, period, filter: Filter::Tool(name.clone()) }))
+        },
     )?;
     y += CHART_H + GAP;
 
@@ -351,6 +351,10 @@ pub(super) fn models_card(ui: &Ui, x: f32, y: f32, w: f32, h: f32, models: &[sta
     for m in models.iter().take(7) {
         let name_w = right(0) - col - (x + 16.0);
         let name = ui.text(&m.name, 12.5, true, Some(name_w))?;
+        // As many as the card has room for, whole.
+        if ry + name.height + 6.0 > y + h {
+            break;
+        }
         c.text(&name, x + 16.0, ry, pal.text);
         let share = m.output as f64 / total as f64;
         let values = [

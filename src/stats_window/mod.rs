@@ -54,6 +54,8 @@ static DATA_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 fn new_data() {
     DATA_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // At once, not with the next page: the window may just have closed, and it can be a lot.
+    MEMO.with(|m| m.borrow_mut().1.clear());
 }
 
 type Memo = (u64, std::collections::HashMap<u64, std::rc::Rc<dyn std::any::Any>>);
@@ -132,8 +134,6 @@ const DOWNLOAD: char = '\u{E896}';
 const COPY: char = '\u{E8C8}';
 const CHECK: char = '\u{E73E}';
 const EYE: char = '\u{E890}';
-/// Monday 2026-11-09, noon UTC: for weekday names.
-const A_MONDAY: i64 = 1_794_225_600;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -692,7 +692,8 @@ impl StatsWindow {
         self.search.clear();
         self.page = page;
         self.loading();
-        self.scroll = 0.0;
+        // (Closed while a page gone back to was still read: that one's place isn't this one's.)
+        (self.scroll, self.target, self.scroll_to) = (0.0, 0.0, None);
         (self.focus, self.keyboard, self.reset_focus) = (None, false, false);
         self.model = None;
         self.set_model(model);
@@ -1043,10 +1044,8 @@ impl StatsWindow {
 
     /// Scrolls to `y` DIPs at once (as far as the page goes).
     fn scroll_at(&mut self, y: f32) {
-        self.relayout();
-        let max = (self.layout.content_h - view_h()).max(0.0);
-        self.scroll = y.clamp(0.0, max);
-        self.target = self.scroll;
+        // Before the layout, which keeps it within the page and puts the focus where it shows.
+        (self.scroll, self.target) = (y.max(0.0), y.max(0.0));
         self.relayout();
     }
 
@@ -1172,10 +1171,15 @@ fn explorable(path: &Path) -> bool {
 /// that exists (a file it's given, it opens: a program would run), or a file that
 /// exists to select in its folder.
 pub fn explore(path: &Path, select: bool) {
-    use std::os::windows::process::CommandExt;
-    if !explorable(path) {
-        return;
+    if explorable(path) {
+        show_in_explorer(path, select);
     }
+}
+
+/// [`explore`] for a path of Trayward's own making (a saved list), wherever that is: the
+/// Downloads folder can be on another PC's share.
+pub fn show_in_explorer(path: &Path, select: bool) {
+    use std::os::windows::process::CommandExt;
     let path = path.to_path_buf();
     // On a thread: it looks at the disk (which can be WSL's) and starts a program.
     std::thread::spawn(move || {
@@ -1273,6 +1277,8 @@ mod tests {
         assert_eq!(*memo_at(7, &("calls", "a"), || "text"), "text");
         assert_eq!(*memo_at(8, &("calls", "a"), make), 3);
         assert_eq!(made.get(), 3);
+        new_data();
+        assert_eq!(MEMO.with(|m| m.borrow().1.len()), 0, "released with the data");
     }
 
     #[test]
@@ -1292,7 +1298,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
     /// Thursday 2026-11-12, 14:30 UTC: "now" for every page, so nothing depends on the clock.
-    const NOW: i64 = A_MONDAY + 3 * DAY + 2 * HOUR + 1800;
+    const NOW: i64 = 1_794_493_800;
 
     /// Eleven open sessions (more than the navigation lists), the demo's weekly limit readings.
     fn model(dark: bool) -> Model {
@@ -1532,6 +1538,7 @@ mod tests {
             sessions: 12,
             summary,
             active_hours: 31,
+            first_at: Some(from + bucket),
             bucket,
             buckets,
             heat,
@@ -2053,6 +2060,56 @@ mod tests {
         assert_eq!(count(&render(None, &view(&m, &page, &data)).unwrap(), |a| matches!(a, Action::Go(_))), MAX_ROWS);
     }
 
+    /// A label wider than its chart is drawn, not a panic; one point is a dot.
+    #[test]
+    fn draws_charts_with_odd_data() {
+        let m = model(false);
+        let page = Page::Overview(Period::Week);
+        let mut o = overview(Period::Week);
+        o.starts.truncate(1);
+        o.models = (0..9).map(|i| ModelUse { name: format!("Model {i}"), ..models_used()[0].clone() }).collect();
+        let data = Data::Overview(Box::new(o));
+        assert!(draw_at(&[view(&m, &page, &data)], 1.0));
+        gfx::testing::offscreen(300, 200, 96.0, |c| {
+            let ui = Ui {
+                c: Some(c),
+                g: gfx::get().unwrap(),
+                pal: theme::palette(false),
+                hover: None,
+                mouse: None,
+                scroll: 0.0,
+                scrolls: Cell::new(false),
+                hits: RefCell::new(Vec::new()),
+                zones: RefCell::new(Vec::new()),
+                tip: RefCell::new(None),
+            };
+            let label = "a very wide label".repeat(9);
+            let bars = [ui::Bar { label, value: 1.0, title: String::new(), lines: Vec::new() }];
+            ui.bars(10.0, 10.0, 40.0, 100.0, &bars, None).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// A project's sessions with the same title each open their own page.
+    #[test]
+    fn sessions_with_the_same_title_open_their_own_page() {
+        let m = model(false);
+        let page = Page::Project { name: "shop".into(), period: Period::Week };
+        let mut o = overview(Period::Week);
+        o.top.iter_mut().for_each(|s| s.title = "Fix the cart".into());
+        let ids: Vec<String> = o.top.iter().map(|s| s.id.clone()).collect();
+        let data = Data::Overview(Box::new(o));
+        let layout = render(None, &view(&m, &page, &data)).unwrap();
+        let opened: Vec<&String> = layout
+            .hits
+            .iter()
+            .filter(|h| h.tag && h.desc.name.starts_with("Fix the cart"))
+            .filter_map(|h| if let Action::Go(Page::Session(id)) = &h.action { Some(id) } else { None })
+            .collect();
+        // In the card of the project's sessions, and in the list of the biggest ones.
+        assert_eq!(opened, ids.iter().chain(&ids).collect::<Vec<_>>());
+    }
+
     #[test]
     fn draws_at_150_percent_and_in_german() {
         let m = model(true);
@@ -2104,6 +2161,7 @@ mod tests {
         assert_eq!(activity_lines(&Activity { output: 10, ..Default::default() }).len(), 2);
         // A time shows its date once it's more than six days ago.
         assert!(when(NOW - 7 * DAY, NOW).len() > when(NOW - HOUR, NOW).len());
+        assert!(when(NOW - 366 * DAY, NOW).ends_with(" 2025"));
         assert_eq!(percent(None), "–");
         assert_eq!(percent(Some(0.25)), "25%");
         assert_eq!(counted(["fork", "Explore", "fork", ""].into_iter()), "fork ×2 · Explore");
@@ -2268,6 +2326,9 @@ mod tests {
         assert_eq!(w.search, "cart");
         load(&mut w, Data::Sessions(session_list(60)));
         assert_eq!((w.scroll, w.target), (300.0, 300.0));
+        // The keyboard's focus is on what shows, not on a button above it.
+        let focused = &w.layout.hits[w.focus.unwrap()];
+        assert!(focused.y >= 300.0 && row(&focused.action), "{:?}", focused.action);
         // Shorter when it comes again: as far as it goes.
         let Some(Command::Load(Page::Session(id))) = click(&mut w, row) else { panic!("no session opened") };
         load(&mut w, Data::Session(Box::new(session(&id, 3))));
@@ -2276,6 +2337,13 @@ mod tests {
         let max = (w.layout.content_h - view_h()).max(0.0);
         assert!(max < 300.0);
         assert_eq!((w.scroll, w.target), (max, max));
+        // Closed before the page gone back to has come: another one opens at its top.
+        let Some(Command::Load(Page::Session(_))) = click(&mut w, row) else { panic!("no session opened") };
+        assert!(w.back().is_some() && w.scroll_to.is_some());
+        w.close();
+        w.open(model(false), Page::Weeks, RECT::default(), 96);
+        assert_eq!((w.scroll, w.target, w.scroll_to), (0.0, 0.0, None));
+        w.close();
     }
 
     /// What screen readers get: each area named as it's drawn, of its kind, in pixels
