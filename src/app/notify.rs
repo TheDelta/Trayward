@@ -20,13 +20,14 @@ impl App {
     }
 
     /// Plays a sound and shows a bubble for sessions that just started to
-    /// need the user or just finished. Sessions seen for the first time
-    /// (e.g. at start-up) are not announced.
+    /// need the user or just finished. Sessions seen for the first time are announced
+    /// only when they came to need the user since the start.
     pub(super) fn announce(&mut self, before: &HashMap<String, Status>) {
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let changed = self.sessions.announced(before, self.prefs.hide_archived);
+        let new_since = crate::sessions::first_seen_since(self.started.elapsed(), now_ms());
+        let changed = self.sessions.announced(before, self.prefs.hide_archived, new_since);
         let models: Vec<bubble::Model> = changed
             .into_iter()
             .map(|(s, status)| {
