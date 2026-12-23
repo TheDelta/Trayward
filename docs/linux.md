@@ -313,19 +313,31 @@ an old transcript. It's on by default, as on Windows; switching it off asks firs
 was kept.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
-totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
-worked, tool calls and errors), a chart of when Claude wrote and the week's busiest hours, the
+totals (sessions, prompts, replies, turns, tokens written, what it would have cost at API prices, the time it
+worked, tool calls and errors), with how much more or less than the period before for the ones
+Windows compares too (today against yesterday until this time; point at it for what it's compared
+with), how long the turns took, how much came from the prompt cache, what else Claude did
+(subagents, files, lines, commits, web lookups), the weekly limit over its week against an even
+pace and the weeks before (from the readings the tray keeps), a chart of when Claude wrote and the week's busiest hours, what its
+sessions started with (each one's context before the first reply, and what the latest loaded), the
 projects, the models, the tools and commands used most, and the sessions that wrote the most.
-They're counted from Claude Code's transcripts on this PC, as on Windows. The lists of the
+They're counted from Claude Code's transcripts on this PC, as on Windows. A tool opens its own
+calls in the period, and the errors the calls that failed. The list of
+tool calls shows all of them, those that failed or one tool's, the newest or the oldest first; over the
+failed ones stand the most common failures, to list one kind alone. A call opens its session. The list of all
+sessions can show only those archived in VS Code, or only the others. A file, and a folder on the storage page, shows in your file manager (the
+nearest folder that's left when it's gone; a path that isn't whole can't be found). The lists of the
 period's tool calls and files, its longest turns and common failures (each opens the calls that
 failed alike), and of every session and project, are searched as you type; files, sessions and
 projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
 own folders take, and each project's transcripts. The overview and
 the lists of tool calls, files, sessions, projects, weeks and the space used save as CSV (the save button, as on
-Windows: what the list shows, in its order, all of it); the longest turns and the calls that failed
-alike don't. A
+Windows: what the list shows, in its order, all of it); the longest turns and common failures
+don't. A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
-grew, its models and subagents, the space its files take, the command that resumes it in its
+grew, its tokens by kind and by hour, what its starting context was made of, what it loaded: skills, MCP servers, agent types,
+instructions and memory; the tools it used, each opening its calls, its own lists of tool calls and
+files, its longest turns and common failures, its models, its subagents summed up and as a map, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks: Monday to Sunday, or from one reset of the weekly limit
 to the next, each with what it used day by day against the day's budget, as on Windows (the tray
 keeps each week of the limit once it's over).
@@ -419,8 +431,5 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
-- **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,
-  memory) and its starting context, a session's own lists of tool calls and files, the
-  comparison with the period before, and the calls of one tool.
 
 What comes when is in the [roadmap](../ROADMAP.md).

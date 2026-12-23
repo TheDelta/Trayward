@@ -57,6 +57,6 @@ fn save(from: &gtk::Button, kind: &str, text: String) {
 }
 
 /// Says `text` in a dialog over `window`.
-fn tell(window: Option<&gtk::Window>, text: &str) {
+pub(super) fn tell(window: Option<&gtk::Window>, text: &str) {
     gtk::AlertDialog::builder().message(text).modal(true).build().show(window);
 }

@@ -1,13 +1,17 @@
 //! One session's page: its numbers, charts, agents and setup, and the command that
 //! resumes it.
 
-use crate::i18n::{self, f, t};
+use crate::i18n::{f, t};
 use crate::setup::{Part, Setup};
 use crate::stats::{self, Activity, HOUR, Period, SessionData, Turn};
 use crate::theme::Color;
 use crate::timefmt;
 use crate::transcripts::tokens;
 use std::collections::BTreeMap;
+use trayward_core::stats_text::{
+    MAP_AGENTS, TokenKind, agent_line, agent_lines, agent_rows, agents_note, context_note, session_line,
+    session_setup_rows, start_note, start_parts, thinking_note, token_parts, tool_counts,
+};
 use windows::core::Result;
 
 use super::lists::storage_row;
@@ -75,12 +79,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
     let (left_w, right_x, right_w) = columns();
     // Context size over time; drops are compactions.
     let peak = d.context.iter().map(|c| c.1).max().unwrap_or(0);
-    let window = s.replies.last().and_then(|r| s.model(r)).and_then(crate::transcripts::context_window);
-    let note = match window {
-        Some(w) => f("peak {0} of {1}", &[&tokens(peak), &tokens(w)]),
-        None => f("peak {0}", &[&tokens(peak)]),
-    };
-    let cy = ui.card(X0, y, left_w, CHART_H, t("Context size"), &note, None)?;
+    let cy = ui.card(X0, y, left_w, CHART_H, t("Context size"), &context_note(d), None)?;
     let (first, last) = (s.first_at.unwrap_or(0), s.last_at.unwrap_or(1));
     let points: Vec<(i64, f64)> = d.context.iter().map(|&(t, v)| (t, v as f64)).collect();
     let ch = y + CHART_H - cy - 26.0;
@@ -111,11 +110,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
 
     // What the session started with.
     starting_card(ui, X0, y, left_w, &s.setup, s.starting_context())?;
-    let mut rows = if s.setup.known { setup_rows(&s.setup) } else { Vec::new() };
-    if let Some(n) = d.memory_files {
-        rows.push((t("Memory files"), f("{0} in this project", &[&n])));
-    }
-    setup_card(ui, right_x, y, right_w, "", &rows)?;
+    setup_card(ui, right_x, y, right_w, "", &session_setup_rows(d))?;
     y += CHART_H + GAP;
 
     // Worked out once per data, not for every frame.
@@ -201,57 +196,12 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
     y += h + GAP;
 
     // The longest turns and the most frequent failures.
-    let rows: Vec<(&Turn, Option<(&str, &str)>)> =
-        tallies.turns.iter().filter(|t| t.secs > 0).map(|t| (t, None)).collect();
+    let rows: Vec<(&Turn, Option<(&str, &str)>)> = tallies.turns.iter().map(|t| (t, None)).collect();
     y = turns_card(ui, v, y, &rows)?;
     let failures = &tallies.failures;
     let page = |filter: Filter| Page::Calls { session: Some(d.id.clone()), period: Period::All, filter };
     y = failures_card(ui, v, y, failures, &page)?;
     Ok(y - GAP)
-}
-
-/// Names with how often each comes, the most frequent first: `fork ×5 · Explore ×2`.
-pub(super) fn counted<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let mut by: Vec<(&str, u32)> = Vec::new();
-    for name in names.filter(|n| !n.is_empty()) {
-        match by.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, count)) => *count += 1,
-            None => by.push((name, 1)),
-        }
-    }
-    by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let parts: Vec<String> = by
-        .iter()
-        .map(|(name, count)| if *count > 1 { format!("{name} ×{count}") } else { (*name).to_string() })
-        .collect();
-    parts.join(" · ")
-}
-
-/// What a session's subagents did, summed up, as rows of a card: how many, of which
-/// types, on which models, how long they ran, what they wrote. None for a session without.
-pub(super) fn agent_rows(d: &SessionData) -> Vec<(&'static str, String)> {
-    let mut rows = Vec::new();
-    if !d.agents.is_empty() {
-        let running = d.agents.iter().filter(|a| a.running).count();
-        let mut started = num(d.agents.len() as u64);
-        if running > 0 {
-            started = format!("{started} · {}", f("{0} running", &[&running]));
-        }
-        rows.push((t("Started"), started));
-        rows.push((t("Types"), counted(d.agents.iter().map(|a| a.kind.as_str()))));
-        rows.push((t("Models"), counted(d.agents.iter().filter_map(|a| a.model.as_deref()))));
-        // Each from its first reply to its last; agents that ran side by side count each.
-        let ran: Vec<i64> = d.agents.iter().filter_map(|a| Some((a.last_at? - a.first_at?).max(0))).collect();
-        rows.push((t("Ran for"), f("{0} in total", &[&duration(ran.iter().sum())])));
-        rows.push((t("Longest"), duration(ran.iter().copied().max().unwrap_or(0))));
-        rows.retain(|(_, value)| !value.is_empty());
-    }
-    // A kept session has its agents' replies, not the agents themselves.
-    if d.summary.agent_output > 0 {
-        rows.push((t("Tokens written"), tokens(d.summary.agent_output)));
-        rows.push((t("API value"), stats::dollars(d.summary.agent_cost)));
-    }
-    rows
 }
 
 /// What a session's page shows besides its sums, worked out from its transcript's numbers.
@@ -269,30 +219,7 @@ pub(super) struct SessionTallies {
 }
 
 pub(super) fn session_tallies(s: &stats::Stats) -> SessionTallies {
-    let mut hourly: BTreeMap<i64, Activity> = BTreeMap::new();
-    let hour = |t: i64| t - t.rem_euclid(HOUR);
-    for p in &s.prompts {
-        hourly.entry(hour(p.at)).or_default().prompts += 1;
-    }
-    for r in &s.replies {
-        let a = hourly.entry(hour(r.at)).or_default();
-        a.replies += 1;
-        a.output += r.tokens.output;
-        a.cost += s.reply_cost(r);
-    }
-    for c in &s.calls {
-        let a = hourly.entry(hour(c.at)).or_default();
-        a.tool_calls += 1;
-        a.errors += u32::from(c.error.is_some() && !c.declined());
-    }
-    let mut tools: Vec<(String, f64)> = Vec::new();
-    for c in &s.calls {
-        match tools.iter_mut().find(|(k, _)| *k == c.tool) {
-            Some((_, n)) => *n += 1.0,
-            None => tools.push((c.tool.clone(), 1.0)),
-        }
-    }
-    tools.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let tools = tool_counts(s.calls.iter()).into_iter().map(|(tool, n)| (tool, n as f64)).collect();
     let mut edits: Vec<(String, f64)> = Vec::new();
     // Edits that went through: one that failed or was declined changed nothing.
     for c in s.calls.iter().filter(|c| c.edits() && c.error.is_none()) {
@@ -310,12 +237,9 @@ pub(super) fn session_tallies(s: &stats::Stats) -> SessionTallies {
     let mut changed: Vec<(String, f64, String)> =
         names.into_iter().zip(&edits).map(|(name, (path, n))| (name, *n, path.clone())).collect();
     changed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut turns = s.turns();
-    turns.sort_by_key(|t| std::cmp::Reverse(t.secs));
-    turns.truncate(5);
     let mut failures = stats::failures(s.calls.iter());
     failures.truncate(5);
-    SessionTallies { hourly, tools, changed, turns, failures }
+    SessionTallies { hourly: stats::hourly(s), tools, changed, turns: stats::longest_turns(s, 5), failures }
 }
 
 /// A name to show for each path: the file's name, with as many folders in
@@ -343,20 +267,11 @@ fn distinct_names(paths: &[&str]) -> Vec<String> {
     }
 }
 
-/// Most subagents the map shows.
-const MAP_AGENTS: usize = 12;
-
 /// The session and the subagents it started, as a tree: the session on the
 /// left, one box per agent on the right (a blue dot while it runs); hover a
 /// box for its numbers. Returns where the card ends.
 fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<f32> {
     let pal = ui.pal;
-    let s = &d.stats;
-    let running = d.agents.iter().filter(|a| a.running).count();
-    let mut note = plural(d.agents.len() as u64, "{0} agent", "{0} agents");
-    if running > 0 {
-        note = format!("{note} · {}", f("{0} running", &[&running]));
-    }
     // The first few, or all of them (the page scrolls).
     let all = v.order.all_agents || d.agents.len() <= MAP_AGENTS;
     let shown = d.agents.get(..if all { d.agents.len() } else { MAP_AGENTS }).unwrap_or(d.agents.as_slice());
@@ -369,7 +284,7 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
         (false, true) => Some((t("Show fewer"), Action::AllAgents(false))),
         _ => None,
     };
-    let top = ui.card(X0, y, W, h, t("Agent map"), &note, link)?;
+    let top = ui.card(X0, y, W, h, t("Agent map"), &agents_note(&d.agents), link)?;
     let (lx, lw) = (X0 + 16.0, W * 0.38);
     let (cx, cw) = (X0 + W * 0.5, W * 0.5 - 16.0);
     let mid_of = |i: usize| top + i as f32 * (node_h + node_gap) + node_h / 2.0;
@@ -401,31 +316,13 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
         }
     }
 
-    let model = s.main_model().unwrap_or_default();
-    let context = d.context.last().map_or(0, |c| c.1);
-    let main_line = f("{0} · {1} in context", &[&model, &tokens(context)]);
-    node(lx, main_y, lw, pal.idle, title, &main_line)?;
+    node(lx, main_y, lw, pal.idle, title, &session_line(d))?;
 
     for (i, a) in shown.iter().enumerate() {
-        let secs = a.last_at.zip(a.first_at).map_or(0, |(l, f)| l - f);
-        let line = f("{0} · {1} written · {2} calls", &[&duration(secs), &tokens(a.output), &a.tool_calls]);
         let dot = if a.running { pal.working } else { pal.idle };
         let y = mid_of(i) - node_h / 2.0;
-        if node(cx, y, cw, dot, &a.description, &line)? {
-            let mut lines = Vec::new();
-            if !a.kind.is_empty() {
-                lines.push(f("Type: {0}", &[&a.kind]));
-            }
-            if let Some(m) = &a.model {
-                lines.push(f("Model: {0}", &[m]));
-            }
-            lines.push(f("{0} tokens written, {1} in context at the end", &[&tokens(a.output), &tokens(a.context)]));
-            lines.push(f("{0} tool calls, {1} failed", &[&a.tool_calls, &a.errors]));
-            lines.push(f("API value: {0}", &[&stats::dollars(a.cost)]));
-            if let Some(start) = a.first_at {
-                lines.push(f("Started {0}, ran {1}", &[&when(start, now), &duration(secs)]));
-            }
-            lines.push(if a.running { t("Still running").to_string() } else { t("Finished").to_string() });
+        if node(cx, y, cw, dot, &a.description, &agent_line(a))? {
+            let lines = agent_lines(a, &|at| when(at, now));
             ui.tip(cx + cw / 2.0, y, a.description.clone(), lines);
         }
     }
@@ -443,22 +340,6 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
         }
     }
     Ok(y + h)
-}
-
-/// What a session loads, as rows for [`setup_card`].
-pub(super) fn setup_rows(s: &Setup) -> Vec<(&'static str, String)> {
-    let mcp = if s.mcp_tools > 0 {
-        f("{0} · {1} tools", &[&s.mcp_servers, &s.mcp_tools])
-    } else {
-        num(s.mcp_servers.into())
-    };
-    vec![
-        (t("Skills"), num(s.skills.into())),
-        (t("MCP servers"), mcp),
-        (t("Agent types"), num(s.agents.into())),
-        (t("Instruction files"), num(s.instruction_files.into())),
-        (t("Memory index"), if s.memory { t("loaded") } else { t("not loaded") }.to_string()),
-    ]
 }
 
 /// The "Setup" card: what is loaded, one row each.
@@ -485,9 +366,9 @@ pub(super) fn setup_card(ui: &Ui, x: f32, y: f32, w: f32, note: &str, rows: &[(&
 /// transcript lists, and the rest of the first reply's context.
 fn starting_card(ui: &Ui, x: f32, y: f32, w: f32, setup: &Setup, context: Option<u64>) -> Result<()> {
     let pal = ui.pal;
-    let note = context.map_or(String::new(), |c| f("{0} before the first reply", &[&tokens(c)]));
+    let note = context.map_or(String::new(), start_note);
     let cy = ui.card(x, y, w, CHART_H, t("Starting context"), &note, None)?;
-    let parts = setup.parts(context.unwrap_or(0));
+    let parts = start_parts(setup, context);
     let Some(c) = ui.c else { return Ok(()) };
     if parts.is_empty() {
         let n = ui.text(t("Not in this transcript."), 12.0, false, None)?;
@@ -503,23 +384,22 @@ fn starting_card(ui: &Ui, x: f32, y: f32, w: f32, setup: &Setup, context: Option
         Part::Memory => pal.needs_input,
         Part::Rest => pal.text_dim.with_alpha(0.35),
     };
-    let total = parts.iter().map(|p| p.1).sum::<u64>().max(1) as f32;
     let (bx, bw) = (x + 16.0, w - 32.0);
     let mut px = bx;
     c.fill_round_rect(bx, cy, bw, 10.0, 5.0, pal.track);
-    for &(p, v) in &parts {
-        let pw = bw * v as f32 / total;
+    for p in &parts {
+        let pw = bw * p.share as f32;
         if pw >= 1.0 {
-            c.fill_rect(px, cy, pw, 10.0, color(p));
+            c.fill_rect(px, cy, pw, 10.0, color(p.part));
         }
         px += pw;
     }
     let mut ly = cy + 22.0;
-    for &(p, v) in &parts {
-        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color(p));
-        let n = ui.text(t(p.label()), 12.0, false, None)?;
-        let value = ui.text(&format!("~{}", tokens(v)), 12.0, true, None)?;
-        let share = ui.text(&format!("{:.0}%", v as f32 / total * 100.0), 12.0, false, None)?;
+    for p in &parts {
+        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color(p.part));
+        let n = ui.text(p.name, 12.0, false, None)?;
+        let value = ui.text(&p.size, 12.0, true, None)?;
+        let share = ui.text(&p.percent(), 12.0, false, None)?;
         c.text(&n, bx + 14.0, ly, pal.text_dim);
         c.text(&share, bx + bw - share.width, ly, pal.text_dim);
         c.text(&value, bx + bw - 44.0 - value.width, ly, pal.text);
@@ -530,33 +410,32 @@ fn starting_card(ui: &Ui, x: f32, y: f32, w: f32, setup: &Setup, context: Option
 
 fn token_mix(ui: &Ui, x: f32, y: f32, w: f32, sum: &stats::Summary) -> Result<()> {
     let pal = ui.pal;
-    let t = sum.tokens;
-    let cy = ui.card(x, y, w, CHART_H, i18n::t("Tokens"), &f("{0} thinking", &[&tokens(t.thinking)]), None)?;
-    let parts = [
-        (i18n::t("Cache read"), t.cache_read, pal.accent),
-        (i18n::t("Cache write"), t.cache_write, pal.warn),
-        (i18n::t("Input"), t.input, pal.text_dim),
-        (i18n::t("Output"), t.output, pal.done),
-        (i18n::t("By agents"), sum.agent_output, pal.done.with_alpha(0.5)),
-    ];
-    let total = parts.iter().map(|p| p.1).sum::<u64>().max(1) as f32;
+    let cy = ui.card(x, y, w, CHART_H, t("Tokens"), &thinking_note(sum), None)?;
+    let parts = token_parts(sum);
+    let color = |kind: TokenKind| match kind {
+        TokenKind::CacheRead => pal.accent,
+        TokenKind::CacheWrite => pal.warn,
+        TokenKind::Input => pal.text_dim,
+        TokenKind::Output => pal.done,
+        TokenKind::Agents => pal.done.with_alpha(0.5),
+    };
     let Some(c) = ui.c else { return Ok(()) };
     let (bx, bw) = (x + 16.0, w - 32.0);
     let mut px = bx;
     c.fill_round_rect(bx, cy, bw, 10.0, 5.0, pal.track);
-    for (_, v, color) in parts {
-        let pw = bw * v as f32 / total;
+    for p in &parts {
+        let pw = bw * p.share as f32;
         if pw >= 1.0 {
-            c.fill_rect(px, cy, pw, 10.0, color);
+            c.fill_rect(px, cy, pw, 10.0, color(p.part));
         }
         px += pw;
     }
     let mut ly = cy + 24.0;
-    for (name, v, color) in parts {
-        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color);
-        let n = ui.text(name, 12.0, false, None)?;
-        let value = ui.text(&tokens(v), 12.0, true, None)?;
-        let share = ui.text(&format!("{:.0}%", v as f32 / total * 100.0), 12.0, false, None)?;
+    for p in &parts {
+        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color(p.part));
+        let n = ui.text(p.name, 12.0, false, None)?;
+        let value = ui.text(&p.size, 12.0, true, None)?;
+        let share = ui.text(&p.percent(), 12.0, false, None)?;
         c.text(&n, bx + 14.0, ly, pal.text_dim);
         c.text(&share, bx + bw - share.width, ly, pal.text_dim);
         c.text(&value, bx + bw - 44.0 - value.width, ly, pal.text);

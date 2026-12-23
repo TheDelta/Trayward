@@ -4,12 +4,13 @@
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::hits::Kind;
 use crate::i18n::{self, f, t};
-use crate::stats::{self, Activity, DAY, Failure, HOUR, Turn};
+use crate::stats::{DAY, Failure, HOUR, Turn};
 use crate::theme::{Color, Palette};
 use crate::timefmt;
 use crate::transcripts::tokens;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use trayward_core::stats_text::Change;
 use windows::core::Result;
 
 use super::{A_MONDAY, Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
@@ -211,13 +212,9 @@ impl Ui<'_> {
         }
         c.text(&v, tx, y + 12.0, self.pal.text);
         c.text(&l, tx, y + 14.0 + v.height, if clickable { self.pal.accent } else { self.pal.text_dim });
-        if let Some((pct, _)) = &t.change {
+        if let Some(change) = &t.change {
             // Neutral colour: more isn't better or worse by itself.
-            let text = match *pct {
-                p if p.abs() < 1.0 => i18n::t("= same as before").to_string(),
-                p => format!("{} {:.0}%", if p > 0.0 { "▲" } else { "▼" }, p.abs().min(999.0)),
-            };
-            let d = self.text(&text, 11.0, false, Some(w - 30.0))?;
+            let d = self.text(&change.short(), 11.0, false, Some(w - 30.0))?;
             c.text(&d, tx, y + 16.0 + v.height + l.height, self.pal.text_dim.with_alpha(0.85));
         }
         if let Some(chev) = chev {
@@ -226,14 +223,7 @@ impl Ui<'_> {
         }
         if hovered && explained {
             let mut lines: Vec<String> = t.tip.iter().cloned().collect();
-            if let Some((pct, what)) = &t.change {
-                let pct_text = format!("{:.0}", pct.abs());
-                lines.push(match *pct {
-                    p if p.abs() < 1.0 => f("About the same as {0}.", &[what]),
-                    p if p > 0.0 => f("{0}% more than {1}.", &[&pct_text, what]),
-                    _ => f("{0}% less than {1}.", &[&pct_text, what]),
-                });
-            }
+            lines.extend(t.change.as_ref().map(Change::line));
             self.tip(x + w / 2.0, y + 6.0, format!("{} {}", t.value, t.label), lines);
         }
         Ok(())
@@ -599,19 +589,7 @@ fn normalize(points: &[(i64, f64)], x_min: i64, x_max: i64, y_max: f64) -> Vec<(
 
 pub(super) use crate::timefmt::duration;
 
-pub(super) fn percent(v: Option<f64>) -> String {
-    v.map_or("–".into(), |v| format!("{:.0}%", v * 100.0))
-}
-
-/// A count in at most five characters.
-pub(super) fn num(n: u64) -> String {
-    if n < 10_000 { n.to_string() } else { tokens(n) }
-}
-
-/// `n` in the template `one` or `many`, e.g. `"{0} file"` and `"{0} files"`.
-pub(super) fn plural(n: u64, one: &'static str, many: &'static str) -> String {
-    f(if n == 1 { one } else { many }, &[&num(n)])
-}
+pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, plural, turn_time};
 
 /// A point in time, with as much date as it needs.
 pub(super) fn when(t: i64, now: i64) -> String {
@@ -637,15 +615,6 @@ pub(super) fn parent(path: &str) -> &str {
     p.rsplit_once(['\\', '/']).map_or("", |(folder, _)| folder)
 }
 
-pub(super) fn bucket_title(t: i64, bucket: i64) -> String {
-    let mid = t + 12 * HOUR;
-    match bucket {
-        HOUR => format!("{} – {}", timefmt::local_time(t, true), timefmt::local_time(t + HOUR, false)),
-        DAY => format!("{} {}", timefmt::weekday(mid), timefmt::local_date(mid)),
-        _ => f("Week of {0}", &[&timefmt::local_date(mid)]),
-    }
-}
-
 pub(super) fn bucket_label(t: i64, bucket: i64, i: usize, n: usize) -> String {
     let mid = t + 12 * HOUR;
     let every = |k: usize| (n - 1 - i) % k.max(1) == 0;
@@ -655,36 +624,6 @@ pub(super) fn bucket_label(t: i64, bucket: i64, i: usize, n: usize) -> String {
         DAY if every(n.div_ceil(7)) => timefmt::local_date(mid),
         b if b > DAY && every(n.div_ceil(7)) => timefmt::local_date(mid),
         _ => String::new(),
-    }
-}
-
-pub(super) fn activity_lines(a: &Activity) -> Vec<String> {
-    let mut lines = vec![if a.agent_output > 0 {
-        f("{0} tokens written ({1} by agents)", &[&tokens(a.output + a.agent_output), &tokens(a.agent_output)])
-    } else {
-        f("{0} tokens written", &[&tokens(a.output)])
-    }];
-    lines.push(format!(
-        "{} · {}",
-        plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
-        plural(a.replies.into(), "{0} reply", "{0} replies")
-    ));
-    if a.tool_calls > 0 {
-        let failed = if a.errors > 0 { format!(" · {}", f("{0} failed", &[&a.errors])) } else { String::new() };
-        lines.push(format!("{}{failed}", plural(a.tool_calls.into(), "{0} tool call", "{0} tool calls")));
-    }
-    if a.cost > 0.0 {
-        lines.push(f("≈ {0} at API prices", &[&stats::dollars(a.cost)]));
-    }
-    lines
-}
-
-/// A turn's length: `45s`, `3m 10s`, `1h 05m`.
-pub(super) fn turn_time(secs: i64) -> String {
-    match secs.max(0) {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m {:02}s", s / 60, s % 60),
-        s => duration(s),
     }
 }
 
@@ -822,18 +761,13 @@ pub(super) struct Tile {
     accent: Option<Color>,
     action: Option<Action>,
     tip: Option<String>,
-    /// Change against the period before, in percent, and what that period is.
-    change: Option<(f64, String)>,
+    /// Change against the period before.
+    change: Option<Change>,
 }
 
 /// A tile; `label` is translated.
 pub(super) fn tile(value: String, label: &'static str) -> Tile {
     Tile { value, label: t(label).to_string(), accent: None, action: None, tip: None, change: None }
-}
-
-/// The change from `before` to `now` in percent, if there was something before.
-fn change(now: f64, before: f64) -> Option<f64> {
-    (before > 0.0).then(|| (now - before) / before * 100.0)
 }
 
 impl Tile {
@@ -851,7 +785,7 @@ impl Tile {
 
     /// Compares with the period before, when there is one.
     pub(super) fn versus(self, compare: Option<(f64, f64, &str)>) -> Tile {
-        let change = compare.and_then(|(now, before, what)| change(now, before).map(|c| (c, what.to_string())));
+        let change = compare.and_then(|(now, before, what)| Change::new(now, before, what));
         Tile { change, ..self }
     }
 }
@@ -941,13 +875,6 @@ mod tests {
     }
 
     #[test]
-    fn compares_periods() {
-        assert_eq!(change(120.0, 100.0), Some(20.0));
-        assert_eq!(change(50.0, 100.0), Some(-50.0));
-        assert_eq!(change(5.0, 0.0), None);
-    }
-
-    #[test]
     fn formats_turns() {
         assert_eq!(turn_time(45), "45s");
         assert_eq!(turn_time(190), "3m 10s");
@@ -955,9 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_compactly() {
-        assert_eq!(num(9999), "9999");
-        assert_eq!(num(12_345), "12k");
+    fn counts_one_or_many() {
         crate::i18n::set(crate::i18n::Choice::English);
         assert_eq!(plural(1, "{0} file", "{0} files"), "1 file");
         assert_eq!(plural(2, "{0} file", "{0} files"), "2 files");

@@ -17,7 +17,7 @@
 use crate::registry::Source;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1761,6 +1761,36 @@ pub struct TurnRow {
     pub turn: Turn,
 }
 
+/// What a session did per hour, by when each hour starts: the active hours only.
+pub fn hourly(s: &Stats) -> BTreeMap<i64, Activity> {
+    let mut hourly: BTreeMap<i64, Activity> = BTreeMap::new();
+    let hour = |t: i64| t - t.rem_euclid(HOUR);
+    for p in &s.prompts {
+        hourly.entry(hour(p.at)).or_default().prompts += 1;
+    }
+    for r in &s.replies {
+        let a = hourly.entry(hour(r.at)).or_default();
+        a.replies += 1;
+        a.output += r.tokens.output;
+        a.cost += s.reply_cost(r);
+    }
+    for c in &s.calls {
+        let a = hourly.entry(hour(c.at)).or_default();
+        a.tool_calls += 1;
+        a.errors += u32::from(c.error.is_some() && !c.declined());
+    }
+    hourly
+}
+
+/// A session's `most` longest turns, the longest first; one that took no time isn't listed.
+pub fn longest_turns(s: &Stats, most: usize) -> Vec<Turn> {
+    let mut turns = s.turns();
+    turns.retain(|t| t.secs > 0);
+    turns.sort_by_key(|t| std::cmp::Reverse(t.secs));
+    turns.truncate(most);
+    turns
+}
+
 /// Failures that look alike.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
@@ -1905,6 +1935,24 @@ pub fn overview_of(
     }
     let mut o = tally.finish();
     o.memory_files = memory_files(roots);
+    o
+}
+
+/// The overview of `period` as of `now`, of all sessions or of one `project`'s, with the sums of
+/// the time before it to compare with ([`previous_range`]).
+pub fn overview_compared(
+    roots: &[Source],
+    period: Period,
+    now: i64,
+    offset: Offset,
+    archived: &HashSet<String>,
+    project: Option<&str>,
+) -> Overview {
+    let (from, to) = (period.start(day_start_at(now, offset), offset), now + 1);
+    let mut o = overview_of(roots, from, to, offset, archived, project);
+    if let Some((from, to)) = previous_range(period, from, to, offset) {
+        o.previous = Some(overview_of(roots, from, to, offset, archived, project).summary);
+    }
     o
 }
 
@@ -2219,6 +2267,11 @@ pub fn calls(roots: &[Source], from: i64, to: i64) -> Vec<CallRow> {
     }
     out.sort_by_key(|r| std::cmp::Reverse(r.call.at));
     out
+}
+
+/// A session's own tool calls, newest first (all of one session: the rows don't name it).
+pub fn session_calls(stats: &Stats) -> Vec<CallRow> {
+    stats.calls.iter().rev().map(|c| CallRow { call: c.clone(), session: None }).collect()
 }
 
 /// A file in a list.
@@ -2818,6 +2871,14 @@ mod tests {
         let today_view = overview(&roots, Period::Today.start(today, &|_| 0), now, &|_| 0, &HashSet::new());
         assert_eq!(today_view.bucket, HOUR);
         assert_eq!(today_view.buckets[10].1.prompts, 1);
+        // Against the period before: a day later, yesterday until this time had all of it.
+        let compared = |now, period, project| overview_compared(&roots, period, now, &|_| 0, &HashSet::new(), project);
+        let next = compared(now + DAY, Period::Today, None);
+        assert_eq!((next.sessions, next.previous.as_ref().map(|s| (s.prompts, s.output()))), (0, Some((1, 140))));
+        assert_eq!(compared(now + DAY, Period::Today, Some("other")).previous, Some(Summary::default()));
+        assert_eq!(compared(now, Period::Week, Some("proj")).summary, o.summary);
+        // All time has nothing before it.
+        assert_eq!(compared(now, Period::All, None).previous, None);
         let list = sessions(&roots, &HashSet::from(["abc".to_string()]));
         assert_eq!(list.len(), 1);
         assert!(list[0].archived);
@@ -3041,6 +3102,15 @@ mod tests {
         assert_eq!((path.as_deref(), added, removed), (Some("n.ipynb"), 2, 0));
         let labels: Vec<&str> = Period::ALL.iter().map(|p| p.label()).collect();
         assert_eq!(labels, ["Today", "7 days", "30 days", "All time"]);
+    }
+
+    #[test]
+    fn lists_a_sessions_own_calls_the_newest_first() {
+        let s = sample();
+        let calls = session_calls(&s);
+        assert_eq!(calls.len(), s.calls.len());
+        assert!(calls.len() > 1 && calls.iter().all(|c| c.session.is_none()));
+        assert_eq!(calls.first().map(|c| &c.call), s.calls.last());
     }
 
     #[test]

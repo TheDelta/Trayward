@@ -8,6 +8,7 @@
 //! (`prefs.rs`); after a change they save the file and ask the tray to read it again
 //! (`App1.Reload` over D-Bus).
 
+mod agents;
 mod away;
 mod charts;
 mod export;
@@ -23,6 +24,7 @@ mod mqtt;
 mod notifications;
 mod pages;
 mod plot;
+mod reveal;
 mod session;
 mod settings;
 mod statistics;

@@ -1,6 +1,6 @@
 //! The statistics window: what Claude Code did in a period (today, the last 7 or 30 days, all
 //! time), from its transcripts as the core counts them (`trayward_core::stats::overview`):
-//! the totals, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
+//! the totals, against the period before, the weekly limit over its week, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
 //! projects, the models, the tools and commands, the sessions that wrote the most, and the lists
 //! of tool calls, files, sessions and projects (`lists.rs`). A project or a session opens a page
 //! of its own, and so do the weeks (Monday to Sunday, or the weekly limit's from reset to reset);
@@ -16,14 +16,16 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
-use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
+use trayward_core::lists::ProjectSort;
 use trayward_core::registry::Source;
-use trayward_core::stats::{self, Overview, Period, SessionInfo};
+use trayward_core::stats::{self, Overview, Period, SessionInfo, Summary};
+use trayward_core::stats_text::{self, CallFilter, Change};
 use trayward_core::transcripts::tokens;
-use trayward_core::{os, timefmt, usage, vscode_state};
+use trayward_core::week_chart::WeekChart;
+use trayward_core::{os, store, timefmt, usage, vscode_state};
 
 /// How many of a list are shown.
-const TOP: usize = 10;
+pub(super) const TOP: usize = 10;
 
 /// The statistics window: the period's overview, and the pages it opens over it.
 pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
@@ -124,11 +126,13 @@ fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &
     });
     let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
     glib::spawn_future_local(async move {
-        let Ok(o) = gio::spawn_blocking(move || count_period(period)).await else { return };
+        let work = move || (count_period(period, None), count_week());
+        let Ok((o, week)) = gio::spawn_blocking(work).await else { return };
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
-        scroll.set_child(Some(&page(&o, None, format!("overview-{}", kind_of(period.label())), &nav)));
+        let kind = format!("overview-{}", kind_of(period.label()));
+        scroll.set_child(Some(&page(&o, period, Of::All(&week), kind, &nav)));
         stack.set_visible_child_name("shown");
     });
 }
@@ -171,12 +175,21 @@ pub(super) fn roots() -> [Source; 1] {
     [Source { distro: None, config_dir: usage::config_dir() }]
 }
 
-/// Everything in `period`, over this PC's Claude Code.
-fn count_period(period: Period) -> Overview {
-    let now = os::now_ms() / 1000;
-    let offset = timefmt::offsets();
-    let from = period.start(stats::day_start_at(now, &offset), &offset);
-    stats::overview(&roots(), from, now + 1, &offset, &archived())
+/// Everything in `period`, over this PC's Claude Code (or `project`'s sessions), and the sums of
+/// the time before it.
+fn count_period(period: Period, project: Option<&str>) -> Overview {
+    stats::overview_compared(&roots(), period, os::now_ms() / 1000, &timefmt::offsets(), &archived(), project)
+}
+
+/// The weekly limit over its week, from the readings the tray kept. A week that's over (the tray
+/// hasn't run since) isn't shown as the one under way.
+fn count_week() -> WeekChart {
+    let saved = store::read();
+    let reset = saved.usage.and_then(|u| u.weekly).and_then(|w| w.resets_at);
+    match reset.filter(|r| *r > os::now_ms() / 1000) {
+        Some(reset) => WeekChart::of(&saved.history, Some(reset)),
+        None => WeekChart::default(),
+    }
 }
 
 /// The sessions archived in VS Code.
@@ -187,7 +200,35 @@ pub(super) fn archived() -> HashSet<String> {
 /// A row: a title, what it's about and its number, all shown as text (never as markup: names
 /// come from the user's projects).
 pub(super) fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::ActionRow {
-    super::lists::row(title, subtitle.unwrap_or_default(), value)
+    let row = adw::ActionRow::builder().title(title).subtitle(subtitle.unwrap_or_default()).use_markup(false).build();
+    row.set_title_lines(2);
+    if !value.is_empty() {
+        row.add_suffix(&number(value));
+    }
+    row
+}
+
+/// A row's number, its digits all as wide.
+fn number(value: &str) -> gtk::Label {
+    let label = gtk::Label::builder().label(value).xalign(1.0).build();
+    label.add_css_class("numeric");
+    label
+}
+
+/// [`row`] of a number with its `change` against the period before under it, if there is one: how
+/// much, and what it's compared with when pointed at.
+fn compared(title: &str, subtitle: Option<&str>, value: &str, change: Option<Change>) -> adw::ActionRow {
+    let Some(change) = change else { return row(title, subtitle, value) };
+    let row = row(title, subtitle, "");
+    let under = gtk::Label::builder().label(change.short()).xalign(1.0).tooltip_text(change.line()).build();
+    // Neither good nor bad by itself: no colour, as on Windows.
+    under.add_css_class("caption");
+    under.add_css_class("dim-label");
+    let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    both.append(&number(value));
+    both.append(&under);
+    row.add_suffix(&both);
+    row
 }
 
 /// [`row`] that opens a page: `open` when it's activated.
@@ -218,9 +259,22 @@ pub(super) fn clamped(content: &gtk::Box) -> gtk::Widget {
     adw::Clamp::builder().maximum_size(720).child(content).build().upcast()
 }
 
-/// The page of an overview: of all projects, or of `project`'s sessions (whose projects aren't
-/// listed). A project and a session open their pages over it.
-fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
+/// Whose overview a page is.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    /// All projects', with the weekly limit's week (the limit isn't a project's).
+    All(&'a WeekChart),
+    Project(&'a str),
+}
+
+/// The page of the overview of `period`: of all projects, or of one's sessions (whose
+/// projects aren't listed), saved as CSV named for `kind`. A project and a session open their pages
+/// over it.
+fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
+    let project = match of {
+        Of::All(_) => None,
+        Of::Project(name) => Some(name),
+    };
     let content = content();
     let s = &o.summary;
     if o.sessions == 0 && s.prompts == 0 {
@@ -241,19 +295,63 @@ fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::Navigation
             if of_project { csv::models(&shown) } else { csv::overview(&shown) }
         },
     ));
+    // A number against the period before, where Windows compares it too.
+    let before = o.previous.as_ref().zip(stats_text::before(period));
+    let versus =
+        |number: &dyn Fn(&Summary) -> f64| before.and_then(|(b, what)| Change::new(number(s), number(b), what));
     let totals = group(t("Totals"));
+    let hours = stats_text::plural(o.active_hours.into(), "{0} active hour", "{0} active hours");
+    totals.set_description(Some(&hours));
     totals.add(&row(t("Sessions"), None, &count(u64::from(o.sessions))));
-    totals.add(&row(t("Prompts"), None, &count(u64::from(s.prompts))));
-    totals.add(&row(t("Tokens written"), Some(t("Claude's replies, subagents included")), &tokens(s.output())));
-    totals.add(&row(
+    totals.add(&compared(t("Prompts"), None, &count(u64::from(s.prompts)), versus(&|s| f64::from(s.prompts))));
+    totals.add(&compared(t("Replies"), None, &count(u64::from(s.replies)), versus(&|s| f64::from(s.replies))));
+    totals.add(&compared(
+        t("Turns"),
+        Some(t("Prompts that were worked on.")),
+        &count(s.turns.len() as u64),
+        versus(&|s| s.turns.len() as f64),
+    ));
+    turn_times(&totals, s);
+    let written = compared(
+        t("Tokens written"),
+        Some(t("Claude's replies, subagents included")),
+        &tokens(s.output()),
+        versus(&|s| s.output() as f64),
+    );
+    written.set_tooltip_text(Some(&stats_text::written_tip(s)));
+    totals.add(&written);
+    totals.add(&from_cache(s));
+    let price = compared(
         t("At API prices"),
         Some(t("What it would have cost without a subscription")),
         &stats::dollars(s.total_cost()),
-    ));
-    totals.add(&row(t("Time working"), None, &duration(s.working_secs())));
-    totals.add(&row(t("Tool calls"), None, &count(u64::from(s.tool_calls))));
-    totals.add(&row(t("Errors"), None, &count(u64::from(s.errors))));
+        versus(&Summary::total_cost),
+    );
+    price.set_tooltip_text(Some(&stats_text::price_tip(s)));
+    totals.add(&price);
+    let worked = compared(t("Time working"), None, &duration(s.working_secs()), versus(&|s| s.working_secs() as f64));
+    worked.set_tooltip_text(Some(t(TIME_WORKING)));
+    totals.add(&worked);
+    totals.add(&compared(t("Tool calls"), None, &count(u64::from(s.tool_calls)), versus(&|s| f64::from(s.tool_calls))));
+    let errors = row(t("Errors"), None, &count(u64::from(s.errors)));
+    // A project's page would list every project's: those are the period's.
+    totals.add(&if project.is_none() && s.errors > 0 {
+        let (from, to, nav) = (o.from, o.to, nav.clone());
+        opens(errors, move || open_calls(&nav, CallFilter::Failed, from, to))
+    } else {
+        errors
+    });
     content.append(&totals);
+    content.append(&did(s, |files| {
+        if project.is_some() || s.files_changed == 0 {
+            return files;
+        }
+        let (from, to, nav) = (o.from, o.to, nav.clone());
+        opens(files, move || open_files(&nav, from, to))
+    }));
+    if let Of::All(week) = of {
+        content.append(&weekly(week));
+    }
     content.append(&activity(o));
     if o.heat.iter().flatten().any(|n| *n > 0) {
         let busy = group(t("Busiest hours"));
@@ -261,34 +359,43 @@ fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::Navigation
         busy.add(&card(&super::charts::heat(&o.heat)));
         content.append(&busy);
     }
+    content.append(&starting(o));
+    content.append(&setup(t("As of the latest session"), &stats_text::overview_setup_rows(o)));
     content.append(&lists(o, project, nav));
 
     if project.is_none() && !o.projects.is_empty() {
         let projects = group(t("Projects"));
         for p in o.projects.iter().take(TOP) {
             let sessions = super::format::sessions(p.sessions);
-            let (name, from, to, nav) = (p.name.clone(), o.from, o.to, nav.clone());
-            let open = move || open_project(&nav, &name, from, to);
+            let (name, nav) = (p.name.clone(), nav.clone());
+            let open = move || open_project(&nav, &name, period);
             projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
         }
         content.append(&projects);
     }
     if !o.models.is_empty() {
-        let models = group(t("Models"));
-        for m in o.models.iter().take(TOP) {
-            models.add(&row(&m.name, Some(&stats::dollars(m.cost)), &tokens(m.output)));
-        }
-        content.append(&models);
+        content.append(&models(&o.models));
     }
-    for (title, list) in [(t("Tools"), &o.tools), (t("Commands"), &o.commands)] {
-        if list.is_empty() {
-            continue;
+    if !o.tools.is_empty() {
+        let tools = group(t("Tools"));
+        for (name, n) in o.tools.iter().take(TOP) {
+            let tool = row(name, None, &count(u64::from(*n)));
+            // A project's page would list every project's calls: those are the period's.
+            if project.is_some() {
+                tools.add(&tool);
+                continue;
+            }
+            let (filter, from, to, nav) = (CallFilter::Tool(name.clone()), o.from, o.to, nav.clone());
+            tools.add(&opens(tool, move || open_calls(&nav, filter.clone(), from, to)));
         }
-        let g = group(title);
-        for (name, n) in list.iter().take(TOP) {
-            g.add(&row(name, None, &count(u64::from(*n))));
+        content.append(&tools);
+    }
+    if !o.commands.is_empty() {
+        let commands = group(t("Commands"));
+        for (name, n) in o.commands.iter().take(TOP) {
+            commands.add(&row(name, None, &count(u64::from(*n))));
         }
-        content.append(&g);
+        content.append(&commands);
     }
     if !o.top.is_empty() {
         let top = group(t("Sessions that wrote the most"));
@@ -317,8 +424,8 @@ fn activity(o: &Overview) -> gtk::Widget {
         .buckets
         .iter()
         .map(|(at, a)| {
-            let prompts = super::format::prompts(a.prompts);
-            format!("{} · {} · {prompts}", super::format::bucket_name(*at, o.bucket), tokens(a.output + a.agent_output))
+            let lines = stats_text::activity_lines(a).join("\n");
+            format!("{}\n{lines}", stats_text::bucket_title(*at, o.bucket))
         })
         .collect();
     let name = |b: Option<&(i64, stats::Activity)>| {
@@ -327,6 +434,117 @@ fn activity(o: &Overview) -> gtk::Widget {
     let bars = super::charts::bars(values, tips, &name(o.buckets.first()), &name(o.buckets.last()));
     chart.add(&card(&bars));
     chart.upcast()
+}
+
+/// What the time working counts.
+pub(super) const TIME_WORKING: &str =
+    "From each prompt to its last step, added up. Includes time spent waiting for your answers.";
+
+/// Adds how long the turns took to a page's totals.
+pub(super) fn turn_times(totals: &adw::PreferencesGroup, s: &Summary) {
+    let time = |secs: Option<i64>| secs.map_or("–".to_string(), stats_text::turn_time);
+    let median = row(t("Median turn"), None, &time(s.median_turn()));
+    median.set_tooltip_text(Some(t("Half of the turns were shorter than this.")));
+    totals.add(&median);
+    totals.add(&row(t("Longest turn"), None, &time(s.longest_turn())));
+}
+
+/// The row of how much of what Claude read came from the prompt cache.
+pub(super) fn from_cache(s: &Summary) -> adw::ActionRow {
+    let row = row(t("From the cache"), None, &stats_text::percent(s.tokens.cache_hit()));
+    row.set_tooltip_text(Some(&stats_text::cache_tip(s)));
+    row
+}
+
+/// What Claude did besides writing: subagents, files (whose row `files` may make open their list),
+/// lines, commits and web lookups.
+pub(super) fn did(s: &Summary, files: impl FnOnce(adw::ActionRow) -> adw::ActionRow) -> adw::PreferencesGroup {
+    let group = group(t("What Claude did"));
+    let tipped = |row: adw::ActionRow, tip: &str| {
+        row.set_tooltip_text(Some(tip));
+        row
+    };
+    let number = |title: &str, n: u32| row(title, None, &count(n.into()));
+    group.add(&tipped(number(t("Subagents started"), s.agents), t("Subagents Claude started with the Agent tool.")));
+    group.add(&files(number(t("Files changed"), s.files_changed)));
+    let lines = row(t("Lines written"), None, &format!("+{} −{}", count(s.added), count(s.removed)));
+    group.add(&tipped(lines, &stats_text::lines_tip(s)));
+    group.add(&tipped(number(t("Commits"), s.commits), t("Successful git commit commands.")));
+    group.add(&tipped(number(t("Web lookups"), s.web), t("Web searches and page fetches.")));
+    group
+}
+
+/// The models: each one's share of the tokens written, what it read, its replies and API value.
+pub(super) fn models(models: &[stats::ModelUse]) -> adw::PreferencesGroup {
+    let group = group(t("Models"));
+    group.set_description(Some(t(
+        "Each one's share of the tokens written, what it read, its replies and its price at the API",
+    )));
+    let total = models.iter().map(|m| m.output).sum::<u64>().max(1) as f64;
+    for m in models.iter().take(TOP) {
+        let about = [
+            stats_text::percent(Some(m.output as f64 / total)),
+            f("{0} tokens read", &[&tokens(m.input)]),
+            stats_text::plural(m.replies.into(), "{0} reply", "{0} replies"),
+            stats::dollars(m.cost),
+        ];
+        group.add(&row(&m.name, Some(&about.join(" · ")), &tokens(m.output)));
+    }
+    group
+}
+
+/// The weekly limit drawn over its week.
+fn weekly(week: &WeekChart) -> adw::PreferencesGroup {
+    let group = group(t("Weekly limit"));
+    let Some(reset) = week.reset else {
+        group.add(&row(t("No weekly limit data yet."), None, ""));
+        return group;
+    };
+    group.set_description(Some(&week.note()));
+    group.add(&card(&super::charts::week(week, reset, os::now_ms() / 1000)));
+    group
+}
+
+/// What a period's sessions started with: each one's context before its first reply, over time.
+fn starting(o: &Overview) -> adw::PreferencesGroup {
+    let group = group(t("Starting context"));
+    let Some(median) = stats_text::median_start(o) else {
+        group.add(&row(t("Not in the transcripts of this period."), None, ""));
+        return group;
+    };
+    let about = f("How much Claude read before each session's first reply; median {0}", &[&tokens(median)]);
+    group.set_description(Some(&about));
+    let name = |s: Option<&(i64, u64)>| {
+        s.map(|(at, n)| format!("{} · {}", super::format::when(*at), tokens(*n))).unwrap_or_default()
+    };
+    // One session makes no line.
+    if let [only] = o.starts.as_slice() {
+        group.add(&row(&super::format::when(only.0), None, &tokens(only.1)));
+        return group;
+    }
+    let points = o.starts.iter().map(|(at, n)| (*at as f64, *n as f64)).collect();
+    let starts = o.starts.clone();
+    let tip = move |i: usize| {
+        let (at, n) = starts.get(i)?;
+        Some(format!("{}\n{}", super::format::when(*at), f("{0} tokens before the first reply", &[&tokens(*n)])))
+    };
+    group.add(&card(&super::charts::line(points, tip, &name(o.starts.first()), &name(o.starts.last()))));
+    group
+}
+
+/// What a session loaded (`rows`): skills, MCP servers, agent types, instructions, memory.
+pub(super) fn setup(about: &str, rows: &[(&'static str, String)]) -> adw::PreferencesGroup {
+    let group = group(t("Setup"));
+    if !about.is_empty() {
+        group.set_description(Some(about));
+    }
+    if rows.is_empty() {
+        group.add(&row(t("Not in this transcript."), None, ""));
+    }
+    for (name, value) in rows {
+        group.add(&row(name, None, value));
+    }
+    group
 }
 
 /// The lists: the longest turns and common failures, and, on the overview of all projects only
@@ -347,9 +565,11 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(longest.clone(), found::turn_matches, None, move |r| {
+                let list = lists::page(longest.clone(), lists::List::searched(found::turn_matches), move |r| {
                     let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
-                    opens(lists::turn_row(r), move || super::session::open_session(&nav, &id, &title))
+                    opens(lists::turn_row(&r.turn, Some(&r.title)), move || {
+                        super::session::open_session(&nav, &id, &title)
+                    })
                 });
                 show(&nav, t("Longest turns"), &scrolled(&list));
             }
@@ -362,9 +582,11 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(failures.clone(), found::failure_matches, None, move |f| {
+                let list = lists::page(failures.clone(), lists::List::searched(found::failure_matches), move |f| {
                     let (signature, nav) = (f.signature.clone(), over.clone());
-                    opens(lists::failure_row(f), move || open_failure(&nav, &signature, from, to))
+                    opens(lists::failure_row(f), move || {
+                        open_calls(&nav, CallFilter::Error(signature.clone()), from, to);
+                    })
                 });
                 show(&nav, t("Common failures"), &scrolled(&list));
             }
@@ -378,16 +600,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         let nav = nav.clone();
         move || {
             let work = || stats::sessions(&roots(), &archived());
-            push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| {
-                let nav = nav.clone();
-                let offers = lists::List::searched(found::session_matches)
-                    .sorted(SessionSort::Recent, found::sort_sessions)
-                    .saved("sessions", csv::sessions);
-                lists::page(list.clone(), offers, move |s| {
-                    let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
-                    opens(lists::session_row(s), move || super::session::open_session(&nav, &id, &title))
-                })
-            });
+            push(&nav, t("All sessions"), work, |list: &Vec<SessionInfo>, nav| lists::sessions_page(list.clone(), nav));
         }
     });
     all.add(&sessions);
@@ -402,7 +615,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
                     .saved("projects", csv::projects);
                 lists::page(list.clone(), offers, move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
-                    opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
+                    opens(lists::project_row(p), move || open_project(&nav, &name, Period::All))
                 })
             });
         }
@@ -420,15 +633,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
 fn calls_row(from: i64, to: i64, nav: &adw::NavigationView) -> adw::ActionRow {
     let nav = nav.clone();
     opens(row(t("Tool calls"), Some(t("Each call, the newest first")), ""), move || {
-        let work = move || stats::calls(&roots(), from, to);
-        push(&nav, t("Tool calls"), work, |c: &Vec<stats::CallRow>, _| {
-            super::lists::unsorted(
-                c.clone(),
-                trayward_core::lists::call_matches,
-                Some(calls_csv()),
-                super::lists::call_row,
-            )
-        });
+        open_calls(&nav, CallFilter::All, from, to);
     })
 }
 
@@ -436,31 +641,22 @@ fn calls_row(from: i64, to: i64, nav: &adw::NavigationView) -> adw::ActionRow {
 fn files_row(from: i64, to: i64, nav: &adw::NavigationView) -> adw::ActionRow {
     let nav = nav.clone();
     opens(row(t("Files"), Some(t("Read or changed, the most changed first")), ""), move || {
-        let work = move || stats::files(&roots(), from, to);
-        push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-            let list = super::lists::List::searched(trayward_core::lists::file_matches)
-                .sorted(FileSort::Edits, trayward_core::lists::sort_files)
-                .saved("files", csv::files);
-            super::lists::page(f.clone(), list, super::lists::file_row)
-        });
+        open_files(&nav, from, to);
     })
 }
 
-/// Saving a list of tool calls as CSV (each has its session).
-fn calls_csv() -> super::lists::Export<stats::CallRow> {
-    super::lists::Export { kind: "tool-calls", csv: |rows| csv::calls(rows, "") }
+/// Pushes the files read or changed in `from..to`, counted on a thread.
+fn open_files(nav: &adw::NavigationView, from: i64, to: i64) {
+    let work = move || stats::files(&roots(), from, to);
+    push(nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| super::lists::files_page(f.clone()));
 }
 
-/// Pushes the tool calls of `from..to` that failed alike (`signature`), counted on a thread.
-fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) {
-    let wanted = signature.to_string();
-    let work = move || {
-        let mut calls = stats::calls(&roots(), from, to);
-        calls.retain(|c| c.call.signature().as_deref() == Some(wanted.as_str()));
-        calls
-    };
-    push(nav, signature, work, |c: &Vec<stats::CallRow>, _| {
-        super::lists::unsorted(c.clone(), trayward_core::lists::call_matches, Some(calls_csv()), super::lists::call_row)
+/// Pushes the tool calls of `from..to`, counted on a thread, showing those `filter` takes (one
+/// tool's, those that failed, those that failed alike) until another is picked.
+fn open_calls(nav: &adw::NavigationView, filter: CallFilter, from: i64, to: i64) {
+    let work = move || stats::calls(&roots(), from, to);
+    push(nav, &filter.title(), work, move |c: &Vec<stats::CallRow>, nav| {
+        super::lists::calls_page(c.clone(), "", &filter, nav)
     });
 }
 
@@ -480,14 +676,14 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
                 Some(label) => (label.to_string(), Some(u.label.as_str())),
                 None => (u.label.clone(), None),
             };
-            folders.add(&row(&title, name, &stats::bytes(u.size.bytes)));
+            folders.add(&super::reveal::shows(row(&title, name, &stats::bytes(u.size.bytes)), &u.path));
         }
         content.append(&folders);
         if !s.projects.is_empty() {
             let projects = group(&f("Transcripts per project · {0}", &[&s.label]));
             projects.set_description(Some(t("Largest first")));
             for u in s.projects.iter().take(super::lists::SHOWN) {
-                projects.add(&row(&u.label, None, &stats::bytes(u.size.bytes)));
+                projects.add(&super::reveal::shows(row(&u.label, None, &stats::bytes(u.size.bytes)), &u.path));
             }
             content.append(&projects);
         }
@@ -495,13 +691,14 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     clamped(&content)
 }
 
-/// Pushes project `name`'s page for `from..to`, counted on a thread.
-fn open_project(nav: &adw::NavigationView, name: &str, from: i64, to: i64) {
+/// Pushes project `name`'s page for `period`, counted on a thread.
+fn open_project(nav: &adw::NavigationView, name: &str, period: Period) {
     let project = name.to_string();
-    let work = move || {
-        let offset = timefmt::offsets();
-        stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
-    };
     let name = name.to_string();
-    push(nav, &name.clone(), work, move |o, nav| page(o, Some(&name), format!("project-{}", kind_of(&name)), nav));
+    push(
+        nav,
+        &name.clone(),
+        move || count_period(period, Some(&project)),
+        move |o, nav| page(o, period, Of::Project(&name), format!("project-{}", kind_of(&name)), nav),
+    );
 }

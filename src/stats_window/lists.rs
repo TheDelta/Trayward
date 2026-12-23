@@ -13,9 +13,10 @@ use super::{
     Action, DOWNLOAD, FOLDER, FileSort, Filter, GAP, Listing, Order, Page, ProjectSort, SessionSort, View, W, X0, memo,
 };
 
-use trayward_core::lists::Order as _;
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
 pub(super) use trayward_core::lists::storage_label;
+use trayward_core::lists::{CallSort, Order as _};
+use trayward_core::stats_text::{call_error, call_filters, failure_groups, session_filters, session_taken};
 
 /// Every project: its sessions summed, the latest used first. A project leads to its page.
 pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32) -> Result<f32> {
@@ -247,9 +248,7 @@ fn call_row(
     }
     if hovered {
         let mut lines = vec![call.detail.clone()];
-        if let Some(e) = &call.error {
-            lines.push(if call.declined() { f("Declined or blocked: {0}", &[e]) } else { f("Error: {0}", &[e]) });
-        }
+        lines.extend(call_error(call));
         let title = match session {
             Some((_, t)) => format!("{} · {}", call.tool, t),
             None => call.tool.clone(),
@@ -268,56 +267,25 @@ pub(super) fn calls_page(
     filter: &Filter,
     y: f32,
 ) -> Result<f32> {
-    let failed = |r: &&CallRow| r.call.error.is_some() && !r.call.declined();
-    let title = match filter {
-        Filter::All => t("Tool calls").to_string(),
-        Filter::Failed => t("Failed tool calls").to_string(),
-        Filter::Tool(tool) => f("{0} calls", &[tool]),
-        Filter::Error(_) => t("Failures like this").to_string(),
-    };
     let tools_w = list_tools(ui, y, v.search)?;
-    let mut y = header(ui, y, W - tools_w, &title, &l.title)?;
+    let mut y = header(ui, y, W - tools_w, &filter.title(), &l.title)?;
     let page = |filter: Filter| Page::Calls { session: session.cloned(), period, filter };
     // Worked out once per data, filter, search and order, not for every frame.
     let key = ("calls", format!("{filter:?}"), v.search, v.order.calls_oldest_first);
     let list = memo(&key, || {
-        let mut counts: Vec<(String, u64)> = Vec::new();
-        for r in &l.items {
-            match counts.iter_mut().find(|(k, _)| *k == r.call.tool) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((r.call.tool.clone(), 1)),
-            }
-        }
-        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut groups = Vec::new();
-        if matches!(filter, Filter::Failed | Filter::Error(_)) {
-            groups = stats::failures(l.items.iter().map(|r| &r.call));
-            groups.truncate(6);
-        }
-        CallList {
-            counts,
-            failed: l.items.iter().filter(failed).count(),
-            groups,
-            rows: call_rows(l, filter, v.search, &v.order),
-        }
+        let groups = if filter.groups_failures() { failure_groups(&l.items) } else { Vec::new() };
+        CallList { filters: call_filters(&l.items), groups, rows: call_rows(l, filter, v.search, &v.order) }
     });
-    let counts = &list.counts;
-    let mut chips = vec![
-        (f("All  {0}", &[&num(l.items.len() as u64)]), *filter == Filter::All, Action::Swap(page(Filter::All))),
-        (f("Failed  {0}", &[&num(list.failed as u64)]), *filter == Filter::Failed, Action::Swap(page(Filter::Failed))),
-    ];
-    for (tool, n) in counts.iter().take(12) {
-        let tool_filter = Filter::Tool(tool.clone());
-        chips.push((format!("{tool}  {}", num(*n)), *filter == tool_filter, Action::Swap(page(tool_filter))));
-    }
+    let chips: Vec<(String, bool, Action)> =
+        list.filters.iter().map(|(f, name)| (name.clone(), f == filter, Action::Swap(page(f.clone())))).collect();
     y = ui.chips(X0, y, W, &chips)?;
     let oldest = v.order.calls_oldest_first;
     y = ui.sort_row(
         y,
         t("Order"),
         &[
-            (t("Newest first").to_string(), !oldest, Action::CallsOldestFirst(false)),
-            (t("Oldest first").to_string(), oldest, Action::CallsOldestFirst(true)),
+            (CallSort::Newest.label().to_string(), !oldest, Action::CallsOldestFirst(false)),
+            (CallSort::Oldest.label().to_string(), oldest, Action::CallsOldestFirst(true)),
         ],
     )?;
     {
@@ -329,8 +297,16 @@ pub(super) fn calls_page(
             let mut ry = cy - 4.0;
             for g in groups {
                 let selected = *filter == Filter::Error(g.signature.clone());
-                let target = if selected { Filter::Failed } else { Filter::Error(g.signature.clone()) };
-                failure_row(ui, v.m.now, X0 + 6.0, ry, W - 12.0, g, selected, Action::Swap(page(target)))?;
+                failure_row(
+                    ui,
+                    v.m.now,
+                    X0 + 6.0,
+                    ry,
+                    W - 12.0,
+                    g,
+                    selected,
+                    Action::Swap(page(filter.picked(&g.signature))),
+                )?;
                 ry += 46.0;
             }
             y += h + GAP;
@@ -380,9 +356,8 @@ fn capped_note(ui: &Ui, y: f32, all: usize) -> Result<f32> {
 
 /// What the tool call list shows, worked out from the page's data.
 struct CallList {
-    /// Calls per tool, most first.
-    counts: Vec<(String, u64)>,
-    failed: usize,
+    /// The filters offered, with their names.
+    filters: Vec<(Filter, String)>,
     /// The failures by kind (on the failed lists).
     groups: Vec<stats::Failure>,
     /// The listed calls in order, as indices into the data's items.
@@ -420,12 +395,7 @@ pub(super) fn call_rows(l: &Listing<CallRow>, filter: &Filter, search: &str, ord
         .items
         .iter()
         .enumerate()
-        .filter(|(_, r)| match filter {
-            Filter::All => true,
-            Filter::Failed => r.call.error.is_some() && !r.call.declined(),
-            Filter::Tool(t) => r.call.tool == *t,
-            Filter::Error(sig) => r.call.signature().as_ref() == Some(sig),
-        })
+        .filter(|(_, r)| filter.takes(&r.call))
         .filter(|(_, r)| trayward_core::lists::call_matches(r, search))
         .map(|(i, _)| i)
         .collect();
@@ -463,7 +433,7 @@ pub(super) fn session_rows<'a>(
 ) -> Vec<&'a SessionInfo> {
     let mut rows: Vec<&SessionInfo> = l
         .iter()
-        .filter(|s| archived.is_none_or(|a| s.archived == a))
+        .filter(|s| session_taken(s, archived))
         .filter(|s| trayward_core::lists::session_matches(s, search))
         .collect();
     trayward_core::lists::sort_sessions(&mut rows, order.sessions, order.sessions_desc);
@@ -553,20 +523,8 @@ pub(super) fn sessions_page(ui: &Ui, v: &View, l: &[SessionInfo], archived: Opti
     );
     let tools_w = list_tools(ui, y, v.search)?;
     let mut y = header(ui, y, W - tools_w, t("All sessions"), &subtitle)?;
-    let n_archived = l.iter().filter(|s| s.archived).count() as u64;
-    let chips = [
-        (f("All  {0}", &[&num(l.len() as u64)]), archived.is_none(), Action::Swap(Page::Sessions { archived: None })),
-        (
-            f("Not archived  {0}", &[&num(l.len() as u64 - n_archived)]),
-            archived == Some(false),
-            Action::Swap(Page::Sessions { archived: Some(false) }),
-        ),
-        (
-            f("Archived  {0}", &[&num(n_archived)]),
-            archived == Some(true),
-            Action::Swap(Page::Sessions { archived: Some(true) }),
-        ),
-    ];
+    let chips = session_filters(l)
+        .map(|(filter, name)| (name, archived == filter, Action::Swap(Page::Sessions { archived: filter })));
     y = ui.chips(X0, y, W, &chips)?;
     let o = v.order;
     let sorts = sort_items(SessionSort::ORDERS, o.sessions, o.sessions_desc, SessionSort::label, Action::SortSessions);

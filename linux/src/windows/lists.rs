@@ -1,14 +1,20 @@
-//! The statistics' lists: the tool calls and files of a period, every session and every project,
+//! The statistics' lists: the tool calls and files of a period or a session, every session and every project,
 //! each searched as you type and sorted as the core sorts them (`trayward_core::lists`), the
 //! longest turns and the common failures. A long list shows its first [`SHOWN`] matches (the
 //! search finds the rest).
 
-use super::format::{count, duration};
+use super::format::count;
+use super::statistics::{self, row};
 use crate::i18n::{f, t};
 use adw::prelude::*;
+use gtk::glib;
+use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
-use trayward_core::lists::Order;
-use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
+use trayward_core::export as csv;
+use trayward_core::lists::{CallSort, FileSort, Order, SessionSort};
+use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, Turn};
+use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
 
 /// How many rows a list shows at most.
@@ -21,19 +27,40 @@ pub struct Sort<T, O> {
     pub sort: fn(&mut [&T], O, bool),
 }
 
+/// Makes the CSV of the rows it's given.
+type CsvOf<T> = Box<dyn Fn(&[&T]) -> String>;
+
 /// Saving a list as CSV: the kind in the file's name (`trayward-files-….csv`), and the core's CSV
 /// of the rows found, in the list's order (`trayward_core::export`).
 pub struct Export<T> {
     pub kind: &'static str,
-    pub csv: fn(&[&T]) -> String,
+    pub csv: CsvOf<T>,
 }
 
 /// What a list page offers over its rows: a search field (`search`: whether a row matches what's
 /// typed), a choice of how they're sorted, and saving them as CSV.
 pub struct List<T, O> {
     search: Option<fn(&T, &str) -> bool>,
+    filter: Option<Filters<T>>,
     sort: Option<Sort<T, O>>,
     export: Option<Export<T>>,
+}
+
+/// A choice of which rows a list shows, `first` (by its place) at the start.
+struct Filters<T> {
+    all: Vec<Filter<T>>,
+    first: usize,
+    over: Over,
+}
+
+/// What a list shows over its rows with the filter at a place picked; it can pick another.
+type Over = Box<dyn Fn(usize, &Rc<dyn Fn(usize)>) -> Option<gtk::Widget>>;
+
+/// One of them: its name in the choice, the page's title while it's picked, the rows it takes.
+struct Filter<T> {
+    name: String,
+    title: String,
+    takes: Box<dyn Fn(&T) -> bool>,
 }
 
 /// Hands what a list shows, in its order, to whatever fills the rows or writes the CSV with it.
@@ -56,7 +83,7 @@ impl Order for NoOrder {
 impl<T> List<T, NoOrder> {
     /// A list as it comes, with nothing over it.
     pub fn plain() -> List<T, NoOrder> {
-        List { search: None, sort: None, export: None }
+        List { search: None, filter: None, sort: None, export: None }
     }
 
     /// A list with a search field: `matches` says whether a row matches what's typed.
@@ -66,26 +93,20 @@ impl<T> List<T, NoOrder> {
 
     /// With a choice of how it's sorted: by `first` at the start, its rows sorted by `sort`.
     pub fn sorted<O: Order>(self, first: O, sort: fn(&mut [&T], O, bool)) -> List<T, O> {
-        List { search: self.search, sort: Some(Sort { first, sort }), export: self.export }
+        List { search: self.search, filter: self.filter, sort: Some(Sort { first, sort }), export: self.export }
     }
 }
 
 impl<T, O> List<T, O> {
-    /// With a button that saves it as CSV, `kind` in the file's name.
-    pub fn saved(self, kind: &'static str, csv: fn(&[&T]) -> String) -> List<T, O> {
-        List { export: Some(Export { kind, csv }), ..self }
+    /// With a choice of which rows it shows, and what's `over` them.
+    fn filtered(self, all: Vec<Filter<T>>, first: usize, over: Over) -> List<T, O> {
+        List { filter: Some(Filters { all, first, over }), ..self }
     }
-}
 
-/// A list page of `items` that isn't sorted: a search field over the rows `row` makes of those
-/// `matches` takes, and with `export`, saving them as CSV.
-pub fn unsorted<T: 'static>(
-    items: Vec<T>,
-    matches: fn(&T, &str) -> bool,
-    export: Option<Export<T>>,
-    row: impl Fn(&T) -> adw::ActionRow + 'static,
-) -> gtk::Widget {
-    page(items, List { export, ..List::searched(matches) }, row)
+    /// With a button that saves it as CSV, `kind` in the file's name.
+    pub fn saved(self, kind: &'static str, csv: impl Fn(&[&T]) -> String + 'static) -> List<T, O> {
+        List { export: Some(Export { kind, csv: Box::new(csv) }), ..self }
+    }
 }
 
 /// A list page of `items`: the rows `row` makes of them, with what `list` offers over them.
@@ -94,7 +115,7 @@ pub fn page<T: 'static, O: Order>(
     list: List<T, O>,
     row: impl Fn(&T) -> adw::ActionRow + 'static,
 ) -> gtk::Widget {
-    let List { search: matches, sort, export } = list;
+    let List { search: matches, filter, sort, export } = list;
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_top(18);
     content.set_margin_bottom(24);
@@ -108,6 +129,11 @@ pub fn page<T: 'static, O: Order>(
     let gap = gtk::Box::builder().hexpand(true).visible(matches.is_none()).build();
     tools.append(&gap);
     content.append(&tools);
+    // A list with filters has them in a row of their own, with its order: tools' names are long.
+    let choices = gtk::Box::builder().spacing(8).visible(filter.is_some()).build();
+    content.append(&choices);
+    let above = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+    content.append(&above);
     let note = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
     note.add_css_class("dim-label");
     content.append(&note);
@@ -119,16 +145,23 @@ pub fn page<T: 'static, O: Order>(
         rows.set_visible(false);
     }
     // How it's sorted: by which order, the most first or not.
-    let by = Rc::new(std::cell::Cell::new(sort.as_ref().map(|s| (s.first, s.first.most_first()))));
+    let by = Rc::new(Cell::new(sort.as_ref().map(|s| (s.first, s.first.most_first()))));
     let sorter = sort.as_ref().map(|s| s.sort);
     let all = items.len();
+    let filter = filter.map(|f| (Rc::new(f.all), Rc::new(Cell::new(f.first)), f.over));
     // Hands `then` what the list shows, in its order: the rows that match the search, sorted.
     let with_found: Found<T> = {
         // (Weak: the field keeps what's called when it changes, which would keep the field.)
+        let filter = filter.as_ref().map(|(all, at, _)| (all.clone(), at.clone()));
         let (search, by) = (search.downgrade(), by.clone());
         Rc::new(move |then| {
             let query = search.upgrade().map(|s| s.text().trim().to_string()).unwrap_or_default();
-            let mut found: Vec<&T> = items.iter().filter(|i| matches.is_none_or(|m| m(i, &query))).collect();
+            let filter = filter.as_ref().and_then(|(all, at)| all.get(at.get()));
+            let mut found: Vec<&T> = items
+                .iter()
+                .filter(|i| filter.is_none_or(|f| (f.takes)(i)))
+                .filter(|i| matches.is_none_or(|m| m(i, &query)))
+                .collect();
             if let (Some(sort), Some((order, desc))) = (sorter, by.get()) {
                 sort(&mut found, order, desc);
             }
@@ -148,20 +181,66 @@ pub fn page<T: 'static, O: Order>(
                 }
                 if all > 0 {
                     note.set_text(&super::format::shown_note(found.len(), all));
+                    rows.set_visible(!found.is_empty());
                 }
             });
         })
     };
+    if let Some((filters, at, over)) = filter {
+        let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
+        let choice = drop_down(&names, at.get());
+        choice.set_tooltip_text(Some(t("Show only")));
+        choice.set_hexpand(true);
+        let refill = fill.clone();
+        // (Later: what picks is itself replaced by it. Weak: the choice keeps what holds this.)
+        let to = choice.downgrade();
+        let pick: Rc<dyn Fn(usize)> = Rc::new(move |i| {
+            let to = to.clone();
+            glib::idle_add_local_once(move || {
+                if let (Some(to), Ok(i)) = (to.upgrade(), u32::try_from(i)) {
+                    to.set_selected(i);
+                }
+            });
+        });
+        let above = above.downgrade();
+        let show_over = move |i: usize| {
+            let Some(above) = above.upgrade() else { return };
+            while let Some(old) = above.first_child() {
+                above.remove(&old);
+            }
+            let shown = over(i, &pick);
+            above.set_visible(shown.is_some());
+            if let Some(shown) = shown {
+                above.append(&shown);
+            }
+        };
+        show_over(at.get());
+        choice.connect_selected_notify(move |c| {
+            let Some((i, filter)) = usize::try_from(c.selected()).ok().and_then(|i| Some((i, filters.get(i)?))) else {
+                return;
+            };
+            at.set(i);
+            // The page is called what it now lists, as on Windows.
+            let page = c.ancestor(adw::NavigationPage::static_type()).and_downcast::<adw::NavigationPage>();
+            if let Some(page) = page {
+                page.set_title(&filter.title);
+            }
+            show_over(i);
+            refill();
+        });
+        choices.append(&choice);
+    }
     if let Some(sort) = sort {
         let names: Vec<&str> = O::ORDERS.iter().map(|o| o.label()).collect();
-        let at = O::ORDERS.iter().position(|o| *o == sort.first).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
-        let choice = gtk::DropDown::builder().model(&gtk::StringList::new(&names)).selected(at).build();
-        choice.set_tooltip_text(Some(t("Sort by")));
+        let at = O::ORDERS.iter().position(|o| *o == sort.first).unwrap_or(0);
+        let choice = drop_down(&names, at);
+        choice.set_tooltip_text(Some(if O::TURNS { t("Sort by") } else { t("Order") }));
         let desc = sort.first.most_first();
         let way = gtk::ToggleButton::builder()
             .icon_name(way_icon(desc))
             .tooltip_text(t("The most first"))
             .active(desc)
+            .visible(O::TURNS)
             .build();
         let (to, refill) = (by.clone(), fill.clone());
         way.connect_toggled(move |b| {
@@ -184,8 +263,9 @@ pub fn page<T: 'static, O: Order>(
                 turn.set_active(desc);
             }
         });
-        tools.append(&choice);
-        tools.append(&way);
+        let row = if choices.is_visible() { &choices } else { &tools };
+        row.append(&choice);
+        row.append(&way);
     }
     if let Some(export) = export {
         // The CSV has every row found, in the list's order, not only those shown.
@@ -201,36 +281,132 @@ pub fn page<T: 'static, O: Order>(
     adw::Clamp::builder().maximum_size(720).child(&content).build().upcast()
 }
 
+/// A drop-down list of `names`, the one at `selected` picked. A long name is cut in the middle in
+/// the button (never in the list), so it doesn't set how narrow the window can be.
+fn drop_down(names: &[&str], selected: usize) -> gtk::DropDown {
+    let choice = gtk::DropDown::builder().model(&gtk::StringList::new(names)).build();
+    choice.set_selected(u32::try_from(selected).unwrap_or(0));
+    let in_list = choice.factory();
+    choice.set_list_factory(in_list.as_ref());
+    let in_button = gtk::SignalListItemFactory::new();
+    in_button.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).build();
+            item.set_child(Some(&label));
+        }
+    });
+    in_button.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let name = item.item().and_downcast::<gtk::StringObject>();
+        if let (Some(name), Some(label)) = (name, item.child().and_downcast::<gtk::Label>()) {
+            label.set_text(&name.string());
+        }
+    });
+    choice.set_factory(Some(&in_button));
+    choice
+}
+
 /// The icon of the button that turns the order: the most first, or the least.
 fn way_icon(most_first: bool) -> &'static str {
     if most_first { "view-sort-descending-symbolic" } else { "view-sort-ascending-symbolic" }
 }
 
-/// A row of text only (names come from the user's projects: never markup), with `value` at its end.
-pub fn row(title: &str, subtitle: &str, value: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
-    row.set_title_lines(2);
-    if !value.is_empty() {
-        let label = gtk::Label::new(Some(value));
-        label.add_css_class("numeric");
-        row.add_suffix(&label);
-    }
-    row
-}
-
 // ---------- tool calls ----------
 
-/// A tool call: its tool and what it did, its session and when; an error marked.
-pub fn call_row(c: &CallRow) -> adw::ActionRow {
+/// The page of a list of tool calls, starting with those `filter` takes, with Windows' filters and
+/// orders over it; `title` is their session's when it's one session's own list (its CSV names it,
+/// the rows don't). A call of a list of all sessions opens its session, over `nav`.
+pub fn calls_page(calls: Vec<CallRow>, title: &str, filter: &CallFilter, nav: &adw::NavigationView) -> gtk::Widget {
+    let mut filters = stats_text::call_filters(&calls);
+    let groups = stats_text::failure_groups(&calls);
+    filters.extend(groups.iter().map(|g| {
+        let name = format!("{}  {}", g.signature, stats_text::num(g.count.into()));
+        (CallFilter::Error(g.signature.clone()), name)
+    }));
+    let first = filters.iter().position(|(f, _)| f == filter).unwrap_or_else(|| {
+        // Failures alike, or a tool called too seldom to be among the choices: one more.
+        filters.push((filter.clone(), filter.title()));
+        filters.len() - 1
+    });
+    let picks: Vec<CallFilter> = filters.iter().map(|(f, _)| f.clone()).collect();
+    let over = move |i: usize, pick: &Rc<dyn Fn(usize)>| {
+        let picked = picks.get(i).filter(|f| f.groups_failures() && !groups.is_empty())?;
+        Some(failures_over(&groups, picked, &picks, pick))
+    };
+    let filters = filters
+        .into_iter()
+        .map(|(filter, name)| Filter {
+            name,
+            title: filter.title(),
+            takes: Box::new(move |r: &CallRow| filter.takes(&r.call)),
+        })
+        .collect();
+    let (title, nav) = (title.to_string(), nav.downgrade());
+    let list = List::searched(trayward_core::lists::call_matches)
+        .filtered(filters, first, Box::new(over))
+        .sorted(CallSort::Newest, trayward_core::lists::sort_calls)
+        .saved("tool-calls", move |rows| csv::calls(rows, &title));
+    page(calls, list, move |c| {
+        let row = call_row(c);
+        let Some((id, title)) = c.session.clone() else { return row };
+        let nav = nav.clone();
+        statistics::opens(row, move || {
+            if let Some(nav) = nav.upgrade() {
+                super::session::open_session(&nav, &id, &title);
+            }
+        })
+    })
+}
+
+/// The failures by kind over a list of failed calls: a click lists only those, a second one all
+/// that failed again.
+fn failures_over(
+    groups: &[Failure],
+    picked: &CallFilter,
+    filters: &[CallFilter],
+    pick: &Rc<dyn Fn(usize)>,
+) -> gtk::Widget {
+    let all = statistics::group(t("Common failures"));
+    all.set_description(Some(t("Click one to list only those")));
+    for g in groups {
+        let row = failure_row(g);
+        if *picked == CallFilter::Error(g.signature.clone()) {
+            row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
+        }
+        let next = picked.picked(&g.signature);
+        if let Some(i) = filters.iter().position(|f| *f == next) {
+            let pick = pick.clone();
+            row.set_activatable(true);
+            row.connect_activated(move |_| pick(i));
+        }
+        all.add(&row);
+    }
+    all.upcast()
+}
+
+/// A tool call: its tool and what it did, its session and when, its error under it; all of it when
+/// pointed at.
+fn call_row(c: &CallRow) -> adw::ActionRow {
     let title =
         if c.call.detail.is_empty() { c.call.tool.clone() } else { format!("{}: {}", c.call.tool, c.call.detail) };
     let mut about = vec![super::format::when(c.call.at)];
     about.extend(c.session.as_ref().map(|(_, title)| title.clone()));
-    let row = row(&title, &about.join(" · "), "");
-    if let Some(error) = &c.call.error {
-        let icon = gtk::Image::from_icon_name("dialog-error-symbolic");
-        icon.add_css_class("error");
-        icon.set_tooltip_text(Some(error));
+    let mut about = about.join(" · ");
+    let mut whole = title.clone();
+    let error = stats_text::call_error(&c.call);
+    if let Some(error) = &error {
+        about = format!("{about}\n{}", error.split_whitespace().collect::<Vec<_>>().join(" "));
+        whole = format!("{whole}\n{error}");
+    }
+    let row = row(&title, Some(&about), "");
+    row.set_subtitle_lines(2);
+    row.set_tooltip_text(Some(&whole));
+    if error.is_some() {
+        // One the user declined didn't fail: yellow, as on Windows.
+        let (icon, class) =
+            if c.call.declined() { ("dialog-warning-symbolic", "warning") } else { ("dialog-error-symbolic", "error") };
+        let icon = gtk::Image::from_icon_name(icon);
+        icon.add_css_class(class);
         row.add_suffix(&icon);
     }
     row
@@ -238,8 +414,17 @@ pub fn call_row(c: &CallRow) -> adw::ActionRow {
 
 // ---------- files ----------
 
-/// A file: its name and folder, how often it was changed and read, and the lines.
-pub fn file_row(file: &FileRow) -> adw::ActionRow {
+/// The page of a list of files, sorted as on Windows: the most changed first at the start.
+pub fn files_page(files: Vec<FileRow>) -> gtk::Widget {
+    let list = List::searched(trayward_core::lists::file_matches)
+        .sorted(FileSort::Edits, trayward_core::lists::sort_files)
+        .saved("files", csv::files);
+    page(files, list, file_row)
+}
+
+/// A file: its name and folder, how often it was changed and read, and the lines; it shows in the
+/// file manager.
+fn file_row(file: &FileRow) -> adw::ActionRow {
     let (folder, name) = file.path.rsplit_once(['/', '\\']).unwrap_or(("", file.path.as_str()));
     let mut about = Vec::new();
     if file.edits > 0 {
@@ -254,15 +439,38 @@ pub fn file_row(file: &FileRow) -> adw::ActionRow {
     } else {
         String::new()
     };
-    let row = row(name, &format!("{folder}\n{}", about.join(" · ")), &lines);
+    let row = row(name, Some(&format!("{folder}\n{}", about.join(" · "))), &lines);
     row.set_subtitle_lines(2);
-    row
+    super::reveal::shows(row, Path::new(&file.path))
 }
 
 // ---------- sessions and projects ----------
 
+/// The page of every session, with Windows' filter (archived in VS Code or not) and orders over
+/// it; a session opens its page over `nav`.
+pub fn sessions_page(sessions: Vec<SessionInfo>, nav: &adw::NavigationView) -> gtk::Widget {
+    let filters = stats_text::session_filters(&sessions).map(|(archived, name)| Filter {
+        name,
+        title: t("All sessions").to_string(),
+        takes: Box::new(move |s: &SessionInfo| stats_text::session_taken(s, archived)),
+    });
+    let list = List::searched(trayward_core::lists::session_matches)
+        .filtered(filters.into(), 0, Box::new(|_, _| None))
+        .sorted(SessionSort::Recent, trayward_core::lists::sort_sessions)
+        .saved("sessions", csv::sessions);
+    let nav = nav.downgrade();
+    page(sessions, list, move |s| {
+        let (id, title, nav) = (s.id.clone(), s.title.clone(), nav.clone());
+        statistics::opens(session_row(s), move || {
+            if let Some(nav) = nav.upgrade() {
+                super::session::open_session(&nav, &id, &title);
+            }
+        })
+    })
+}
+
 /// A session: its title, its project and when it last ran, what Claude wrote in it.
-pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
+fn session_row(s: &SessionInfo) -> adw::ActionRow {
     let mut about = vec![s.project.clone()];
     about.extend(s.last_at.map(super::format::when));
     if s.archived {
@@ -271,7 +479,7 @@ pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
     if s.kept {
         about.push(t("transcript gone").to_string());
     }
-    row(&s.title, &about.join(" · "), &tokens(s.output))
+    row(&s.title, Some(&about.join(" · ")), &tokens(s.output))
 }
 
 /// A project: its name, its sessions and prompts, when it was last worked in.
@@ -279,22 +487,23 @@ pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
     let (sessions, prompts) = (super::format::sessions(p.sessions), super::format::prompts(p.prompts));
     let mut about = vec![sessions, prompts];
     about.extend(p.last_at.map(super::format::when));
-    row(&p.name, &about.join(" · "), &tokens(p.output))
+    row(&p.name, Some(&about.join(" · ")), &tokens(p.output))
 }
 
 // ---------- turns and failures ----------
 
-/// A turn: its prompt, its session and when, how long it took.
-pub fn turn_row(r: &TurnRow) -> adw::ActionRow {
-    let prompt = r.turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    row(&prompt, &format!("{} · {}", r.title, super::format::when(r.turn.at)), &duration(r.turn.secs))
+/// A turn: its prompt, its `session` (none on that session's own page) and when, how long it took.
+pub fn turn_row(turn: &Turn, session: Option<&str>) -> adw::ActionRow {
+    let prompt = turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<String> = session.map(str::to_string).into_iter().chain([super::format::when(turn.at)]).collect();
+    row(&prompt, Some(&about.join(" · ")), &stats_text::turn_time(turn.secs))
 }
 
 /// Failures that look alike: what they have in common, the latest one's error, how many.
 pub fn failure_row(f: &Failure) -> adw::ActionRow {
     let error = f.example.error.as_deref().unwrap_or_default();
     let first = error.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-    let row = row(&f.signature, first.trim(), &count(u64::from(f.count)));
+    let row = row(&f.signature, Some(first.trim()), &count(u64::from(f.count)));
     row.set_subtitle_lines(2);
     row
 }

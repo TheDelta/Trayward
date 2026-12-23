@@ -928,20 +928,11 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
     let archived = || crate::vscode_state::archived_sessions().unwrap_or_default();
     match &key {
         Page::Overview(p) => {
-            let (from, to) = range(*p);
-            let archived = archived();
-            let mut o = stats::overview(&roots, from, to, &offset, &archived);
-            // For comparison: as long a time before (all time has nothing before).
-            if let Some((from, to)) = stats::previous_range(*p, from, to, &offset) {
-                o.previous = Some(stats::overview(&roots, from, to, &offset, &archived).summary);
-            }
-            Data::Overview(Box::new(o))
+            Data::Overview(Box::new(stats::overview_compared(&roots, *p, t, &offset, &archived(), None)))
         }
         Page::Session(id) => stats::session(&roots, id).map_or(Data::Missing, |d| Data::Session(Box::new(d))),
         Page::Calls { session: Some(id), .. } => stats::session(&roots, id).map_or(Data::Missing, |d| {
-            let mut items: Vec<stats::CallRow> =
-                d.stats.calls.iter().map(|c| stats::CallRow { call: c.clone(), session: None }).collect();
-            items.reverse();
+            let items = stats::session_calls(&d.stats);
             Data::Calls(Box::new(Listing { title: d.stats.display_title(), items }))
         }),
         Page::Calls { session: None, period, .. } => {
@@ -959,13 +950,7 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
         Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
         Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
         Page::Project { name, period } => {
-            let (from, to) = range(*period);
-            let archived = archived();
-            let mut o = stats::overview_of(&roots, from, to, &offset, &archived, Some(name));
-            if let Some((from, to)) = stats::previous_range(*period, from, to, &offset) {
-                o.previous = Some(stats::overview_of(&roots, from, to, &offset, &archived, Some(name)).summary);
-            }
-            Data::Overview(Box::new(o))
+            Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(name))))
         }
         Page::Storage => Data::Storage(stats::storage(&roots)),
         Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),

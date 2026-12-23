@@ -1,14 +1,18 @@
 //! The overview of a period or of one project: its numbers and charts.
 
 use crate::forecast;
-use crate::i18n::{self, f, t};
+use crate::i18n::{f, t};
 use crate::stats::{self, DAY, HOUR, Overview, Period, Turn};
 use crate::timefmt;
 use crate::transcripts::tokens;
+use trayward_core::stats_text::{
+    before, cache_tip, lines_tip, median_start, overview_setup_rows, price_tip, written_tip,
+};
+use trayward_core::week_chart::WeekChart;
 use windows::core::Result;
 
 use super::lists::session_row;
-use super::session::{setup_card, setup_rows};
+use super::session::setup_card;
 use super::ui::{
     Bar, Tile, Ui, activity_lines, bucket_label, bucket_title, columns, duration, failures_card, header, list_card_h,
     num, percent, plural, tile, tiles, turn_time, turns_card, when,
@@ -30,7 +34,6 @@ pub(super) fn summary_tiles(
     let pal = ui.pal;
     // (now, before, what "before" is) for a number of the summary.
     let vs = |f: &dyn Fn(&stats::Summary) -> f64| before.map(|(b, what)| (f(s), f(b), what));
-    let context = s.tokens.context();
     let y = tiles(
         ui,
         y,
@@ -43,23 +46,16 @@ pub(super) fn summary_tiles(
             tile(num(s.agents.into()), "agents started").tip(t("Subagents Claude started with the Agent tool.").into()),
             tile(tokens(s.output()), "tokens written")
                 .accent(Some(pal.done))
-                .tip(f(
-                    "{0} by the session itself, {1} by subagents. {2} of it was thinking.",
-                    &[&tokens(s.tokens.output), &tokens(s.agent_output), &tokens(s.tokens.thinking)],
-                ))
+                .tip(written_tip(s))
                 .versus(vs(&|x| x.output() as f64)),
-            tile(percent(s.tokens.cache_hit()), "from cache").tip(f(
-                "{0} of {1} input tokens were read from the prompt cache, which is cheaper and faster.",
-                &[&tokens(s.tokens.cache_read), &tokens(context)],
-            )),
+            tile(percent(s.tokens.cache_hit()), "from cache").tip(cache_tip(s)),
         ],
     )?;
     let mut row: Vec<Tile> = first.into_iter().collect();
     row.extend([
         tile(num(s.errors.into()), "failed calls").accent((s.errors > 0).then_some(pal.crit)).go(calls(Filter::Failed)),
         tile(num(s.files_changed.into()), "files changed").go(files),
-        tile(format!("+{}", num(s.added)), "lines written")
-            .tip(f("{0} lines written and {1} lines replaced by edits.", &[&s.added, &s.removed])),
+        tile(format!("+{}", num(s.added)), "lines written").tip(lines_tip(s)),
         tile(num(s.commits.into()), "commits").tip(t("Successful git commit commands.").into()),
         tile(num(s.web.into()), "web lookups").tip(t("Web searches and page fetches.").into()),
     ]);
@@ -70,16 +66,18 @@ pub(super) fn summary_tiles(
         ui,
         y,
         &[
-            tile(stats::dollars(s.total_cost()), "API value").accent(Some(pal.plan_to)).tip(f(
-                "What these tokens would cost at Anthropic's API prices ({0} of it by subagents). Your plan is billed differently.",
-                &[&stats::dollars(s.agent_cost)],
-            ))
-            .versus(vs(&|x| x.total_cost())),
+            tile(stats::dollars(s.total_cost()), "API value")
+                .accent(Some(pal.plan_to))
+                .tip(price_tip(s))
+                .versus(vs(&|x| x.total_cost())),
             tile(num(s.turns.len() as u64), "turns")
                 .tip(t("Prompts that were worked on.").into())
                 .versus(vs(&|x| x.turns.len() as f64)),
             tile(duration(s.working_secs()), "time working")
-                .tip(t("From each prompt to its last step, added up. Includes time spent waiting for your answers.").into())
+                .tip(
+                    t("From each prompt to its last step, added up. Includes time spent waiting for your answers.")
+                        .into(),
+                )
                 .versus(vs(&|x| x.working_secs() as f64)),
             tile(best(s.median_turn()), "median turn").tip(t("Half of the turns were shorter than this.").into()),
             tile(best(s.longest_turn()), "longest turn"),
@@ -130,17 +128,11 @@ pub(super) fn overview_page(
     let calls = |filter: Filter| all.then_some(Action::Go(Page::Calls { session: None, period, filter }));
     let sessions =
         tile(num(o.sessions.into()), "sessions").go(all.then_some(Action::Go(Page::Sessions { archived: None })));
-    let before = match period {
-        Period::Today => t("yesterday until this time"),
-        Period::Week => t("the 7 days before"),
-        Period::Month => t("the 30 days before"),
-        Period::All => "",
-    };
     y = summary_tiles(
         ui,
         y,
         s,
-        o.previous.as_ref().map(|p| (p, before)),
+        o.previous.as_ref().zip(before(period)),
         &calls,
         all.then_some(Action::Go(Page::Files { session: None, period })),
         (Some(sessions), None),
@@ -208,13 +200,11 @@ pub(super) fn overview_page(
     y += CHART_H + GAP;
 
     // What sessions start with: the context before the first reply, and what's loaded.
-    let mut sizes: Vec<u64> = o.starts.iter().map(|s| s.1).collect();
-    sizes.sort_unstable();
-    let note = sizes.get(sizes.len() / 2).map_or(String::new(), |m| f("median {0}", &[&tokens(*m)]));
+    let note = median_start(o).map_or(String::new(), |m| f("median {0}", &[&tokens(m)]));
     let cy = ui.card(X0, y, left_w, CHART_H, t("Starting context"), &note, None)?;
     let points: Vec<(i64, f64)> = o.starts.iter().map(|&(t, v)| (t, v as f64)).collect();
     let span = (o.starts.first().map_or(o.from, |s| s.0), o.starts.last().map_or(o.to, |s| s.0));
-    let max = sizes.last().copied().unwrap_or(0) as f64 * 1.15;
+    let max = o.starts.iter().map(|s| s.1).max().unwrap_or(0) as f64 * 1.15;
     let ch = y + CHART_H - cy - 26.0;
     let now = v.m.now;
     if o.starts.is_empty() {
@@ -233,9 +223,7 @@ pub(super) fn overview_page(
             c.text(&b, X0 + left_w - 16.0 - b.width, cy + ch + 6.0, ui.pal.text_dim);
         }
     }
-    let mut rows = o.setup.as_ref().map(|(s, _)| setup_rows(s)).unwrap_or_default();
-    rows.push((t("Memory files"), f("{0} in all projects", &[&o.memory_files])));
-    setup_card(ui, right_x, y, right_w, t("as of the latest session"), &rows)?;
+    setup_card(ui, right_x, y, right_w, t("as of the latest session"), &overview_setup_rows(o))?;
     y += CHART_H + GAP;
 
     // When the work happens.
@@ -291,31 +279,9 @@ pub(super) fn overview_page(
 /// The weekly limit chart.
 fn weekly_chart(ui: &Ui, m: &Model, x: f32, y: f32, w: f32) -> Result<()> {
     let pal = ui.pal;
-    // Earlier weekly windows from the history, newest first: (reset, samples by time into the week).
-    let mut earlier: Vec<(i64, Vec<(i64, f64)>)> = Vec::new();
-    if let Some(reset) = m.weekly_reset {
-        for s in &m.history {
-            let Some(r) = s.resets_at.filter(|r| *r < reset - 3600) else { continue };
-            if s.at < r - forecast::WEEK || s.at > r {
-                continue;
-            }
-            match earlier.iter_mut().find(|(r0, _)| (r0 - r).abs() < 3600) {
-                Some((_, pts)) => pts.push((s.at - (r - forecast::WEEK), s.used)),
-                None => earlier.push((r, vec![(s.at - (r - forecast::WEEK), s.used)])),
-            }
-        }
-    }
-    earlier.sort_by_key(|(r, _)| std::cmp::Reverse(*r));
-    earlier.truncate(3);
-    let ago = |i: usize| if i == 0 { t("last week").to_string() } else { f("{0} weeks ago", &[&(i + 1)]) };
-    let mut note = m.history.last().map_or(String::new(), |s| f("{0}% now", &[&format!("{:.0}", s.used)]));
-    if let Some((_, pts)) = earlier.first() {
-        if let Some((_, used)) = pts.iter().max_by_key(|(off, _)| *off) {
-            note += &format!(" · {}", f("last week ended at {0}%", &[&format!("{used:.0}")]));
-        }
-    }
-    let cy = ui.card(x, y, w, CHART_H, t("Weekly limit"), &note, None)?;
-    let Some(reset) = m.weekly_reset else {
+    let week = WeekChart::of(&m.history, m.weekly_reset);
+    let cy = ui.card(x, y, w, CHART_H, t("Weekly limit"), &week.note(), None)?;
+    let Some(reset) = week.reset else {
         if let Some(c) = ui.c {
             let t = ui.text(t("No weekly limit data yet."), 12.0, false, None)?;
             c.text(&t, x + 16.0, cy, pal.text_dim);
@@ -324,17 +290,11 @@ fn weekly_chart(ui: &Ui, m: &Model, x: f32, y: f32, w: f32) -> Result<()> {
     };
     let start = reset - forecast::WEEK;
     let (cx, cw, ch) = (x + 16.0, w - 32.0, y + CHART_H - cy - 26.0);
-    let samples: Vec<(i64, f64)> = m
-        .history
-        .iter()
-        .filter(|s| s.at >= start && s.resets_at.is_some_and(|r| (r - reset).abs() < 3600))
-        .map(|s| (s.at, s.used))
-        .collect();
     if let Some(c) = ui.c {
         // The whole limit over the whole week: even pace is the diagonal.
         c.polyline(&[(cx, cy + ch), (cx + cw, cy)], 1.2, pal.text_dim.with_alpha(0.5));
         // Earlier weeks, fainter the older they are.
-        for (i, (_, pts)) in earlier.iter().enumerate() {
+        for (i, pts) in week.earlier.iter().enumerate() {
             let line: Vec<(f32, f32)> = pts
                 .iter()
                 .map(|&(off, used)| {
@@ -349,37 +309,19 @@ fn weekly_chart(ui: &Ui, m: &Model, x: f32, y: f32, w: f32) -> Result<()> {
             }
         }
     }
-    let even = |t: i64| (t - start) as f64 / forecast::WEEK as f64 * 100.0;
-    ui.area_chart(cx, cy, cw, ch, &samples, (start, reset), 100.0, pal.accent, &|t, used| {
-        let mut lines = vec![
-            i18n::f("{0}% used", &[&format!("{used:.0}")]),
-            i18n::f("{0}% at an even pace", &[&format!("{:.0}", even(t))]),
-        ];
-        let off = t - start;
-        for (i, (_, pts)) in earlier.iter().enumerate() {
-            if let Some((o, u)) = pts.iter().min_by_key(|(o, _)| (o - off).abs()) {
-                if (o - off).abs() <= 6 * 3600 {
-                    lines.push(format!("{}: {u:.0}%", ago(i)));
-                }
-            }
-        }
-        (timefmt::local_time(t, true), lines)
+    ui.area_chart(cx, cy, cw, ch, &week.samples, (start, reset), 100.0, pal.accent, &|t, used| {
+        (timefmt::local_time(t, true), week.lines(t, used))
     });
     if let Some(c) = ui.c {
         if ui.mouse.is_none_or(|(mx, my)| !(mx >= cx && mx < cx + cw && my >= cy && my < cy + ch)) {
             let now_x = cx + cw * ((m.now - start) as f32 / forecast::WEEK as f32).clamp(0.0, 1.0);
-            if let Some(&(_, used)) = samples.last() {
+            if let Some(&(_, used)) = week.samples.last() {
                 c.fill_circle(now_x, cy + ch - (used / 100.0) as f32 * ch, 4.0, pal.accent);
             }
         }
-        let legend = if earlier.is_empty() {
-            t("diagonal: even pace over the week")
-        } else {
-            t("diagonal: even pace · grey: earlier weeks")
-        };
-        let legend = ui.text(legend, 11.0, false, None)?;
+        let legend = ui.text(week.legend(), 11.0, false, None)?;
         c.text(&legend, cx, cy + ch + 6.0, pal.text_dim);
-        let end = ui.text(&f("resets {0}", &[&timefmt::local_time(reset, true)]), 11.0, false, None)?;
+        let end = ui.text(&week.end(), 11.0, false, None)?;
         c.text(&end, cx + cw - end.width, cy + ch + 6.0, pal.text_dim);
     }
     Ok(())

@@ -245,6 +245,9 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
   lists.rs           how the statistics' lists are searched and sorted (the weeks too), what Claude Code's folders
                      are for, what a limit's week says of itself and its days
+  stats_text.rs      what both apps' statistics say: the change against the period before, what a session loads
+                     and its starting context's parts, its tokens and subagents, which tool calls a list shows
+  week_chart.rs      the weekly limit drawn over its week, for both apps: its readings, the weeks before, its words
   export.rs          the statistics' lists as CSV, the same in both apps: the file's name, text kept from
                      running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
@@ -284,7 +287,9 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      the window, General and Extensions; notifications.rs, limits.rs, their pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
-                     welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
+                     welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV;
+                     reveal.rs, a list's file in the file manager; agents.rs, a
+                     session's subagents as a map; live.rs, a
                      session's live view and its dialog, feed.rs what changes in it; format.rs, its texts)
   flyout.rs          the GNOME extension's flyout as JSON: what Windows' flyout shows, worded here; its clicks
                      are the menu's entries
