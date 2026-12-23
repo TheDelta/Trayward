@@ -2112,7 +2112,8 @@ impl<'a> Tally<'a> {
                 *self.commands.entry(p).or_default() += 1;
             }
         }
-        match &c.path {
+        // A call that failed or was declined changed and read nothing.
+        match c.path.as_ref().filter(|_| c.error.is_none()) {
             Some(p) if c.edits() => drop(self.files.insert(p.clone())),
             Some(p) if c.tool == "Read" => drop(self.read.insert(p.clone())),
             _ => {}
@@ -2887,6 +2888,19 @@ mod tests {
         assert_eq!(files(&roots, 0, now)[0].path, "b.rs");
         assert_eq!(calls(&roots, 0, now).len(), 1);
         // Its week, from Monday 2026-11-09: the same sums as the overview's.
+        // A declined edit and a failed read: no file more, as in the list of files.
+        let failed = |id: &str, name: &str| {
+            let call = format!(r#"{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"c.rs"}}}}"#);
+            let line = assistant(&format!("m-{id}"), "2026-11-11T10:00:06Z", 0, 0, &call);
+            let error = format!(r#"{{"tool_use_id":"{id}","type":"tool_result","is_error":true,"content":"no"}}"#);
+            format!("{line}\n{{\"type\":\"user\",\"message\":{{\"content\":[{error}]}}}}\n")
+        };
+        let other = folder.join("def.jsonl");
+        std::fs::write(&other, failed("w", "Write") + &failed("r", "Read")).unwrap();
+        let with_failed = overview(&roots, week, now, &|_| 0, &HashSet::new());
+        assert_eq!((with_failed.summary.files_changed, with_failed.summary.files_read), (0, 1));
+        assert_eq!(files(&roots, 0, now).len(), 1);
+        std::fs::remove_file(&other).unwrap();
         let all = weeks(&roots, &|_| 0);
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].start, all[0].sessions, all[0].prompts, all[0].tokens), (1_794_182_400, 1, 1, 140));
