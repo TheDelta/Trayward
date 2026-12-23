@@ -514,8 +514,12 @@ limit (100 % ÷ 7).
 Optional, off by default (Settings → Extensions → System monitor, one switch for all of it, which adds
 its page; switched on the first time, it starts with CPU and memory): CPU, memory, GPU, network and disk use in the widget, each
 switched on its own (switching the monitor off keeps which ones), network and disk in a left column, CPU, memory and GPU in a
-right one, with a faint graph of the last 30 seconds behind each value. Read on a background thread
-once a second while anything is on, and nothing at all while everything is off:
+right one, with a faint graph of the last 30 seconds behind each value. Read once a
+second while anything is on, and nothing at all while everything is off. The performance counters
+of the GPU and of the disk are each read on a thread of their own and join the other values once
+they're there: on a busy PC with many processes, collecting the GPU's can take many seconds, and no
+other value waits for it (one older than a minute shows as "–"). The threads run at normal priority,
+or they'd hardly get to run while every core is busy, just when the numbers matter:
 
 - **CPU:** `GetSystemTimes`, busy time against all time since the last second.
 - **Memory:** `GlobalMemoryStatusEx`, physical memory in use: as a percentage or in GB (1024³
