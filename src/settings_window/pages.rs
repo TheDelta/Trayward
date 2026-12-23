@@ -1424,6 +1424,26 @@ mod tests {
         }
     }
 
+    /// A card renamed without its help would lose its "?". About's say who made Trayward and
+    /// where: nothing to explain.
+    #[test]
+    fn every_card_has_help() {
+        use super::super::layout::NO_HELP;
+        i18n::set(Choice::English);
+        let m = model();
+        NO_HELP.with(|n| n.borrow_mut().clear());
+        for page in pages(&m).into_iter().filter(|p| *p != page::ABOUT) {
+            render(None, &m, page, None, None, None, None).unwrap();
+            // (A display's card is called what the display is.)
+            let without: Vec<String> = NO_HELP
+                .with(std::cell::RefCell::take)
+                .into_iter()
+                .filter(|t| m.displays.iter().all(|(_, name, _)| name != t))
+                .collect();
+            assert_eq!(without, Vec::<String>::new(), "{}", PAGES[page].0);
+        }
+    }
+
     #[test]
     fn a_hovered_help_shows_its_short_text() {
         i18n::set(Choice::English);

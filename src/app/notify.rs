@@ -7,7 +7,7 @@ use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, timefmt};
+use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, taskbars, timefmt};
 use std::collections::HashMap;
 use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -376,7 +376,9 @@ impl App {
 
     pub(super) fn show_bubble(&mut self, model: bubble::Model) {
         self.hide_tip();
-        let Some((anchor, dpi)) = self.widgets.anchor_in_front() else { return };
+        // No widget placed (Explorer is starting again): the main display's corner. What's announced
+        // counts as shown, so it isn't dropped.
+        let (anchor, dpi) = self.widgets.anchor_in_front().unwrap_or_else(taskbars::main_corner);
         self.bubble.show(model, anchor, dpi);
         // SAFETY: our own window and timer id.
         unsafe { SetTimer(Some(self.ctl), T_BUBBLE, BUBBLE_MS, None) };

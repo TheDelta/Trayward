@@ -132,6 +132,12 @@ pub(super) struct Layout<'a> {
     pub(super) card: Option<CardText>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The titles of cards laid out without a "?", for tests.
+    pub(super) static NO_HELP: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Layout<'_> {
     pub(super) fn next_hovered(&self) -> bool {
         self.hover == Some(self.hits.len())
@@ -359,6 +365,10 @@ impl Layout<'_> {
             None if verbatim => None,
             None => crate::help::tip(title),
         };
+        #[cfg(test)]
+        if help.is_none() && !verbatim {
+            NO_HELP.with(|n| n.borrow_mut().push(title.to_string()));
+        }
         let help_title = topic.unwrap_or(title);
         self.card = Some((tr(title), tr(desc)));
         // Room for the "?" after the title.

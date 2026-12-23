@@ -465,14 +465,15 @@ enum Stop {
 /// The settings' Tab order: the areas in layout order, each text field at its
 /// place among them (`fields`: before which hit). With a list open (its options
 /// from `top`), only its options. With `tab`, of the sidebar's pages only the
-/// one shown, so Tab goes from it into the page; Up and Down go through them all.
+/// one shown, so Tab goes from it into the page; Up and Down go through them all, and pass the
+/// text fields by.
 fn stops(hits: &[Hit], fields: &[(usize, Field)], top: Option<usize>, page: usize, tab: bool) -> Vec<Stop> {
     if let Some(top) = top {
         return (top..hits.len()).map(Stop::Hit).collect();
     }
     let mut out = Vec::new();
     for i in 0..=hits.len() {
-        out.extend(fields.iter().filter(|(at, _)| *at == i).map(|(_, id)| Stop::Field(*id)));
+        out.extend(fields.iter().filter(|(at, _)| tab && *at == i).map(|(_, id)| Stop::Field(*id)));
         let other_page = |h: &Hit| matches!(h.action, Action::Page(p) if p != page);
         // What only shows something (a log's entry): the keyboard passes it by.
         if hits.get(i).is_some_and(|h| !(tab && other_page(h)) && h.desc.kind != hits::Kind::Info) {
@@ -633,6 +634,8 @@ impl SettingsWindow {
         // Its extension was switched off: the Extensions page, where that happened.
         if !page_shown(self.page, &model.prefs) && self.page != page::WELCOME {
             self.page = page::EXTENSIONS;
+            // Its form or list isn't there any more: Escape would only close it, unseen.
+            (self.form, self.select) = (None, None);
         }
         frame::set_dark(hwnd, model.dark);
         self.model = Some(model);
@@ -910,13 +913,16 @@ impl SettingsWindow {
                 ring(c, &pal, &drawn.hits, focus);
             }
         });
-        a11y::publish(hwnd, || nodes(&self.hits, scale_of(hwnd)), self.focus);
+        a11y::publish(hwnd, || nodes(&self.hits, self.top, scale_of(hwnd)), self.focus);
     }
 }
 
-/// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP.
-fn nodes(hits: &[Hit], scale: f32) -> Vec<a11y::Node> {
-    a11y::nodes(hits, scale, |_| 0.0, HEIGHT)
+/// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP. With a
+/// list open (its options from `top`), only its options show: they lie over the others.
+fn nodes(hits: &[Hit], top: Option<usize>, scale: f32) -> Vec<a11y::Node> {
+    let mut nodes = a11y::nodes(hits, scale, |_| 0.0, HEIGHT);
+    nodes.iter_mut().take(top.unwrap_or(0)).for_each(|n| n.hidden = true);
+    nodes
 }
 
 /// The keyboard focus's ring around the `focus`th of `hits`, over what's drawn.
@@ -1131,20 +1137,34 @@ mod tests {
     #[test]
     fn tab_goes_through_the_areas_and_the_text_fields_in_their_order() {
         let m = model();
+        // Every form's fields have their place in the order.
+        let forms = [
+            (page::MQTT, Form::Broker { tls: false }),
+            (page::AWAY, Form::Push { service: crate::push::Service::Ntfy }),
+            (page::AWAY, Form::AwayMinutes),
+            (page::LIMITS, Form::DayBudgets),
+            (page::WEB, Form::WebPort),
+            (page::WEB, Form::WebPin),
+        ];
+        for (page, form) in forms {
+            let drawn = render(None, &m, page, None, Some(form), None, None).unwrap();
+            assert!(!drawn.fields.is_empty(), "{form:?}");
+            assert_eq!(drawn.field_at.len(), drawn.fields.len(), "{form:?}");
+        }
         let drawn = render(None, &m, page::MQTT, None, Some(Form::Broker { tls: false }), None, None).unwrap();
         let fields: Vec<_> = drawn.field_at.iter().copied().zip(drawn.fields.iter().map(|f| f.id)).collect();
         assert!(!fields.is_empty());
         let all = stops(&drawn.hits, &fields, None, page::MQTT, false);
         let tab = stops(&drawn.hits, &fields, None, page::MQTT, true);
-        // Every area and every field, once.
-        assert_eq!(all.len(), drawn.hits.len() + fields.len());
+        // Up and Down: every area once, no field.
+        assert_eq!(all.len(), drawn.hits.len());
         // Each field between the areas laid out before and after it.
         for (at, id) in &fields {
-            let pos = all.iter().position(|s| *s == Stop::Field(*id)).unwrap();
+            let pos = tab.iter().position(|s| *s == Stop::Field(*id)).unwrap();
             if *at > 0 {
-                assert!(all[..pos].contains(&Stop::Hit(at - 1)), "{id:?}");
+                assert!(tab[..pos].contains(&Stop::Hit(at - 1)), "{id:?}");
             }
-            assert!(!all[..pos].contains(&Stop::Hit(*at)), "{id:?}");
+            assert!(!tab[..pos].contains(&Stop::Hit(*at)), "{id:?}");
         }
         // Tab: of the sidebar's pages only the one shown.
         let pages = |s: &[Stop]| {
@@ -1235,7 +1255,7 @@ mod tests {
         let m = model();
         i18n::set(Choice::English);
         let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
-        let heard = nodes(&drawn.hits, 1.5);
+        let heard = nodes(&drawn.hits, None, 1.5);
         assert_eq!(heard.len(), drawn.hits.len());
         let at = |action: Action| drawn.hits.iter().position(|h| h.action == action).unwrap();
         // The pages: tabs, the one shown chosen.
@@ -1279,20 +1299,25 @@ mod tests {
         // Every area of every page has a name.
         for (page, (title, _)) in PAGES.iter().enumerate() {
             let drawn = render(None, &m, page, None, None, None, None).unwrap();
-            let unnamed: Vec<_> = nodes(&drawn.hits, 1.0).into_iter().filter(|n| n.desc.name.is_empty()).collect();
+            let unnamed: Vec<_> =
+                nodes(&drawn.hits, None, 1.0).into_iter().filter(|n| n.desc.name.is_empty()).collect();
             assert!(unnamed.is_empty(), "{title}: {unnamed:?}");
         }
         // Open, its options: each of its kind, the chosen one so.
         let open = render(None, &m, page::GENERAL, None, None, Some(Select::Language), None).unwrap();
-        let options = nodes(&open.hits, 1.0).split_off(open.top.unwrap());
+        let options = nodes(&open.hits, open.top, 1.0).split_off(open.top.unwrap());
         let said: Vec<_> = options.iter().map(|n| (n.desc.name.as_str(), n.desc.kind, n.desc.state)).collect();
         assert_eq!(said[0], ("System (Language)", Kind::Item, Some(true)));
+        // What lies under them isn't there while it's open.
+        assert!(options.iter().all(|n| !n.hidden));
+        let covered = nodes(&open.hits, open.top, 1.0);
+        assert!(covered.iter().take(open.top.unwrap()).all(|n| n.hidden));
         assert_eq!(said[2], ("Deutsch (Language)", Kind::Item, Some(false)));
-        assert_eq!(nodes(&open.hits, 1.0)[at(Action::Select(Select::Language))].desc.state, Some(true));
+        assert_eq!(nodes(&open.hits, open.top, 1.0)[at(Action::Select(Select::Language))].desc.state, Some(true));
         // In German: the names as drawn, translated.
         i18n::set(Choice::German);
         let drawn = render(None, &m, page::GENERAL, None, None, None, None).unwrap();
-        let heard = nodes(&drawn.hits, 1.0);
+        let heard = nodes(&drawn.hits, None, 1.0);
         assert_eq!(heard[at(Action::Page(page::GENERAL))].desc.name, "Allgemein");
         assert_eq!(heard[at(Action::Autostart)].desc.name, "Mit Windows starten");
         i18n::set(Choice::English);
@@ -1342,6 +1367,11 @@ mod tests {
         w.set_model(Model { dark: false, ..model() });
         assert_eq!(w.model().map(|m| m.dark), Some(false));
         w.paint(window.0);
+        // Its page's extension switched off while its form is open: the form is gone too.
+        (w.page, w.form) = (page::MQTT, Some(Form::Broker { tls: false }));
+        let off = Prefs { mqtt: false, ..model().prefs };
+        w.set_model(Model { prefs: off, ..model() });
+        assert_eq!((w.page, w.form), (page::EXTENSIONS, None));
         assert!(!w.visible());
     }
 }

@@ -216,7 +216,8 @@ title and folder, the start of each prompt, and every tool call with what it wor
 file or address, shortened) and its error, if it had one. Claude's replies and what the tools
 returned aren't kept. It also makes the statistics open quickly: Trayward goes on from what was
 kept and reads only what was written since, instead of every transcript again; and the sessions of
-a WSL distribution that isn't running still count. **Switching it off deletes what was kept.**
+a WSL distribution that isn't running still count. **Switching it off deletes what was kept**, so
+Trayward asks first: the numbers of sessions whose transcripts are gone can't be made again.
 Details: [Statistics](how-it-works.md#statistics).
 
 ### Hide archived sessions

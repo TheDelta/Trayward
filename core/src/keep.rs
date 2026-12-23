@@ -80,8 +80,16 @@ fn folder(source: &Source) -> Option<PathBuf> {
     Some(base()?.join(name))
 }
 
-/// The format of a kept file.
+/// The format of a kept file. One from a later Trayward (this one was put back) isn't read,
+/// and never written over: it may say what this version would lose.
 const VERSION: u32 = 2;
+
+/// Held while a file is put in place and while everything is deleted: a session being kept as
+/// the option is switched off would otherwise make its folder again afterwards.
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// What is kept of one session. `version` and `parser` come first: see [`parser_of`].
 #[derive(Default, Serialize, Deserialize)]
@@ -172,6 +180,9 @@ pub fn load(path: &Path) -> Option<Loaded> {
         return Some(l.clone());
     }
     let kept: Kept = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if kept.version > VERSION {
+        return None;
+    }
     let loaded = (Arc::new(kept.stats), kept.agents.into_iter().map(Arc::new).collect());
     cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), loaded.clone());
     Some(loaded)
@@ -185,11 +196,21 @@ fn file(source: &Source, id: &str) -> Option<PathBuf> {
 /// Which `stats::PARSER` counted a kept file, from its first bytes (the file
 /// starts with `{"version":2,"parser":1,`); 0 for a file from before it was noted.
 fn parser_of(path: &Path) -> u32 {
+    head_number(path, "parser")
+}
+
+/// Whether a kept file is from a later version of the format.
+fn newer(path: &Path) -> bool {
+    head_number(path, "version") > VERSION
+}
+
+/// The number called `name` in a kept file's first bytes; 0 without one.
+fn head_number(path: &Path, name: &str) -> u32 {
     use std::io::Read;
     let mut head = [0u8; 64];
     let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     let head = String::from_utf8_lossy(head.get(..n).unwrap_or_default());
-    let Some((_, rest)) = head.split_once("\"parser\":") else { return 0 };
+    let Some((_, rest)) = head.split_once(&format!("\"{name}\":")) else { return 0 };
     rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
 }
 
@@ -206,7 +227,7 @@ pub fn resume(source: &Source, id: &str) -> Option<Saved> {
         return None;
     }
     let path = file(source, id)?;
-    if parser_of(&path) != stats::PARSER {
+    if parser_of(&path) != stats::PARSER || newer(&path) {
         return None;
     }
     let kept: Kept = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -244,6 +265,11 @@ pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
     };
     let placed = (|| {
         let json = serde_json::to_vec(&keeping).ok()?;
+        let _writing = writing();
+        // Switched off (and everything deleted) since, or a later version's file.
+        if !enabled() || newer(&target) {
+            return None;
+        }
         std::fs::create_dir_all(target.parent()?).ok()?;
         // Written next to it first, so a half-written file never counts. Each write has a
         // name of its own: the statistics and `keep_all` may save a session at the same time.
@@ -254,6 +280,9 @@ pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
             std::fs::write(&tmp, json).ok()?;
             let file = std::fs::File::options().write(true).open(&tmp).ok()?;
             file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(written.max(0) as u64)).ok()?;
+            // On disk before it replaces the old one: a power cut right after the rename must not
+            // leave an empty file, which can't be made again once the transcript is gone.
+            file.sync_all().ok()?;
             drop(file);
             // Windows refuses to replace a file for a moment while another replace of it is under
             // way, or a virus scanner or the indexer looks at it: tried again a few times.
@@ -294,7 +323,7 @@ pub fn keep_all(roots: &[Source], now: i64) -> usize {
             let Some(written) = stats::stamp(&path) else { continue };
             let target = dir.join(format!("{id}.json"));
             let current = modified(&target) == Some(written) && parser_of(&target) == stats::PARSER;
-            if now - written < SETTLE_SECS || current {
+            if now - written < SETTLE_SECS || current || newer(&target) {
                 continue;
             }
             // Nothing to keep in it as it is (no prompt, no reply): not read again until it changes.
@@ -338,10 +367,11 @@ pub fn stopped(roots: &[Source]) -> Vec<Source> {
 
 /// Deletes everything kept (when the option is switched off).
 pub fn delete_all() {
-    forget();
+    let _writing = writing();
     if let Some(dir) = base() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    forget();
 }
 
 #[cfg(test)]
@@ -390,6 +420,40 @@ mod tests {
         let kept: Kept = serde_json::from_slice(&std::fs::read(dir.join("windows").join("a.json")).unwrap()).unwrap();
         assert_eq!((kept.stats.title.as_deref(), kept.offset), (Some("Fix"), 10));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Going back to an earlier Trayward leaves a later one's files as they are.
+    #[test]
+    fn a_later_versions_file_is_neither_read_nor_written_over() {
+        let dir = std::env::temp_dir().join(format!("trayward-keep-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        use_dir(&dir);
+        set_enabled(true);
+        let source = Source { distro: None, config_dir: PathBuf::new() };
+        let path = file(&source, "a").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let later = format!(r#"{{"version":{},"parser":{},"stats":{{}},"offset":5}}"#, VERSION + 1, stats::PARSER);
+        std::fs::write(&path, &later).unwrap();
+        let saving = Saving { stats: &Stats::default(), agents: &[], offset: 10, mark: 11 };
+        assert!(!store(&source, "a", 1_000, &saving));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), later);
+        assert!(load(&path).is_none() && resume(&source, "a").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What is kept while the option is switched off doesn't bring the folder back.
+    #[test]
+    fn nothing_is_left_once_everything_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("trayward-keep-off-{}", std::process::id()));
+        let source = Source { distro: None, config_dir: PathBuf::new() };
+        use_dir(&dir);
+        set_enabled(true);
+        let saving = Saving { stats: &Stats::default(), agents: &[], offset: 10, mark: 11 };
+        assert!(store(&source, "a", 1_000, &saving));
+        set_enabled(false);
+        delete_all();
+        assert!(!store(&source, "b", 1_000, &saving));
+        assert!(!dir.exists());
     }
 
     #[test]

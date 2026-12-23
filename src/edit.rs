@@ -273,10 +273,16 @@ fn create(parent: HWND, want: &Want<impl Copy>, font: HFONT) -> Option<HWND> {
         )
         .ok()?;
         SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-        SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(2048)), None);
+        SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(most(want.kind))), None);
         let _ = SetWindowSubclass(hwnd, Some(keys), SUBCLASS, 0);
         Some(hwnd)
     }
+}
+
+/// How many characters can be typed into a field. A number: a port's five digits, the longest
+/// one asked for (one too long to read closed the form without saving it).
+fn most(kind: Kind) -> usize {
+    if kind == Kind::Number { 5 } else { 2048 }
 }
 
 /// Puts the focus into a field.

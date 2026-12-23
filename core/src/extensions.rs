@@ -215,6 +215,10 @@ fn rows(v: &Json, key: &str) -> Result<Vec<Row>, String> {
         if !row.is_object() {
             return Err(format!("{} isn't an object", at()));
         }
+        // A type of a later version comes before anything else of it: its states may be new too.
+        if row["type"].as_str().is_some_and(|t| !matches!(t, "progress" | "time" | "text")) {
+            continue;
+        }
         let label = clean(row["label"].as_str().unwrap_or_default(), MAX_NAME);
         let state = match row["state"].as_str() {
             None => State::Plain,
@@ -548,7 +552,7 @@ mod tests {
     #[test]
     fn newer_row_types_are_left_out() {
         let e = parse(
-            r#"{"version":1,"id":"a","label":"A","tooltip":[{"type":"chart","value":[1]},{"type":"text","value":"y"}]}"#,
+            r#"{"version":1,"id":"a","label":"A","tooltip":[{"type":"chart","value":[1],"state":"busy"},{"type":"text","value":"y"}]}"#,
             0,
         )
         .unwrap();
