@@ -585,7 +585,13 @@ export class Flyout {
     if (r.bar) one.add_child(bar(r.bar.fill, r.bar.tone));
     const name = [r.label, r.about, r.value, r.below].filter(Boolean).join(", ");
     const classes = r.id === null ? "trayward-press" : "";
-    return this._press(one, r.id, name, classes);
+    const made = this._press(one, r.id, name, classes);
+    if (r.tip) {
+      made.reactive = true;
+      made.track_hover = true;
+      this.tip.follow(made, () => r.tip);
+    }
+    return made;
   }
 
   destroy() {

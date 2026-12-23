@@ -71,6 +71,7 @@ Each row has a `label` (up to 40 characters), a `type`, mostly a `value`, and op
 | ---------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `progress` | A number, out of `max` (default 100)                                                 | A bar, and the percentage beside it, or `text` instead when given ("412 of 640 GB"). Below 0 or above `max` stays in the bar.                    |
 | `time`     | A time with its time zone: `2026-11-18T23:00:00+01:00` or `…Z`                       | How long until it (`in 2h 05m`) or since it (`5m ago`). Trayward counts it every second: no need to write the file for that.                     |
+| `elapsed`  | A time as above                                                                      | How long it's been going on, counted every second: `13s`, `4m 05s`, `1h 02m`.                                                                    |
 | `text`     | Text, up to 100 characters                                                           | As written.                                                                                                                                      |
 | `status`   | A word or two: `active`, `offline`                                                   | A dot and the word in the state's colour, then in grey `detail` (text: "2 jobs") and the time since `since` (a time as above: "3d"), when given. |
 | `counts`   | A list of 1 to 4 numbers, each `{ "label": "pending", "value": 3, "state": "warn" }` | The numbers side by side, each in its own colour (on Windows with a dot): "3 pending", "5 running". A 0 is grey, whatever its state.             |
@@ -79,6 +80,24 @@ Each row has a `label` (up to 40 characters), a `type`, mostly a `value`, and op
 `state` colours the value (and the bar, or the dot): `ok` green, `warn` yellow, `bad` red, `busy` blue
 (under way), `off` grey (paused, switched off). Without it, the value has the usual colour and the bar
 the accent colour.
+
+A row of the flyout can have `details`: up to 16 more rows, of the same types, that show in a tooltip
+while the row is pointed at (in the flyout on Windows and GNOME). Write them with the rest: nothing is
+asked for at that moment. Details have no details of their own.
+
+```json
+{
+  "label": "build-1",
+  "type": "status",
+  "value": "active",
+  "state": "busy",
+  "details": [
+    { "label": "unit-tests", "type": "group", "value": "group/web" },
+    { "label": "Queued", "type": "text", "value": "13:02, for 1m 12s" },
+    { "label": "Running for", "type": "elapsed", "value": "2026-12-20T12:03:12Z" }
+  ]
+}
+```
 
 A row of a type this Trayward doesn't know is left out, and a `state`, `icon` or `position` it doesn't
 know counts as none, so a file written for a newer version still shows what it can. Other fields are
@@ -172,7 +191,7 @@ extension's file, as `<id>.options`, whole and at once:
 ### Older versions
 
 Trayward 0.4.0 and older read version 1 too, but don't know everything above. They leave out `status`,
-`counts` and `group` rows and ignore `icon`, `position` and `options`. They don't show a file at all that has more
+`counts`, `elapsed` and `group` rows and ignore `icon`, `position`, `details` and `options`. They don't show a file at all that has more
 than 8 rows in `flyout`, or `busy` or `off` on a `progress`, `time` or `text` row.
 
 Text is shown as written but for control characters and invisible direction marks, which are taken

@@ -247,6 +247,13 @@ const flyout = {
             { text: 5 },
           ],
         },
+        {
+          label: "build-1",
+          tip: {
+            title: "build-1",
+            lines: [{ text: "unit-tests" }, { text: "Started: 15:12", tone: "dim" }, 5],
+          },
+        },
       ],
     },
   ],
@@ -275,6 +282,16 @@ test("reads the flyout the app sends", () => {
     { text: "3 pending", tone: "warn", id: null },
     { text: "5 running", tone: "plain", id: null },
   ]);
+  assert.equal(f.sections[0].rows[1].tip, null);
+  const { tip } = f.sections[0].rows[2];
+  assert.equal(tip.title, "build-1");
+  assert.deepEqual(
+    tip.lines.map((l) => [l.text, l.tone]),
+    [
+      ["unit-tests", "plain"],
+      ["Started: 15:12", "dim"],
+    ],
+  );
 });
 
 test("snoozing gets a submenu beside More, not inside it", () => {

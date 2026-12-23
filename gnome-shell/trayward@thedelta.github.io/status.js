@@ -149,6 +149,8 @@ function row(v) {
     counts: list(v.counts, said),
     below: text(v.below),
     bar: bar ? { fill: share(v.bar.fill), tone: tone(v.bar.tone) } : null,
+    // More about it, while it's pointed at.
+    tip: v.tip && text(v.tip.title) ? { title: v.tip.title, lines: list(v.tip.lines, said) } : null,
   };
 }
 

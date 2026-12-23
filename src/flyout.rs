@@ -388,6 +388,16 @@ struct Tip {
     /// After the title, dim and not bold: when a day runs.
     note: String,
     lines: Vec<(String, Ink)>,
+    /// Then rows of an extension: labels on the left, what they say on the right.
+    rows: Vec<TipRow>,
+}
+
+/// A row of a tooltip: a label, its value and that one's colour; a heading for those after it.
+struct TipRow {
+    label: String,
+    value: String,
+    state: crate::extensions::State,
+    heading: bool,
 }
 
 /// Collects clickable areas while laying out and answers hover questions.
@@ -575,6 +585,7 @@ pub fn render<'a>(
     let title_hovered = hits.next_hovered();
     if title_hovered {
         hits.tip = Some(Tip {
+            rows: Vec::new(),
             x: tx + tw / 2.0,
             y: y + rh,
             above: y - 3.0,
@@ -616,6 +627,7 @@ pub fn render<'a>(
         };
         if hovered {
             hits.tip = Some(Tip {
+                rows: Vec::new(),
                 x: hx + hw / 2.0,
                 y: y + rh,
                 above: y - 3.0,
@@ -864,7 +876,7 @@ pub fn render<'a>(
     // The user's own extensions, those that belong with the requests first (a CI server's, say).
     let after_changes = |e: &&crate::extensions::Extension| e.position == crate::extensions::Position::AfterChanges;
     for e in m.extensions.iter().filter(after_changes) {
-        y = extension(&g, &hits, pal, e, m.now, y)?;
+        y = extension(&g, &mut hits, pal, e, m.now, y)?;
     }
 
     // The session mailbox, once its folder is known (the settings say where it's looked for).
@@ -874,7 +886,7 @@ pub fn render<'a>(
 
     // The user's own extensions that say no place.
     for e in m.extensions.iter().filter(|e| !after_changes(e)) {
-        y = extension(&g, &hits, pal, e, m.now, y)?;
+        y = extension(&g, &mut hits, pal, e, m.now, y)?;
     }
 
     // GPG signing key.
@@ -1047,6 +1059,7 @@ fn session_row(
         hits.help(t("What its agent writes, as it writes it"));
         if live_hovered {
             hits.tip = Some(Tip {
+                rows: Vec::new(),
                 x: live_x + close_w / 2.0,
                 y: y + h,
                 above: y,
@@ -1091,6 +1104,7 @@ fn session_row(
         hits.help(ch.tip.title.clone());
         if hovered {
             hits.tip = Some(Tip {
+                rows: Vec::new(),
                 x: pill_x + w / 2.0,
                 y: line_y + h + 4.0,
                 above: line_y - 2.0,
@@ -1419,7 +1433,15 @@ fn week_bar(
         hits.push(x - GAP / 2.0, y - 5.0, w + GAP, H + 8.0 + label_h + 2.0, 2000 + i, Action::Day(i), title.clone());
         hits.help(said.join(". "));
         if hovered {
-            hits.tip = Some(Tip { x: x + w / 2.0, y: y + H + 3.0 + label_h + 6.0, above: y - 6.0, title, note, lines });
+            hits.tip = Some(Tip {
+                rows: Vec::new(),
+                x: x + w / 2.0,
+                y: y + H + 3.0 + label_h + 6.0,
+                above: y - 6.0,
+                title,
+                note,
+                lines,
+            });
         }
         if let Some(c) = c {
             c.fill_round_rect(x, y, w.max(H), H, H / 2.0, pal.track);
@@ -1485,6 +1507,9 @@ fn ink(pal: &Palette, tone: Ink) -> crate::theme::Color {
     }
 }
 
+/// The space between a tooltip's two columns.
+const TIP_COLUMNS: f32 = 16.0;
+
 /// A small tooltip under what it's about (above it when there's no room
 /// below, `bottom` being the flyout's end), kept inside the flyout.
 fn draw_tip(g: &gfx::Gfx, c: &Canvas, pal: &Palette, tip: &Tip, bottom: f32) -> Result<()> {
@@ -1497,9 +1522,20 @@ fn draw_tip(g: &gfx::Gfx, c: &Canvas, pal: &Palette, tip: &Tip, bottom: f32) -> 
     let head_w = if note_beside { beside } else { title.width.max(note.as_ref().map_or(0.0, |n| n.width)) };
     let lines = &tip.lines;
     let texts = lines.iter().map(|(l, _)| g.text(l, 12.0, NORMAL, Some(max))).collect::<Result<Vec<_>>>()?;
-    let w = texts.iter().map(|t| t.width).fold(head_w, f32::max) + 20.0;
+    // The rows' two columns; a long value is cut, then a long label.
+    let mut rows = Vec::new();
+    for r in &tip.rows {
+        let weight = if r.heading { SEMIBOLD } else { NORMAL };
+        let label = g.text(&r.label, 12.0, weight, Some(max * 0.6))?;
+        let value = g.text(&r.value, 12.0, NORMAL, Some(max - label.width - TIP_COLUMNS))?;
+        rows.push((label, value, r));
+    }
+    let widest = rows.iter().map(|(l, v, _)| l.width + v.width + TIP_COLUMNS).fold(head_w, f32::max);
+    let w = texts.iter().map(|t| t.width).fold(widest, f32::max) + 20.0;
+    let gap = |i: usize, r: &TipRow| if r.heading && i > 0 { 5.0 } else { 0.0 };
+    let rows_h: f32 = rows.iter().enumerate().map(|(i, (l, v, r))| l.height.max(v.height) + 1.0 + gap(i, r)).sum();
     let note_h = note.as_ref().filter(|_| !note_beside).map_or(0.0, |n| n.height + 1.0);
-    let h = title.height + note_h + texts.iter().map(|t| t.height + 1.0).sum::<f32>() + 14.0;
+    let h = title.height + note_h + texts.iter().map(|t| t.height + 1.0).sum::<f32>() + rows_h + 14.0;
     let y = if tip.y + h > bottom - 4.0 { (tip.above - h - 2.0).max(4.0) } else { tip.y };
     let x = tip.x;
     let left = (x - w / 2.0).clamp(PAD / 2.0, (WIDTH - PAD / 2.0 - w).max(PAD / 2.0));
@@ -1521,6 +1557,13 @@ fn draw_tip(g: &gfx::Gfx, c: &Canvas, pal: &Palette, tip: &Tip, bottom: f32) -> 
         let color = ink(pal, *tone);
         c.text(t, left + 10.0, ly, color);
         ly += t.height + 1.0;
+    }
+    for (i, (label, value, row)) in rows.iter().enumerate() {
+        ly += gap(i, row);
+        let plain = if row.heading { pal.text_dim } else { pal.text };
+        c.text(label, left + 10.0, ly, if row.heading { pal.text } else { pal.text_dim });
+        c.text(value, left + w - 10.0 - value.width, ly, state_ink(pal, row.state, plain));
+        ly += label.height.max(value.height) + 1.0;
     }
     Ok(())
 }
@@ -1555,6 +1598,7 @@ fn mine(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, list: &[forge::Change], no
         if hovered {
             let tip = ChangeTip::of(ch, state_text);
             hits.tip = Some(Tip {
+                rows: Vec::new(),
                 x: WIDTH - PAD - state.width / 2.0,
                 y: y + h + 2.0,
                 above: y,
@@ -1593,10 +1637,11 @@ fn state_ink(pal: &Palette, state: crate::extensions::State, plain: crate::theme
 
 /// One of the user's own extensions: its label as the heading (after its logo, and with how long
 /// its file hasn't changed, when that's longer than it said is fine), then its rows. Only to
-/// read: nothing in it can be clicked. Returns where it ends.
+/// read: nothing in it can be clicked, a row with details shows them while it's pointed at.
+/// Returns where it ends.
 fn extension(
     g: &gfx::Gfx,
-    hits: &Hits,
+    hits: &mut Hits,
     pal: &Palette,
     e: &crate::extensions::Extension,
     now: i64,
@@ -1626,9 +1671,44 @@ fn extension(
     }
     y += head.height + 6.0;
     for (i, row) in e.flyout.iter().enumerate() {
+        if !row.details.is_empty() {
+            let end = extension_row(g, None, pal, row, stale.is_some(), i == 0, now, y)?;
+            details_of(hits, pal, row, now, (y - 2.0, end - 2.0));
+        }
         y = extension_row(g, c, pal, row, stale.is_some(), i == 0, now, y)?;
     }
     Ok(y)
+}
+
+/// The area of a row that has details, from `top` to `end`: pointed at, it's marked and they show.
+fn details_of(hits: &mut Hits, pal: &Palette, row: &crate::extensions::Row, now: i64, (top, end): (f32, f32)) {
+    let hovered = hits.next_hovered();
+    // A group of its own: nothing else shows with it.
+    let group = 5000 + hits.list.len();
+    hits.push(PAD / 2.0, top, WIDTH - PAD, end - top, group, Action::Note, format!("{}: {}", row.label, row.text(now)));
+    let said: Vec<String> = row.details.iter().map(|d| format!("{}: {}", d.label, d.text(now))).collect();
+    hits.help(said.join(", "));
+    if !hovered {
+        return;
+    }
+    if let Some(c) = hits.canvas {
+        c.fill_round_rect(PAD / 2.0, top, WIDTH - PAD, end - top, 6.0, pal.row_hover);
+    }
+    let rows = row.details.iter().map(|d| TipRow {
+        label: d.label.clone(),
+        value: d.text(now),
+        state: d.state,
+        heading: matches!(d.value, crate::extensions::Value::Group(_)),
+    });
+    hits.tip = Some(Tip {
+        x: WIDTH / 2.0,
+        y: end + 2.0,
+        above: top,
+        title: row.label.clone(),
+        note: String::new(),
+        lines: Vec::new(),
+        rows: rows.collect(),
+    });
 }
 
 /// A row of an extension: its label, and on the right what it says. Out of date (`stale`), all
@@ -1767,6 +1847,7 @@ fn mailbox(
         hits.help(newest_text.clone().unwrap_or_default());
         if hovered {
             hits.tip = Some(Tip {
+                rows: Vec::new(),
                 x: WIDTH / 2.0,
                 y: y + h + 2.0,
                 above: y,
@@ -2514,7 +2595,7 @@ mod tests {
     /// An extension with a row of each kind and state.
     fn extension(changed: i64) -> crate::extensions::Extension {
         use crate::extensions::{Extension, Row, State, Value};
-        let row = |label: &str, value, state| Row { label: label.into(), value, state };
+        let row = |label: &str, value, state| Row { label: label.into(), value, state, details: Vec::new() };
         Extension {
             id: "backup".into(),
             label: "Backup".into(),
@@ -2543,7 +2624,14 @@ mod tests {
             {"type":"counts","label":"Pipelines","value":[
                 {"label":"pending","value":3,"state":"warn"},{"label":"running","value":5,"state":"busy"}]},
             {"type":"group","label":"Runners","value":"4 active · 2 idle"},
-            {"type":"status","label":"build-1","value":"active","detail":"2 jobs","state":"busy"},
+            {"type":"status","label":"build-1","value":"active","detail":"2 jobs","state":"busy","details":[
+                {"type":"group","label":"unit-tests","value":"group/web"},
+                {"type":"text","label":"Pipeline","value":"1234 · main"},
+                {"type":"text","label":"Queued","value":"13:02, for 1m 12s"},
+                {"type":"text","label":"Started","value":"13:03"},
+                {"type":"elapsed","label":"Running for","value":"2026-01-01T00:00:00Z","state":"busy"},
+                {"type":"group","label":"deploy","value":"group/app"},
+                {"type":"text","label":"Started","value":"13:05"}]},
             {"type":"status","label":"build-2","value":"idle","state":"ok"},
             {"type":"status","label":"docker","value":"paused","state":"off"},
             {"type":"status","label":"old-runner","value":"offline","since":"2026-01-01T00:00:00Z","state":"bad"},
@@ -2594,6 +2682,29 @@ mod tests {
         }
         drawn(&Model { extensions: vec![long], ..model() }, None, &View::default());
         assert!(gfx::take_cut().iter().any(|c| c.contains("waiting for a runner")));
+    }
+
+    /// A row with details shows them while it's pointed at, marked; nothing to click, and a screen
+    /// reader says them after its name. The others have no area at all.
+    #[test]
+    fn a_runner_says_what_it_works_on() {
+        i18n::set(Choice::English);
+        for dark in [false, true] {
+            let m = Model { dark, extensions: vec![ci(NOW), ci(NOW - 7200)], ..model() };
+            let l = drawn(&m, None, &View::default());
+            let of = |h: &&Hit| h.desc.name.starts_with("build-1: active");
+            let rows: Vec<(usize, &Hit)> = l.hits.iter().enumerate().filter(|(_, h)| of(h)).collect();
+            assert_eq!(rows.len(), 2);
+            assert!(!l.hits.iter().any(|h| h.desc.name.contains("build-2")));
+            for (i, h) in rows {
+                assert_eq!((&h.action, focusable(h)), (&Action::Note, false));
+                assert!(h.desc.help.starts_with("unit-tests: group/web, Pipeline: 1234 · main"), "{}", h.desc.help);
+                gfx::take_cut();
+                drawn(&m, Some((i, h.tag)), &View::default());
+                let cut = gfx::take_cut();
+                assert!(!cut.iter().any(|c| c.contains("Pipeline") || c.contains("unit-tests")), "{cut:?}");
+            }
+        }
     }
 
     /// A newer release than this one.

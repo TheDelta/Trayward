@@ -513,7 +513,22 @@ fn extension_row(row: &extensions::Row, stale: bool, now: i64) -> Value {
             };
             out["counts"] = counts.iter().map(number).collect();
         }
-        V::Progress { .. } | V::Time(_) | V::Text(_) => {}
+        V::Progress { .. } | V::Time(_) | V::Elapsed(_) | V::Text(_) => {}
+    }
+    // Shown while the row is pointed at, as text: a heading as it is, the rest under it.
+    if !row.details.is_empty() {
+        let line = |d: &extensions::Row| {
+            let heading = matches!(d.value, V::Group(_));
+            let text = d.text(now);
+            let text = match (heading, text.is_empty()) {
+                (_, true) => d.label.clone(),
+                (true, _) => format!("{} · {text}", d.label),
+                (false, _) => format!("{}: {text}", d.label),
+            };
+            let plain = if heading { "plain" } else { "dim" };
+            json!({ "text": text, "tone": if d.state == S::Plain { plain } else { tone(d.state) } })
+        };
+        out["tip"] = json!({ "title": row.label, "lines": row.details.iter().map(line).collect::<Vec<_>>() });
     }
     out
 }
@@ -747,7 +762,11 @@ mod tests {
                 {"label": "pending", "value": 3, "state": "warn"}, {"label": "failed", "value": 0, "state": "bad"},
                 {"label": "open", "value": 2}]},
             {"type": "group", "label": "Runners", "value": "1 active"},
-            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs", "state": "busy"}]}"#;
+            {"type": "status", "label": "build-1", "value": "active", "detail": "2 jobs", "state": "busy",
+             "details": [{"type": "group", "label": "unit-tests", "value": "group/web"},
+                {"type": "group", "label": "deploy"},
+                {"type": "text", "label": "Started", "value": "13:05"},
+                {"type": "text", "label": "Queue", "value": "long", "state": "warn"}]}]}"#;
         let ci = trayward_core::extensions::parse(text, NOW).unwrap();
         let last = Extension { label: "Backup".into(), position: extensions::Position::Last, ..ci.clone() };
         let mail = mailbox::Snapshot { root: Some("/x/mail".into()), ..Default::default() };
@@ -755,6 +774,11 @@ mod tests {
         let titles: Vec<&str> = v["sections"].as_array().unwrap().iter().filter_map(|s| s["title"].as_str()).collect();
         assert_eq!(titles, ["GitLab", "Mailbox", "Backup"]);
         let rows = &v["sections"][0]["rows"];
+        // What it works on, while it's pointed at.
+        let tip = json!({ "title": "build-1", "lines": [
+            { "text": "unit-tests · group/web", "tone": "plain" }, { "text": "deploy", "tone": "plain" },
+            { "text": "Started: 13:05", "tone": "dim" }, { "text": "Queue: long", "tone": "warn" }] });
+        assert_eq!((&rows[2]["tip"], &rows[0]["tip"]), (&tip, &Value::Null));
         let counts = json!([
             { "text": "3 pending", "tone": "warn" }, { "text": "0 failed", "tone": "dim" }, { "text": "2 open", "tone": "plain" },
         ]);
