@@ -668,7 +668,7 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     content.append(&super::export::bar("storage".to_string(), move || csv::storage(&all)));
     for s in roots {
         let folders = group(&s.label);
-        let about = format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display());
+        let about = format!("{} · {}", stats::bytes(s.total.bytes), trayward_core::demo::shown_path(&s.dir));
         folders.set_description(Some(&super::plain(&about)));
         for u in &s.entries {
             // A known one by what it's for, its name under it.

@@ -562,7 +562,7 @@ pub(super) fn storage_page(ui: &Ui, roots: &[Storage], y: f32) -> Result<f32> {
     for s in roots {
         let rows = s.entries.len().min(14);
         let h = 12.0 + 18.0 + 10.0 + rows as f32 * 26.0 + 10.0;
-        let note = format!("{} · {}", stats::bytes(s.total.bytes), s.dir.display());
+        let note = format!("{} · {}", stats::bytes(s.total.bytes), crate::demo::shown_path(&s.dir));
         let cy = ui.card(X0, y, W, h, &s.label, &note, Some((t("Open"), Action::Open(s.dir.clone()))))?;
         let mut ry = cy - 3.0;
         for u in s.entries.iter().take(rows) {

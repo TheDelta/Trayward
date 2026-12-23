@@ -247,7 +247,7 @@ impl Folder {
             return Folder::Searching;
         }
         match &snap.root {
-            Some(root) => Folder::Found { path: root.display().to_string(), set: set.is_some() },
+            Some(root) => Folder::Found { path: crate::demo::shown_path(root), set: set.is_some() },
             None => Folder::Missing(set.map(str::to_string)),
         }
     }

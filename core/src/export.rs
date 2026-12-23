@@ -231,7 +231,7 @@ pub fn storage(roots: &[Storage]) -> String {
                 vec![
                     r.label.clone(),
                     u.label.clone(),
-                    u.path.display().to_string(),
+                    crate::demo::shown_path(&u.path),
                     u.size.bytes.to_string(),
                     u.size.files.to_string(),
                 ]
