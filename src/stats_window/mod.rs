@@ -1041,10 +1041,8 @@ impl StatsWindow {
 
     /// Scrolls to `y` DIPs at once (as far as the page goes).
     fn scroll_at(&mut self, y: f32) {
-        self.relayout();
-        let max = (self.layout.content_h - view_h()).max(0.0);
-        self.scroll = y.clamp(0.0, max);
-        self.target = self.scroll;
+        // Before the layout, which keeps it within the page and puts the focus where it shows.
+        (self.scroll, self.target) = (y.max(0.0), y.max(0.0));
         self.relayout();
     }
 
@@ -2268,6 +2266,9 @@ mod tests {
         assert_eq!(w.search, "cart");
         load(&mut w, Data::Sessions(session_list(60)));
         assert_eq!((w.scroll, w.target), (300.0, 300.0));
+        // The keyboard's focus is on what shows, not on a button above it.
+        let focused = &w.layout.hits[w.focus.unwrap()];
+        assert!(focused.y >= 300.0 && row(&focused.action), "{:?}", focused.action);
         // Shorter when it comes again: as far as it goes.
         let Some(Command::Load(Page::Session(id))) = click(&mut w, row) else { panic!("no session opened") };
         load(&mut w, Data::Session(Box::new(session(&id, 3))));
