@@ -276,10 +276,11 @@ const Indicator = GObject.registerClass(
       });
     }
 
-    destroy() {
-      this._flyout?.destroy();
+    /** However it goes: when Trayward ends, or with the whole top bar when the Shell does. */
+    _onDestroy() {
+      this._flyout?.tip.hide();
       this._flyout = null;
-      super.destroy();
+      super._onDestroy();
     }
 
     _activate(id) {
@@ -326,7 +327,12 @@ class Source {
     this._vanished();
     this._proxy = new PanelProxy(Gio.DBus.session, this._name, PANEL_PATH, (p, error) => {
       if (error || this._proxy !== p) return;
-      this._indicator = new Indicator(p, () => void this._refresh(), this._icons);
+      const indicator = new Indicator(p, () => void this._refresh(), this._icons);
+      this._indicator = indicator;
+      // The Shell, as it ends, takes the top bar down before it turns extensions off.
+      indicator.connect("destroy", () => {
+        if (this._indicator === indicator) this._indicator = null;
+      });
       Main.panel.addToStatusArea(this._role, this._indicator);
       this._changed = p.connectSignal("Changed", () => void this._refresh());
       void this._refresh();

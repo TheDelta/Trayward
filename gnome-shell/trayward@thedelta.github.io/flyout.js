@@ -93,11 +93,21 @@ function bar(fill, tone) {
   return rail;
 }
 
+/** The tone of a session's state. */
+const STATE_TONES = {
+  working: "accent",
+  needs_you: "warn",
+  urgent: "bad",
+  done: "good",
+  seen: "good",
+};
+
 /** A tooltip over everything, for what's pointed at: a title and lines, each in its tone. */
 export class Tip {
+  _actor = null;
+
   constructor(themeClass) {
     this._theme = themeClass;
-    this._actor = null;
   }
 
   /** Shows `tip` ({ title, note, lines }) at `source`; it hides when that's no longer pointed at. */
@@ -294,26 +304,27 @@ export class Flyout {
       if (data.note) head.add_child(fixed(data.note, "trayward-small trayward-t-dim"));
       all.add_child(head);
     }
-    for (const row of data.rows) {
-      const one = box({ style_class: "trayward-block" }, true);
-      const line = box();
-      line.add_child(label(row.label));
-      if (row.today)
-        line.add_child(
-          fixed(row.today.text, `trayward-small trayward-gap trayward-t-${row.today.tone}`),
-        );
-      line.add_child(spacer());
-      line.add_child(fixed(row.value, `trayward-strong trayward-t-${row.tone}`));
-      if (row.after) line.add_child(fixed(row.after, "trayward-small trayward-gap trayward-t-dim"));
-      one.add_child(line);
-      one.add_child(row.days.length > 0 ? this._days(row.days) : bar(row.fill, row.tone));
-      for (const l of row.lines)
-        one.add_child(
-          label(l.text, `trayward-small trayward-below trayward-t-${l.tone}`, {}, true),
-        );
-      all.add_child(one);
-    }
+    for (const row of data.rows) all.add_child(this._limit(row));
     return all;
+  }
+
+  /** One limit: its name and number, its bar (or the week's days), and the lines under it. */
+  _limit(row) {
+    const one = box({ style_class: "trayward-block" }, true);
+    const line = box();
+    line.add_child(label(row.label));
+    if (row.today)
+      line.add_child(
+        fixed(row.today.text, `trayward-small trayward-gap trayward-t-${row.today.tone}`),
+      );
+    line.add_child(spacer());
+    line.add_child(fixed(row.value, `trayward-strong trayward-t-${row.tone}`));
+    if (row.after) line.add_child(fixed(row.after, "trayward-small trayward-gap trayward-t-dim"));
+    one.add_child(line);
+    one.add_child(row.days.length > 0 ? this._days(row.days) : bar(row.fill, row.tone));
+    for (const l of row.lines)
+      one.add_child(label(l.text, `trayward-small trayward-below trayward-t-${l.tone}`, {}, true));
+    return one;
   }
 
   /** The week's bar: a part per day, filled by what it used of its budget; "now" in today's. */
@@ -349,7 +360,8 @@ export class Flyout {
         );
       }
       column.add_child(rail);
-      const tone = d.warn ? "warn" : d.today ? "plain" : "dim";
+      let tone = d.today ? "plain" : "dim";
+      if (d.warn) tone = "warn";
       const name = label(
         d.name,
         `trayward-tiny trayward-t-${tone}${d.today ? " trayward-strong" : ""}`,
@@ -388,49 +400,10 @@ export class Flyout {
 
   _session(s) {
     const all = box({ x_expand: true }, true);
-    const first = box();
-    const dot = new St.Widget({
-      style_class: `trayward-dot trayward-dot-${s.state}`,
-      y_align: Clutter.ActorAlign.CENTER,
-    });
-    first.add_child(dot);
-    const icon = () => this._icon(s.icon, "trayward-t-dim");
-    const tones = {
-      working: "accent",
-      needs_you: "warn",
-      urgent: "bad",
-      done: "good",
-      seen: "good",
-    };
-    const status = fixed(
-      s.status,
-      `trayward-small trayward-gap trayward-t-${tones[s.state] ?? "dim"}`,
-    );
-    const tag = () => fixed(s.tag, "trayward-tag trayward-t-dim");
-    if (s.compact) {
-      first.add_child(icon());
-      first.add_child(fixed(s.project, "trayward-strong trayward-gap"));
-      if (s.tag) first.add_child(tag());
-      first.add_child(
-        label(s.title, "trayward-small trayward-gap trayward-t-dim", { x_expand: true }),
-      );
-      if (s.cache) this._cache(first, s.cache);
-    } else {
-      first.add_child(label(s.title, "trayward-strong", { x_expand: true }));
-      if (s.agents) first.add_child(fixed(s.agents, "trayward-tag trayward-p-accent"));
-    }
-    first.add_child(status);
+    const first = this._sessionTitle(s);
     all.add_child(first);
     if (!s.compact) {
-      const second = box({ style_class: "trayward-under" });
-      second.add_child(icon());
-      second.add_child(label(s.project, "trayward-small trayward-gap trayward-t-dim"));
-      if (s.tag) second.add_child(tag());
-      second.add_child(spacer());
-      if (s.details)
-        second.add_child(fixed(s.details, "trayward-small trayward-gap trayward-t-dim"));
-      if (s.cache) this._cache(second, s.cache);
-      all.add_child(second);
+      all.add_child(this._sessionDetails(s));
       if (s.pills.length > 0) {
         const third = box({ style_class: "trayward-under" });
         for (const p of s.pills) third.add_child(this._pill(p));
@@ -441,29 +414,68 @@ export class Flyout {
     const name = [s.title, s.status, s.project, s.tag].filter(Boolean).join(", ");
     const row = this._press(all, s.id, name, `trayward-session${missed}`);
     if (s.faded) row.opacity = 140;
-    // The live view's button, while the row is pointed at (or has the keyboard's focus).
-    if (s.live && s.live.id !== null) {
-      const eye = this._press(
-        this._icon("live", "trayward-t-good"),
-        s.live.id,
-        s.live.name,
-        "trayward-eye",
-      );
-      eye.x_expand = false;
-      eye.visible = false;
-      first.add_child(eye);
-      row.reactive = true;
-      row.track_hover = true;
-      const update = () => {
-        eye.visible = row.hover || row.has_key_focus() || eye.has_key_focus();
-      };
-      row.connect("notify::hover", update);
-      for (const actor of [row, eye]) {
-        actor.connect("key-focus-in", update);
-        actor.connect("key-focus-out", update);
-      }
-    }
+    if (s.live && s.live.id !== null) this._eye(row, first, s.live);
     return row;
+  }
+
+  /** A session's first line: its dot, its title (a compact one's project before it), its state. */
+  _sessionTitle(s) {
+    const line = box();
+    const dot = new St.Widget({
+      style_class: `trayward-dot trayward-dot-${s.state}`,
+      y_align: Clutter.ActorAlign.CENTER,
+    });
+    line.add_child(dot);
+    if (s.compact) {
+      line.add_child(this._icon(s.icon, "trayward-t-dim"));
+      line.add_child(fixed(s.project, "trayward-strong trayward-gap"));
+      if (s.tag) line.add_child(fixed(s.tag, "trayward-tag trayward-t-dim"));
+      line.add_child(
+        label(s.title, "trayward-small trayward-gap trayward-t-dim", { x_expand: true }),
+      );
+      if (s.cache) this._cache(line, s.cache);
+    } else {
+      line.add_child(label(s.title, "trayward-strong", { x_expand: true }));
+      if (s.agents) line.add_child(fixed(s.agents, "trayward-tag trayward-p-accent"));
+    }
+    const tone = STATE_TONES[s.state] ?? "dim";
+    line.add_child(fixed(s.status, `trayward-small trayward-gap trayward-t-${tone}`));
+    return line;
+  }
+
+  /** The line under it: where it runs, its project, its model and tokens, its prompt cache. */
+  _sessionDetails(s) {
+    const line = box({ style_class: "trayward-under" });
+    line.add_child(this._icon(s.icon, "trayward-t-dim"));
+    line.add_child(label(s.project, "trayward-small trayward-gap trayward-t-dim"));
+    if (s.tag) line.add_child(fixed(s.tag, "trayward-tag trayward-t-dim"));
+    line.add_child(spacer());
+    if (s.details) line.add_child(fixed(s.details, "trayward-small trayward-gap trayward-t-dim"));
+    if (s.cache) this._cache(line, s.cache);
+    return line;
+  }
+
+  /** The live view's button, while the row is pointed at (or has the keyboard's focus). */
+  _eye(row, line, live) {
+    const eye = this._press(
+      this._icon("live", "trayward-t-good"),
+      live.id,
+      live.name,
+      "trayward-eye",
+    );
+    eye.x_expand = false;
+    eye.visible = false;
+    line.add_child(eye);
+    row.reactive = true;
+    row.track_hover = true;
+    const update = () => {
+      eye.visible = row.hover || row.has_key_focus() || eye.has_key_focus();
+    };
+    row.connect("notify::hover", update);
+    for (const actor of [row, eye]) {
+      actor.connect("key-focus-in", update);
+      actor.connect("key-focus-out", update);
+    }
   }
 
   _cache(line, cache) {

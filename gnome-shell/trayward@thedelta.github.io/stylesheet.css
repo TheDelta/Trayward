@@ -438,7 +438,7 @@
 
 .trayward-light .trayward-p-plain {
   color: #1a1a1a;
-  background-color: rgba(26, 26, 26, 0.12);
+  background-color: rgba(26, 26, 26, 0.06);
 }
 
 .trayward-light .trayward-t-dim {
@@ -451,7 +451,7 @@
 
 .trayward-light .trayward-p-dim {
   color: rgba(0, 0, 0, 0.58);
-  background-color: rgba(128, 128, 128, 0.14);
+  background-color: rgba(128, 128, 128, 0.06);
 }
 
 .trayward-light .trayward-t-good {
@@ -464,7 +464,7 @@
 
 .trayward-light .trayward-p-good {
   color: #0f7b0f;
-  background-color: rgba(15, 123, 15, 0.12);
+  background-color: rgba(15, 123, 15, 0.06);
 }
 
 .trayward-light .trayward-t-warn {
@@ -477,7 +477,7 @@
 
 .trayward-light .trayward-p-warn {
   color: #9d5d00;
-  background-color: rgba(157, 93, 0, 0.12);
+  background-color: rgba(157, 93, 0, 0.06);
 }
 
 .trayward-light .trayward-t-bad {
@@ -490,7 +490,7 @@
 
 .trayward-light .trayward-p-bad {
   color: #c42b1c;
-  background-color: rgba(196, 43, 28, 0.12);
+  background-color: rgba(196, 43, 28, 0.06);
 }
 
 .trayward-light .trayward-t-accent {
@@ -503,7 +503,7 @@
 
 .trayward-light .trayward-p-accent {
   color: #005fb8;
-  background-color: rgba(0, 95, 184, 0.12);
+  background-color: rgba(0, 95, 184, 0.06);
 }
 
 .trayward-light .trayward-t-merged {
@@ -516,33 +516,33 @@
 
 .trayward-light .trayward-p-merged {
   color: #7048e8;
-  background-color: rgba(112, 72, 232, 0.12);
+  background-color: rgba(112, 72, 232, 0.06);
 }
 
 .trayward-light .trayward-t-claude {
-  color: #c15f3c;
+  color: #a95334;
 }
 
 .trayward-light .trayward-b-claude {
-  background-color: #c15f3c;
+  background-color: #a95334;
 }
 
 .trayward-light .trayward-p-claude {
-  color: #c15f3c;
-  background-color: rgba(193, 95, 60, 0.12);
+  color: #a95334;
+  background-color: rgba(169, 83, 52, 0.06);
 }
 
 .trayward-light .trayward-t-codex {
-  color: #0e7c6b;
+  color: #0d7868;
 }
 
 .trayward-light .trayward-b-codex {
-  background-color: #0e7c6b;
+  background-color: #0d7868;
 }
 
 .trayward-light .trayward-p-codex {
-  color: #0e7c6b;
-  background-color: rgba(14, 124, 107, 0.12);
+  color: #0d7868;
+  background-color: rgba(13, 120, 104, 0.06);
 }
 
 .trayward-light .trayward-t-copilot {
@@ -555,7 +555,7 @@
 
 .trayward-light .trayward-p-copilot {
   color: #6f42c1;
-  background-color: rgba(111, 66, 193, 0.12);
+  background-color: rgba(111, 66, 193, 0.06);
 }
 
 .trayward-light .trayward-rail,
