@@ -17,6 +17,10 @@ const SHOWN = 6000;
 /** How long it takes to come and go (ms). */
 const FADE = 150;
 
+// Their names since GNOME 50, or the ones before.
+const PRIMARY = St.ButtonMask.PRIMARY ?? St.ButtonMask.ONE;
+const SECONDARY = St.ButtonMask.SECONDARY ?? St.ButtonMask.THREE;
+
 function play(bubble) {
   const player = global.display.get_sound_player();
   if (bubble.soundName) player.play_from_theme(bubble.soundName, bubble.headline, null);
@@ -63,7 +67,7 @@ export class Bubble {
     const button = new St.Button({
       child: inner,
       track_hover: true,
-      button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE,
+      button_mask: PRIMARY | SECONDARY,
       accessible_name: [bubble.headline, bubble.pill?.text, bubble.body].filter(Boolean).join(", "),
     });
     button.connect("clicked", (_button, which) => {

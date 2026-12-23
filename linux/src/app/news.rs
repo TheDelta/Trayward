@@ -44,12 +44,17 @@ impl App {
         let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
         let Some(kind) = news.iter().map(|n| sound_of(n.status)).min_by_key(|k| *k != Kind::NeedsYou) else { return };
         let mut sound = Some(self.sound(kind));
+        let mut told = false;
         for n in news {
             let played = if sound_of(n.status) == kind { sound.take() } else { None };
             let dot = if n.status == Status::NeedsInput { Dot::NeedsYou } else { Dot::Done };
             let mut popup = Popup::new(n.headline.clone(), n.body, played.unwrap_or(Sound::Silent)).dot(dot);
             popup.click = n.reply_of.clone().map(Action::Open);
-            self.notify(conn, popup);
+            // One bubble shows at a time: the most urgent's, as on Windows.
+            if !(told && self.bubbles()) {
+                self.notify(conn, popup);
+            }
+            told = true;
             let event = if n.status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt.event(event, n.name.as_deref(), &n.headline);
             self.push_away(&n.headline, away::Kind::of(n.status), n.reply_of.as_deref());
@@ -333,6 +338,11 @@ impl App {
     /// Tells the user something, whatever the notification settings: where they say it shows.
     pub(super) fn say(&mut self, conn: &LocalConnection, popup: Popup) {
         self.show(conn, popup, self.prefs.popups);
+    }
+
+    /// Whether notifications show as bubbles next to Trayward.
+    fn bubbles(&self) -> bool {
+        self.prefs.popups == Popups::Trayward && self.shell
     }
 
     /// Shows `popup` as `popups` says. A bubble's number is remembered with what its click does;

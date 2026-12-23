@@ -960,3 +960,19 @@ fn a_bubbles_click_does_what_its_about() {
     t.app.act(Action::Popup(2));
     assert!(!t.app.quit, "once");
 }
+
+/// Several sessions at once: one bubble, the most urgent's (they come in that order).
+#[test]
+fn several_sessions_at_once_are_one_bubble() {
+    let Some(mut t) = Test::new(Prefs { popups: Popups::Trayward, ..Prefs::default() }) else { return };
+    t.app.shell = true;
+    let news = |id: &str, status| News {
+        headline: id.into(),
+        body: String::new(),
+        status,
+        name: None,
+        reply_of: Some(id.into()),
+    };
+    t.app.tell(&t.conn, vec![news("needs", Status::NeedsInput), news("done", Status::Done)]);
+    assert_eq!(t.app.popup, (1, Some(Action::Open("needs".into()))));
+}

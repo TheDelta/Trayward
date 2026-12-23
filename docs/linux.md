@@ -391,8 +391,8 @@ its own sound settings. A file that's gone plays the desktop's sound instead.
 On GNOME, **Where they show** says how they look: as GNOME's own notifications (the default), or
 **Next to Trayward**, as a bubble under its part of the top bar, as on Windows. Trayward's GNOME
 Shell extension draws it. It shows for six seconds (longer while you point at it); a click switches
-to the session or opens the request, a right click closes it. A bubble isn't kept in GNOME's list of
-notifications. With Do Not Disturb on, something in full screen, the flyout open or without the
+to the session or opens the request, a right click closes it. Of several sessions at
+once, the most urgent shows. A bubble isn't kept in GNOME's list of notifications. With Do Not Disturb on, something in full screen, the flyout open or without the
 extension, GNOME's own notification comes instead.
 
 ### The Welcome window
