@@ -542,11 +542,14 @@ pub fn request(c: &Config, line: &str, reply: Option<&str>, priority: Option<u8>
             }
             (format!("{base}/message"), body)
         }
+        // Neither fetches the addresses in a reply for a preview (Discord's flag 4: no embeds).
         // No pings: an "@everyone" in a session's name or reply stays text.
         Config::Discord { .. } => {
-            (a.path.clone(), json!({ "username": "Trayward", "content": text, "allowed_mentions": { "parse": [] } }))
+            let mentions = json!({ "parse": [] });
+            let body = json!({ "username": "Trayward", "content": text, "allowed_mentions": mentions, "flags": 4 });
+            (a.path.clone(), body)
         }
-        Config::Slack { .. } => (a.path.clone(), json!({ "text": text })),
+        Config::Slack { .. } => (a.path.clone(), json!({ "text": text, "unfurl_links": false, "unfurl_media": false })),
         Config::Webhook { .. } => {
             let mut body = json!({ "title": "Trayward", "message": text, "source": "trayward" });
             if let Some(reply) = webhook_reply(reply) {
@@ -728,6 +731,10 @@ mod tests {
         assert!(body(&Config::Webhook { address: "https://example.com/hook".into() }).get("reply").is_none());
         let discord = body(&Config::Discord { address: "https://discord.com/api/webhooks/1/a".into() });
         assert_eq!(discord["allowed_mentions"]["parse"], serde_json::json!([]));
+        // Neither fetches an address in the text.
+        assert_eq!(discord["flags"], 4);
+        let slack = body(&Config::Slack { address: "https://hooks.slack.com/services/a".into() });
+        assert!(slack["unfurl_links"] == false && slack["unfurl_media"] == false);
     }
 
     #[test]
