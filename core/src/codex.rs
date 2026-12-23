@@ -302,8 +302,13 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         }
         (Some("response_item"), Some("function_call" | "custom_tool_call" | "local_shell_call")) => {
             p.open_call = Some(at);
+            // What it said before a call wasn't its answer yet: the turn goes on.
+            p.last_reply = None;
         }
-        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => p.open_call = None,
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            p.open_call = None;
+            p.last_reply = None;
+        }
         (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
             p.last_reply = Some(at);
             p.open_call = None;
@@ -462,8 +467,17 @@ mod tests {
         assert_eq!(p.title.as_deref(), Some("Fix the login test"));
         assert_eq!(session(path, &p, t, t + 5).unwrap().status, Status::Working);
 
-        let p = parse(&[prompt.clone(), call]);
+        let p = parse(&[prompt.clone(), call.clone()]);
         assert_eq!(session(path, &p, t, t + 60).unwrap().status, Status::NeedsInput);
+
+        // It said something, ran a tool, and thinks about the result: not done yet.
+        let says = line("10:01:03", "event_msg", r#"{"type":"agent_message","message":"I'll run the tests."}"#);
+        let output =
+            line("10:01:20", "response_item", r#"{"type":"function_call_output","call_id":"c1","output":"ok"}"#);
+        let mut lines = vec![prompt.clone(), says, call, output];
+        assert_ne!(session(path, &parse(&lines), t, t + 60).unwrap().status, Status::Done);
+        lines.push(reply.clone());
+        assert_eq!(session(path, &parse(&lines), t, t + 60).unwrap().status, Status::Done);
 
         let p = parse(&[prompt, reply]);
         let s = session(path, &p, t, t + 60).unwrap();
