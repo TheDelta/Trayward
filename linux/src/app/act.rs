@@ -38,7 +38,10 @@ impl App {
                         move |app, done, conn| match done {
                             Ok(()) => app.autostart = on,
                             // Said even with notifications off: it was asked for just now.
-                            Err(e) => notify::show(conn, t("Start at login couldn't be changed"), &e, Sound::Desktop),
+                            Err(e) => app.say(
+                                conn,
+                                Popup::new(t("Start at login couldn't be changed"), e, Sound::Desktop).dot(Dot::Urgent),
+                            ),
                         },
                     );
                 }
@@ -59,6 +62,13 @@ impl App {
                 self.save();
             }
             Action::Folder(path) => files::open_folder(&path),
+            Action::Popup(id) => {
+                if self.popup.0 == id
+                    && let Some(action) = self.popup.1.take()
+                {
+                    self.act(action);
+                }
+            }
             Action::Quit => self.quit = true,
         }
     }
@@ -94,6 +104,21 @@ impl App {
                 }
             }
             Request::CheckUpdate => self.check_update(true),
+            Request::Try(kind, title) => {
+                // As the settings are now: the window's save may still be on its way to this app.
+                self.off_loop(
+                    move || {
+                        let p = Prefs::load();
+                        let (sound, volume) = (p.sound(kind).clone(), p.volume);
+                        sound.prepare(kind, volume);
+                        (p.popups, sound.sound(kind, volume))
+                    },
+                    move |app, (popups, sound), conn| {
+                        let dot = if kind == Kind::NeedsYou { Dot::NeedsYou } else { Dot::Done };
+                        app.show(conn, Popup::new(title, t("This is how it sounds."), sound).dot(dot), popups);
+                    },
+                );
+            }
             Request::Recheck => {
                 // The user asked: a locked keyring may be unlocked now, for the tokens too.
                 self.read_secrets(true);
@@ -154,7 +179,11 @@ impl App {
             move || Prefs::save_change(&before, &after),
             move |app, saved, conn| {
                 if let Err(e) = saved {
-                    notify::show(conn, &f("The settings couldn't be saved: {0}", &[&e]), "", Sound::Desktop);
+                    app.say(
+                        conn,
+                        Popup::new(f("The settings couldn't be saved: {0}", &[&e]), "", Sound::Desktop)
+                            .dot(Dot::Urgent),
+                    );
                     app.prefs.notifications = undo.notifications;
                 }
                 app.settings.saving -= 1;
@@ -326,7 +355,10 @@ impl App {
             |app, (set, now), conn| {
                 if let Err(e) = set {
                     // Said even with notifications off: it was asked for just now.
-                    notify::show(conn, t("Couldn't change the Claude Code hooks"), &e, Sound::Desktop);
+                    app.say(
+                        conn,
+                        Popup::new(t("Couldn't change the Claude Code hooks"), e, Sound::Desktop).dot(Dot::Urgent),
+                    );
                 }
                 if app.tracking.is_some() {
                     app.tracking = Some(now);
@@ -376,7 +408,7 @@ impl App {
         for (place, why) in self.sending.reach.refused() {
             let session = self.saved.sessions.iter().find(|s| crate::send::place(s) == Some(place));
             let name = session.map(sessions::Session::display_name).unwrap_or_default();
-            notify::show(conn, &f("Phones can't type into {0}", &[&name]), &why, Sound::Silent);
+            self.say(conn, Popup::new(f("Phones can't type into {0}", &[&name]), why, Sound::Silent).dot(Dot::Urgent));
         }
     }
 }

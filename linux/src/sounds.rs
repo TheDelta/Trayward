@@ -55,7 +55,7 @@ impl SoundChoice {
 
 /// Where the files are: Trayward's folder, the demo's own in the demo.
 fn folder() -> Option<PathBuf> {
-    let base = if demo::active() { Some(std::env::temp_dir().join("trayward-demo")) } else { os::data_dir() };
+    let base = if demo::active() { Some(demo::base()) } else { os::data_dir() };
     base.map(|b| b.join("sounds"))
 }
 

@@ -223,6 +223,22 @@
   font-size: 12px;
 }
 
+.trayward-bubble {
+  padding: 12px;
+}
+
+.trayward-bubble-text {
+  max-width: 300px;
+}
+
+.trayward-bubble-body {
+  margin-top: 2px;
+}
+
+.trayward-bubble-dot {
+  margin-top: 5px;
+}
+
 .trayward-popup.trayward-dark {
   background-color: #2b2b2b;
   border-color: rgba(255, 255, 255, 0.1);

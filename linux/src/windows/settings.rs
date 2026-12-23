@@ -267,6 +267,44 @@ pub fn show_page(pages: &gtk::Stack, asked: &str) {
     pages.set_visible_child_name(pages::opens_on(asked, &Prefs::load()));
 }
 
+/// A page in the sidebar: its icon and title, there while the page is.
+fn sidebar_row(page: &pages::Page, added: &gtk::StackPage) -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&gtk::Image::from_icon_name(page.icon));
+    line.append(&gtk::Label::builder().label(tr(page.title)).xalign(0.0).build());
+    let row = gtk::ListBoxRow::builder().child(&line).name(page.name).build();
+    added.bind_property("visible", &row, "visible").sync_create().build();
+    row
+}
+
+/// The sidebar `list` shows and picks the page of `stack`; the extensions' pages come under a
+/// line, as on Windows.
+fn sidebar(list: &gtk::ListBox, stack: &gtk::Stack) {
+    list.set_header_func(|row, before| {
+        let under = |row: &gtk::ListBoxRow| pages::of_extension(&row.widget_name());
+        let first = under(row) && before.is_some_and(|b| !under(b));
+        row.set_header(first.then(|| gtk::Separator::new(gtk::Orientation::Horizontal)).as_ref());
+    });
+    let pages = stack.downgrade();
+    list.connect_row_selected(move |_, row| {
+        if let (Some(pages), Some(row)) = (pages.upgrade(), row) {
+            pages.set_visible_child_name(&row.widget_name());
+        }
+    });
+    let rows = list.downgrade();
+    stack.connect_visible_child_name_notify(move |stack| {
+        let (Some(rows), Some(name)) = (rows.upgrade(), stack.visible_child_name()) else { return };
+        let mut at = 0;
+        while let Some(row) = rows.row_at_index(at) {
+            if row.widget_name() == name {
+                rows.select_row(Some(&row));
+                return;
+            }
+            at += 1;
+        }
+    });
+}
+
 /// The settings window, on the page `on` (one of [`PAGES`]).
 pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let header = adw::HeaderBar::new();
@@ -275,8 +313,9 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let help = gtk::Button::builder().icon_name("help-about-symbolic").tooltip_text(t("Help")).build();
     header.pack_end(&help);
     let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
-    let sidebar = gtk::StackSidebar::builder().stack(&stack).width_request(200).build();
-    let split = adw::OverlaySplitView::builder().sidebar(&sidebar).content(&stack).build();
+    let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).width_request(200).build();
+    let scrolled = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&list).build();
+    let split = adw::OverlaySplitView::builder().sidebar(&scrolled).content(&stack).build();
     let (window, toasts) = frame(app, t("Trayward settings"), (920, 720), &header, &split, true);
     let settings = Settings::new(&toasts);
 
@@ -304,9 +343,10 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
     let p = settings.get();
     for (page, content) in built {
         let added = stack.add_titled(&content, Some(page.name), &tr(page.title));
-        added.set_icon_name(page.icon);
         added.set_visible(pages::shown(page.name, &p));
+        list.append(&sidebar_row(page, &added));
     }
+    sidebar(&list, &stack);
     // The page shown: its title above, its help behind the "?".
     let shown_title = title.downgrade();
     stack.connect_visible_child_name_notify(move |stack| {

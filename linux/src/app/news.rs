@@ -44,9 +44,17 @@ impl App {
         let sound_of = |status: Status| if status == Status::NeedsInput { Kind::NeedsYou } else { Kind::Done };
         let Some(kind) = news.iter().map(|n| sound_of(n.status)).min_by_key(|k| *k != Kind::NeedsYou) else { return };
         let mut sound = Some(self.sound(kind));
+        let mut told = false;
         for n in news {
             let played = if sound_of(n.status) == kind { sound.take() } else { None };
-            self.notify(conn, &n.headline, &n.body, played.unwrap_or(Sound::Silent));
+            let dot = if n.status == Status::NeedsInput { Dot::NeedsYou } else { Dot::Done };
+            let mut popup = Popup::new(n.headline.clone(), n.body, played.unwrap_or(Sound::Silent)).dot(dot);
+            popup.click = n.reply_of.clone().map(Action::Open);
+            // One bubble shows at a time: the most urgent's, as on Windows.
+            if !(told && self.bubbles()) {
+                self.notify(conn, popup);
+            }
+            told = true;
             let event = if n.status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt.event(event, n.name.as_deref(), &n.headline);
             self.push_away(&n.headline, away::Kind::of(n.status), n.reply_of.as_deref());
@@ -69,7 +77,7 @@ impl App {
         let due = alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
-            self.notify(conn, &w.headline, &w.detail, Sound::Desktop);
+            self.notify(conn, Popup::new(w.headline, w.detail, Sound::Desktop).dot(Dot::Urgent));
             self.save();
         }
     }
@@ -90,7 +98,7 @@ impl App {
         let minutes = (expires - now() + 59) / 60;
         let headline = f("{0}: cache expires in {1}m", &[&name, &minutes]);
         let sound = self.sound(Kind::Cache);
-        self.notify(conn, &headline, &about, sound);
+        self.notify(conn, Popup::new(headline.clone(), about, sound).dot(Dot::Urgent).click(Action::Open(id.clone())));
         self.push_away(&headline, away::Kind::Cache, Some(&id));
     }
 
@@ -183,7 +191,7 @@ impl App {
         let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
-            self.notify(conn, &w.headline, &w.detail, Sound::Desktop);
+            self.notify(conn, Popup::new(w.headline, w.detail, Sound::Desktop).dot(Dot::Urgent));
         }
     }
 
@@ -203,7 +211,7 @@ impl App {
         alerts::mark_freed(&mut self.saved.warned, &free);
         self.mqtt.event("free_again", None, alerts::freed_headline(&free));
         let sound = self.sound(Kind::Done);
-        self.notify(conn, alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound);
+        self.notify(conn, Popup::new(alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound));
         self.save();
         // Then fresh numbers, as on Windows (unless the server asked to wait: `tick`).
         self.next_fetch = os::steady();
@@ -243,7 +251,7 @@ impl App {
         let this_week = alerts::week_of(now(), &timefmt::offsets());
         alerts::save_weeks(&mut self.saved.weeks, std::slice::from_ref(week), this_week);
         if let Some((headline, detail)) = alerts::week_text(week) {
-            self.notify(conn, &headline, &detail, Sound::Desktop);
+            self.notify(conn, Popup::new(headline, detail, Sound::Desktop).click(Action::Statistics));
         }
         self.saved.summary_week = Some(monday);
         self.save();
@@ -292,7 +300,7 @@ impl App {
     }
 
     /// GitHub's answer: kept for the next start too.
-    pub(super) fn on_update(&mut self, answer: Result<Option<Release>, String>) {
+    pub(super) fn on_update(&mut self, answer: Result<Option<Release>, String>, conn: &LocalConnection) {
         self.update_checking = false;
         self.saved.update_checked = Some(now());
         self.update_error = None;
@@ -301,12 +309,12 @@ impl App {
             Err(e) => self.update_error = Some(e),
         }
         self.save();
-        self.announce_update();
+        self.announce_update(conn);
     }
 
     /// A notification, once per version, when a newer release is out; its click opens the page.
     /// A snooze holds it back.
-    pub(super) fn announce_update(&mut self) {
+    pub(super) fn announce_update(&mut self, conn: &LocalConnection) {
         if !self.prefs.notifications || self.snoozed().is_some() || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
@@ -316,13 +324,35 @@ impl App {
         }
         self.saved.update_announced = Some(release.version.clone());
         self.save();
-        let link = |url: String| open_link(&url);
-        notify::show_link(release.headline(), update::detail().to_string(), Sound::Silent, release.url, link);
+        let popup = Popup::new(release.headline(), update::detail(), Sound::Silent);
+        self.say(conn, popup.click(Action::Link(release.url)));
     }
 
-    pub(super) fn notify(&self, conn: &LocalConnection, headline: &str, body: &str, sound: Sound) {
+    /// Tells the user something, unless notifications are off or snoozed.
+    pub(super) fn notify(&mut self, conn: &LocalConnection, popup: Popup) {
         if self.prefs.notifications && self.snoozed().is_none() {
-            notify::show(conn, headline, body, sound);
+            self.say(conn, popup);
+        }
+    }
+
+    /// Tells the user something, whatever the notification settings: where they say it shows.
+    pub(super) fn say(&mut self, conn: &LocalConnection, popup: Popup) {
+        self.show(conn, popup, self.prefs.popups);
+    }
+
+    /// Whether notifications show as bubbles next to Trayward.
+    fn bubbles(&self) -> bool {
+        self.prefs.popups == Popups::Trayward && self.shell
+    }
+
+    /// Shows `popup` as `popups` says. A bubble's number is remembered with what its click does;
+    /// a newer one takes its place, there as on the screen.
+    pub(super) fn show(&mut self, conn: &LocalConnection, popup: Popup, popups: Popups) {
+        if popups == Popups::Trayward && self.shell {
+            self.popup = (self.popup.0.wrapping_add(1), popup.click.clone());
+            notify::next_to_trayward(self.popup.0, popup, open_link);
+        } else {
+            notify::native(conn, popup, open_link);
         }
     }
 }

@@ -2,7 +2,8 @@
 // (the limits, the sessions, its settings), drawn from the running Trayward's status over the
 // session's D-Bus (`io.github.thedelta.Trayward.Panel1`). It also brings a session's window to
 // the front when Trayward asks (`io.github.thedelta.Trayward.Shell`, `Raise`): on Wayland GNOME
-// lets no other program do that.
+// lets no other program do that. And it shows Trayward's notifications as a bubble under its part of
+// the top bar (`Bubble`), where Trayward's settings say so.
 //
 // It shows nothing while Trayward doesn't run, reads nothing else and changes nothing but its own
 // part of the top bar. What it makes of the status is in status.js (tested with Node).
@@ -19,6 +20,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
+import { Bubble } from "./bubble.js";
 import { Flyout, Tip, box } from "./flyout.js";
 import {
   barWidths,
@@ -27,6 +29,7 @@ import {
   menuItems,
   parseStatus,
   moreItems,
+  parseBubble,
   pickWindow,
   sameShape,
 } from "./status.js";
@@ -45,12 +48,16 @@ const PanelProxy = Gio.DBusProxy.makeProxyWrapper(`<node><interface name="${PANE
   <method name="GetStatus"><arg type="s" name="status" direction="out"/></method>
   <method name="Activate"><arg type="i" name="id" direction="in"/></method>
   <method name="Opened"/>
+  <method name="Clicked"><arg type="u" name="bubble" direction="in"/></method>
   <signal name="Changed"/>
 </interface></node>`);
 
 const SHELL_XML = `<node><interface name="${SHELL}">
   <method name="Raise">
     <arg type="au" name="pids" direction="in"/><arg type="b" name="raised" direction="out"/>
+  </method>
+  <method name="Bubble">
+    <arg type="s" name="bubble" direction="in"/><arg type="b" name="shown" direction="out"/>
   </method>
 </interface></node>`;
 
@@ -128,6 +135,10 @@ const Indicator = GObject.registerClass(
       this._flyout = null;
       this._tip = new Tip(() => this._theme());
       this._tipTimer = 0;
+      this._bubble = new Bubble(
+        () => this._theme(),
+        (id) => this._proxy.ClickedAsync(id).catch(() => {}),
+      );
       this.connect("notify::hover", () => this._pointed());
       this._items = null;
       this._entries = [];
@@ -155,6 +166,7 @@ const Indicator = GObject.registerClass(
           this._flyout?.tip.hide();
           return;
         }
+        this._bubble.hide();
         this._proxy.OpenedAsync().catch(() => {});
         if (this._status?.flyout) this._showFlyout(this._status);
       });
@@ -171,6 +183,13 @@ const Indicator = GObject.registerClass(
         this._showTip();
         return GLib.SOURCE_REMOVE;
       });
+    }
+
+    /** Shows a notification under it (not over the open flyout); whether it could. */
+    showBubble(bubble) {
+      if (this.menu.isOpen) return false;
+      this._tip.hide();
+      return this._bubble.show(this, bubble);
     }
 
     _showTip() {
@@ -299,6 +318,7 @@ const Indicator = GObject.registerClass(
       if (this._tipTimer) GLib.Source.remove(this._tipTimer);
       this._tipTimer = 0;
       this._tip.hide();
+      this._bubble.hide();
       this._flyout?.tip.hide();
       this._flyout = null;
       super._onDestroy();
@@ -360,6 +380,11 @@ class Source {
     });
   }
 
+  /** Shows a notification next to its indicator; whether it could. */
+  showBubble(bubble) {
+    return this._indicator?.showBubble(bubble) ?? false;
+  }
+
   /** It ended (or the extension is turned off): its indicator goes. */
   _vanished() {
     if (this._proxy && this._changed) this._proxy.disconnectSignal(this._changed);
@@ -387,17 +412,18 @@ export default class TraywardExtension extends Extension {
     // otherwise bring any window to the front past Wayland's focus rules.
     // (Trayward asks from a connection of its own, on a thread: the process counts, as the bus
     // says it, not the connection that holds Trayward's name.)
-    const raiseFor = async (params, invocation, time) => {
-      const owners = (this._sources ?? []).map((s) => s.owner).filter(Boolean);
-      let trayward = false;
+    // `then` gets the Trayward that asks (its Source) and what it asked with, and says yes or no.
+    const answer = async (params, invocation, then) => {
+      const sources = (this._sources ?? []).filter((s) => s.owner);
+      let source = null;
       try {
         const asker = await processOf(invocation.get_sender());
-        const pids = await Promise.all(owners.map(processOf));
-        trayward = mayRaise(asker, pids, await programOf(asker));
+        const pids = await Promise.all(sources.map((s) => processOf(s.owner)));
+        if (mayRaise(asker, pids, await programOf(asker))) source = sources[pids.indexOf(asker)];
       } catch {
-        trayward = false;
+        source = null;
       }
-      if (!trayward) {
+      if (!source) {
         invocation.return_dbus_error(
           "org.freedesktop.DBus.Error.AccessDenied",
           "Only Trayward may ask",
@@ -406,18 +432,25 @@ export default class TraywardExtension extends Extension {
       }
       // Answered whatever happens: a window that went away meanwhile is "not raised", and the
       // asker doesn't wait for its time limit.
-      let raised = false;
+      let done = false;
       try {
-        raised = raise(params[0], time);
+        done = then(source, params[0]);
       } catch (e) {
-        console.error("Trayward: raising a window", e);
+        console.error("Trayward: raising a window or showing a bubble", e);
       }
-      invocation.return_value(new GLib.Variant("(b)", [raised]));
+      invocation.return_value(new GLib.Variant("(b)", [done]));
     };
     this._shell = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, {
       // The time is taken now: by the time the asker is checked, it's no longer the request's.
-      RaiseAsync: (params, invocation) =>
-        void raiseFor(params, invocation, global.get_current_time()),
+      RaiseAsync: (params, invocation) => {
+        const time = global.get_current_time();
+        void answer(params, invocation, (_source, pids) => raise(pids, time));
+      },
+      BubbleAsync: (params, invocation) =>
+        void answer(params, invocation, (source, text) => {
+          const bubble = parseBubble(text);
+          return bubble !== null && source.showBubble(bubble);
+        }),
     });
     this._shell.export(Gio.DBus.session, SHELL_PATH);
     this._shellName = Gio.bus_own_name_on_connection(

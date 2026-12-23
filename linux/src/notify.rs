@@ -1,8 +1,11 @@
 //! Notifications over `org.freedesktop.Notifications`, which every Linux desktop has. A
 //! sound goes with one as a name from the desktop's sound theme (the freedesktop sound
 //! naming), which the desktop plays; when the core's rules say no sound, it's asked for
-//! none.
+//! none. With the setting for it, they show as a bubble next to Trayward in GNOME's top bar
+//! instead, as on Windows: Trayward's GNOME Shell extension draws them ([`next_to_trayward`]).
 
+use crate::tray::{SHELL, SHELL_PATH};
+use crate::view::Action;
 use dbus::Message;
 use dbus::arg::{PropMap, Variant};
 use dbus::blocking::{Connection, LocalConnection};
@@ -114,6 +117,140 @@ fn hints(sound: Sound) -> PropMap {
     hints
 }
 
+/// The colour of a bubble's dot, as Windows' bubbles have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dot {
+    NeedsYou,
+    /// A warning.
+    Urgent,
+    #[default]
+    Done,
+}
+
+/// How good the news of a merge or pull request is: its pill's colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Warn,
+    Bad,
+}
+
+/// Something to tell the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Popup {
+    pub headline: String,
+    pub body: String,
+    pub sound: Sound,
+    pub dot: Dot,
+    /// What happened to a merge or pull request, before the body.
+    pub pill: Option<(String, Tone)>,
+    /// What a click does. The desktop's notifications only open links.
+    pub click: Option<Action>,
+}
+
+impl Popup {
+    pub fn new(headline: impl Into<String>, body: impl Into<String>, sound: Sound) -> Popup {
+        let (headline, body) = (headline.into(), body.into());
+        Popup { headline, body, sound, dot: Dot::default(), pill: None, click: None }
+    }
+
+    pub fn dot(self, dot: Dot) -> Popup {
+        Popup { dot, ..self }
+    }
+
+    pub fn click(self, action: Action) -> Popup {
+        Popup { click: Some(action), ..self }
+    }
+
+    /// The body as the desktop's notification has it, which knows no pill.
+    fn text(&self) -> String {
+        match &self.pill {
+            Some((pill, _)) => format!("{pill} · {}", self.body),
+            None => self.body.clone(),
+        }
+    }
+
+    /// What the extension is sent (status.js, `parseBubble`): `id` comes back when it's clicked.
+    fn json(&self, id: u32) -> String {
+        let dot = match self.dot {
+            Dot::NeedsYou => "needs_you",
+            Dot::Urgent => "urgent",
+            Dot::Done => "done",
+        };
+        let pill = self.pill.as_ref().map(|(text, tone)| {
+            let tone = match tone {
+                Tone::Good => "good",
+                Tone::Warn => "warn",
+                Tone::Bad => "bad",
+            };
+            serde_json::json!({"text": text, "tone": tone})
+        });
+        // The desktop plays none for a notification that names none.
+        let (name, file) = match &self.sound {
+            Sound::Play(kind) => (Some(theme_name(*kind)), None),
+            Sound::File(path) => (None, Some(path.to_string_lossy())),
+            Sound::Desktop | Sound::Silent => (None, None),
+        };
+        let v = serde_json::json!({
+            "id": id, "headline": self.headline, "body": self.body, "dot": dot, "pill": pill,
+            "click": self.click.is_some(), "sound_name": name, "sound_file": file,
+        });
+        crate::tray::clean(&v.to_string())
+    }
+}
+
+/// The kinds of notifications by the names the settings window calls them by (`App1.Try`).
+const KINDS: [(Kind, &str); 3] = [(Kind::NeedsYou, "needs_you"), (Kind::Done, "done"), (Kind::Cache, "cache")];
+
+pub fn kind_of(name: &str) -> Option<Kind> {
+    KINDS.iter().find(|(_, n)| *n == name).map(|(kind, _)| *kind)
+}
+
+/// Asks the running Trayward to show a notification of `kind` as its settings say, from the
+/// settings window's program (`tray` is Trayward's name on the bus); whether it could.
+#[cfg(feature = "gtk")]
+pub fn try_out(tray: &str, kind: Kind, title: &str) -> bool {
+    let Some((_, name)) = KINDS.iter().find(|(k, _)| *k == kind) else { return false };
+    let Ok(conn) = Connection::new_session() else { return false };
+    let app = conn.with_proxy(tray, crate::tray::PANEL_PATH, ANSWER_WAIT);
+    app.method_call::<(), _, _, _>(crate::tray::APP, "Try", (*name, title)).is_ok()
+}
+
+/// How long the extension has to say whether it shows a bubble: then the desktop shows it.
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// Shows `popup` as the desktop's notification; `open` opens its link when it's clicked.
+pub fn native(conn: &LocalConnection, popup: Popup, open: fn(&str)) {
+    let text = popup.text();
+    match popup.click {
+        Some(Action::Link(url)) => show_link(popup.headline, text, popup.sound, url, move |url| open(&url)),
+        _ => show(conn, &popup.headline, &text, popup.sound),
+    }
+}
+
+/// Shows `popup` as a bubble next to Trayward in GNOME's top bar, on a thread; as the desktop's
+/// notification when the extension doesn't show it (an older one, Do Not Disturb, full screen).
+pub fn next_to_trayward(id: u32, popup: Popup, open: fn(&str)) {
+    std::thread::spawn(move || {
+        if let Ok(conn) = Connection::new_session() {
+            next_to_trayward_on(&conn, id, popup, open);
+        }
+    });
+}
+
+/// [`next_to_trayward`] on `conn`.
+fn next_to_trayward_on(conn: &Connection, id: u32, popup: Popup, open: fn(&str)) {
+    let shell = conn.with_proxy(SHELL, SHELL_PATH, ANSWER_WAIT);
+    if shell.method_call::<(bool,), _, _, _>(SHELL, "Bubble", (popup.json(id),)).is_ok_and(|(shown,)| shown) {
+        return;
+    }
+    let text = popup.text();
+    match popup.click {
+        Some(Action::Link(url)) => show_link_on(conn, &popup.headline, &text, popup.sound, url, |url| open(&url)),
+        _ => show_once_on(conn, &popup.headline, &text, popup.sound),
+    }
+}
+
 /// The desktop's `Notify` call: Trayward's, a new one (no id to replace), no icon; the summary
 /// plain text for every desktop, the body as the desktop reads it ([`body`]); `actions` as pairs
 /// of a key and its label; shown for the desktop's own time.
@@ -135,13 +272,18 @@ pub fn show(conn: &LocalConnection, summary: &str, body: &str, sound: Sound) {
 /// sound), on a thread.
 pub fn show_once(summary: String, body: String, sound: Sound) {
     std::thread::spawn(move || {
-        let (Ok(conn), Some(call)) = (Connection::new_session(), notify_call(&summary, &body, Vec::new(), sound))
-        else {
-            return;
-        };
-        // Waited for: the connection ends with this thread, and an unsent call with it.
-        let _ = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5));
+        if let Ok(conn) = Connection::new_session() {
+            show_once_on(&conn, &summary, &body, sound);
+        }
     });
+}
+
+/// [`show_once`] on `conn`. Waited for: the connection ends with its thread, and an unsent call
+/// with it.
+fn show_once_on(conn: &Connection, summary: &str, body: &str, sound: Sound) {
+    if let Some(call) = notify_call(summary, body, Vec::new(), sound) {
+        let _ = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5));
+    }
 }
 
 /// Shows a notification that calls `open` with `link` when it's clicked (its default action), as
@@ -292,6 +434,52 @@ mod tests {
         let (member, args) = calls.lock().unwrap()[0].clone();
         assert_eq!(member, "Notify");
         assert!(args.contains("\"ab\"") && args.contains("\"body\"") && args.contains("message-new-instant"), "{args}");
+    }
+
+    /// The bubble when the extension shows it, the desktop's notification when it doesn't: never
+    /// both, never neither.
+    #[test]
+    fn a_bubble_or_else_the_desktops_notification() {
+        use crate::test_bus::{Bus, notifications, wait};
+        use std::sync::{Arc, Mutex};
+        let Some(bus) = Bus::start() else { return };
+        let (_desktop, calls) = notifications(&bus);
+        let conn = bus.connection();
+        let popup = || Popup::new("shop is done", "a <b>", Sound::Play(Kind::Done)).click(Action::Open("s1".into()));
+        // No extension at all.
+        next_to_trayward_on(&conn, 1, popup(), |_| {});
+        assert!(wait(|| calls.lock().unwrap().len() == 1));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        let _shell = bus.serve(SHELL, move |msg, _| {
+            let v: serde_json::Value = serde_json::from_str(msg.read1::<&str>().ok()?).ok()?;
+            let shows = v["id"] == 2;
+            kept.lock().unwrap().push(v);
+            Some(msg.method_return().append1(shows))
+        });
+        next_to_trayward_on(&conn, 2, popup(), |_| {});
+        assert_eq!(calls.lock().unwrap().len(), 1, "shown next to Trayward only");
+        // It can't now (Do Not Disturb).
+        next_to_trayward_on(&conn, 3, popup(), |_| {});
+        assert!(wait(|| calls.lock().unwrap().len() == 2));
+        let sent = asked.lock().unwrap()[0].clone();
+        assert_eq!(
+            (&sent["headline"], &sent["body"], &sent["dot"]),
+            (&"shop is done".into(), &"a <b>".into(), &"done".into())
+        );
+        assert_eq!((&sent["click"], &sent["sound_name"]), (&true.into(), &"complete".into()));
+        assert!(sent["pill"].is_null() && sent["sound_file"].is_null());
+    }
+
+    #[test]
+    fn a_requests_pill_is_part_of_the_desktops_text() {
+        let mut p = Popup::new("!42 Checkout", "shop", Sound::File("/a/b.ogg".into())).dot(Dot::Urgent);
+        p.pill = Some(("Pipeline failed".into(), Tone::Bad));
+        assert_eq!(p.text(), "Pipeline failed · shop");
+        let v: serde_json::Value = serde_json::from_str(&p.json(7)).unwrap();
+        assert_eq!((&v["pill"]["tone"], &v["pill"]["text"]), (&"bad".into(), &"Pipeline failed".into()));
+        assert_eq!((&v["dot"], &v["sound_file"], &v["click"]), (&"urgent".into(), &"/a/b.ogg".into(), &false.into()));
+        assert_eq!((kind_of("cache"), kind_of("loud")), (Some(Kind::Cache), None));
     }
 
     #[test]

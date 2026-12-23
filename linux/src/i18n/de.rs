@@ -293,6 +293,11 @@ pub const DE: Table = &[
     ("A permission or a question the session asks, with its one-time options only", "Eine Berechtigung oder Frage der Sitzung, nur mit ihren einmaligen Optionen"),
     ("Clear the activity log?", "Das Aktivitätsprotokoll leeren?"),
     ("What phones sent, answered and tried so far is forgotten; it can't be brought back.", "Was Handys bisher gesendet, beantwortet und versucht haben, wird vergessen; es lässt sich nicht zurückholen."),
+    // From windows/notifications.rs, where they show:
+    ("Where they show", "Wo sie erscheinen"),
+    ("Next to Trayward needs its GNOME Shell extension", "Neben Trayward braucht dessen GNOME-Shell-Erweiterung"),
+    ("As GNOME's", "Wie die von GNOME"),
+    ("Next to Trayward", "Neben Trayward"),
     // From windows/welcome.rs:
     ("Trayward keeps watch over your AI coding agents from the top bar or the tray: your usage limits at a glance, your sessions one click away, and a notification or a sound when a session needs you or is done. Click it for the details and the settings.", "Trayward behält deine KI-Coding-Agenten von der oberen Leiste oder dem Infobereich aus im Blick: deine Nutzungslimits auf einen Blick, deine Sitzungen einen Klick entfernt, und eine Benachrichtigung oder ein Ton, wenn eine Sitzung dich braucht oder fertig ist. Klick darauf für die Details und die Einstellungen."),
     // From windows/weeks.rs:
