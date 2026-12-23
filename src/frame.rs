@@ -292,7 +292,8 @@ mod tests {
 
     /// A window that opens on a display with another scaling gets the size worked out for it, not
     /// that size scaled once more. With displays of one scaling only, Windows suggests nothing:
-    /// what's suggested is then handed over here.
+    /// what's suggested is then handed over here. Smaller than any screen, which Windows would cut
+    /// them to.
     #[test]
     fn a_window_opens_as_large_as_it_was_asked_to() {
         use windows::Win32::Foundation::{LRESULT, WPARAM};
@@ -301,7 +302,7 @@ mod tests {
             WM_WINDOWPOSCHANGED,
         };
         unsafe extern "system" fn suggests(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-            let suggested = RECT { left: 0, top: 0, right: 640, bottom: 480 };
+            let suggested = RECT { left: 0, top: 0, right: 480, bottom: 400 };
             match msg {
                 WM_DPICHANGED => take_suggested(hwnd, lp),
                 // While it's being placed, as Windows does on the way to another display.
@@ -320,15 +321,15 @@ mod tests {
         };
         // SAFETY: this test's own window gets a procedure of the right kind.
         unsafe { SetWindowLongPtrW(window.0, GWLP_WNDPROC, suggests as *const () as isize) };
-        place(window.0, (10, 10), (1000, 800));
-        assert_eq!(size(), (1000, 800));
+        place(window.0, (10, 10), (600, 500));
+        assert_eq!(size(), (600, 500));
         // Later (dragged to another display) it takes what's suggested; nothing from a message
         // another program made up.
-        let suggested = RECT { left: 0, top: 0, right: 640, bottom: 480 };
+        let suggested = RECT { left: 0, top: 0, right: 480, bottom: 400 };
         for lp in [0, &raw const suggested as isize] {
             // SAFETY: the rectangle lives through the call.
             unsafe { SendMessageW(window.0, WM_DPICHANGED, None, Some(LPARAM(lp))) };
-            assert_eq!(size(), if lp == 0 { (1000, 800) } else { (640, 480) });
+            assert_eq!(size(), if lp == 0 { (600, 500) } else { (480, 400) });
         }
     }
 
