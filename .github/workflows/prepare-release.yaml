@@ -207,7 +207,7 @@ jobs:
             echo
             python scripts/release.py notes "$VERSION"
           } > body.md
-          if gh pr view "$branch" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+          if [ "$(gh pr view "$branch" --json state --jq .state 2>/dev/null)" = OPEN ]; then
             gh pr edit "$branch" --title "$title" --body-file body.md
           else
             gh pr create --base main --head "$branch" --title "$title" --body-file body.md
