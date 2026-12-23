@@ -49,7 +49,7 @@ pub fn draw(c: &Canvas, forge: Forge, x: f32, y: f32, size: f32, pal: &Palette) 
         Forge::GitLab => {
             let (scale, ox, oy) = fit(GITLAB_SIZE);
             for (d, color) in GITLAB {
-                c.fill_path(&parse(d), ox, oy, scale, rgb(color));
+                c.fill_path(&parse(d), ox, oy, scale, if pal.contrast { pal.text } else { rgb(color) });
             }
         }
     }

@@ -535,7 +535,7 @@ pub fn render<'a>(
         let gy = y + (title.height - glyph.height) / 2.0;
         match m.refresh {
             Refresh::Busy(angle) => c.text_rotated(&glyph, rx + 6.0, gy, pal.accent, f32::from(angle)),
-            Refresh::Resting => c.text(&glyph, rx + 6.0, gy, pal.text_dim.with_alpha(0.45)),
+            Refresh::Resting => c.text(&glyph, rx + 6.0, gy, pal.faint(pal.text_dim, 0.45)),
             Refresh::Ready => c.text(&glyph, rx + 6.0, gy, pal.text_dim),
         }
     }
@@ -837,7 +837,7 @@ pub fn render<'a>(
             if list_h > h {
                 let thumb = (h * h / list_h).max(24.0);
                 let top = list_top + (h - thumb) * (scroll / (list_h - h)).clamp(0.0, 1.0);
-                c.fill_round_rect(WIDTH - 6.0, top, 3.0, thumb, 1.5, pal.text_dim.with_alpha(0.45));
+                c.fill_round_rect(WIDTH - 6.0, top, 3.0, thumb, 1.5, pal.faint(pal.text_dim, 0.45));
             }
         }
     }
@@ -1023,6 +1023,10 @@ fn session_row(
     // Archived sessions are faded, unless they need the user; the buttons are not.
     let fade = if row.archived && row.status != Status::NeedsInput { ARCHIVED_OPACITY } else { 1.0 };
     if let Some(c) = hits.canvas {
+        // Under everything else of the row: it's solid with a contrast theme.
+        if row_hovered {
+            c.fill_round_rect(x0, y, w, h, 6.0, pal.row_hover);
+        }
         c.set_opacity(fade);
         // What the user missed, at a glance: a faint red behind a waiting session
         // whose cache runs out (or ran out), a faint green behind one done and not
@@ -1032,7 +1036,7 @@ fn session_row(
                 Missed::Cache => pal.crit,
                 Missed::Done => pal.done,
             };
-            c.fill_round_rect(x0, y, w, h, 6.0, color.with_alpha(0.10));
+            c.fill_round_rect(x0, y, w, h, 6.0, pal.wash(color, 0.10));
         }
     }
 
@@ -1060,7 +1064,7 @@ fn session_row(
         }
         if let Some(c) = hits.canvas {
             let color = checks_color(pal, ch.checks, ch.merged);
-            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, color.with_alpha(if hovered { 0.26 } else { 0.14 }));
+            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(color, if hovered { 0.26 } else { 0.14 }));
             c.text(&t, pill_x + 6.0, line_y + 2.0, color);
         }
         pill_x += w + 6.0;
@@ -1076,7 +1080,7 @@ fn session_row(
         let (w, h) = (t.width + 12.0, t.height + 4.0);
         if let Some(c) = hits.canvas {
             let color = if fill.soon { pal.crit } else { pal.warn };
-            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, color.with_alpha(0.14));
+            c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(color, 0.14));
             c.text(&t, pill_x + 6.0, line_y + 2.0, color);
         }
         pill_x += w + 6.0;
@@ -1098,7 +1102,7 @@ fn session_row(
         if let Some(t) = &agents {
             let (w, h) = (t.width + 10.0, t.height + 2.0);
             let x = x_end - AGENTS_GAP - w;
-            c.fill_round_rect(x, mid - h / 2.0, w, h, h / 2.0, pal.working.with_alpha(0.16));
+            c.fill_round_rect(x, mid - h / 2.0, w, h, h / 2.0, pal.wash(pal.working, 0.16));
             c.text(t, x + 5.0, mid - t.height / 2.0, pal.working);
         }
     };
@@ -1108,15 +1112,8 @@ fn session_row(
         .transpose()?;
     if let (Some(c), Some(t)) = (hits.canvas, &watch) {
         let (w, h) = (t.width + 12.0, t.height + 4.0);
-        c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.working.with_alpha(0.14));
+        c.fill_round_rect(pill_x, line_y, w, h, h / 2.0, pal.wash(pal.working, 0.14));
         c.text(t, pill_x + 6.0, line_y + 2.0, pal.working);
-    }
-    if let Some(c) = hits.canvas {
-        if row_hovered {
-            c.set_opacity(1.0);
-            c.fill_round_rect(x0, y, w, h, 6.0, pal.row_hover);
-            c.set_opacity(fade);
-        }
     }
     let color = pal.status(row.status);
     let dot = |c: &Canvas, cy: f32| match row.status {
@@ -1128,7 +1125,7 @@ fn session_row(
     let status_color = match row.status {
         Status::Idle => pal.text_dim,
         Status::NeedsInput if row.urgent => pal.crit,
-        Status::Done if row.seen => color.with_alpha(0.75),
+        Status::Done if row.seen => pal.faint(color, 0.75),
         _ => color,
     };
     // Prompt cache timer, a clock and the time left like in the Claude Code
@@ -1140,7 +1137,7 @@ fn session_row(
             let warn = left <= CACHE_WARN_SECS;
             Some((cache_time(left), warn, if warn { pal.crit } else { pal.text_dim }))
         }
-        Some(_) if !compact => Some((t("expired").to_string(), false, pal.warn.with_alpha(0.65))),
+        Some(_) if !compact => Some((t("expired").to_string(), false, pal.faint(pal.warn, 0.65))),
         _ => None,
     };
     let cache = cache.map(|(t, warn, color)| g.text(&t, 12.0, NORMAL, None).map(|t| (t, warn, color))).transpose()?;
@@ -1156,7 +1153,7 @@ fn session_row(
                     w + 8.0,
                     t.height + 2.0,
                     4.0,
-                    pal.crit.with_alpha(0.10 + 0.25 * pulse),
+                    pal.wash(pal.crit, 0.10 + 0.25 * pulse),
                 );
             }
             c.clock(x + CLOCK / 2.0, y + t.height / 2.0, CLOCK / 2.0 - 0.5, color);
@@ -1171,7 +1168,7 @@ fn session_row(
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
         if let Some(t) = &tag {
             let (w, h) = (t.width + 10.0, t.height + 2.0);
-            c.stroke_round_rect(x + 0.5, mid - h / 2.0, w - 1.0, h, h / 2.0, 1.0, pal.text_dim.with_alpha(0.6));
+            c.stroke_round_rect(x + 0.5, mid - h / 2.0, w - 1.0, h, h / 2.0, 1.0, pal.faint(pal.text_dim, 0.6));
             c.text(t, x + 5.0, mid - t.height / 2.0, pal.text_dim);
         }
     };
@@ -1240,7 +1237,7 @@ fn session_row(
             // statistics purple, pin blue (a pinned session's pin stays blue).
             let button = |t: &gfx::Text, x: f32, hovered: bool, color: crate::theme::Color, on: bool| {
                 if hovered {
-                    c.fill_round_rect(x, y + 4.0, close_w, h - 8.0, 4.0, color.with_alpha(0.16));
+                    c.fill_round_rect(x, y + 4.0, close_w, h - 8.0, 4.0, pal.wash(color, 0.16));
                 }
                 let ink = if hovered || on { color } else { pal.text_dim };
                 c.text(t, x + (close_w - t.width) / 2.0, y + (h - t.height) / 2.0, ink);
@@ -1390,7 +1387,7 @@ fn week_bar(
         if let Some(c) = c {
             c.fill_round_rect(x, y, w.max(H), H, H / 2.0, pal.track);
             if ghosts[i] > 0.0 {
-                c.fill_round_rect(x, y, (w * ghosts[i]).max(H), H, H / 2.0, pal.accent.with_alpha(0.22));
+                c.fill_round_rect(x, y, (w * ghosts[i]).max(H), H, H / 2.0, pal.wash(pal.accent, 0.22));
             }
             let fill_color = ink(pal, day_tone(plan, i));
             let fill = fills[i].clamp(0.0, 1.0);
@@ -1469,7 +1466,8 @@ fn draw_tip(g: &gfx::Gfx, c: &Canvas, pal: &Palette, tip: &Tip, bottom: f32) -> 
     let y = if tip.y + h > bottom - 4.0 { (tip.above - h - 2.0).max(4.0) } else { tip.y };
     let x = tip.x;
     let left = (x - w / 2.0).clamp(PAD / 2.0, (WIDTH - PAD / 2.0 - w).max(PAD / 2.0));
-    c.fill_round_rect(left, y + 2.0, w, h, 6.0, crate::theme::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
+    let shadow = crate::theme::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    c.fill_round_rect(left, y + 2.0, w, h, 6.0, pal.wash(shadow, 0.25));
     c.fill_round_rect(left, y, w, h, 6.0, pal.card_hover);
     c.stroke_round_rect(left + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.0));
     c.text(&title, left + 10.0, y + 7.0, pal.text);
@@ -2479,6 +2477,41 @@ mod tests {
             let days = l.hits.iter().filter(|h| matches!(h.action, Action::Day(_))).count();
             assert!(days >= 6, "{days}");
         }
+    }
+
+    /// Pointing at a row covers none of it, also with a contrast theme, whose hover is solid.
+    #[test]
+    fn a_hovered_row_shows_its_request_with_a_contrast_theme() {
+        let pixels = |m: &Model, hover| {
+            let laid = render(None, m, hover, None, &View::default()).unwrap();
+            gfx::testing::offscreen(WIDTH as i32, laid.height.ceil() as i32, 96.0, |c| {
+                render(Some(c), m, hover, None, &View::default()).unwrap();
+            })
+            .unwrap()
+        };
+        let mut other = full();
+        for row in &mut other.sessions {
+            if let Some(ch) = &mut row.change {
+                ch.text = ch.text.chars().rev().collect();
+            }
+        }
+        let l = render(None, &full(), None, None, &View::default()).unwrap();
+        let row = l.hits.iter().position(|h| matches!(&h.action, Action::Session(_))).unwrap();
+        let hover = Some((row, l.hits[row].tag));
+        // Only this row's request can differ: the others' are the same.
+        let id = |a: &Action| if let Action::Session(id) = a { id.clone() } else { String::new() };
+        let own = id(&l.hits[row].action);
+        for (row, was) in other.sessions.iter_mut().zip(full().sessions) {
+            if row.id != own {
+                *row = was;
+            }
+        }
+        assert_ne!(other.sessions, full().sessions, "the row has a request");
+        assert_ne!(pixels(&full(), hover), pixels(&other, hover));
+        theme::with_contrast(|| {
+            assert_ne!(pixels(&full(), hover), pixels(&full(), None), "the hover shows");
+            assert_ne!(pixels(&full(), hover), pixels(&other, hover), "and the request on it");
+        });
     }
 
     #[test]

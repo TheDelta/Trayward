@@ -117,7 +117,7 @@ impl Ctx<'_, '_> {
             // Inline code on a light background of its own.
             for &(start, len) in &s.code {
                 for (rx, ry, rw, rh) in t.ranges(start, len) {
-                    c.fill_round_rect(x + rx - 2.0, y + ry, rw + 4.0, rh, 3.0, self.pal.text.with_alpha(0.08));
+                    c.fill_round_rect(x + rx - 2.0, y + ry, rw + 4.0, rh, 3.0, self.pal.wash(self.pal.text, 0.08));
                 }
             }
             let mut colored: Vec<(u32, u32, Color)> =
@@ -159,7 +159,7 @@ impl Ctx<'_, '_> {
         let label_h = label.as_ref().map_or(0.0, |l| l.height + 2.0);
         let h = 6.0 + label_h + t.height + 6.0;
         if let Some(c) = self.c {
-            c.fill_round_rect(x, y, w, h, 6.0, self.pal.text.with_alpha(0.06));
+            c.fill_round_rect(x, y, w, h, 6.0, self.pal.wash(self.pal.text, 0.06));
             c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, self.pal.divider);
             if let Some(l) = &label {
                 c.text(l, x + CODE_PAD, y + 6.0, self.pal.text_dim);
@@ -199,7 +199,7 @@ impl Ctx<'_, '_> {
             let row_h = cells.iter().map(|t| t.height).fold(0.0, f32::max) + 8.0;
             if let Some(c) = self.c {
                 if r == 0 {
-                    c.fill_rect(x, row_y, table_w, row_h, self.pal.text.with_alpha(0.05));
+                    c.fill_rect(x, row_y, table_w, row_h, self.pal.wash(self.pal.text, 0.05));
                 } else {
                     c.fill_rect(x, row_y, table_w, 1.0, self.pal.divider);
                 }

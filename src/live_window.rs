@@ -327,7 +327,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             bx += bw + 8.0;
         }
         if let Some(c) = c {
-            c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.needs_input.with_alpha(0.16));
+            c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.wash(pal.needs_input, 0.16));
             c.fill_round_rect(PAD, y, 4.0, bh, 2.0, pal.needs_input);
             let tx = PAD + INSET + 14.0;
             c.fill_circle(PAD + INSET + 4.0, y + 10.0 + first.height / 2.0, 4.0, pal.needs_input);
@@ -397,7 +397,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
                 let eh = 8.0 + caption.height + 4.0 + body_h + 10.0;
                 if let Some(c) = canvas(eh) {
                     if prompt {
-                        c.fill_round_rect(x0, top, ew, eh, 8.0, pal.accent.with_alpha(0.12));
+                        c.fill_round_rect(x0, top, ew, eh, 8.0, pal.wash(pal.accent, 0.12));
                     }
                     c.text(&caption, x0 + INSET, top + 8.0, if prompt { pal.accent } else { pal.text_dim });
                     if let Some(time) = &time {
@@ -509,7 +509,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         let over = hovered(&hits);
         hits.push(Hit::new(nx, ny, nw, nh, Action::End, false).named(t("New below")));
         if let Some(c) = c {
-            let face = if over { pal.accent.with_alpha(0.85) } else { pal.accent };
+            let face = if over { pal.faint(pal.accent, 0.85) } else { pal.accent };
             c.fill_round_rect(nx, ny, nw, nh, nh / 2.0, face);
             c.text(&arrow, nx + 12.0, ny + (nh - arrow.height) / 2.0 + 1.0, pal.on_accent);
             c.text(&label, nx + 12.0 + arrow.width + 6.0, ny + (nh - label.height) / 2.0, pal.on_accent);
@@ -525,7 +525,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             let track = view - 16.0;
             let thumb = (track * view / content_h).max(40.0).min(track);
             let top = list_top + 8.0 + (track - thumb) * (v.scroll / (content_h - view)).clamp(0.0, 1.0);
-            c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.text_dim.with_alpha(0.45));
+            c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.faint(pal.text_dim, 0.45));
         }
     }
     // The link under the mouse: its address, over everything, below the mouse (above it
@@ -1043,27 +1043,31 @@ mod tests {
             (model(Status::Done, None), Snapshot { found: Found::Missing, ..Snapshot::default() }),
             (model(Status::Done, None), Snapshot { found: Found::Read, ..Snapshot::default() }),
         ];
-        for (m, f) in cases {
+        for (m, f) in &cases {
+            theme::with_contrast(|| drawn_as_laid_out(m, f, true));
             for dark in [false, true] {
-                for (size, scale) in [((WIDTH, HEIGHT), 1.0), ((MIN_W, MIN_H), 1.5)] {
-                    let m = Model { dark, ..m.clone() };
-                    let mut w = window(m, f.clone());
-                    w.size = size;
-                    w.unseen = true;
-                    w.relayout();
-                    let v = w.view().unwrap();
-                    let (pw, ph) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
-                    let mut drawn = None;
-                    let px =
-                        gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
-                    assert!(gfx::testing::drew(&px));
-                    let drawn = drawn.unwrap();
-                    let actions = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), h.y)).collect::<Vec<_>>();
-                    assert_eq!(actions(&drawn), actions(&w.layout), "drawing pushes what layout does");
-                    // Everything fits across.
-                    assert!(w.layout.hits.iter().all(|h| h.x >= 0.0 && h.x + h.w <= size.0 + 0.5));
-                }
+                drawn_as_laid_out(m, f, dark);
             }
+        }
+    }
+
+    fn drawn_as_laid_out(m: &Model, f: &Snapshot, dark: bool) {
+        for (size, scale) in [((WIDTH, HEIGHT), 1.0), ((MIN_W, MIN_H), 1.5)] {
+            let m = Model { dark, ..m.clone() };
+            let mut w = window(m, f.clone());
+            w.size = size;
+            w.unseen = true;
+            w.relayout();
+            let v = w.view().unwrap();
+            let (pw, ph) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+            let mut drawn = None;
+            let px = gfx::testing::offscreen(pw, ph, 96.0 * scale, |c| drawn = render(Some(c), &v).ok()).unwrap();
+            assert!(gfx::testing::drew(&px));
+            let drawn = drawn.unwrap();
+            let actions = |l: &Layout| l.hits.iter().map(|h| (h.action.clone(), h.y)).collect::<Vec<_>>();
+            assert_eq!(actions(&drawn), actions(&w.layout), "drawing pushes what layout does");
+            // Everything fits across.
+            assert!(w.layout.hits.iter().all(|h| h.x >= 0.0 && h.x + h.w <= size.0 + 0.5));
         }
     }
 

@@ -113,7 +113,7 @@ pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &Session
         let tag = ui.text(t("archived"), 10.5, false, None)?;
         tag_w = tag.width + 14.0;
         let tx = x + 10.0 + text_w - tag_w;
-        c.fill_round_rect(tx, y + 8.0, tag.width + 10.0, tag.height + 2.0, 4.0, pal.track.with_alpha(0.6));
+        c.fill_round_rect(tx, y + 8.0, tag.width + 10.0, tag.height + 2.0, 4.0, pal.wash(pal.track, 0.6));
         c.text(&tag, tx + 5.0, y + 9.0, pal.text_dim);
     }
     let title = ui.text(&s.title, 13.0, true, Some(text_w - tag_w))?;

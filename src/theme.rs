@@ -95,6 +95,8 @@ pub struct Palette {
     pub button: Color,
     pub button_hover: Color,
     pub button_text: Color,
+    /// A contrast theme's colours: nothing see-through (see [`Palette::faint`], [`Palette::wash`]).
+    pub contrast: bool,
 }
 
 pub const DARK: Palette = Palette {
@@ -128,6 +130,7 @@ pub const DARK: Palette = Palette {
     button: rgba(0xFFFFFF, 0.06 * 1.6),
     button_hover: rgba(0xFFFFFF, 0.06 * 2.6),
     button_text: rgb(0xFFFFFF),
+    contrast: false,
 };
 
 pub const LIGHT: Palette = Palette {
@@ -160,6 +163,7 @@ pub const LIGHT: Palette = Palette {
     button: rgba(0x000000, 0.04 * 1.6),
     button_hover: rgba(0x000000, 0.04 * 2.6),
     button_text: rgb(0x1A1A1A),
+    contrast: false,
 };
 
 /// The colours to draw with: the contrast theme's while one is on, else dark or light.
@@ -177,6 +181,18 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 impl Palette {
+    /// `color` faded to `a`, for text and lines; whole with a contrast theme, where faded
+    /// text would be too weak.
+    pub fn faint(&self, color: Color, a: f32) -> Color {
+        if self.contrast { color } else { color.with_alpha(a) }
+    }
+
+    /// `color` as a see-through background; nothing with a contrast theme, whose text only
+    /// reads on its own background.
+    pub fn wash(&self, color: Color, a: f32) -> Color {
+        color.with_alpha(if self.contrast { 0.0 } else { a })
+    }
+
     /// Bar/number colour for a used percentage: normal, warning from 80 %, critical from 95 %
     /// (`usage::Level`, which the Linux icon follows too).
     pub fn level(&self, used: f64) -> Color {
@@ -284,6 +300,7 @@ pub fn contrast_palette(s: &SystemColors) -> Palette {
         button: s.button,
         button_hover,
         button_text: s.button_text,
+        contrast: true,
     }
 }
 
@@ -335,7 +352,25 @@ struct Contrast {
 /// changed), read by every [`palette`]. Tests never set it.
 static CONTRAST: RwLock<Option<Contrast>> = RwLock::new(None);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_CONTRAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as if a contrast theme (Night sky) was on, for this thread only.
+#[cfg(test)]
+pub fn with_contrast<T>(f: impl FnOnce() -> T) -> T {
+    TEST_CONTRAST.with(|c| c.set(true));
+    let done = f();
+    TEST_CONTRAST.with(|c| c.set(false));
+    done
+}
+
 fn contrast_theme() -> Option<Contrast> {
+    #[cfg(test)]
+    if TEST_CONTRAST.with(std::cell::Cell::get) {
+        return Some(Contrast { palette: contrast_palette(&tests::NIGHT_SKY), dark: true });
+    }
     // Nothing panics while it's held; if something did, the value is still whole.
     match CONTRAST.read() {
         Ok(c) => *c,
@@ -460,8 +495,18 @@ mod tests {
         }
     }
 
+    /// With a contrast theme nothing is see-through: text keeps its colour, a wash goes.
+    #[test]
+    fn a_contrast_theme_fades_nothing() {
+        let pal = with_contrast(|| palette(false));
+        assert!(pal.contrast);
+        assert_eq!(pal.faint(pal.warn, 0.65), pal.warn);
+        assert_eq!(pal.wash(pal.crit, 0.1).a, 0.0);
+        assert_eq!((DARK.faint(DARK.warn, 0.65).a, DARK.wash(DARK.crit, 0.1).a), (0.65, 0.1));
+    }
+
     /// Windows 11's "Night sky" and "Desert" contrast themes.
-    const NIGHT_SKY: SystemColors = SystemColors {
+    pub(super) const NIGHT_SKY: SystemColors = SystemColors {
         window: rgb(0x000000),
         window_text: rgb(0xFFFFFF),
         highlight: rgb(0xD6B4FD),
