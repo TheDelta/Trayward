@@ -15,7 +15,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetClientRect, WINDOW_EX_STYLE, WINDOW_STYLE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GetClientRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE,
+};
 use windows::core::BOOL;
 
 /// Pixels per DIP at `dpi`; never below 1.
@@ -95,6 +97,35 @@ pub fn centred(work: &RECT, w: i32, h: i32) -> (i32, i32) {
     let x = (work.left + ((work.right - work.left) - w) / 2).max(work.left);
     let y = (work.top + ((work.bottom - work.top) - h) / 2).max(work.top);
     (x, y)
+}
+
+thread_local! {
+    /// [`place`] is moving a window.
+    static PLACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Puts a window that opens at (`x`, `y`), `w` × `h` pixels: a size worked out for the display
+/// it goes to. Coming from a display with another scaling, Windows suggests a size of its own
+/// meanwhile (WM_DPICHANGED), scaled once more: [`take_suggested`] leaves that one out.
+pub fn place(hwnd: HWND, (x, y): (i32, i32), (w, h): (i32, i32)) {
+    PLACING.set(true);
+    // SAFETY: our own window.
+    let _ = unsafe { SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+    PLACING.set(false);
+}
+
+/// WM_DPICHANGED (`lp` is its lParam): the window takes the rectangle Windows suggests; none when
+/// another program posted the message, or while [`place`] gives the window its size.
+pub fn take_suggested(hwnd: HWND, lp: LPARAM) {
+    if lp.0 == 0 || PLACING.get() {
+        return;
+    }
+    // SAFETY: for WM_DPICHANGED, lParam (not null) points to the suggested window rectangle.
+    let r = unsafe { &*(lp.0 as *const RECT) };
+    // SAFETY: our own window.
+    let _ = unsafe {
+        SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)
+    };
 }
 
 /// Handles WM_PAINT: fills the client area with `background` and draws on it, at
@@ -257,6 +288,49 @@ mod tests {
         paint_nothing(hidden.0);
         paint(hidden.0, 1.0, crate::theme::palette(false).window, |_| {});
         assert!(!testing::shown(hidden.0));
+    }
+
+    /// A window that opens on a display with another scaling gets the size worked out for it, not
+    /// that size scaled once more. With displays of one scaling only, Windows suggests nothing:
+    /// what's suggested is then handed over here. Smaller than any screen, which Windows would cut
+    /// them to.
+    #[test]
+    fn a_window_opens_as_large_as_it_was_asked_to() {
+        use windows::Win32::Foundation::{LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DefWindowProcW, GWLP_WNDPROC, GetWindowRect, SendMessageW, SetWindowLongPtrW, WM_DPICHANGED,
+            WM_WINDOWPOSCHANGED,
+        };
+        unsafe extern "system" fn suggests(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            let suggested = RECT { left: 0, top: 0, right: 480, bottom: 400 };
+            match msg {
+                WM_DPICHANGED => take_suggested(hwnd, lp),
+                // While it's being placed, as Windows does on the way to another display.
+                WM_WINDOWPOSCHANGED if PLACING.get() => take_suggested(hwnd, LPARAM(&raw const suggested as isize)),
+                _ => {}
+            }
+            // SAFETY: the message as Windows sent it, to Windows' default procedure.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        let window = testing::hidden();
+        let size = || {
+            let mut r = RECT::default();
+            // SAFETY: a plain query with a valid out-pointer.
+            unsafe { GetWindowRect(window.0, &mut r) }.unwrap();
+            (r.right - r.left, r.bottom - r.top)
+        };
+        // SAFETY: this test's own window gets a procedure of the right kind.
+        unsafe { SetWindowLongPtrW(window.0, GWLP_WNDPROC, suggests as *const () as isize) };
+        place(window.0, (10, 10), (600, 500));
+        assert_eq!(size(), (600, 500));
+        // Later (dragged to another display) it takes what's suggested; nothing from a message
+        // another program made up.
+        let suggested = RECT { left: 0, top: 0, right: 480, bottom: 400 };
+        for lp in [0, &raw const suggested as isize] {
+            // SAFETY: the rectangle lives through the call.
+            unsafe { SendMessageW(window.0, WM_DPICHANGED, None, Some(LPARAM(lp))) };
+            assert_eq!(size(), if lp == 0 { (600, 500) } else { (480, 400) });
+        }
     }
 
     #[test]

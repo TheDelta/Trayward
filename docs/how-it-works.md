@@ -317,6 +317,7 @@ each moment: over a range with a clock change, a day still starts at its own mid
 - **Files:** every file read or changed, with edits, lines written and replaced, reads and when.
   A call that failed, was declined or was blocked counts as no change and no read.
 - **All sessions:** every transcript, including past sessions and ones archived in the extension.
+  The sessions tile of a period opens the list of that period's.
 - **Storage:** the size of each of Claude Code's folders and of each project's transcripts.
 
 Main numbers of the overview are compared with as long a time right before (today with yesterday

@@ -210,7 +210,7 @@ const HOURS: usize = 36;
 
 /// What the session itself wrote per hour, its active hours only.
 fn hours(d: &SessionData) -> Option<adw::PreferencesGroup> {
-    let all: Vec<_> = stats::hourly(&d.stats).into_iter().collect();
+    let all: Vec<_> = stats::hourly(&d.stats, &trayward_core::timefmt::offsets()).into_iter().collect();
     let shown = all.get(all.len().saturating_sub(HOURS)..)?;
     let (first, last) = (shown.first()?, shown.last()?);
     let group = statistics::group(t("Tokens written per hour"));

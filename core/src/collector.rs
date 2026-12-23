@@ -2,6 +2,8 @@
 //! reading files (some of them over the slow WSL share): the session lists of
 //! this PC and of running WSL distributions, transcripts, and the names of
 //! VS Code windows. The app asks for a pass ([`Request`]) and gets a [`Snapshot`].
+//! WSL is read on a thread of its own (`Wsl`): its share can hang, and the sessions on
+//! this PC don't wait for it.
 
 use crate::registry::{self, Source};
 use crate::sessions::Listed;
@@ -9,7 +11,7 @@ use crate::transcripts::{Scanner, Stats};
 use crate::vscode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 /// A session the app already knows (e.g. from hooks), so its transcript is
@@ -57,13 +59,16 @@ const WSL_EVERY: Duration = Duration::from_secs(15);
 /// distribution about 15 seconds after its last process ended, and looking into
 /// its files counts as use: read every pass, an unused one would never stop.
 const WSL_QUIET_EVERY: Duration = Duration::from_secs(30);
+/// How long a pass waits for what WSL's thread reads. What comes later is in the next one.
+const WSL_WAIT: Duration = Duration::from_secs(5);
 /// How long a transcript that wasn't found in any config folder isn't looked for.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long a window name is reused before reading settings again.
 const NAME_TTL: Duration = Duration::from_secs(30);
 
 struct Collector {
-    config_dir: PathBuf,
+    /// This PC's config folder; none for WSL's own collector, which reads nothing else.
+    config_dir: Option<PathBuf>,
     scanner: Scanner,
     wsl_checked: Option<Instant>,
     wsl_sources: Vec<Source>,
@@ -84,9 +89,9 @@ struct Collector {
 }
 
 impl Collector {
-    fn new(config_dir: &Path) -> Self {
+    fn new(config_dir: Option<&Path>) -> Self {
         Collector {
-            config_dir: config_dir.to_path_buf(),
+            config_dir: config_dir.map(Path::to_path_buf),
             scanner: Scanner::default(),
             wsl_checked: None,
             wsl_sources: Vec::new(),
@@ -107,7 +112,7 @@ impl Collector {
     /// this pass doesn't read.
     fn configs_for(&self, distro: Option<&str>) -> Vec<PathBuf> {
         match distro {
-            None => vec![self.config_dir.clone()],
+            None => self.config_dir.iter().cloned().collect(),
             Some(d) if !self.wsl_now.iter().any(|n| n == d) => Vec::new(),
             Some(d) => self
                 .wsl_sources
@@ -246,14 +251,24 @@ impl Collector {
         Some((Some(reading), check))
     }
 
+    /// A pass; `forget`: every transcript is read anew.
+    fn pass_anew(&mut self, req: &Request, forget: bool) -> Snapshot {
+        if forget {
+            self.scanner = Scanner::default();
+        }
+        self.pass(req)
+    }
+
     fn pass(&mut self, req: &Request) -> Snapshot {
         let mut vscode_exe = None;
         let mut archived = None;
         let due = req.force || self.wsl_checked.is_none_or(|t| t.elapsed() >= WSL_EVERY);
         if due {
-            // (Not in the demo: it shows nothing of the user's, not even which VS Code runs.)
-            vscode_exe = (!crate::demo::active()).then(vscode::running_exe).flatten();
-            archived = crate::vscode_state::archived_sessions();
+            if self.config_dir.is_some() {
+                // (Not in the demo: it shows nothing of the user's, not even which VS Code runs.)
+                vscode_exe = (!crate::demo::active()).then(vscode::running_exe).flatten();
+                archived = crate::vscode_state::archived_sessions();
+            }
             self.wsl_checked = Some(Instant::now());
         }
         // The demo reads nothing of the user's, whatever is switched on in it.
@@ -301,9 +316,9 @@ impl Collector {
         archived: Option<std::collections::HashSet<String>>,
     ) -> Snapshot {
         let known = &req.known;
-        let windows = Source { distro: None, config_dir: self.config_dir.clone() };
+        let here = self.config_dir.clone().map(|config_dir| Source { distro: None, config_dir });
         let listed_at_ms = crate::os::now_ms();
-        let mut listed = registry::list(&windows).unwrap_or_default();
+        let mut listed = here.and_then(|s| registry::list(&s)).unwrap_or_default();
         let mut scanned: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         for source in &self.wsl_sources {
@@ -364,7 +379,7 @@ impl Collector {
         }
         self.reported_names.retain(|id, _| targets.iter().any(|(t, _, _)| t == id));
 
-        let (gpg, gpg_check) = self.gpg_pass(req, known);
+        let (gpg, gpg_check) = if self.config_dir.is_some() { self.gpg_pass(req, known) } else { (None, None) };
         Snapshot {
             listed,
             listed_at_ms,
@@ -390,8 +405,80 @@ fn look_now(last: Option<(Duration, bool)>, known_there: bool) -> bool {
     }
 }
 
+/// WSL's collector on its thread, as the passes see it.
+struct Wsl {
+    ask: Sender<(Request, bool)>,
+    got: Receiver<Snapshot>,
+    /// Asked, and not answered yet.
+    busy: bool,
+    /// Wanted of the next pass it does: look for distributions right away, and read every
+    /// transcript anew. (Kept while it's busy.)
+    force: bool,
+    forget: bool,
+    /// The distributions that ran when it last answered.
+    running: Vec<String>,
+}
+
+impl Wsl {
+    /// Its thread; `pass` reads WSL (the tests' own takes as long as they like).
+    fn spawn(mut pass: impl FnMut(&Request, bool) -> Snapshot + Send + 'static) -> Wsl {
+        let (ask, asked) = channel::<(Request, bool)>();
+        let (answer, got) = channel();
+        std::thread::spawn(move || {
+            while let Ok((req, forget)) = asked.recv() {
+                if answer.send(pass(&req, forget)).is_err() {
+                    return;
+                }
+            }
+        });
+        Wsl { ask, got, busy: false, force: false, forget: false, running: Vec::new() }
+    }
+
+    /// Asks for a pass, unless the last one still runs; returns that one's answer if it came late.
+    fn start(&mut self, req: &Request, forget: bool) -> Option<Snapshot> {
+        self.force |= req.force;
+        self.forget |= forget;
+        let mut late = if self.busy { self.got.try_recv().ok() } else { None };
+        self.busy &= late.is_none();
+        if let Some(late) = late.as_mut().filter(|_| self.forget) {
+            // Read anew in this pass: the app dropped what it had.
+            late.stats.clear();
+        }
+        if !self.busy {
+            let known = req.known.iter().filter(|k| k.distro.is_some()).cloned().collect();
+            let req = Request { known, force: self.force, gpg: false, ..*req };
+            self.busy = self.ask.send((req, self.forget)).is_ok();
+            (self.force, self.forget) = (false, false);
+        }
+        late
+    }
+
+    /// Adds what WSL has to `snapshot`, this PC's: the answer to this pass if it comes within
+    /// `wait`, else the `late` one of the pass before. With neither, its sessions stay as they are
+    /// (a distribution that runs and wasn't read says nothing about them).
+    fn join(&mut self, snapshot: &mut Snapshot, late: Option<Snapshot>, wsl: bool, wait: Duration) {
+        let now = if self.busy { self.got.recv_timeout(wait).ok() } else { None };
+        self.busy &= now.is_none();
+        let lists_now = now.is_some();
+        for (part, lists) in [(late, !lists_now), (now, true)] {
+            let Some(part) = part else { continue };
+            // What changed is told once: from both of them.
+            snapshot.stats.extend(part.stats);
+            snapshot.workspaces.extend(part.workspaces);
+            self.running = part.wsl_running;
+            if lists && wsl {
+                snapshot.listed.extend(part.listed);
+                snapshot.listed_at_ms = snapshot.listed_at_ms.min(part.listed_at_ms);
+                snapshot.wsl_scanned = part.wsl_scanned;
+            }
+        }
+        snapshot.wsl_running = if wsl { self.running.clone() } else { Vec::new() };
+    }
+}
+
 /// A request to the collector: the sessions the app knows, and whether to
 /// look for WSL distributions right away (manual refresh).
+#[derive(Clone)]
 pub struct Request {
     pub known: Vec<Known>,
     pub force: bool,
@@ -418,17 +505,38 @@ fn newest(first: Request, waiting: impl Iterator<Item = Request>) -> (Request, b
 /// Starts the collector. Each request triggers a pass whose [`Snapshot`] goes to `send`.
 pub fn spawn(config_dir: &Path, send: impl Fn(Snapshot) + Send + 'static) -> Sender<Request> {
     let (tx, rx) = channel::<Request>();
-    let mut c = Collector::new(config_dir);
+    let mut c = Collector::new(Some(config_dir));
     std::thread::spawn(move || {
+        // From the first time WSL is read.
+        let mut wsl: Option<Wsl> = None;
         while let Ok(first) = rx.recv() {
             let (req, forget) = newest(first, rx.try_iter());
-            if forget {
-                c.scanner = Scanner::default();
+            if req.wsl && wsl.is_none() {
+                let mut there = Collector::new(None);
+                wsl = Some(Wsl::spawn(move |req, forget| there.pass_anew(req, forget)));
             }
-            send(c.pass(&req));
+            send(both(&mut wsl, &req, forget, WSL_WAIT, |req| c.pass_anew(req, forget)));
         }
     });
     tx
+}
+
+/// A pass over this PC (`here`) and, at the same time, over WSL.
+fn both(
+    wsl: &mut Option<Wsl>,
+    req: &Request,
+    forget: bool,
+    wait: Duration,
+    here: impl FnOnce(&Request) -> Snapshot,
+) -> Snapshot {
+    let late = wsl.as_mut().and_then(|w| w.start(req, forget));
+    let known = req.known.iter().filter(|k| k.distro.is_none()).cloned().collect();
+    let mut snapshot = here(&Request { known, wsl: false, ..*req });
+    if let Some(w) = wsl {
+        // Switched off, there's nothing to wait for.
+        w.join(&mut snapshot, late, req.wsl, if req.wsl { wait } else { Duration::ZERO });
+    }
+    snapshot
 }
 
 #[cfg(test)]
@@ -478,7 +586,7 @@ mod tests {
         let dir = TempDir::new("configs");
         let windows = dir.0.join("windows");
         let (root, user) = (dir.0.join("root"), dir.0.join("user"));
-        let mut c = Collector::new(&windows);
+        let mut c = Collector::new(Some(&windows));
         c.wsl_sources = vec![
             Source { distro: Some("Ubuntu".into()), config_dir: root.clone() },
             Source { distro: Some("Ubuntu".into()), config_dir: user.clone() },
@@ -513,7 +621,7 @@ mod tests {
 
     #[test]
     fn looks_into_a_distribution_while_it_has_sessions() {
-        let mut c = Collector::new(Path::new("nowhere"));
+        let mut c = Collector::new(Some(Path::new("nowhere")));
         assert!(c.looks_into("Ubuntu", &[]));
         c.wsl_looked.insert("Ubuntu".into(), (Instant::now(), false));
         assert!(!c.looks_into("Ubuntu", &[known("x", Some("Debian")), known("y", None)]));
@@ -533,7 +641,7 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let lock = serde_json::json!({ "pid": std::process::id(), "workspaceFolders": [app.display().to_string()] });
         std::fs::write(config.join("ide").join("1.lock"), lock.to_string()).unwrap();
-        let mut c = Collector::new(&config);
+        let mut c = Collector::new(Some(&config));
         let cwd = app.join("src").display().to_string();
         assert_eq!(c.window_name(None, &cwd, || None).as_deref(), Some("my-app"));
         assert_eq!(c.window_name(None, &cwd, || Some("🧩 ${rootName}".into())).as_deref(), Some("my-app"), "kept");
@@ -550,7 +658,7 @@ mod tests {
     /// The GPG key timer: nothing is run again before it's due.
     #[test]
     fn asks_about_the_gpg_key_only_when_due() {
-        let mut c = Collector::new(Path::new("nowhere"));
+        let mut c = Collector::new(Some(Path::new("nowhere")));
         let req = |gpg, force| Request { known: Vec::new(), force, transcripts: false, wsl: false, gpg };
         // Off, looked up a moment ago.
         c.gpg_found = Some(Instant::now());
@@ -589,7 +697,7 @@ mod tests {
         let empty = dir.0.join("empty-list");
         std::fs::create_dir_all(empty.join("sessions")).unwrap();
 
-        let mut c = Collector::new(&config);
+        let mut c = Collector::new(Some(&config));
         c.wsl_sources = vec![
             Source { distro: Some("Ubuntu".into()), config_dir: dir.0.join("no-list") },
             Source { distro: Some("Debian".into()), config_dir: empty },
@@ -634,6 +742,89 @@ mod tests {
 
     /// Transcripts switched off and on again before a pass came: what was read is forgotten all
     /// the same, since the app dropped it.
+    /// WSL's share hangs: this PC's sessions come all the same, nothing is said about WSL's, and
+    /// what it reads after all is in a later pass, once.
+    #[test]
+    fn a_hung_wsl_holds_nothing_up() {
+        let listed = |id: &str, distro: Option<&str>| Listed {
+            id: id.into(),
+            pid: 1,
+            started: None,
+            cwd: String::new(),
+            name: None,
+            state: crate::sessions::ListedState::Idle,
+            shell: false,
+            state_at_ms: 0,
+            entrypoint: None,
+            distro: distro.map(str::to_string),
+            started_ms: None,
+        };
+        let there = move |n: i64| Snapshot {
+            listed: vec![listed("w", Some("Ubuntu"))],
+            listed_at_ms: n,
+            wsl_running: vec!["Ubuntu".into()],
+            wsl_scanned: vec!["Ubuntu".into()],
+            stats: vec![(format!("read {n}"), Stats::default())],
+            ..Snapshot::default()
+        };
+        let (go, held) = channel::<()>();
+        let (tell, asked) = channel();
+        let mut n = 0;
+        let mut wsl = Some(Wsl::spawn(move |req: &Request, forget| {
+            let _ = tell.send((req.known.len(), req.force, forget));
+            let _ = held.recv();
+            n += 1;
+            there(n)
+        }));
+        let known = vec![known("here", None), known("there", Some("Ubuntu"))];
+        let req = |wsl, force| Request { wsl, force, ..request(known.clone(), true) };
+        let here = |req: &Request| {
+            assert!(!req.wsl && req.known.iter().all(|k| k.id == "here"));
+            Snapshot { listed_at_ms: 100, ..Snapshot::default() }
+        };
+        let (short, long) = (Duration::from_millis(1), Duration::from_secs(30));
+        let ids = |s: &Snapshot| s.stats.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+
+        // It answers in time: all in one.
+        go.send(()).unwrap();
+        let s = both(&mut wsl, &req(true, false), false, long, here);
+        assert_eq!((s.listed.len(), s.listed_at_ms, ids(&s)), (1, 1, vec!["read 1".to_string()]));
+        assert_eq!((s.wsl_running.clone(), s.wsl_scanned.clone()), (vec!["Ubuntu".to_string()], s.wsl_running));
+        assert_eq!(asked.recv(), Ok((1, false, false)));
+
+        // It hangs: it runs, but wasn't read. It isn't asked again meanwhile.
+        for force in [false, true] {
+            let s = both(&mut wsl, &req(true, force), false, short, here);
+            assert_eq!((s.listed.len(), s.wsl_running.len(), s.wsl_scanned.len(), ids(&s).len()), (0, 1, 0, 0));
+        }
+        assert_eq!(asked.recv(), Ok((1, false, false)));
+        assert!(asked.try_recv().is_err());
+
+        // It goes on: the late answer and the new one, asked for with what was wanted meanwhile.
+        go.send(()).unwrap();
+        while wsl.as_mut().is_some_and(|w| w.busy) {
+            let w = wsl.as_mut().unwrap();
+            if let Ok(late) = w.got.recv_timeout(long) {
+                // (Put back as if it had come between two passes.)
+                w.busy = false;
+                go.send(()).unwrap();
+                let mut s = Snapshot { listed_at_ms: 100, ..Snapshot::default() };
+                assert!(w.start(&req(true, false), false).is_none());
+                w.join(&mut s, Some(late), true, long);
+                assert_eq!((s.listed.len(), s.listed_at_ms), (1, 3), "the lists of the newer one only");
+                assert_eq!(ids(&s), ["read 2", "read 3"], "what changed, of both");
+            }
+        }
+        assert_eq!(asked.recv(), Ok((1, true, false)), "the refresh that was asked for while it hung");
+
+        // Late again, and switched off by then: nothing of WSL.
+        let s = both(&mut wsl, &req(true, false), false, short, here);
+        assert!(s.listed.is_empty());
+        let s = both(&mut wsl, &req(false, false), true, long, here);
+        assert_eq!((s.listed.len(), s.wsl_running.len(), s.wsl_scanned.len()), (0, 0, 0));
+        assert!(wsl.is_some_and(|w| w.forget), "still to be read anew");
+    }
+
     #[test]
     fn requests_that_waited_become_one() {
         let forced = Request { force: true, ..request(vec![known("a", None)], true) };
@@ -657,7 +848,7 @@ mod tests {
             format!(r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"output_tokens":5}}}}}}"#) + "\n"
         };
         std::fs::write(&transcript, line("m1")).unwrap();
-        let mut c = Collector::new(&dir.0.join("windows"));
+        let mut c = Collector::new(Some(&dir.0.join("windows")));
         c.wsl_sources = vec![Source { distro: Some("Ubuntu".into()), config_dir: user }];
         c.gpg_found = Some(Instant::now());
         let req = request(vec![known("a", Some("Ubuntu"))], true);
@@ -677,7 +868,7 @@ mod tests {
     #[test]
     fn forgets_the_distributions_when_wsl_is_off() {
         let dir = TempDir::new("no-wsl");
-        let mut c = Collector::new(&dir.0);
+        let mut c = Collector::new(Some(&dir.0));
         c.wsl_running = vec!["Ubuntu".into()];
         c.wsl_sources = vec![Source { distro: Some("Ubuntu".into()), config_dir: dir.0.join("u") }];
         c.wsl_looked.insert("Ubuntu".into(), (Instant::now(), true));
@@ -709,7 +900,7 @@ mod tests {
     #[test]
     fn reports_how_the_gpg_setup_stands() {
         use crate::gpg::{Check, Missing};
-        let mut c = Collector::new(Path::new("nowhere"));
+        let mut c = Collector::new(Some(Path::new("nowhere")));
         // The setup was looked up a moment ago: git doesn't sign.
         c.gpg_setup = Some((Instant::now(), Err(Missing::NotSigning)));
         let on = Request { known: Vec::new(), force: false, transcripts: false, wsl: false, gpg: true };
@@ -730,7 +921,7 @@ mod tests {
     fn wsl_on_this_pc() {
         // No Windows sessions: a folder that doesn't exist.
         let nowhere = std::env::temp_dir().join(format!("trayward-collector-{}", std::process::id()));
-        let mut c = Collector::new(&nowhere);
+        let mut c = Collector::new(Some(&nowhere));
         let req = Request { known: Vec::new(), force: false, transcripts: false, wsl: true, gpg: false };
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(90) {

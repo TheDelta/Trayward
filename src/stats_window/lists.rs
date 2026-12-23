@@ -513,18 +513,25 @@ pub(super) fn files_page(ui: &Ui, v: &View, l: &Listing<FileRow>, y: f32) -> Res
     Ok(y + 6.0)
 }
 
-pub(super) fn sessions_page(ui: &Ui, v: &View, l: &[SessionInfo], archived: Option<bool>, y: f32) -> Result<f32> {
+pub(super) fn sessions_page(
+    ui: &Ui,
+    v: &View,
+    l: &[SessionInfo],
+    (period, archived): (Period, Option<bool>),
+    y: f32,
+) -> Result<f32> {
     let total_size: u64 = l.iter().map(|s| s.size.bytes).sum();
     let subtitle = format!(
         "{} · {} · {}",
         plural(l.len() as u64, "{0} session", "{0} sessions"),
         f("{0} on disk", &[&stats::bytes(total_size)]),
-        t("past and archived sessions included")
+        if period == Period::All { t("past and archived sessions included").to_string() } else { super::span(period) }
     );
+    let title = if period == Period::All { t("All sessions") } else { t("Sessions") };
     let tools_w = list_tools(ui, y, v.search)?;
-    let mut y = header(ui, y, W - tools_w, t("All sessions"), &subtitle)?;
+    let mut y = header(ui, y, W - tools_w, title, &subtitle)?;
     let chips = session_filters(l)
-        .map(|(filter, name)| (name, archived == filter, Action::Swap(Page::Sessions { archived: filter })));
+        .map(|(filter, name)| (name, archived == filter, Action::Swap(Page::Sessions { period, archived: filter })));
     y = ui.chips(X0, y, W, &chips)?;
     let o = v.order;
     let sorts = sort_items(SessionSort::ORDERS, o.sessions, o.sessions_desc, SessionSort::label, Action::SortSessions);

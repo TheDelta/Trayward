@@ -920,11 +920,7 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
     let t = now();
     let offset = timefmt::offsets();
     let range = |p: stats::Period| (p.start(stats::day_start_at(t, &offset), &offset), t + 1);
-    let span = |p: stats::Period| match p {
-        stats::Period::Today => i18n::t("Today").to_string(),
-        stats::Period::All => i18n::t("All time").to_string(),
-        p => i18n::f("Last {0}", &[&i18n::t(p.label())]),
-    };
+    let span = stats_window::span;
     let archived = || crate::vscode_state::archived_sessions().unwrap_or_default();
     match &key {
         Page::Overview(p) => {
@@ -946,6 +942,10 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
         Page::Files { session: None, period } => {
             let (from, to) = range(*period);
             Data::Files(Box::new(Listing { title: span(*period), items: stats::files(&roots, from, to) }))
+        }
+        Page::Sessions { period, .. } if *period != stats::Period::All => {
+            let (from, to) = range(*period);
+            Data::Sessions(stats::sessions_in(&roots, from, to, &archived()))
         }
         Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
         Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),

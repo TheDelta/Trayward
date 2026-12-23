@@ -95,26 +95,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python scripts/release.py prepare "$HOW")
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            echo "::error::v$version is already tagged"; exit 1
-          fi
-          # Nothing merged since the last release: refuse, except to make that
-          # release candidate final
-          tags=$(git tag --points-at HEAD --list 'v*')
-          if [ -n "$tags" ]; then
-            final_of_candidate=false
-            for tag in $tags; do
-              case "$version:$tag" in
-                *-*:*) ;;
-                *:"v$version"-*) final_of_candidate=true ;;
-                *) ;; # another version's tag
-              esac
-            done
-            if [ "$final_of_candidate" = false ]; then
-              echo "::error::Nothing merged since $(echo "$tags" | head -n 1): nothing to release"
-              exit 1
-            fi
-          fi
+          # Refused: one that's tagged already, and one with nothing merged since the last
+          # release (but making that release candidate final)
+          python scripts/release.py can-release "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "### $HOW → v$version" >> "$GITHUB_STEP_SUMMARY"
           # Breaking changes or features in a release too small for them

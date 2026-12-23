@@ -22,6 +22,7 @@ import argparse
 import io
 import os
 import re
+import subprocess
 import sys
 from datetime import UTC, datetime
 
@@ -29,6 +30,7 @@ import changelog  # scripts/changelog.py, next to this script
 
 # x.y.z, then a pre-release like rc.1 (dot-separated identifiers)
 NUMBER = r"(0|[1-9]\d*)"
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 SEMVER = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 # Cargo.toml's [package] table, up to the next table
 PACKAGE = re.compile(r"^\[package\]\n(?:(?!\[).*\n)*(?:(?!\[).+)?", re.M)
@@ -361,6 +363,94 @@ def release_section(text, version):
     )
 
 
+def git(root, *args, given=None):
+    """What `git args` writes in `root`, without the newline at its end; None when it fails.
+    What comes from outside goes in as `given`, its input: an argument could be an option."""
+    done = subprocess.run(  # noqa: S603  # fixed arguments, no shell
+        ["git", *args],  # noqa: S607  # git from PATH
+        cwd=root,
+        input=given,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def tags(root):
+    return (git(root, "tag", "--list", "v*") or "").split()
+
+
+def file_at(root, commit, path):
+    """`path` as it was at `commit`; None when there's no such commit, or no such file in it."""
+    if not COMMIT.fullmatch(commit):
+        return None
+    said = git(root, "cat-file", "--batch", given=f"{commit}:{path}\n")
+    head, _, text = (said or "").partition("\n")
+    return text if " blob " in head else None
+
+
+def is_release(root, ref_type, ref_name, before="", message=""):
+    """Whether a push releases the version in Cargo.toml, and why (not). A tag does, if it's the
+    version's; on main only the release pull request, not any change of the version. `before` is
+    the commit main was at, `message` the new commit's."""
+    version = current_version(root)
+    if ref_type == "tag":
+        if ref_name != f"v{version}":
+            sys.exit(f"::error::Tag is {ref_name}, but the version is {version}")
+        return True, f"Tag {ref_name}: releasing it."
+    title = message.split("\n", 1)[0].rstrip("\r")
+    release_title = f"chore(release): v{version}"
+    if title != release_title and not title.startswith(release_title + " "):
+        return False, f"Not a release commit ({title}): nothing to release."
+    cargo = file_at(root, before, VERSION_FILE)
+    if cargo is None:
+        why = "No previous commit to compare with: nothing to release"
+        return False, f"{why} (push a tag to release by hand)."
+    if f"v{version}" in tags(root):
+        return False, f"v{version} is already tagged: nothing to release."
+    was = package_field(cargo, "version")
+    old = was and was.group(1)
+    # The first release may keep the version it has.
+    if old == version and any(tag[1:2].isdigit() for tag in tags(root)):
+        return False, f"Version unchanged ({version}): nothing to release."
+    return True, f"Version {old or '?'} -> {version}: releasing v{version}."
+
+
+def refused(version, tagged, at_head):
+    """Why `version` can't be released, or None: `tagged`, it has its tag already; `at_head`, the
+    tags of the commit it would be made from. With one, nothing was merged since that release,
+    which only making that release's candidate final (1.2.0-rc.2 -> 1.2.0) needs nothing for."""
+    if tagged:
+        return f"v{version} is already tagged"
+    final = "-" not in version and any(tag.startswith(f"v{version}-") for tag in at_head)
+    if at_head and not final:
+        return f"Nothing merged since {at_head[0]}: nothing to release"
+    return None
+
+
+def check_can_release(root, version):
+    """Fails, saying why, if `version` can't be released from the commit checked out."""
+    parse(version)
+    tagged = f"v{version}" in tags(root)
+    at_head = (git(root, "tag", "--points-at", "HEAD", "--list", "v*") or "").split()
+    why = refused(version, tagged, at_head)
+    if why:
+        print(f"::error::{why}")
+        sys.exit(1)
+
+
+def check_missing(root):
+    """Fails, naming them, if pull requests since the last release aren't in the notes."""
+    version = current_version(root)
+    lost = missing(root, version)
+    if lost:
+        print(f"Merged after Prepare release, so not in the notes of {version}:")
+        print("\n".join(text for _, text in lost))
+        sys.exit(1)
+    print(f"The notes of {version} have every pull request since the last release.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Trayward release helper")
     p.add_argument("--root", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -377,6 +467,14 @@ def main():
         "missing", help="fail if a pull request since the last release isn't in the notes"
     )
     sub.add_parser("check-bump", help="warn if the notes ask for a bigger version bump")
+    asks = sub.add_parser("is-release", help="say whether a push releases (for GITHUB_OUTPUT)")
+    asks.add_argument("ref_type", choices=["branch", "tag"])
+    asks.add_argument("ref_name")
+    asks.add_argument("--before", default="", help="the commit the branch was at")
+    asks.add_argument("--message", default="", help="the new commit's message")
+    sub.add_parser(
+        "can-release", help="fail if it's tagged, or nothing was merged since the last release"
+    ).add_argument("version")
     a = p.parse_args()
     if isinstance(sys.stdout, io.TextIOWrapper):  # the notes have arrows and stars
         sys.stdout.reconfigure(encoding="utf-8")
@@ -389,13 +487,13 @@ def main():
         print(f"{old} -> {new}", file=sys.stderr)
         print(new)
     elif a.cmd == "missing":
-        version = current_version(a.root)
-        lost = missing(a.root, version)
-        if lost:
-            print(f"Merged after Prepare release, so not in the notes of {version}:")
-            print("\n".join(text for _, text in lost))
-            sys.exit(1)
-        print(f"The notes of {version} have every pull request since the last release.")
+        check_missing(a.root)
+    elif a.cmd == "is-release":
+        release, why = is_release(a.root, a.ref_type, a.ref_name, a.before, a.message)
+        print(why, file=sys.stderr)
+        print(f"version={current_version(a.root)}\nrelease={str(release).lower()}")
+    elif a.cmd == "can-release":
+        check_can_release(a.root, a.version)
     elif a.cmd == "check-bump":
         print(check_bump(a.root, current_version(a.root)), end="")
     else:

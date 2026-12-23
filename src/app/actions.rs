@@ -161,10 +161,11 @@ impl App {
             Some(stats_window::Command::Reveal(path)) => stats_window::explore(&path, true),
             Some(stats_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(stats_window::Command::Live(id)) => dispatch(Event::OpenLive(id)),
-            Some(stats_window::Command::Export { name, csv }) => {
-                // On a thread: Downloads can be a slow or redirected folder, and
+            Some(stats_window::Command::Export(export)) => {
+                // On a thread: a long list takes a moment to write out, Downloads can be a slow or redirected folder, and
                 // a message box is modal.
                 std::thread::spawn(move || {
+                    let Some((name, csv)) = export.csv() else { return };
                     let path = win::downloads_folder().join(name);
                     match std::fs::write(&path, csv) {
                         Ok(()) => stats_window::show_in_explorer(&path, true),

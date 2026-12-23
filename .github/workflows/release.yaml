@@ -50,42 +50,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          version=$(python3 scripts/release.py current)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-              echo "::error::Tag is $GITHUB_REF_NAME, but the version is $version"; exit 1
-            fi
-            echo "release=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # On main only the release pull request publishes, not any change of the
-          # version
-          title=$(printf '%s\n' "$MESSAGE" | head -n 1)
-          case "$title" in
-            "chore(release): v$version" | "chore(release): v$version "*) ;;
-            *)
-              echo "Not a release commit ($title): nothing to release."
-              echo "release=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
-          esac
-          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "No previous commit to compare with: nothing to release (push a tag to release by hand)."
-            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          mkdir -p "$RUNNER_TEMP/before"
-          before=$(git show "$BEFORE:Cargo.toml" > "$RUNNER_TEMP/before/Cargo.toml" 2>/dev/null \
-            && python3 scripts/release.py --root "$RUNNER_TEMP/before" current 2>/dev/null || true)
-          first=false
-          [ -z "$(git tag --list 'v[0-9]*')" ] && first=true
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            echo "v$version is already tagged: nothing to release."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          elif [ "$before" = "$version" ] && [ "$first" = false ]; then
-            echo "Version unchanged ($version): nothing to release."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Version ${before:-?} -> $version: releasing v$version."
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          fi
+          # Whether this push releases, and why (not): scripts/release.py, which has tests
+          python3 scripts/release.py is-release "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" \
+            --before="$BEFORE" --message="$MESSAGE" >> "$GITHUB_OUTPUT"
 
       # Before the build, so missing notes fail before ten minutes of Windows
       - name: Release notes exist

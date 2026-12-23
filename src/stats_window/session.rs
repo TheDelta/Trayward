@@ -238,7 +238,13 @@ pub(super) fn session_tallies(s: &stats::Stats) -> SessionTallies {
     changed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut failures = stats::failures(s.calls.iter());
     failures.truncate(5);
-    SessionTallies { hourly: stats::hourly(s), tools, changed, turns: stats::longest_turns(s, 5), failures }
+    SessionTallies {
+        hourly: stats::hourly(s, &timefmt::offsets()),
+        tools,
+        changed,
+        turns: stats::longest_turns(s, 5),
+        failures,
+    }
 }
 
 /// A name to show for each path: the file's name, with as many folders in

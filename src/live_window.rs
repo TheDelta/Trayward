@@ -30,9 +30,9 @@ use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
+    CreateWindowExW, GetClientRect, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
+    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -148,9 +148,49 @@ enum Action {
 /// Tagged with whether it scrolls with the list.
 type Hit = hits::Hit<Action, bool>;
 
-/// Prompts' and replies' text read as Markdown, by the entry's number: the text it was
-/// read from, and the document.
-type Docs = HashMap<u64, (String, Doc)>;
+/// Prompts' and replies' text read as Markdown, by the entry's number.
+type Docs = HashMap<u64, Read>;
+
+/// A prompt's or a reply's text as read, and what's worked out from it once: the list is laid out
+/// for every frame (hover, scrolling), and long replies would take longer than a frame.
+struct Read {
+    text: String,
+    doc: Doc,
+    /// The text without its markup, for screen readers.
+    plain: String,
+    /// Its links' addresses, in a sentence; empty without links.
+    addresses: String,
+    size: std::cell::RefCell<Option<Laid>>,
+}
+
+/// How high a text is at a width, and where its links are, from the text's top left corner.
+struct Laid {
+    width: f32,
+    height: f32,
+    links: Vec<Link>,
+}
+
+impl Read {
+    fn new(text: &str) -> Read {
+        let doc = rich::parse(text);
+        let urls = doc.links();
+        let addresses = if urls.is_empty() { String::new() } else { f("Links: {0}", &[&urls.join(", ")]) };
+        Read { text: text.to_string(), plain: doc.plain(), addresses, doc, size: Default::default() }
+    }
+
+    /// Its height `width` wide; where its links are when it's drawn at (`x`, `y`) goes to `links`.
+    fn lay_out(&self, pal: &Palette, (x, y): (f32, f32), width: f32, links: &mut Vec<Link>) -> Result<f32> {
+        let mut size = self.size.borrow_mut();
+        if size.as_ref().is_none_or(|l| l.width != width) {
+            let mut at = Vec::new();
+            let height = rich_view::render(None, pal, &self.doc, 0.0, 0.0, width, pal.text, Some(&mut at))?;
+            *size = Some(Laid { width, height, links: at });
+        }
+        let Some(laid) = size.as_ref() else { return Ok(0.0) };
+        links.extend(laid.links.iter().map(|l| Link { x: l.x + x, y: l.y + y, ..l.clone() }));
+        Ok(laid.height)
+    }
+}
 
 /// Laid-out areas, and the list's height and where it starts.
 #[derive(Default)]
@@ -204,12 +244,12 @@ fn call_state(result: Option<&live::Done>, waits: bool) -> String {
 }
 
 /// What a screen reader says about an entry: its kind and its text (a prompt's or a
-/// reply's without the Markdown, from `doc`; a call: the tool, what it's about, its
+/// reply's without the Markdown, as `read`; a call: the tool, what it's about, its
 /// state and the first lines of its result).
-fn entry_name(e: &Entry, waits: bool, doc: Option<&Doc>) -> String {
+fn entry_name(e: &Entry, waits: bool, read: Option<&Read>) -> String {
     match &e.what {
-        What::Prompt(text) | What::Reply(text) => match doc {
-            Some(doc) => format!("{}: {}", kind_label(&e.what), doc.plain()),
+        What::Prompt(text) | What::Reply(text) => match read {
+            Some(read) => format!("{}: {}", kind_label(&e.what), read.plain),
             None => format!("{}: {text}", kind_label(&e.what)),
         },
         What::Call { tool, summary, result } => {
@@ -519,31 +559,29 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
     }
     let waiting = live::waiting_call(&v.feed.entries).map(|e| e.seq).filter(|_| v.m.status == Status::NeedsInput);
     let mut links: Vec<Link> = Vec::new();
-    let empty = Doc::default();
     for e in &v.feed.entries {
         let top = y;
         let waits = waiting == Some(e.seq);
         // Only what shows is drawn.
         let canvas = |eh: f32| c.filter(|_| top + eh >= v.scroll + list_top && top <= v.scroll + h);
         // A prompt's or reply's Markdown, as read when the feed came (read now only if it wasn't).
-        let parsed;
-        let doc = match (&e.what, v.docs.get(&e.seq)) {
-            (What::Prompt(text) | What::Reply(text), Some((read, doc))) if read == text => Some(doc),
+        let read_now;
+        let read = match (&e.what, v.docs.get(&e.seq)) {
+            (What::Prompt(text) | What::Reply(text), Some(read)) if read.text == *text => Some(read),
             (What::Prompt(text) | What::Reply(text), _) => {
-                parsed = rich::parse(text);
-                Some(&parsed)
+                read_now = Read::new(text);
+                Some(&read_now)
             }
             _ => None,
         };
-        let eh = match &e.what {
-            What::Prompt(_) | What::Reply(_) => {
-                let doc = doc.unwrap_or(&empty);
+        let eh = match (&e.what, read) {
+            (What::Prompt(_) | What::Reply(_), Some(read)) => {
                 let prompt = matches!(e.what, What::Prompt(_));
                 let caption = g.text(kind_label(&e.what), 11.0, SEMIBOLD, None)?;
                 let time = e.at.map(|at| crate::timefmt::local_time(at, false));
                 let time = time.map(|at| g.text(&at, 11.0, NORMAL, None)).transpose()?;
                 let (bx, by) = (x0 + INSET, top + 8.0 + caption.height + 4.0);
-                let body_h = rich_view::render(None, &pal, doc, bx, by, text_w, pal.text, Some(&mut links))?;
+                let body_h = read.lay_out(&pal, (bx, by), text_w, &mut links)?;
                 let eh = 8.0 + caption.height + 4.0 + body_h + 10.0;
                 if let Some(c) = canvas(eh) {
                     if prompt {
@@ -553,13 +591,15 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
                     if let Some(time) = &time {
                         c.text(time, x0 + INSET + caption.width + 8.0, top + 8.0, pal.text_dim);
                     }
-                    rich_view::render(Some(c), &pal, doc, bx, by, text_w, pal.text, None)?;
+                    rich_view::render(Some(c), &pal, &read.doc, bx, by, text_w, pal.text, None)?;
                 }
                 eh
             }
-            What::Call { tool, summary, result } => {
+            (What::Call { tool, summary, result }, _) => {
                 call_entry(&canvas, &pal, (x0, top, ew), tool, summary, result.as_ref(), waits)?
             }
+            // (A prompt or a reply is always read above.)
+            _ => 0.0,
         };
         // Its Copy button, before the entry so it wins the click; shown while the entry
         // is pointed at, the button has the focus, or it was just copied.
@@ -572,11 +612,11 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             What::Call { .. } => t("Copy the tool call"),
         };
         hits.push(Hit::new(cx, cy, cw, chh, Action::Copy(e.seq), true).named(copy_name));
-        let mut hit = Hit::new(x0, top, ew, eh, Action::Entry(e.seq), true).named(entry_name(e, waits, doc));
+        let mut hit = Hit::new(x0, top, ew, eh, Action::Entry(e.seq), true).named(entry_name(e, waits, read));
         hit.desc.kind = Kind::Info;
         // Its links' addresses: shown on hover, said here.
-        if let Some(urls) = doc.map(Doc::links).filter(|u| !u.is_empty()) {
-            hit.desc.help = f("Links: {0}", &[&urls.join(", ")]);
+        if let Some(read) = read {
+            hit.desc.help = read.addresses.clone();
         }
         hits.push(hit);
         if let Some(c) = canvas(eh) {
@@ -726,7 +766,7 @@ impl LiveWindow {
                 let (w, h) = frame::outer_size(WIDTH, HEIGHT, dpi, STYLE);
                 let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
                 let (x, y) = frame::centred(&work, w, h);
-                let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                frame::place(hwnd, (x, y), (w, h));
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(hwnd);
@@ -829,8 +869,8 @@ impl LiveWindow {
         for e in &self.feed.entries {
             if let What::Prompt(text) | What::Reply(text) = &e.what {
                 let doc = match old.remove(&e.seq) {
-                    Some((read, doc)) if read == *text => (read, doc),
-                    _ => (text.clone(), rich::parse(text)),
+                    Some(read) if read.text == *text => read,
+                    _ => Read::new(text),
                 };
                 self.docs.insert(e.seq, doc);
             }
@@ -1160,6 +1200,30 @@ mod tests {
         }
     }
 
+    /// A text's height and links are worked out once per width, and are where they'd be drawn.
+    #[test]
+    fn a_text_is_laid_out_once_per_width() {
+        i18n::set(i18n::Choice::English);
+        let w = window(model(Status::Working, None), markdown_feed());
+        let read = w.docs.get(&1).unwrap();
+        let pal = theme::palette(true);
+        for width in [420.0, 180.0, 420.0] {
+            let (mut kept, mut direct) = (Vec::new(), Vec::new());
+            let h = read.lay_out(&pal, (30.0, 500.0), width, &mut kept).unwrap();
+            let drawn =
+                rich_view::render(None, &pal, &read.doc, 30.0, 500.0, width, pal.text, Some(&mut direct)).unwrap();
+            assert!((h - drawn).abs() < 0.01 && kept.len() == direct.len() && !kept.is_empty());
+            assert!(
+                kept.iter()
+                    .zip(&direct)
+                    .all(|(a, b)| a.url == b.url && (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01 && a.w == b.w)
+            );
+            // Again, from what's kept: a height nobody would work out stays.
+            read.size.borrow_mut().as_mut().unwrap().height = 1234.0;
+            assert_eq!(read.lay_out(&pal, (0.0, 0.0), width, &mut Vec::new()).unwrap(), 1234.0);
+        }
+    }
+
     /// Replies and prompts with Markdown of every kind.
     fn markdown_feed() -> Snapshot {
         let reply = "## Done\n\nThe button **stays** where it is, *even* on ~~small~~ phones: `min-height` holds it. See [the docs](https://example.com/docs) and ![the chart](https://x.example/c.png).\n\n1. Fixed the layout\n2. Ran the tests\n   - [x] checkout\n   - [ ] cart\n\n> Note\n\n```css\n.summary { min-height: 4.5rem; }\n```\n\n| Test | Time |\n|---|--:|\n| checkout | 8.4 s |\n\n---\n\n<b>raw</b>";
@@ -1215,13 +1279,13 @@ mod tests {
         // Read once: the same document while the text stays, read again when it grows.
         assert_eq!(w.docs.len(), 3);
         let mut w = w;
-        let before = w.docs.get(&1).map(|(_, d)| d.clone());
+        let before = w.docs.get(&1).map(|r| r.doc.clone());
         w.relayout();
-        assert_eq!(w.docs.get(&1).map(|(_, d)| d.clone()), before);
+        assert_eq!(w.docs.get(&1).map(|r| r.doc.clone()), before);
         let mut grown = markdown_feed();
         grown.entries[3].what = What::Reply("Plain text, no markup.\n\n**More.**".into());
         w.set_feed(grown);
-        assert!(w.docs.get(&3).is_some_and(|(read, d)| read.ends_with("**More.**") && d.blocks.len() == 2));
+        assert!(w.docs.get(&3).is_some_and(|r| r.text.ends_with("**More.**") && r.doc.blocks.len() == 2));
         w.set_feed(Snapshot::default());
         assert!(w.docs.is_empty());
     }
