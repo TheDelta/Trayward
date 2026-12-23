@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -93,6 +94,98 @@ class Bump(unittest.TestCase):
         ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.1"]  # fmt: skip
         shuffled = ["1.0.1", "1.0.0-rc.10", "1.0.0-alpha", "1.0.0", "1.0.0-rc.2", "1.0.0-alpha.1"]  # fmt: skip
         self.assertEqual(sorted(shuffled, key=release.precedence), ordered)
+
+
+class Releases(unittest.TestCase):
+    """Whether a push to main or a tag releases, in a repository made for it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        # Not the tester's own settings (signing, hooks).
+        self.git("init", "-q", "-b", "main")
+        self.commit("0.9.0", "feat: something")
+
+    def git(self, *args):
+        me = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        off = ["-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        done = subprocess.run(
+            ["git", "-C", self.root, *me, *off, *args],  # noqa: S607  # git from PATH
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    def commit(self, version, title):
+        with open(os.path.join(self.root, "Cargo.toml"), "w", newline="\n") as f:
+            f.write(CARGO.format(version))
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-q", "--allow-empty", "-m", title)
+        return self.git("rev-parse", "HEAD")
+
+    def on_main(self, before, message):
+        return release.is_release(self.root, "branch", "main", before, message)[0]
+
+    def test_the_release_commit_releases_once(self):
+        before = self.git("rev-parse", "HEAD")
+        title = "chore(release): v1.0.0"
+        self.commit("1.0.0", title)
+        self.assertTrue(self.on_main(before, title))
+        self.assertTrue(self.on_main(before, title + " (#12)\r\n\nNotes"))
+        # Another title, or one that only starts like it.
+        self.assertFalse(self.on_main(before, "chore: bump the version"))
+        self.assertFalse(self.on_main(before, title + "0"))
+        self.assertFalse(self.on_main(before, ""))
+        # Nothing to compare with: a new branch, or a commit that's gone.
+        self.assertFalse(self.on_main("0" * 40, title))
+        self.assertFalse(self.on_main("", title))
+        self.git("tag", "v1.0.0")
+        self.assertFalse(self.on_main(before, title), "tagged")
+
+    def test_an_unchanged_version_releases_only_the_first_time(self):
+        before = self.git("rev-parse", "HEAD")
+        title = "chore(release): v0.9.0"
+        self.commit("0.9.0", title)
+        self.assertTrue(self.on_main(before, title), "the first release")
+        self.git("tag", "v0.8.0", before)
+        self.assertFalse(self.on_main(before, title))
+        self.commit("0.9.1", "chore(release): v0.9.1")
+        self.assertTrue(self.on_main(before, "chore(release): v0.9.1"))
+
+    def test_a_tag_releases_its_own_version_only(self):
+        self.assertTrue(release.is_release(self.root, "tag", "v0.9.0")[0])
+        with self.assertRaises(SystemExit) as wrong:
+            release.is_release(self.root, "tag", "v1.0.0")
+        self.assertIn("::error::", str(wrong.exception))
+
+    def test_refuses_what_is_tagged_or_empty(self):
+        self.assertIsNone(release.refused("1.2.0", False, []))
+        self.assertIn("already", release.refused("1.2.0", True, []))
+        self.assertIn("v1.1.0", release.refused("1.2.0", False, ["v1.1.0"]))
+        # The candidate becomes final; another version, or the next candidate, doesn't.
+        self.assertIsNone(release.refused("1.2.0", False, ["v1.2.0-rc.2"]))
+        self.assertIsNotNone(release.refused("1.3.0", False, ["v1.2.0-rc.2"]))
+        self.assertIsNotNone(release.refused("1.2.0-rc.3", False, ["v1.2.0-rc.2"]))
+
+    def test_the_commands_the_workflows_run(self):
+        script = os.path.join(ROOT, "scripts", "release.py")
+
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, script, "--root", self.root, *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        said = run("is-release", "tag", "v0.9.0", "--before", "", "--message", "")
+        self.assertEqual(said.stdout.split(), ["version=0.9.0", "release=true"])
+        self.assertEqual(run("can-release", "1.0.0").returncode, 0)
+        self.git("tag", "v0.9.0")
+        refused = run("can-release", "1.0.0")
+        self.assertEqual((refused.returncode, "::error::" in refused.stdout), (1, True))
 
 
 class Prepare(unittest.TestCase):
