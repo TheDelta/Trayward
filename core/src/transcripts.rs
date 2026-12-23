@@ -718,10 +718,15 @@ pub struct Scanner {
 }
 
 impl Scanner {
+    /// Forgets the transcripts of sessions that aren't known any more. (Not of ones that only
+    /// can't be read now, as in a distribution WSL doesn't answer for: they'd be read again whole.)
+    pub fn retain(&mut self, known: impl Fn(&str) -> bool) {
+        self.files.retain(|id, _| known(id));
+    }
+
     /// Reads new transcript lines of `sessions` (id, working directory, Claude
     /// Code config folder) and returns the stats that changed since the last call.
     pub fn scan(&mut self, sessions: &[(String, String, PathBuf)]) -> Vec<(String, Stats)> {
-        self.files.retain(|id, _| sessions.iter().any(|(s, _, _)| s == id));
         let mut changed = Vec::new();
         for (id, cwd, config_dir) in sessions {
             let file = self.files.entry(id.clone()).or_insert_with(File::new);

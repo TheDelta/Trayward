@@ -334,6 +334,7 @@ impl Collector {
                 with_config.push((id.clone(), cwd.clone(), config));
             }
         }
+        self.scanner.retain(|id| targets.iter().any(|(t, _, _)| t == id));
         let stats = if req.transcripts {
             self.scanner.scan(&with_config)
         } else {
@@ -610,6 +611,34 @@ mod tests {
         c.read(&request(Vec::new(), true), None, None);
         assert!(!c.reported_names.contains_key("known"));
         assert!(c.reported_names.contains_key("running"));
+    }
+
+    /// WSL doesn't answer for a pass: what was read of its sessions stays, and only what's new
+    /// is read with the next one.
+    #[test]
+    fn keeps_what_was_read_while_wsl_does_not_answer() {
+        let dir = TempDir::new("wsl-silent");
+        let user = dir.0.join("user");
+        let transcript = user.join("projects").join("-home-u-app").join("a.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = |id: &str| {
+            format!(r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"output_tokens":5}}}}}}"#) + "\n"
+        };
+        std::fs::write(&transcript, line("m1")).unwrap();
+        let mut c = Collector::new(&dir.0.join("windows"));
+        c.wsl_sources = vec![Source { distro: Some("Ubuntu".into()), config_dir: user }];
+        c.gpg_found = Some(Instant::now());
+        let req = request(vec![known("a", Some("Ubuntu"))], true);
+        let out = |s: &Snapshot| s.stats.first().map(|(_, s)| s.output_tokens);
+        c.wsl_now = vec!["Ubuntu".into()];
+        assert_eq!(out(&c.read(&req, None, None)), Some(5));
+        c.wsl_now.clear();
+        assert_eq!(out(&c.read(&req, None, None)), None);
+        c.wsl_now = vec!["Ubuntu".into()];
+        assert_eq!(out(&c.read(&req, None, None)), None, "nothing new, nothing read again");
+        // Gone from the app: forgotten.
+        c.read(&request(Vec::new(), true), None, None);
+        assert_eq!(out(&c.read(&req, None, None)), Some(5));
     }
 
     /// WSL switched off: what the collector knew of the distributions goes.
