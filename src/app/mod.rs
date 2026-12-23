@@ -1355,7 +1355,8 @@ impl App {
         let before = self.statuses();
         let mut changed = self.sessions.sync(&snap.listed, at);
         changed |= self.sessions.retain_wsl(&snap.wsl_running, &snap.wsl_scanned, &snap.listed);
-        for (id, stats) in snap.stats {
+        // (A pass that began before session details were switched off still has them.)
+        for (id, stats) in snap.stats.into_iter().filter(|_| self.prefs.transcripts) {
             changed |= self.sessions.set_stats(&id, stats);
         }
         for (id, name) in snap.workspaces {

@@ -395,16 +395,27 @@ pub struct Request {
     pub gpg: bool,
 }
 
+/// Of the requests waiting (`first` and those after it), what the next pass does: only the
+/// newest matters, but a forced one stays forced. And whether transcripts were switched off in
+/// any of them: the app dropped what it had of them then, so all of it is read anew.
+fn newest(first: Request, waiting: impl Iterator<Item = Request>) -> (Request, bool) {
+    let forget = !first.transcripts;
+    waiting.fold((first, forget), |(req, forget), newer| {
+        let force = req.force || newer.force;
+        let forget = forget || !newer.transcripts;
+        (Request { force, ..newer }, forget)
+    })
+}
+
 /// Starts the collector. Each request triggers a pass whose [`Snapshot`] goes to `send`.
 pub fn spawn(config_dir: &Path, send: impl Fn(Snapshot) + Send + 'static) -> Sender<Request> {
     let (tx, rx) = channel::<Request>();
     let mut c = Collector::new(config_dir);
     std::thread::spawn(move || {
-        while let Ok(mut req) = rx.recv() {
-            // Only the newest request matters, but a forced one stays forced.
-            while let Ok(newer) = rx.try_recv() {
-                let force = req.force || newer.force;
-                req = Request { force, ..newer };
+        while let Ok(first) = rx.recv() {
+            let (req, forget) = newest(first, rx.try_iter());
+            if forget {
+                c.scanner = Scanner::default();
             }
             send(c.pass(&req));
         }
@@ -611,6 +622,19 @@ mod tests {
         c.read(&request(Vec::new(), true), None, None);
         assert!(!c.reported_names.contains_key("known"));
         assert!(c.reported_names.contains_key("running"));
+    }
+
+    /// Transcripts switched off and on again before a pass came: what was read is forgotten all
+    /// the same, since the app dropped it.
+    #[test]
+    fn requests_that_waited_become_one() {
+        let forced = Request { force: true, ..request(vec![known("a", None)], true) };
+        let (req, forget) = newest(forced, [request(Vec::new(), true)].into_iter());
+        assert!(req.force && req.known.is_empty() && !forget);
+        let (req, forget) =
+            newest(request(Vec::new(), true), [false, true].map(|t| request(Vec::new(), t)).into_iter());
+        assert!(req.transcripts && !req.force && forget);
+        assert!(newest(request(Vec::new(), false), std::iter::empty()).1);
     }
 
     /// WSL doesn't answer for a pass: what was read of its sessions stays, and only what's new
