@@ -276,7 +276,8 @@ impl Ui<'_> {
             }
             if !b.label.is_empty() {
                 let t = self.text(&b.label, 11.0, lit, None)?;
-                let tx = (cx - t.width / 2.0).clamp(x - 6.0, x + w + 6.0 - t.width);
+                // (Not `clamp`: a label wider than the chart would panic.)
+                let tx = (cx - t.width / 2.0).max(x - 6.0).min(x + w + 6.0 - t.width);
                 c.text(&t, tx, y + h - label_h + 3.0, if lit { self.pal.text } else { self.pal.text_dim });
             }
         }
@@ -365,6 +366,8 @@ impl Ui<'_> {
         if pts.len() >= 2 {
             c.area(&pts, y + h, y, color.with_alpha(0.35), color.with_alpha(0.0));
             c.polyline(&pts, 1.8, color);
+        } else if let Some(&(px, py)) = pts.first() {
+            c.fill_circle(px, py, 3.5, color);
         }
         if let Some((mx, _)) = mouse {
             let width = (span.1 - span.0).max(1);

@@ -2060,6 +2060,36 @@ mod tests {
         assert_eq!(count(&render(None, &view(&m, &page, &data)).unwrap(), |a| matches!(a, Action::Go(_))), MAX_ROWS);
     }
 
+    /// A label wider than its chart is drawn, not a panic; one point is a dot.
+    #[test]
+    fn draws_charts_with_odd_data() {
+        let m = model(false);
+        let page = Page::Overview(Period::Week);
+        let mut o = overview(Period::Week);
+        o.starts.truncate(1);
+        o.models = (0..9).map(|i| ModelUse { name: format!("Model {i}"), ..models_used()[0].clone() }).collect();
+        let data = Data::Overview(Box::new(o));
+        assert!(draw_at(&[view(&m, &page, &data)], 1.0));
+        gfx::testing::offscreen(300, 200, 96.0, |c| {
+            let ui = Ui {
+                c: Some(c),
+                g: gfx::get().unwrap(),
+                pal: theme::palette(false),
+                hover: None,
+                mouse: None,
+                scroll: 0.0,
+                scrolls: Cell::new(false),
+                hits: RefCell::new(Vec::new()),
+                zones: RefCell::new(Vec::new()),
+                tip: RefCell::new(None),
+            };
+            let label = "a very wide label".repeat(9);
+            let bars = [ui::Bar { label, value: 1.0, title: String::new(), lines: Vec::new() }];
+            ui.bars(10.0, 10.0, 40.0, 100.0, &bars, None).unwrap();
+        })
+        .unwrap();
+    }
+
     /// A project's sessions with the same title each open their own page.
     #[test]
     fn sessions_with_the_same_title_open_their_own_page() {

@@ -351,6 +351,10 @@ pub(super) fn models_card(ui: &Ui, x: f32, y: f32, w: f32, h: f32, models: &[sta
     for m in models.iter().take(7) {
         let name_w = right(0) - col - (x + 16.0);
         let name = ui.text(&m.name, 12.5, true, Some(name_w))?;
+        // As many as the card has room for, whole.
+        if ry + name.height + 6.0 > y + h {
+            break;
+        }
         c.text(&name, x + 16.0, ry, pal.text);
         let share = m.output as f64 / total as f64;
         let values = [
