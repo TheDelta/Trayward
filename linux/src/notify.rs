@@ -8,6 +8,7 @@ use dbus::arg::{PropMap, Variant};
 use dbus::blocking::{Connection, LocalConnection};
 use dbus::channel::Sender;
 use dbus::message::MatchRule;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use trayward_core::sounds::Kind;
@@ -73,12 +74,14 @@ pub fn escape(text: &str) -> String {
 }
 
 /// What a notification sounds like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sound {
     /// As the desktop does it for any notification (a limit warning).
     Desktop,
     /// This kind's sound from the sound theme.
     Play(Kind),
+    /// This file.
+    File(PathBuf),
     /// None: sounds are off, or another notification of the moment had it.
     Silent,
 }
@@ -100,6 +103,9 @@ fn hints(sound: Sound) -> PropMap {
         Sound::Desktop => {}
         Sound::Play(kind) => {
             hints.insert("sound-name".into(), Variant(Box::new(theme_name(kind).to_string())));
+        }
+        Sound::File(path) => {
+            hints.insert("sound-file".into(), Variant(Box::new(path.to_string_lossy().into_owned())));
         }
         Sound::Silent => {
             hints.insert("suppress-sound".into(), Variant(Box::new(true)));
@@ -123,6 +129,19 @@ pub fn show(conn: &LocalConnection, summary: &str, body: &str, sound: Sound) {
     let Some(mut call) = notify_call(summary, body, Vec::new(), sound) else { return };
     call.set_no_reply(true);
     let _ = conn.send(call);
+}
+
+/// Shows a notification from a program without a loop of its own (the settings window, to try a
+/// sound), on a thread.
+pub fn show_once(summary: String, body: String, sound: Sound) {
+    std::thread::spawn(move || {
+        let (Ok(conn), Some(call)) = (Connection::new_session(), notify_call(&summary, &body, Vec::new(), sound))
+        else {
+            return;
+        };
+        // Waited for: the connection ends with this thread, and an unsent call with it.
+        let _ = conn.channel().send_with_reply_and_block(call, Duration::from_secs(5));
+    });
 }
 
 /// Shows a notification that calls `open` with `link` when it's clicked (its default action), as

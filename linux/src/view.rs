@@ -168,6 +168,10 @@ pub struct State<'a> {
     pub update: Option<(&'a Release, bool)>,
     /// Until when notifications are snoozed, while they are.
     pub snoozed_until: Option<i64>,
+    /// The 5-hour limit is a simulated one.
+    pub simulated: bool,
+    /// The time until the 5-hour and the weekly limit reset, for one used up to the countdown's level.
+    pub countdowns: [Option<String>; 2],
 }
 
 /// The view of `s`.
@@ -175,17 +179,22 @@ pub fn build(s: &State) -> View {
     let five = s.usage.and_then(|u| u.five_hour);
     let weekly = s.usage.and_then(|u| u.weekly);
     let bars = [five.map(|l| l.used_at(s.now)), weekly.map(|l| l.used_at(s.now))];
-    let mut label = bars.iter().flatten().map(|u| format!("{u:.0}%")).collect::<Vec<_>>().join(" ");
+    let short_of = |(used, left): (&Option<f64>, &Option<String>)| {
+        let used = (*used)?;
+        Some(left.clone().unwrap_or_else(|| format!("{used:.0}%")))
+    };
+    let mut label = bars.iter().zip(&s.countdowns).filter_map(short_of).collect::<Vec<_>>().join(" ");
     if let Some((m, sample)) = &s.monitor {
         let load = monitor_label(m, sample);
         if !load.is_empty() {
             label = [label, load].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" │ ");
         }
     }
-    let mut limits: Vec<String> = [(t("5-hour"), five), (t("Weekly"), weekly)]
-        .into_iter()
-        .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
-        .collect();
+    let mut limits: Vec<String> =
+        [(if s.simulated { t("5-hour (simulated)") } else { t("5-hour") }, five), (t("Weekly"), weekly)]
+            .into_iter()
+            .filter_map(|(name, l)| Some(limit_line(name, l?, s.now)))
+            .collect();
     if let Some(fable) = s.usage.and_then(|u| u.fable) {
         limits.push(limit_line("Fable", fable.limit, s.now));
     }
@@ -608,7 +617,22 @@ mod tests {
             extensions: &[],
             update: None,
             snoozed_until: None,
+            simulated: false,
+            countdowns: [None, None],
         }
+    }
+
+    #[test]
+    fn a_limit_nearly_used_up_counts_down() {
+        trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+        let limit = |used| Some(Limit { used, resets_at: Some(3600) });
+        let u = Usage { five_hour: limit(97.0), weekly: limit(60.0), ..Usage::default() };
+        let v = build(&State { usage: Some(&u), simulated: true, countdowns: [Some("1h 0m".into()), None], ..empty() });
+        assert_eq!(v.label, "1h 0m 60%");
+        assert!(v.tooltip.iter().any(|l| l.starts_with("5-hour (simulated): 97 %")));
+        // Only for a limit that's known.
+        let v = build(&State { countdowns: [Some("1h 0m".into()), None], ..empty() });
+        assert_eq!(v.label, "");
     }
 
     #[test]

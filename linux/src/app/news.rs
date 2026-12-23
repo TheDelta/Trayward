@@ -160,7 +160,7 @@ impl App {
     /// for several notifications of a moment.
     pub(super) fn sound(&mut self, kind: Kind) -> Sound {
         if self.sounds.pass(kind, !self.prefs.sounds || self.snoozed().is_some()) {
-            Sound::Play(kind)
+            self.prefs.sound(kind).sound(kind, self.prefs.volume)
         } else {
             Sound::Silent
         }
@@ -189,7 +189,7 @@ impl App {
     /// Limits that were nearly used up and have just reset.
     pub(super) fn announce_freed(&mut self, conn: &LocalConnection) {
         let Some(u) = self.saved.usage else { return };
-        if self.started.elapsed() < alerts::STARTUP_QUIET {
+        if !self.prefs.notify_free || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let at = now();

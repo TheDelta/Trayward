@@ -125,7 +125,7 @@ src/                 the Windows app
   flyout.rs          limits and sessions
   tip.rs             the widget's tooltip
   plan.rs            how each plan's name looks (Max, Ultra)
-  bubble.rs, sound.rs  notifications
+  bubble.rs, sound.rs  notifications (the built-in sounds are the core's, chimes.rs)
   stats_window/      the statistics window:
     mod.rs           the window: navigation, pages, scrolling, Back, CSV
     ui.rs            what its pages are drawn with: cards, tiles, charts, rows; numbers and times as text
@@ -249,6 +249,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words
   snooze.rs          notifications held back for a while: the menus' choices, until when
+  chimes.rs          the built-in sounds, synthesised (no audio files), as WAV
   sounds.rs          which notifications play a sound, one for several of a moment
   percent.rs         percent-encoded addresses (%20) undone
   gpg.rs             the GPG signing key's cache, and the timer that estimates how long it stays unlocked
@@ -280,7 +281,7 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
   bin/gtk.rs, windows/  `trayward-gtk` (feature `gtk`): the settings and statistics windows and pairing a
                      phone, GTK4 and libadwaita (mod.rs: one instance, following the tray by its signals, the
                      tray told to reload; pages.rs, the settings' pages, which show and their help; settings.rs,
-                     the window, General and Extensions; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
+                     the window, General and Extensions; notifications.rs, limits.rs, their pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
                      welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV; live.rs, a
@@ -291,6 +292,7 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
   tray.rs            the tray icon over the session's D-Bus: a StatusNotifierItem and its dbusmenu
   icon.rs            the icon's pixels: the two limits as bars
   notify.rs, autostart.rs  notifications (org.freedesktop.Notifications); "Start at login" (XDG autostart)
+  sounds.rs          each kind's sound as chosen: the sound theme's, a file, one of the core's own written to one
   test_bus.rs        the tests' own D-Bus (a private dbus-daemon) with stand-ins for the desktop's services
   hooks.rs           Claude Code hooks (instant feedback): the hook mode's message over a Unix socket in $XDG_RUNTIME_DIR
   switch.rs, x11.rs  switching to a session's window: a KWin script on KDE, EWMH on X11 (libX11 loaded at run time),

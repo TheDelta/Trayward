@@ -35,7 +35,7 @@ use trayward_core::update::{self, Release};
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::web::data::Provider;
 use trayward_core::{
-    alerts, codex, collector, copilot, demo, forecast, forge, gpg, os, snooze, status, store, timefmt, tracking,
+    alerts, codex, collector, copilot, demo, forecast, forge, gpg, keep, os, snooze, status, store, timefmt, tracking,
     vscode, vscode_state, web,
 };
 
@@ -49,8 +49,9 @@ mod show;
 mod tests;
 pub use run::main;
 
-/// How often the session lists are read.
-const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
+/// Kept statistics are saved this long after the start, then this often (as on Windows).
+const KEEP_AFTER: Duration = Duration::from_secs(60);
+const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The view is made again at least this often: its times (resets, "now") move on.
 const VIEW_EVERY: Duration = Duration::from_secs(1);
 
@@ -288,6 +289,9 @@ struct App {
     /// GitHub is being asked for a newer release; why it couldn't say, the last time.
     update_checking: bool,
     update_error: Option<String>,
+    /// When the statistics were last kept, and whether that's under way.
+    kept_at: Option<Instant>,
+    keeping: Arc<AtomicBool>,
     /// Limits free again during a snooze, told afterwards.
     free_held: alerts::Held,
     /// Something changed since the view was made.
@@ -459,6 +463,8 @@ impl App {
             events: parts.events,
             update_checking: false,
             update_error: None,
+            kept_at: None,
+            keeping: Arc::default(),
             free_held: alerts::Held::default(),
             changed: true,
             view_at: now,
@@ -636,10 +642,29 @@ impl App {
             self.changed = true;
         }
         self.summarize_week();
+        self.keep_stats();
         self.warn_caches(conn);
         self.send_away(None);
         self.look_live();
         self.say_refused(conn);
+    }
+
+    /// Kept statistics: soon after the start and then every 6 hours, the numbers of transcripts
+    /// that changed are saved (the core's `keep`), on a thread of its own. The demo keeps nothing.
+    fn keep_stats(&mut self) {
+        let due = self.kept_at.is_none_or(|at| at.elapsed() >= KEEP_EVERY);
+        if !self.prefs.keep_stats || demo::active() || !due || self.started.elapsed() < KEEP_AFTER {
+            return;
+        }
+        if self.keeping.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.kept_at = Some(Instant::now());
+        let (keeping, config_dir) = (self.keeping.clone(), self.config_dir.clone());
+        std::thread::spawn(move || {
+            keep::keep_all(&[Source { distro: None, config_dir }], now());
+            keeping.store(false, Ordering::Relaxed);
+        });
     }
 
     /// Asks for the usage on a thread of its own.
@@ -673,9 +698,9 @@ impl App {
         match result {
             Ok(u) => {
                 // A window that just ended: kept with its days, for the statistics' weeks from reset
-                // to reset (the days split as on Windows by default).
+                // to reset (the days split as the settings say).
                 if u.weekly.is_some() && !demo::active() {
-                    let split = forecast::DEFAULT_SPLIT;
+                    let split = self.prefs.split();
                     let saved = &mut self.saved;
                     forecast::save_limit_weeks(
                         &mut saved.limit_weeks,
@@ -704,7 +729,7 @@ impl App {
 
     /// Asks the collector to read the session lists (and the transcripts that changed).
     fn request_snapshot(&mut self, force: bool) {
-        self.next_snapshot = Instant::now() + SNAPSHOT_EVERY;
+        self.next_snapshot = Instant::now() + Duration::from_secs(u64::from(self.prefs.session_poll_secs));
         let known = self
             .saved
             .sessions

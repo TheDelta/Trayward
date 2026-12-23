@@ -45,8 +45,9 @@ impl App {
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         let others = self.other_limits();
         let extensions = self.extensions_shown();
+        let (usage, simulated) = self.shown_usage();
         let mut view = view::build(&view::State {
-            usage: self.saved.usage.as_ref(),
+            usage: self.saved.usage.is_some().then_some(&usage),
             problem: self.problem.as_ref().map(ToString::to_string),
             rows: &rows,
             now: now(),
@@ -63,6 +64,8 @@ impl App {
             extensions: &extensions,
             update: self.shown_update().map(|u| (u, self.new_update().is_none())),
             snoozed_until: self.snoozed(),
+            simulated,
+            countdowns: alerts::countdowns([usage.five_hour, usage.weekly], self.prefs.countdown_at, now()),
         });
         view.flyout = self.flyout(at);
         view
@@ -123,12 +126,19 @@ impl App {
         })
     }
 
-    /// The weekly limit split into its days, when its reset is known (as on Windows by default).
+    /// The usage as it's shown: Fable's limit as set, a simulated 5-hour limit where that's switched
+    /// on. Also says whether it's simulated.
+    pub(super) fn shown_usage(&self) -> (Usage, bool) {
+        let p = &self.prefs;
+        forecast::shown_usage(self.saved.usage, &self.saved.history, p.fable, p.simulate_five_hour, now())
+    }
+
+    /// The weekly limit split into its days as the settings say, when its reset is known.
     pub(super) fn week_plan(&self, now: i64) -> Option<forecast::Plan> {
         let weekly = self.saved.usage?.weekly?;
         let reset = weekly.resets_at.filter(|r| *r > now)?;
         let used = weekly.used_at(now);
-        let split = forecast::DEFAULT_SPLIT;
+        let split = self.prefs.split();
         Some(forecast::plan_with(&self.saved.history, used, reset, now, split, &timefmt::utc_offset))
     }
 

@@ -577,7 +577,7 @@ of its own.
   your distribution's tools or a downloaded package install the new version.
 - **Network:** through the proxy your environment names (`https_proxy`, `no_proxy`), if it does.
 - **Writes** its preferences to `~/.config/trayward`, the rest to `~/.local/share/trayward` (the
-  state, kept statistics, your extensions' folder, and the web companion's certificates and keys, as
+  state, kept statistics, the built-in sounds, your extensions' folder, and the web companion's certificates and keys, as
   files only your account can read), **Start at login** to `~/.config/autostart/trayward.desktop`,
   and its own hook entries as above.
 - **Secrets** (the push service, the MQTT password, tokens for GitLab and GitHub, the PIN's hash) are

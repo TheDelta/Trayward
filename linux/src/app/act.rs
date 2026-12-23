@@ -209,6 +209,12 @@ impl App {
         self.mail.set(&before, &self.prefs);
         self.own.set(&before, &self.prefs);
         trayward_core::i18n::set(self.prefs.language.choice());
+        keep::set_enabled(self.prefs.keep_stats);
+        // Switched off (the settings window asked first): what was kept goes too.
+        if before.keep_stats && !self.prefs.keep_stats {
+            std::thread::spawn(keep::delete_all);
+        }
+        self.prepare_sounds();
         // The GPG key timer switched: looked at now, not at its next turn.
         if self.prefs.gpg_timer != gpg_was {
             self.request_snapshot(true);
@@ -229,6 +235,16 @@ impl App {
             let soonest = os::steady() + Duration::from_secs(u64::from(self.prefs.interval_secs));
             self.next_fetch = self.next_fetch.min(soonest);
         }
+    }
+
+    /// Writes the files of the chosen sounds that are Trayward's own, on a thread.
+    pub(super) fn prepare_sounds(&self) {
+        let p = self.prefs.clone();
+        std::thread::spawn(move || {
+            for kind in [Kind::NeedsYou, Kind::Done, Kind::Cache] {
+                p.sound(kind).prepare(kind, p.volume);
+            }
+        });
     }
 
     /// The menu was opened: the sessions that are done count as seen.

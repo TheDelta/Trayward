@@ -9,6 +9,8 @@ use crate::prefs::Prefs;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
     General,
+    Notifications,
+    Limits,
     Extensions,
     Monitor,
     Forge,
@@ -36,13 +38,27 @@ pub struct Page {
 const SETTINGS_DOC: &str = "docs/settings.md";
 
 /// The pages, in the order the sidebar lists them (Windows' order).
-pub const PAGES: [Page; 9] = [
+pub const PAGES: [Page; 11] = [
     Page {
         which: Which::General,
         name: "general",
         title: "General",
         icon: "preferences-system-symbolic",
         help: ("docs/linux.md", "Settings and statistics"),
+    },
+    Page {
+        which: Which::Notifications,
+        name: "notifications",
+        title: "Notifications",
+        icon: "preferences-system-notifications-symbolic",
+        help: ("docs/linux.md", "Notifications and sounds"),
+    },
+    Page {
+        which: Which::Limits,
+        name: "limits",
+        title: "Limits",
+        icon: "speedometer-symbolic",
+        help: (SETTINGS_DOC, "Limits page"),
     },
     Page {
         which: Which::Extensions,
@@ -110,7 +126,7 @@ pub fn page(name: &str) -> Option<&'static Page> {
 /// Whether page `name` shows with the settings `p`: an optional feature's only while it's on.
 pub fn shown(name: &str, p: &Prefs) -> bool {
     page(name).is_some_and(|page| match page.which {
-        Which::General | Which::Extensions => true,
+        Which::General | Which::Notifications | Which::Limits | Which::Extensions => true,
         Which::Monitor => p.monitor.on,
         Which::Forge => p.forge,
         Which::Away => p.away,
@@ -200,7 +216,8 @@ mod tests {
     fn each_pages_title_has_its_german() {
         use trayward_core::i18n::{self, Choice};
         i18n::set(Choice::German);
-        for page in PAGES.iter().filter(|p| p.title != "MQTT") {
+        // Two are the same word in German.
+        for page in PAGES.iter().filter(|p| !["MQTT", "Limits"].contains(&p.title)) {
             assert_ne!(crate::i18n::tr(page.title), page.title, "{}", page.title);
         }
         i18n::set(Choice::English);

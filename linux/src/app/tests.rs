@@ -215,7 +215,11 @@ fn a_reading_of_the_usage_warns_and_one_that_failed_says_why() {
     assert!(!t.shown(1).is_empty(), "the weekly limit's warning");
     let status = t.app.web_status();
     assert_eq!(status.limits[0].rows.len(), 2);
-    assert!(t.app.view().label.contains("96"));
+    // At 96 % the top bar counts down to the reset (from 95 % on by default), unless that's off.
+    let label = t.app.view().label;
+    assert!(label.starts_with("20% ") && !label.contains("96"), "{label}");
+    t.app.prefs.countdown_at = 0;
+    assert_eq!(t.app.view().label, "20% 96%");
     t.app.publish_mqtt();
     // A failed reading keeps the numbers and says why.
     t.app.handle(Event::Fetched(Err(FetchError::BadResponse), refresh::Plan::NotAsked), &t.conn);
@@ -873,4 +877,59 @@ fn asks_for_a_newer_release_once_a_day() {
     assert!(t.app.new_update().is_none() && t.app.shown_update().is_some());
     t.app.prefs.update_check = false;
     assert!(t.app.shown_update().is_none() && t.app.saved.update.is_some());
+}
+
+#[test]
+fn shows_and_plays_what_the_settings_say() {
+    let own = crate::test_bus::Dir::new("own-sound");
+    let file = own.path().join("ding.wav");
+    std::fs::write(&file, b"RIFF").unwrap();
+    let prefs = Prefs {
+        done_sound: crate::sounds::SoundChoice::File(file.clone()),
+        needs_sound: crate::sounds::SoundChoice::Off,
+        simulate_five_hour: true,
+        fable: false,
+        notify_free: false,
+        daily_budget: forecast::Budget::Even,
+        ..Prefs::default()
+    };
+    let Some(mut t) = Test::new(prefs) else { return };
+    assert_eq!(t.app.sound(Kind::Done), Sound::File(file));
+    assert_eq!(t.app.sound(Kind::NeedsYou), Sound::Silent);
+    let limit = |used, left| usage::Limit { used, resets_at: Some(now() + left) };
+    t.app.saved.usage = Some(Usage {
+        weekly: Some(limit(97.0, 3 * 86_400)),
+        fable: Some(usage::ModelLimit { limit: limit(5.0, 86_400), share: None }),
+        ..Usage::default()
+    });
+    let (shown, simulated) = t.app.shown_usage();
+    assert!(simulated && shown.fable.is_none() && shown.five_hour.is_some());
+    // Nearly used up: the top bar counts down instead of saying 97%.
+    let label = t.app.view().label;
+    assert!(!label.contains("97%") && label.contains('d'), "{label}");
+    // An even week: a seventh a day, whatever was used.
+    let plan = t.app.week_plan(now()).unwrap();
+    assert!(plan.days.iter().skip(1).take(5).all(|d| (d.budget - 100.0 / 7.0).abs() < 1.0), "{plan:?}");
+    // "Free again" switched off: nothing told, nothing kept for later.
+    t.app.saved.usage = Some(Usage { five_hour: Some(limit(95.0, -5)), ..Usage::default() });
+    t.app.announce_freed(&t.conn);
+    assert!(t.shown.lock().unwrap().is_empty());
+}
+
+#[test]
+fn keeps_statistics_only_while_thats_on() {
+    let Some(mut t) = Test::new(Prefs { keep_stats: false, ..Prefs::default() }) else { return };
+    let kept = crate::test_bus::Dir::new("kept");
+    keep::use_dir(kept.path());
+    t.app.started = Instant::now().checked_sub(KEEP_AFTER * 2).unwrap();
+    t.app.keep_stats();
+    assert!(t.app.kept_at.is_none());
+    t.app.apply_prefs(Prefs::default());
+    assert!(keep::enabled());
+    t.app.keep_stats();
+    let at = t.app.kept_at;
+    assert!(at.is_some());
+    // Kept a moment ago: not again for hours.
+    t.app.keep_stats();
+    assert_eq!(t.app.kept_at, at);
 }

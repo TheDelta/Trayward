@@ -10,13 +10,13 @@
 use super::pages::{self, PAGES, Which};
 use super::{frame, tell_tray, toast};
 use crate::i18n::{f, t, tr};
-use crate::prefs::{INTERVALS, Language, Prefs, WARN_FIVE_HOUR, WARN_WEEKLY};
+use crate::prefs::{INTERVALS, Language, Prefs, SESSION_POLLS};
 use crate::{autostart, hooks};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use trayward_core::{demo, tracking, usage};
+use trayward_core::{demo, keep, tracking, usage};
 
 /// Puts a switch as the settings say.
 type ShowSwitch = Box<dyn Fn(&Prefs)>;
@@ -120,6 +120,31 @@ impl Settings {
         set: impl Fn(&mut Prefs, bool) + 'static,
         ask: impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static,
     ) -> adw::SwitchRow {
+        self.switch_guarded(title, subtitle, get, set, (true, ask))
+    }
+
+    /// The same for something whose switching off can't be undone: that's asked, switching it on
+    /// isn't.
+    pub fn switch_off_asking(
+        &self,
+        title: &str,
+        subtitle: &str,
+        get: fn(&Prefs) -> bool,
+        set: impl Fn(&mut Prefs, bool) + 'static,
+        ask: impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static,
+    ) -> adw::SwitchRow {
+        self.switch_guarded(title, subtitle, get, set, (false, ask))
+    }
+
+    /// A switch that `ask`s before it's put to `guarded` (on or off).
+    fn switch_guarded(
+        &self,
+        title: &str,
+        subtitle: &str,
+        get: fn(&Prefs) -> bool,
+        set: impl Fn(&mut Prefs, bool) + 'static,
+        (guarded, ask): (bool, impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static),
+    ) -> adw::SwitchRow {
         let row = switch(title, subtitle, get(&self.prefs.borrow()));
         let shown = row.downgrade();
         self.switches.borrow_mut().push(Box::new(move |p| {
@@ -129,18 +154,18 @@ impl Settings {
         }));
         let (me, set, agreed) = (self.clone(), Rc::new(set), Rc::new(Cell::new(false)));
         row.connect_active_notify(move |row| {
-            // On already in the settings: put back after a failed save, not the user's.
-            let asked = !row.is_active() || get(&me.prefs.borrow());
+            // So already in the settings: put back after a failed save, not the user's.
+            let asked = row.is_active() != guarded || get(&me.prefs.borrow()) == guarded;
             if !asked && !agreed.take() {
-                row.set_active(false);
+                row.set_active(!guarded);
                 let (agreed, again) = (agreed.clone(), row.downgrade());
-                let on = move || {
+                let go = move || {
                     if let Some(row) = again.upgrade() {
                         agreed.set(true);
-                        row.set_active(true);
+                        row.set_active(guarded);
                     }
                 };
-                ask(row, Box::new(on));
+                ask(row, Box::new(go));
                 return;
             }
             let (on, set, back) = (row.is_active(), set.clone(), row.downgrade());
@@ -263,6 +288,8 @@ pub fn window(app: &adw::Application, on: &str) -> adw::ApplicationWindow {
                 fill(&general, &settings);
                 general.upcast()
             }
+            Which::Notifications => super::notifications::page(&settings).upcast(),
+            Which::Limits => super::limits::page(&settings).upcast(),
             Which::Extensions => extensions_page(&settings, &stack).upcast(),
             Which::Monitor => one(super::monitor::group(&settings)).upcast(),
             Which::Forge => super::forge::page(&settings).upcast(),
@@ -405,11 +432,6 @@ fn extensions_page(settings: &Settings, pages: &gtk::Stack) -> adw::PreferencesP
     page
 }
 
-/// A percentage as a choice: `80 %`, or Off for 0.
-fn level(v: u8) -> String {
-    if v == 0 { t("Off").to_string() } else { format!("{v} %") }
-}
-
 /// A refresh interval as a choice.
 fn interval(secs: u32) -> String {
     match secs / 60 {
@@ -458,7 +480,7 @@ pub(super) fn notifications(s: &Settings) -> adw::SwitchRow {
 pub(super) fn sounds(s: &Settings) -> adw::SwitchRow {
     s.switch(
         t("Sounds"),
-        t("When a session needs you or is done, from the desktop's sound theme"),
+        t("When a session needs you, is done or its cache runs out"),
         |p| p.sounds,
         |p, v| p.sounds = v,
     )
@@ -481,39 +503,6 @@ pub(super) fn language_choice(s: &Settings) -> adw::ComboRow {
 
 /// The General page's groups and rows, from the settings as they are.
 fn fill(page: &adw::PreferencesPage, s: &Settings) {
-    let alerts = adw::PreferencesGroup::builder().title(t("Notifications")).build();
-    alerts.add(&notifications(s));
-    alerts.add(&sounds(s));
-    alerts.add(&s.choice(
-        t("Weekly limit"),
-        t("A notification at this level, and again at 95 %"),
-        &WARN_WEEKLY,
-        |p| p.warn_weekly,
-        level,
-        |p, v| p.warn_weekly = v,
-    ));
-    alerts.add(&s.choice(
-        t("5-hour limit"),
-        t("A notification at this level"),
-        &WARN_FIVE_HOUR,
-        |p| p.warn_five_hour,
-        level,
-        |p, v| p.warn_five_hour = v,
-    ));
-    alerts.add(&s.switch(
-        t("Pace"),
-        t("A notification when your pace would use up the week before it resets"),
-        |p| p.warn_pace,
-        |p, v| p.warn_pace = v,
-    ));
-    alerts.add(&s.switch(
-        t("Weekly summary"),
-        t("A notification on Monday morning about last week"),
-        |p| p.week_summary,
-        |p, v| p.week_summary = v,
-    ));
-    page.add(&alerts);
-
     let sessions = adw::PreferencesGroup::builder().title(t("Sessions")).build();
     // Only where the tray can listen for them (the login's runtime folder).
     if hooks::socket().is_some() {
@@ -524,6 +513,15 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
         t("Sessions you archived in VS Code stay out of the menu"),
         |p| p.hide_archived,
         |p, v| p.hide_archived = v,
+    ));
+    sessions.add(&keep_statistics(s));
+    sessions.add(&s.choice(
+        t("Check sessions every"),
+        t("Less often uses less power"),
+        &SESSION_POLLS,
+        |p| p.session_poll_secs,
+        |secs| f("{0} seconds", &[&secs]),
+        |p, v| p.session_poll_secs = v,
     ));
     page.add(&sessions);
 
@@ -571,6 +569,34 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
     again.set_activatable_widget(Some(&button));
     general.add(&again);
     page.add(&general);
+}
+
+/// Keeping the statistics after Claude Code deletes a transcript. Switching it off deletes what was
+/// kept, so that's asked first.
+fn keep_statistics(s: &Settings) -> adw::SwitchRow {
+    s.switch_off_asking(
+        t("Keep statistics"),
+        t("Even after Claude Code deletes old transcripts"),
+        |p| p.keep_stats,
+        |p, v| {
+            p.keep_stats = v;
+            keep::set_enabled(v);
+        },
+        |row, off| {
+            super::question(
+                row,
+                (
+                    t("Delete the kept statistics?"),
+                    t(
+                        "Trayward deletes what it kept. The numbers of sessions whose transcripts Claude Code has deleted are then gone for good.",
+                    ),
+                ),
+                t("Switch off and delete"),
+                adw::ResponseAppearance::Destructive,
+                off,
+            );
+        },
+    )
 }
 
 /// The GPG key timer: in the menu, how long the key that signs commits stays unlocked; how its
@@ -710,8 +736,6 @@ mod tests {
     #[test]
     fn names_the_choices() {
         i18n::set(Choice::English);
-        assert_eq!(level(0), "Off");
-        assert_eq!(level(80), "80 %");
         assert_eq!(interval(60), "1 minute");
         assert_eq!(interval(900), "15 minutes");
         assert_eq!(language(Language::System), "As the system");
@@ -719,7 +743,6 @@ mod tests {
         i18n::set(Choice::German);
         assert_eq!(language(Language::English), "English");
         assert_eq!(interval(120), "2 Minuten");
-        assert_eq!(level(0), "Aus");
         i18n::set(Choice::English);
     }
 }

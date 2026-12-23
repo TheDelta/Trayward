@@ -171,8 +171,8 @@ impl App {
         let t = at / 1000;
         let mut limits = Vec::new();
         if !matches!(self.problem, Some(FetchError::NotUsed)) {
-            let u = self.saved.usage.unwrap_or_default();
-            limits.push(rows::claude_limits(&u, false, self.saved.usage.is_some(), self.saved.plan.clone(), t));
+            let (u, simulated) = self.shown_usage();
+            limits.push(rows::claude_limits(&u, simulated, self.saved.usage.is_some(), self.saved.plan.clone(), t));
         }
         limits.extend(self.codex_limits().map(|c| rows::codex_limits(self.codex.plan.as_deref(), &c, t)));
         limits.extend(self.copilot_shown().map(|q| rows::copilot_limits(q, t)));
@@ -221,7 +221,7 @@ impl App {
             .collect();
         let report = mqtt::Report {
             claude_plan: self.saved.plan.clone(),
-            claude: self.saved.usage.unwrap_or_default(),
+            claude: self.shown_usage().0,
             codex: self.codex_limits().map(|l| (self.codex.plan.clone(), l)),
             copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
             ..mqtt::Report::default()
@@ -232,7 +232,7 @@ impl App {
     /// Sends the state to the broker when it changed (the core's publisher keeps what went).
     pub(super) fn publish_mqtt(&mut self) {
         let read = self.saved.usage.is_some();
-        let u = self.saved.usage.unwrap_or_default();
+        let (u, _) = self.shown_usage();
         // Before the first reading, a limit counts as there: its entity doesn't come and go.
         let providers = mqtt::Providers {
             claude: !matches!(self.problem, Some(FetchError::NotUsed)),

@@ -646,8 +646,9 @@ themselves.
 
 When one plays is the core's (`core/src/sounds.rs`): not while sounds are muted or notifications
 snoozed, and a kind not again within 2 seconds, so several sessions done at once make one sound.
-The Linux app follows the same rules and lets the desktop play the sound from its sound theme
-(the notification's `sound-name`; `suppress-sound` when there's to be none).
+The Linux app follows the same rules and lets the desktop play the sound: from its sound theme (the
+notification's `sound-name`), or a file (`sound-file`), one of the user's or one of the built-in
+sounds, written once to `~/.local/share/trayward/sounds`; `suppress-sound` when there's to be none.
 
 **Quiet times.** No sounds or bubbles while Windows says the user is busy (presenting, a full-screen
 app or game: `SHQueryUserNotificationState`) or has **Do not disturb** on. Windows has no documented
@@ -1805,6 +1806,7 @@ The core, in `core/src/`:
 | `alerts.rs`        | When limit warnings, "free again", the countdown and the weekly summary come                                                                          |
 | `snooze.rs`        | Notifications held back for a while: the menus' choices, until when                                                                                   |
 | `sounds.rs`        | Which notifications play a sound, one for several of a moment                                                                                         |
+| `chimes.rs`        | The built-in sounds, synthesised: their names, what they're like, as WAV                                                                              |
 | `gpg.rs`           | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                                                   |
 | `status.rs`        | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                                                     |
 | `lists.rs`         | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                                                             |

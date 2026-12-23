@@ -15,10 +15,12 @@ mod extensions;
 mod feed;
 mod forge;
 mod format;
+mod limits;
 mod lists;
 mod live;
 mod monitor;
 mod mqtt;
+mod notifications;
 mod pages;
 mod plot;
 mod session;
@@ -50,7 +52,10 @@ pub fn main() -> i32 {
     if demo {
         demo::start();
     }
-    trayward_core::i18n::set(Prefs::load().language.choice());
+    let prefs = Prefs::load();
+    trayward_core::i18n::set(prefs.language.choice());
+    // The statistics count what was kept, too.
+    trayward_core::keep::set_enabled(prefs.keep_stats);
     let app = adw::Application::builder()
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
