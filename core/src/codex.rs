@@ -29,6 +29,8 @@ use std::time::UNIX_EPOCH;
 /// What's read from the start and the end of a session file.
 const HEAD_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
+/// How far into a file its first prompt is looked for (a project's instructions come before it).
+const TITLE_BYTES: u64 = 1024 * 1024;
 /// Limits are taken from session files of the last week.
 const LIMITS_DAYS: i64 = 8;
 /// How often every day's folder is looked at, however old: a session that goes on
@@ -236,6 +238,9 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
         // Reaching back to the start: on from the start's last whole line, so the
         // line across the border is read too. Else from inside some line.
         let head_end = head.iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u64 + 1);
+        if p.title.is_none() {
+            p.title = title_after(&mut f, head_end, len);
+        }
         let (start, cut) = if far <= HEAD_BYTES { (head_end, false) } else { (far, true) };
         let mut tail = Vec::new();
         if f.seek(SeekFrom::Start(start)).is_ok() {
@@ -246,6 +251,18 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
         }
     }
     p
+}
+
+/// The first prompt in the file's part from `start` on, up to [`TITLE_BYTES`].
+fn title_after(f: &mut std::fs::File, start: u64, len: u64) -> Option<String> {
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut part = Vec::new();
+    let _ = f.take(len.min(TITLE_BYTES).saturating_sub(start)).read_to_end(&mut part);
+    let mut p = Parsed::default();
+    complete_lines(&part, false).filter(|l| l.contains("\"user_message\"")).find_map(|line| {
+        parse_line(&mut p, line, true);
+        p.title.take()
+    })
 }
 
 /// The whole lines in `buf`; a cut-off first line (`skip_first`) and an
@@ -302,8 +319,13 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         }
         (Some("response_item"), Some("function_call" | "custom_tool_call" | "local_shell_call")) => {
             p.open_call = Some(at);
+            // What it said before a call wasn't its answer yet: the turn goes on.
+            p.last_reply = None;
         }
-        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => p.open_call = None,
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            p.open_call = None;
+            p.last_reply = None;
+        }
         (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
             p.last_reply = Some(at);
             p.open_call = None;
@@ -462,8 +484,17 @@ mod tests {
         assert_eq!(p.title.as_deref(), Some("Fix the login test"));
         assert_eq!(session(path, &p, t, t + 5).unwrap().status, Status::Working);
 
-        let p = parse(&[prompt.clone(), call]);
+        let p = parse(&[prompt.clone(), call.clone()]);
         assert_eq!(session(path, &p, t, t + 60).unwrap().status, Status::NeedsInput);
+
+        // It said something, ran a tool, and thinks about the result: not done yet.
+        let says = line("10:01:03", "event_msg", r#"{"type":"agent_message","message":"I'll run the tests."}"#);
+        let output =
+            line("10:01:20", "response_item", r#"{"type":"function_call_output","call_id":"c1","output":"ok"}"#);
+        let mut lines = vec![prompt.clone(), says, call, output];
+        assert_ne!(session(path, &parse(&lines), t, t + 60).unwrap().status, Status::Done);
+        lines.push(reply.clone());
+        assert_eq!(session(path, &parse(&lines), t, t + 60).unwrap().status, Status::Done);
 
         let p = parse(&[prompt, reply]);
         let s = session(path, &p, t, t + 60).unwrap();
@@ -533,6 +564,29 @@ mod tests {
         let mut reader = Reader::default();
         assert_eq!(reader.read(&home, now).sessions.len(), 1);
         assert_eq!(reader.read(&home, now + 5).sessions.len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A project's long instructions come before the first prompt, which is still the title.
+    #[test]
+    fn finds_a_first_prompt_far_into_the_file() {
+        let home = std::env::temp_dir().join(format!("trayward-codex-title-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let long = "Follow the rules. ".repeat(6000);
+        let instructions = line(
+            "10:00:01",
+            "response_item",
+            &format!(r#"{{"type":"message","role":"user","content":[{{"type":"input_text","text":"{long}"}}]}}"#),
+        );
+        let prompt =
+            |text: &str| line("10:01:00", "event_msg", &format!(r#"{{"type":"user_message","message":"{text}"}}"#));
+        let path = home.join("rollout.jsonl");
+        let text =
+            [META.to_string(), instructions, prompt("Refactor the API"), prompt("And the docs")].join("\n") + "\n";
+        assert!(text.len() as u64 > HEAD_BYTES);
+        std::fs::write(&path, &text).unwrap();
+        let p = parse_file(&path, text.len() as u64);
+        assert_eq!(p.title.as_deref(), Some("Refactor the API"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

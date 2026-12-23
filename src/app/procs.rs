@@ -274,6 +274,7 @@ pub fn run() {
             },
             monitor: VecDeque::new(),
             started: Instant::now(),
+            sessions_read: false,
             gpg: crate::gpg::Timer::new(saved.gpg_unlocked),
             gpg_check: None,
             prefs,

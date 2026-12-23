@@ -156,18 +156,51 @@ impl WatchKind {
     /// ("Command running in background with ID: …"). Only there: an agent that ran to
     /// its end may say anything in its report, "running in background" too.
     fn started(self, result: &str) -> bool {
-        let marker = match self {
-            WatchKind::Command => "running in background",
-            WatchKind::Monitor => "Monitor started",
-            WatchKind::Agent => "Async agent launched",
-            WatchKind::Wakeup => "wakeup scheduled",
-        };
-        result.trim_start().lines().next().is_some_and(|first| first.contains(marker))
+        let Some(first) = result.trim_start().lines().next() else { return false };
+        match self {
+            WatchKind::Command => first.contains("running in background") || moved_to_background(first),
+            WatchKind::Monitor => first.contains("Monitor started"),
+            WatchKind::Agent => first.contains("Async agent launched"),
+            WatchKind::Wakeup => first.contains("wakeup scheduled"),
+        }
     }
+}
+
+/// Whether the first line of a command's result says that it runs on in the background though
+/// it wasn't started there: it took longer than its time limit ("Command did not complete within
+/// its 120s timeout and was moved to the background (ID: …)"), or the user or a message sent it there.
+fn moved_to_background(first: &str) -> bool {
+    first.starts_with("Command ")
+        && (first.contains("moved to the background (ID: ") || first.contains("backgrounded by user with ID: "))
 }
 
 /// How long a monitor runs when its result doesn't say.
 const MONITOR_DEFAULT_SECS: i64 = 30 * 60;
+
+/// How long a monitor runs as its result says it, in seconds: "expires in 1m 30s", "timeout
+/// 300000ms"; `Some(None)` for one that runs until it's stopped ("persistent"), `None` when
+/// the result doesn't say.
+fn monitor_runs(result: &str) -> Option<Option<i64>> {
+    let first = result.trim_start().lines().next()?;
+    let (_, said) = first.split_once("Monitor started")?;
+    if let Some((_, rest)) = said.split_once("expires in ") {
+        // Its parts, e.g. "1m" and "30s", up to the first word that isn't one.
+        let parts: Vec<i64> = rest
+            .split_whitespace()
+            .map_while(|word| duration_secs(word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric())))
+            .collect();
+        return (!parts.is_empty()).then(|| Some(parts.into_iter().fold(0, i64::saturating_add)));
+    }
+    if let Some((_, rest)) = said.split_once("timeout ") {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        return rest
+            .strip_prefix(&digits)?
+            .starts_with("ms")
+            .then(|| digits.parse::<i64>().ok())?
+            .map(|ms| Some(ms / 1000));
+    }
+    said.contains("persistent").then_some(None)
+}
 
 /// The text between `open` and `close` after each `open` in `s`.
 fn tagged<'a>(s: &'a str, open: &str, close: &str) -> Vec<&'a str> {
@@ -214,6 +247,9 @@ pub(crate) struct Parser {
     cache_ttl: Option<i64>,
     /// Background work by the id of the tool call that started it.
     background: Vec<(String, Watcher)>,
+    /// Commands without a result yet that weren't started in the background: one may still be
+    /// moved there (see [`moved_to_background`]).
+    foreground: HashMap<String, Watcher>,
     /// Task ids (as TaskStop names them) to tool call ids.
     task_ids: HashMap<String, String>,
     last_prompt_at: Option<i64>,
@@ -244,8 +280,18 @@ fn line_time(line: &str) -> Option<i64> {
     crate::timefmt::parse_rfc3339(rest.split('"').next()?)
 }
 
-/// Cache lifetime in seconds from a request's `promptCacheRequested` (`"1h"`, `"5m"`).
-fn ttl_secs(s: &str) -> Option<i64> {
+/// A count of tokens in an agent's file, 0 when there's none: no more than any model takes, so
+/// that a damaged number doesn't overflow what it's added to.
+pub(crate) fn token_count(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0).min(1 << 32)
+}
+
+/// The longest a prompt cache can last that's taken as one.
+const CACHE_TTL_MAX: i64 = 24 * 3600;
+
+/// A time as Claude Code writes it (`"1h"`, `"5m"`), in seconds: a request's cache lifetime
+/// (`promptCacheRequested`), when a monitor expires.
+fn duration_secs(s: &str) -> Option<i64> {
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
     let n: i64 = n.parse().ok()?;
     match unit {
@@ -266,8 +312,11 @@ impl Parser {
                 self.assistant(&v);
             }
         } else if line.contains("<task-notification>") {
-            let at = line_time(line).unwrap_or(self.latest);
-            self.notification(line, at);
+            // (A prompt of the user's that quotes one is a prompt.)
+            if !(line.contains("\"type\":\"user\"") && self.prompt_line(line)) {
+                let at = line_time(line).unwrap_or(self.latest);
+                self.notification(line, at);
+            }
         } else if line.contains("\"type\":\"user\"") && !line.contains("\"tool_use_id\"") {
             // Prompts; tool results (also "user" lines, often huge) are skipped unparsed.
             self.prompt_line(line);
@@ -288,19 +337,21 @@ impl Parser {
         }
     }
 
-    /// A prompt: when the last one came.
-    fn prompt_line(&mut self, line: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        if user_prompt(&v).is_some() {
-            let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
-            // The latest: a prompt written again later is an earlier one.
-            self.last_prompt_at = self.last_prompt_at.max(at);
-            // A new turn: what the agent said before answered the turn before it.
-            // (Not for an earlier prompt written again.)
-            if self.reply.as_ref().is_some_and(|r| at.is_none() || r.at.is_none_or(|t| at >= Some(t))) {
-                self.reply = None;
-            }
+    /// A prompt: when the last one came. Returns whether the line is one.
+    fn prompt_line(&mut self, line: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        if user_prompt(&v).is_none() {
+            return false;
         }
+        let at = v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339);
+        // The latest: a prompt written again later is an earlier one.
+        self.last_prompt_at = self.last_prompt_at.max(at);
+        // A new turn: what the agent said before answered the turn before it.
+        // (Not for an earlier prompt written again.)
+        if self.reply.as_ref().is_some_and(|r| at.is_none() || r.at.is_none_or(|t| at >= Some(t))) {
+            self.reply = None;
+        }
+        true
     }
 
     /// A reply's text blocks: the agent's last words. A line with none (a tool
@@ -337,6 +388,7 @@ impl Parser {
     /// Tools' results, when something waits for one: background work that
     /// started, and agents that ended.
     fn results_line(&mut self, line: &str) {
+        self.foreground_result(line);
         if !self.background.is_empty() {
             self.background_result(line);
         }
@@ -351,6 +403,19 @@ impl Parser {
             let text = if waited_for { result_text(item) } else { continue };
             if let Some(agent) = agent_id_in(&text).filter(|_| !WatchKind::Agent.started(&text)) {
                 self.agent_ended(agent, at);
+            }
+        }
+    }
+
+    /// Commands that ended, or that were moved to the background: those run on.
+    fn foreground_result(&mut self, line: &str) {
+        let answered = |id: &str| line.contains(&format!("\"tool_use_id\":\"{id}\""));
+        let ids: Vec<String> = self.foreground.keys().filter(|id| answered(id)).cloned().collect();
+        let moved = line.contains("moved to the background (ID: ") || line.contains("backgrounded by user with ID: ");
+        for id in ids {
+            // (Whether it was this result that said so, `background_result` finds out.)
+            if let Some(w) = self.foreground.remove(&id).filter(|_| moved) {
+                self.background.push((id, w));
             }
         }
     }
@@ -379,7 +444,7 @@ impl Parser {
             self.latest = self.latest.max(at);
         }
         let created = &m["usage"]["cache_creation"];
-        let ttl = v["promptCacheRequested"].as_str().and_then(ttl_secs).or_else(|| {
+        let ttl = v["promptCacheRequested"].as_str().and_then(duration_secs).or_else(|| {
             if created["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0) > 0 {
                 Some(3600)
             } else if created["ephemeral_5m_input_tokens"].as_u64().unwrap_or(0) > 0 {
@@ -389,7 +454,7 @@ impl Parser {
             }
         });
         if ttl.is_some() && newest {
-            self.cache_ttl = ttl;
+            self.cache_ttl = ttl.map(|t| t.min(CACHE_TTL_MAX));
         }
         if let Some(model) = m["model"].as_str().filter(|s| s.starts_with("claude") && newest) {
             self.model = Some(model.to_string());
@@ -400,7 +465,7 @@ impl Parser {
         }
         let u = &m["usage"];
         if u.is_object() {
-            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            let n = |k: &str| token_count(&u[k]);
             if newest {
                 self.context_tokens =
                     n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
@@ -441,8 +506,13 @@ impl Parser {
             until,
         };
         let w = match name {
-            "Bash" | "PowerShell" if in_background => {
-                watcher(WatchKind::Command, text("description").or(text("command")), None)
+            "Bash" | "PowerShell" => {
+                let w = watcher(WatchKind::Command, text("description").or(text("command")), None);
+                if !in_background {
+                    self.foreground.insert(id.to_string(), w);
+                    return;
+                }
+                w
             }
             // Any agent call: forks run in the background without saying so in
             // their input. Its result tells ("Async agent launched"); until then
@@ -494,7 +564,7 @@ impl Parser {
                 continue;
             }
             // The id TaskStop and notifications use.
-            let task = ["with ID: ", "(task ", "agentId: "].iter().find_map(|p| {
+            let task = ["with ID: ", "(ID: ", "(task ", "agentId: "].iter().find_map(|p| {
                 let (_, rest) = text.split_once(p)?;
                 let task = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().filter(|t| !t.is_empty())?;
                 Some(task.to_string())
@@ -502,19 +572,9 @@ impl Parser {
             if let Some(task) = task {
                 self.task_ids.insert(task, id.to_string());
             }
-            // A monitor says when it expires: "expires in 30m".
-            if let Some((_, rest)) = text.split_once("expires in ") {
-                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                let unit = rest.chars().nth(digits.len());
-                if let (Ok(n), Some(unit)) = (digits.parse::<i64>(), unit) {
-                    let secs = match unit {
-                        'h' => n.saturating_mul(3600),
-                        's' => n,
-                        _ => n.saturating_mul(60),
-                    };
-                    if let Some((_, w)) = self.background.iter_mut().find(|(b, _)| b == id) {
-                        w.until = Some(w.since.saturating_add(secs));
-                    }
+            if let (WatchKind::Monitor, Some(runs)) = (kind, monitor_runs(&text)) {
+                if let Some((_, w)) = self.background.iter_mut().find(|(b, _)| b == id) {
+                    w.until = runs.map(|secs| w.since.saturating_add(secs));
                 }
             }
         }
@@ -541,7 +601,7 @@ impl Parser {
         }
     }
 
-    fn stats(&self) -> Stats {
+    pub(crate) fn stats(&self) -> Stats {
         Stats {
             title: self.custom_title.clone().or_else(|| self.ai_title.clone()),
             model: self.model.clone(),
@@ -573,13 +633,18 @@ pub(crate) fn project_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// The transcript where the session's folder says it is, once it's there.
+pub(crate) fn find_direct(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
+    let direct = config_dir.join("projects").join(project_folder(cwd)).join(format!("{id}.jsonl"));
+    direct.is_file().then_some(direct)
+}
+
 pub fn find(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
-    let projects = config_dir.join("projects");
-    let file = format!("{id}.jsonl");
-    let direct = projects.join(project_folder(cwd)).join(&file);
-    if direct.is_file() {
+    if let Some(direct) = find_direct(config_dir, id, cwd) {
         return Some(direct);
     }
+    let projects = config_dir.join("projects");
+    let file = format!("{id}.jsonl");
     // Not where the folder says (the project moved, or the folder isn't
     // known): the newest copy, as a moved project leaves one in each folder.
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -595,7 +660,8 @@ pub fn find(config_dir: &Path, id: &str, cwd: &str) -> Option<PathBuf> {
 /// Most bytes read from one transcript per pass; a huge backlog is read over
 /// several passes.
 const CHUNK: u64 = 32 * 1024 * 1024;
-/// How long to wait before looking for a transcript that wasn't there.
+/// How long to wait before looking through all folders again for a transcript that wasn't there.
+/// (A new session's comes with its first prompt, where its folder says: looked for every time.)
 const RETRY_FIND: Duration = Duration::from_secs(30);
 
 struct File {
@@ -652,10 +718,15 @@ pub struct Scanner {
 }
 
 impl Scanner {
+    /// Forgets the transcripts of sessions that aren't known any more. (Not of ones that only
+    /// can't be read now, as in a distribution WSL doesn't answer for: they'd be read again whole.)
+    pub fn retain(&mut self, known: impl Fn(&str) -> bool) {
+        self.files.retain(|id, _| known(id));
+    }
+
     /// Reads new transcript lines of `sessions` (id, working directory, Claude
     /// Code config folder) and returns the stats that changed since the last call.
     pub fn scan(&mut self, sessions: &[(String, String, PathBuf)]) -> Vec<(String, Stats)> {
-        self.files.retain(|id, _| sessions.iter().any(|(s, _, _)| s == id));
         let mut changed = Vec::new();
         for (id, cwd, config_dir) in sessions {
             let file = self.files.entry(id.clone()).or_insert_with(File::new);
@@ -666,8 +737,10 @@ impl Scanner {
                 file.cwd.clone_from(cwd);
                 file.reported = None;
             }
-            if file.path.is_none() && (file.reported.is_none() || file.looked.elapsed() >= RETRY_FIND) {
-                let found = find(config_dir, id, cwd);
+            let look_everywhere = file.reported.is_none() || file.looked.elapsed() >= RETRY_FIND;
+            let direct = if file.path.is_none() { find_direct(config_dir, id, cwd) } else { None };
+            if file.path.is_none() && (look_everywhere || direct.is_some()) {
+                let found = direct.or_else(|| find(config_dir, id, cwd));
                 if found.is_some() && found != file.read_from {
                     // Another file than was read so far: from its start.
                     *file = File { cwd: cwd.clone(), read_from: found.clone(), ..File::new() };
@@ -851,6 +924,72 @@ mod tests {
         p.line(&tool("t6", "TaskStop", r#"{"task_id":"b2"}"#));
         p.line(&tool("t7", "ScheduleWakeup", r#"{"stop":true}"#));
         assert!(p.stats().watchers.is_empty());
+    }
+
+    /// The user's words about a notification aren't one: a prompt, and nothing ends.
+    #[test]
+    fn a_prompt_that_quotes_a_notification_is_a_prompt() {
+        let mut p = Parser::default();
+        p.line(&tool("t1", "Bash", r#"{"command":"sleep 99","run_in_background":true}"#));
+        p.line(&result("t1", "Command running in background with ID: b1.", false));
+        let quote =
+            "<task-notification>\\n<tool-use-id>t1</tool-use-id>\\n<status>completed</status>\\n</task-notification>";
+        let user = |text: &str| {
+            format!(
+                r#"{{"type":"user","timestamp":"2026-11-11T15:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+            )
+        };
+        p.line(&user(&format!("What does this mean? {quote}")));
+        assert_eq!(p.stats().last_prompt_at, Some(1_794_409_200));
+        assert_eq!(p.stats().watchers.len(), 1);
+        // The notification itself, as a message of its own.
+        p.line(&user(quote));
+        assert!(p.stats().watchers.is_empty());
+    }
+
+    #[test]
+    fn a_monitor_runs_as_long_as_its_result_says() {
+        let until = |text: &str| {
+            let mut p = Parser::default();
+            p.line(&tool("t1", "Monitor", r#"{"command":"tail -f log"}"#));
+            p.line(&result("t1", text, false));
+            p.stats().watchers.first().map(|w| w.until.map(|u| u - w.since))
+        };
+        assert_eq!(until("Monitor started (task b2, expires in 5m unless the source ends first)"), Some(Some(300)));
+        assert_eq!(until("Monitor started (task b2, expires in 1m 30s unless the source ends)"), Some(Some(90)));
+        assert_eq!(until("Monitor started (task b2, expires in 2h; you get one notice)"), Some(Some(7200)));
+        assert_eq!(until("Monitor started (task b2, timeout 60000ms)"), Some(Some(60)));
+        // Until it's stopped or the session ends: no time.
+        assert_eq!(until("Monitor started (task b2, persistent — runs until TaskStop or session end)"), Some(None));
+        // Not said, or not understood: as long as one runs by default.
+        for text in ["Monitor started (task b2)", "Monitor started (task b2, expires in a while)"] {
+            assert_eq!(until(text), Some(Some(MONITOR_DEFAULT_SECS)), "{text}");
+        }
+    }
+
+    /// A command that wasn't started in the background can end up there.
+    #[test]
+    fn a_command_moved_to_the_background_runs_on() {
+        let moved = [
+            "Command did not complete within its 120s timeout and was moved to the background (ID: b1). Output is being written to: x",
+            "Command was moved to the background (ID: b1) after running for 60s. Output is being written to: x",
+            "Command was moved to the background (ID: b1) so that a message that arrived while it was running can reach you",
+            "Command was manually backgrounded by user with ID: b1. Output is being written to: x",
+        ];
+        for text in moved {
+            let mut p = Parser::default();
+            p.line(&tool("t1", "Bash", r#"{"command":"npm run build","description":"Build"}"#));
+            p.line(&tool("t2", "PowerShell", r#"{"command":"Get-Date"}"#));
+            assert!(p.stats().watchers.is_empty(), "still in the foreground");
+            p.line(&result("t1", text, false));
+            // The other one ended; what it printed says nothing about itself.
+            p.line(&result("t2", "It was moved to the background (ID: b9)", false));
+            let w = p.stats().watchers;
+            assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["Build"], "{text}");
+            assert!(p.foreground.is_empty());
+            p.line(&tool("t3", "TaskStop", r#"{"task_id":"b1"}"#));
+            assert!(p.stats().watchers.is_empty(), "{text}");
+        }
     }
 
     #[test]
@@ -1085,9 +1224,9 @@ mod tests {
                 .replace("{\"type\":\"assistant\",", "{\"type\":\"assistant\",\"timestamp\":\"2026-11-11T14:10:00Z\","),
         );
         assert_eq!(q.stats().cache_expires_at, Some(1_794_406_200 + 300));
-        assert_eq!(ttl_secs("1h"), Some(3600));
-        assert_eq!(ttl_secs("5m"), Some(300));
-        assert_eq!(ttl_secs("x"), None);
+        assert_eq!(duration_secs("1h"), Some(3600));
+        assert_eq!(duration_secs("5m"), Some(300));
+        assert_eq!(duration_secs("x"), None);
     }
 
     #[test]
@@ -1124,9 +1263,11 @@ mod tests {
         let projects = dir.join("projects").join("C--p");
         std::fs::create_dir_all(&projects).unwrap();
         let file = projects.join("abc.jsonl");
-        std::fs::write(&file, format!("{}\n{{\"type\":\"ai-ti", assistant("m1", 10, (1, 0, 0), ""))).unwrap();
         let mut s = Scanner::default();
         let sessions = vec![("abc".to_string(), "C:/p".to_string(), dir.clone())];
+        // A new session has none until its first prompt: then it's read with the next pass.
+        assert_eq!(s.scan(&sessions)[0].1, Stats::default());
+        std::fs::write(&file, format!("{}\n{{\"type\":\"ai-ti", assistant("m1", 10, (1, 0, 0), ""))).unwrap();
         let first = s.scan(&sessions);
         assert_eq!(first[0].1.output_tokens, 10);
         assert_eq!(first[0].1.title, None);
@@ -1181,9 +1322,20 @@ mod tests {
         // An agent call without an id isn't waited for.
         p.line(&assistant("m9", 1, (1, 0, 0), r#"{"type":"tool_use","name":"Agent"}"#));
         assert!(p.stats().agent_calls.is_empty());
-        assert_eq!((ttl_secs("30s"), ttl_secs("5d")), (Some(30), None));
+        assert_eq!((duration_secs("30s"), duration_secs("5d")), (Some(30), None));
         // Numbers too big for the time: none, not an overflow.
-        assert_eq!(ttl_secs("9223372036854775807h"), None);
+        assert_eq!(duration_secs("9223372036854775807h"), None);
+        // Numbers no transcript has don't overflow what they're added to.
+        let mut p = Parser::default();
+        for id in ["a", "b"] {
+            let max = u64::MAX;
+            p.line(&format!(
+                r#"{{"type":"assistant","timestamp":"2026-11-11T14:10:00Z","promptCacheRequested":"9223372036854775807s","message":{{"id":"{id}","usage":{{"input_tokens":{max},"cache_read_input_tokens":{max},"output_tokens":{max}}}}}}}"#
+            ));
+        }
+        let s = p.stats();
+        assert_eq!((s.context_tokens, s.output_tokens), (2 << 32, 2 << 32));
+        assert_eq!(s.cache_expires_at, Some(1_794_406_200 + CACHE_TTL_MAX));
     }
 
     #[test]

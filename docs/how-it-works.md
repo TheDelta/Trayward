@@ -56,7 +56,10 @@ Every 2 seconds (5 or 10 in the settings) a background thread reads the list of 
 Claude Code keeps in `~/.claude/sessions/<pid>.json`: session id, folder, and whether it is busy,
 waiting for you or idle (`shell` is idle too: a command started in the background still runs, the
 session's own or a subagent's; the flyout says "shell" with the background work, when the
-transcript shows no command of its own running). Sessions in WSL are read the same way from
+transcript shows no command of its own running). One that waits with the dialog of your own slash
+command open (`"waitingFor": "dialog open"`, e.g. `/config`) doesn't count as needing you; a few of
+Claude Code's own dialogs are listed the same way, and only show with Claude Code hooks on.
+Sessions in WSL are read the same way from
 `\\wsl.localhost\<distro>\home\<user>\.claude`, but only for distributions that are already running
 (`wsl --list --running`), since opening a stopped one would start it; whether their process still
 runs is checked in `/proc`. New distributions are looked for every 15 seconds, and `wsl` is asked
@@ -75,7 +78,8 @@ Code window name is the fixed start of `window.title` in the workspace's `.vscod
 your user settings), else the folder name.
 
 **Background work (👀).** A session can finish its turn but leave something running that will wake
-it up again: a command started with `run_in_background`, a `Monitor`, a background agent, or a
+it up again: a command started with `run_in_background` or moved to the background while it ran (it
+took longer than its time limit, or a message arrived), a `Monitor`, a background agent, or a
 `ScheduleWakeup`. The transcript shows when each starts ("Command running in background with ID
 …", "Monitor started (task …, expires in 30m …)") and when it ends (a `<task-notification>` with a
 status, or `TaskStop`), so the flyout lists what is still running under the session. Monitors and
@@ -162,6 +166,9 @@ resumed) sends hook events while the session itself waits for a prompt, and its 
 hook said "working" the list still says idle (or `shell`), as it has since before (each process
 that runs the session), the session is idle again, since the list's time; a turn it had finished
 before shows as done again, and seen (you answered its subagent), and its running agents still show.
+
+Events of runs without a user at them (`claude -p`, the Agent SDK; `CLAUDE_CODE_ENTRYPOINT` starts
+with `sdk-`) are left out, as the list of sessions leaves them out.
 
 The hook prints nothing and always exits 0, so it never changes what Claude does. It sends a small
 message to the running app and is gone in a few milliseconds: on Windows a `WM_COPYDATA` to its

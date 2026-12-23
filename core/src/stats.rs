@@ -15,6 +15,7 @@
 //! skipped.
 
 use crate::registry::Source;
+use crate::transcripts::token_count;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -580,7 +581,7 @@ impl Stats {
                 if !u.is_object() {
                     return;
                 }
-                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                let n = |k: &str| token_count(&u[k]);
                 // Copilot's input includes what came from the cache and what was written to it.
                 let (cache_read, cache_write) = (n("cacheReadTokens"), n("cacheWriteTokens"));
                 let tokens = Tokens {
@@ -678,17 +679,17 @@ impl Stats {
         if !u.is_object() {
             return;
         }
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        let n = |k: &str| token_count(&u[k]);
         let tokens = Tokens {
             input: n("input_tokens"),
             cache_read: n("cache_read_input_tokens"),
             cache_write: n("cache_creation_input_tokens"),
-            cache_write_1h: u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0),
+            cache_write_1h: token_count(&u["cache_creation"]["ephemeral_1h_input_tokens"]),
             output: n("output_tokens"),
-            thinking: u["output_tokens_details"]["thinking_tokens"].as_u64().unwrap_or(0),
+            thinking: token_count(&u["output_tokens_details"]["thinking_tokens"]),
         };
-        let web = (u["server_tool_use"]["web_search_requests"].as_u64().unwrap_or(0)
-            + u["server_tool_use"]["web_fetch_requests"].as_u64().unwrap_or(0)) as u32;
+        let requests = |k: &str| u["server_tool_use"][k].as_u64().unwrap_or(0).min(1 << 16) as u32;
+        let web = requests("web_search_requests") + requests("web_fetch_requests");
         let model = m["model"].as_str().filter(|s| s.starts_with("claude")).map(|name| {
             match self.models.iter().position(|m| m == name) {
                 Some(i) => i as u16,

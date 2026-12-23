@@ -59,6 +59,7 @@ impl Test {
         });
         // Long enough ago that what comes is news.
         app.started = Instant::now().checked_sub(alerts::STARTUP_QUIET * 2).unwrap();
+        app.sessions_read = true;
         app.changed = false;
         Some(Test {
             app,
@@ -429,7 +430,8 @@ fn the_menus_clicks_do_what_they_say() {
         Event::LiveAnswered(Box::new(("a".into(), "Yes".into(), trayward_core::terminal::Typed::Gone))),
         &t.conn,
     );
-    assert!(t.shown(1).iter().any(|s| s.contains("Not answered: Yes")));
+    // (After the new session's own "needs you".)
+    assert!(t.shown(2).iter().any(|s| s.contains("Not answered: Yes")));
     t.app.act(Action::Quit);
     assert!(t.app.quit);
 }

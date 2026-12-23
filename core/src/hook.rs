@@ -35,6 +35,13 @@ pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Whether an event comes from a run without a user at it (`claude -p`, a program that uses the
+/// Agent SDK): Claude Code's list of sessions leaves those out too (`registry::parse`), and each
+/// would show up as a session that is done.
+fn headless(entrypoint: Option<&str>) -> bool {
+    entrypoint.is_some_and(|e| e.starts_with("sdk-"))
+}
+
 /// One hook event, reduced to what the app uses.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HookMessage {
@@ -75,11 +82,15 @@ pub struct Origin {
 }
 
 impl HookMessage {
-    /// Builds a message from Claude Code's hook input. `None` if it isn't one.
+    /// Builds a message from Claude Code's hook input. `None` if it isn't one, or comes from
+    /// a run without a user at it.
     pub fn from_input(input: &Value, origin: Origin, at_ms: i64) -> Option<HookMessage> {
         let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
         let event = text("hook_event_name").filter(|e| !e.is_empty())?;
         let session_id = text("session_id").filter(|s| valid_session_id(s))?;
+        if headless(origin.entrypoint.as_deref()) {
+            return None;
+        }
         // In a subagent, agent_id/agent_type describe the subagent the event comes
         // from; only the subagent lifecycle events are about agents for us.
         let agent_event = matches!(event.as_str(), "SubagentStart" | "SubagentStop");
@@ -201,6 +212,18 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("Fix bug"));
         assert_eq!(m.agent_id, None);
         assert_eq!(m.at_ms, 5);
+    }
+
+    /// `claude -p` and the Agent SDK's runs aren't sessions the user has open.
+    #[test]
+    fn leaves_out_runs_without_a_user() {
+        let input = json!({"hook_event_name": "Stop", "session_id": "s"});
+        let from = |entrypoint: &str| {
+            let origin = Origin { entrypoint: Some(entrypoint.into()), ..Origin::default() };
+            HookMessage::from_input(&input, origin, 0).is_some()
+        };
+        assert!(from("cli") && from("claude-vscode") && from("claude-desktop"));
+        assert!(!from("sdk-cli") && !from("sdk-ts") && !from("sdk-py"));
     }
 
     /// A notification keeps its text (what the live view's banner says); other events don't.

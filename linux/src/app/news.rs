@@ -100,10 +100,11 @@ impl App {
         if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
+        let new_since = sessions::first_seen_since(self.started.elapsed(), os::now_ms());
         let news = self
             .saved
             .sessions
-            .announced(before, self.prefs.hide_archived)
+            .announced(before, self.prefs.hide_archived, new_since)
             .into_iter()
             .map(|(s, status)| News {
                 headline: sessions::headline(s, status),

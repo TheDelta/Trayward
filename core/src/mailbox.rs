@@ -303,11 +303,13 @@ fn messages_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            !name.starts_with('.') && name.to_ascii_lowercase().ends_with(".md") && p.is_file()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // (What the listing says of it: asking for each file again is slow in WSL.)
+            let file = || e.file_type().is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()));
+            !name.starts_with('.') && name.to_ascii_lowercase().ends_with(".md") && file()
         })
+        .map(|e| e.path())
         .collect()
 }
 
@@ -333,8 +335,9 @@ fn name_parts(stem: &str, from: Option<&str>) -> String {
     if topic.is_empty() { stem.to_string() } else { topic.to_string() }
 }
 
-/// Reads one message: its header and what its file name says.
-fn read_message(path: &Path) -> Message {
+/// Reads one message: its header and what its file name says. None for one that's gone (handled
+/// since the folder was listed).
+fn read_message(path: &Path) -> Option<Message> {
     // The header is at the start: no need to read a long message whole.
     // (As bytes: the cut can fall inside a character, which as text would read as nothing.)
     let mut head = Vec::new();
@@ -346,14 +349,14 @@ fn read_message(path: &Path) -> Message {
     // The project name, without "(wsl)" behind it.
     let from = header(&head, "From").map(|f| f.split(" (").next().unwrap_or(f).trim().to_string());
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let at = header(&head, "Date").and_then(crate::timefmt::parse_rfc3339).or_else(|| modified(path)).unwrap_or(0);
-    Message {
+    let at = header(&head, "Date").and_then(crate::timefmt::parse_rfc3339).or_else(|| modified(path))?;
+    Some(Message {
         path: path.to_path_buf(),
         topic: name_parts(&stem, from.as_deref()),
         from,
         at,
         reply: header(&head, "Re").is_some(),
-    }
+    })
 }
 
 /// Reads the mailbox at `root`.
@@ -366,8 +369,9 @@ pub fn read(root: &Path) -> Snapshot {
             continue;
         }
         let files = messages_in(&path);
-        let unread_count = files.len();
-        let mut unread: Vec<Message> = files.iter().take(MAX_READ).map(|p| read_message(p)).collect();
+        let read = files.len().min(MAX_READ);
+        let mut unread: Vec<Message> = files.iter().take(MAX_READ).filter_map(|p| read_message(p)).collect();
+        let unread_count = files.len() - (read - unread.len());
         unread.sort_by_key(|m| m.at);
         let done_files = messages_in(&path.join("done"));
         let last_done = done_files.iter().filter_map(|p| modified(p)).max();
@@ -522,13 +526,12 @@ mod tests {
         let header = "From: api\nDate: 2026-11-14T08:00:00Z\n";
         assert_eq!(header.len() % 2, 1);
         std::fs::write(&path, format!("{header}{}", "ü".repeat(2000))).unwrap();
-        let m = read_message(&path);
+        let m = read_message(&path).unwrap();
         assert_eq!(m.from.as_deref(), Some("api"));
         assert_eq!(Some(m.at), crate::timefmt::parse_rfc3339("2026-11-14T08:00:00Z"));
         let _ = std::fs::remove_file(&path);
-        // Gone before it was read: nothing known of it but its name.
-        let m = read_message(&path);
-        assert_eq!((m.from, m.at, m.reply), (None, 0, false));
+        // Handled before it was read: it doesn't wait any more.
+        assert_eq!(read_message(&path), None);
     }
 
     #[test]

@@ -359,6 +359,8 @@ struct App {
     monitor: VecDeque<crate::sysmon::Sample>,
     /// Start of the animation clock.
     started: Instant,
+    /// The first pass of the collector was taken in: what it finds was there before the start.
+    sessions_read: bool,
     gpg: crate::gpg::Timer,
     /// How the GPG key timer's setup stands, for the settings (none until the collector looked).
     gpg_check: Option<crate::gpg::Check>,
@@ -1355,7 +1357,8 @@ impl App {
         let before = self.statuses();
         let mut changed = self.sessions.sync(&snap.listed, at);
         changed |= self.sessions.retain_wsl(&snap.wsl_running, &snap.wsl_scanned, &snap.listed);
-        for (id, stats) in snap.stats {
+        // (A pass that began before session details were switched off still has them.)
+        for (id, stats) in snap.stats.into_iter().filter(|_| self.prefs.transcripts) {
             changed |= self.sessions.set_stats(&id, stats);
         }
         for (id, name) in snap.workspaces {
@@ -1363,7 +1366,10 @@ impl App {
         }
         // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
         self.read_at = Some(at);
-        self.announce(&before);
+        // (The first pass may take longer than the quiet after the start.)
+        if std::mem::replace(&mut self.sessions_read, true) {
+            self.announce(&before);
+        }
         self.read_at = None;
         self.send_away(Some(at));
         if let Some(reading) = snap.gpg {

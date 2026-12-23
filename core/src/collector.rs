@@ -131,8 +131,13 @@ impl Collector {
         if configs.len() > 1 {
             match self.session_configs.get(id) {
                 Some((Some(known), _)) => return Some(known.clone()),
-                // Looked for recently and not found (a new session): not again yet.
-                Some((None, at)) if at.elapsed() < LOOK_AGAIN => return configs.into_iter().next(),
+                // Looked for recently and not found (a new session): only where its folder says.
+                Some((None, at)) if at.elapsed() < LOOK_AGAIN => {
+                    let direct = |c: &&PathBuf| crate::transcripts::find_direct(c, id, cwd).is_some();
+                    let Some(found) = configs.iter().find(direct).cloned() else { return configs.into_iter().next() };
+                    self.session_configs.insert(id.to_string(), (Some(found.clone()), Instant::now()));
+                    return Some(found);
+                }
                 _ => {}
             }
             let found = configs.iter().find(|c| crate::transcripts::find(c, id, cwd).is_some()).cloned();
@@ -329,6 +334,7 @@ impl Collector {
                 with_config.push((id.clone(), cwd.clone(), config));
             }
         }
+        self.scanner.retain(|id| targets.iter().any(|(t, _, _)| t == id));
         let stats = if req.transcripts {
             self.scanner.scan(&with_config)
         } else {
@@ -389,16 +395,27 @@ pub struct Request {
     pub gpg: bool,
 }
 
+/// Of the requests waiting (`first` and those after it), what the next pass does: only the
+/// newest matters, but a forced one stays forced. And whether transcripts were switched off in
+/// any of them: the app dropped what it had of them then, so all of it is read anew.
+fn newest(first: Request, waiting: impl Iterator<Item = Request>) -> (Request, bool) {
+    let forget = !first.transcripts;
+    waiting.fold((first, forget), |(req, forget), newer| {
+        let force = req.force || newer.force;
+        let forget = forget || !newer.transcripts;
+        (Request { force, ..newer }, forget)
+    })
+}
+
 /// Starts the collector. Each request triggers a pass whose [`Snapshot`] goes to `send`.
 pub fn spawn(config_dir: &Path, send: impl Fn(Snapshot) + Send + 'static) -> Sender<Request> {
     let (tx, rx) = channel::<Request>();
     let mut c = Collector::new(config_dir);
     std::thread::spawn(move || {
-        while let Ok(mut req) = rx.recv() {
-            // Only the newest request matters, but a forced one stays forced.
-            while let Ok(newer) = rx.try_recv() {
-                let force = req.force || newer.force;
-                req = Request { force, ..newer };
+        while let Ok(first) = rx.recv() {
+            let (req, forget) = newest(first, rx.try_iter());
+            if forget {
+                c.scanner = Scanner::default();
             }
             send(c.pass(&req));
         }
@@ -475,7 +492,12 @@ mod tests {
         std::fs::write(&transcript, "{}\n").unwrap();
         assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user.clone()));
         std::fs::remove_file(&transcript).unwrap();
-        assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user));
+        assert_eq!(c.config_of("b", "/home/u/app", Some("Ubuntu")), Some(user.clone()));
+        // Written since (a new session's first prompt), where its folder says: found at once.
+        let first = user.join("projects").join("-home-u-app").join("new.jsonl");
+        assert_eq!(c.config_of("new", "/home/u/app", Some("Ubuntu")), Some(root.clone()));
+        std::fs::write(&first, "{}\n").unwrap();
+        assert_eq!(c.config_of("new", "/home/u/app", Some("Ubuntu")), Some(user));
         // Looked for long ago: again.
         c.session_configs.insert("a".into(), (None, Instant::now().checked_sub(LOOK_AGAIN * 2).unwrap()));
         assert_eq!(c.config_of("a", "/home/u/app", Some("Ubuntu")), Some(root));
@@ -600,6 +622,47 @@ mod tests {
         c.read(&request(Vec::new(), true), None, None);
         assert!(!c.reported_names.contains_key("known"));
         assert!(c.reported_names.contains_key("running"));
+    }
+
+    /// Transcripts switched off and on again before a pass came: what was read is forgotten all
+    /// the same, since the app dropped it.
+    #[test]
+    fn requests_that_waited_become_one() {
+        let forced = Request { force: true, ..request(vec![known("a", None)], true) };
+        let (req, forget) = newest(forced, [request(Vec::new(), true)].into_iter());
+        assert!(req.force && req.known.is_empty() && !forget);
+        let (req, forget) =
+            newest(request(Vec::new(), true), [false, true].map(|t| request(Vec::new(), t)).into_iter());
+        assert!(req.transcripts && !req.force && forget);
+        assert!(newest(request(Vec::new(), false), std::iter::empty()).1);
+    }
+
+    /// WSL doesn't answer for a pass: what was read of its sessions stays, and only what's new
+    /// is read with the next one.
+    #[test]
+    fn keeps_what_was_read_while_wsl_does_not_answer() {
+        let dir = TempDir::new("wsl-silent");
+        let user = dir.0.join("user");
+        let transcript = user.join("projects").join("-home-u-app").join("a.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = |id: &str| {
+            format!(r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"output_tokens":5}}}}}}"#) + "\n"
+        };
+        std::fs::write(&transcript, line("m1")).unwrap();
+        let mut c = Collector::new(&dir.0.join("windows"));
+        c.wsl_sources = vec![Source { distro: Some("Ubuntu".into()), config_dir: user }];
+        c.gpg_found = Some(Instant::now());
+        let req = request(vec![known("a", Some("Ubuntu"))], true);
+        let out = |s: &Snapshot| s.stats.first().map(|(_, s)| s.output_tokens);
+        c.wsl_now = vec!["Ubuntu".into()];
+        assert_eq!(out(&c.read(&req, None, None)), Some(5));
+        c.wsl_now.clear();
+        assert_eq!(out(&c.read(&req, None, None)), None);
+        c.wsl_now = vec!["Ubuntu".into()];
+        assert_eq!(out(&c.read(&req, None, None)), None, "nothing new, nothing read again");
+        // Gone from the app: forgotten.
+        c.read(&request(Vec::new(), true), None, None);
+        assert_eq!(out(&c.read(&req, None, None)), Some(5));
     }
 
     /// WSL switched off: what the collector knew of the distributions goes.

@@ -41,6 +41,8 @@ pub fn transcript(data: &[u8]) {
     for chunk in data.chunks(part) {
         crate::jsonl::whole_lines(&mut carry, chunk, &mut each);
     }
+    let _ = (parser.stats(), stats.turns(), copilot.turns());
+    let _ = (stats.summary(i64::MIN, i64::MAX), copilot.summary(i64::MIN, i64::MAX));
     let entries = feed.snapshot(crate::live::Found::Read).entries;
     let _ = crate::live::waiting_call(&entries).map(crate::live::Entry::full_text);
     // The live view shows prompts and replies as Markdown.

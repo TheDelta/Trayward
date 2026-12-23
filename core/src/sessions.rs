@@ -7,8 +7,8 @@
 //! - Hook events (`hook.rs`). They arrive instantly, count subagents, and tell
 //!   a finished turn (`Stop`) apart from an interrupted one.
 //!
-//! Each source only overrides the state when its information is newer than the
-//! last change. Pure logic, no Win32, so it is unit-tested.
+//! The list only overrides the state when it's newer than the last change (`sync`); hook
+//! events are taken in the order they arrive (`apply`). Pure logic, no Win32, so it is unit-tested.
 
 use crate::hook::HookMessage;
 use crate::transcripts::{self, Stats, WatchKind, Watcher};
@@ -355,7 +355,13 @@ pub struct Sessions {
 const HIDDEN_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// Notification types that mean Claude is blocked on the user.
-const NEEDS_INPUT: &[&str] = &["permission_prompt", "elicitation_dialog", "agent_needs_input"];
+const NEEDS_INPUT: &[&str] = &[
+    "permission_prompt",
+    "worker_permission_prompt",
+    "elicitation_dialog",
+    "elicitation_url_dialog",
+    "agent_needs_input",
+];
 
 /// How long a hooked session that went idle waits for its `Stop` hook before
 /// it counts as interrupted rather than done.
@@ -723,11 +729,22 @@ impl Sessions {
 
     /// The sessions to announce after a change, from each one's state `before` it: those
     /// shown that just started to need the user or just finished ([`news`]). One given back
-    /// after a tool event of parallel work was announced already.
-    pub fn announced(&self, before: &HashMap<String, Status>, hide_archived: bool) -> Vec<(&Session, Status)> {
+    /// after a tool event of parallel work was announced already. One seen for the first time
+    /// is announced when it needs the user since `new_since` (unix ms, [`first_seen_since`]).
+    pub fn announced(
+        &self,
+        before: &HashMap<String, Status>,
+        hide_archived: bool,
+        new_since: i64,
+    ) -> Vec<(&Session, Status)> {
         news(self.list.iter().filter(|s| self.shows(s, hide_archived)).filter_map(|s| {
-            let restored = s.restored && s.status == Status::NeedsInput;
-            before.get(&s.id).filter(|_| !restored).map(|prev| (s, *prev, s.status))
+            let needs = s.status == Status::NeedsInput;
+            let prev = match before.get(&s.id) {
+                Some(prev) => *prev,
+                None if needs && s.since_ms >= new_since => Status::Idle,
+                None => return None,
+            };
+            (!(s.restored && needs)).then_some((s, prev, s.status))
         }))
     }
 
@@ -757,6 +774,19 @@ impl Status {
             Status::Idle => crate::i18n::t("Idle"),
         }
     }
+}
+
+/// How long ago a session seen for the first time may have come to need the user to be news:
+/// longer than a WSL distribution without sessions isn't looked into (`collector`).
+const FIRST_SEEN_MS: i64 = 90_000;
+
+/// Since when (unix ms) a session seen for the first time at `at_ms` must have come to need the
+/// user to be announced ([`Sessions::announced`]): since the app, which has `run` so long,
+/// started (what was there before isn't news), and not long ago (one that was only gone from
+/// the lists for a moment).
+pub fn first_seen_since(run: std::time::Duration, at_ms: i64) -> i64 {
+    let run = i64::try_from(run.as_millis()).unwrap_or(i64::MAX);
+    at_ms.saturating_sub(run.min(FIRST_SEEN_MS))
 }
 
 /// How long a session needs the user until it's urgent.
@@ -896,8 +926,16 @@ mod tests {
                 .collect();
         let ids = |v: Vec<(&Session, Status)>| v.into_iter().map(|(s, _)| s.id.clone()).collect::<Vec<_>>();
         // Hidden in VS Code's archive; given back; seen for the first time: not announced.
-        assert_eq!(ids(sessions.announced(&before, true)), ["a"]);
-        assert_eq!(ids(sessions.announced(&before, false)), ["a", "archived"]);
+        assert_eq!(ids(sessions.announced(&before, true, 1)), ["a"]);
+        assert_eq!(ids(sessions.announced(&before, false, 1)), ["a", "archived"]);
+        // Seen for the first time, but it came to need the user just now: announced.
+        sessions.list.push(Session::new("asks", Status::NeedsInput, 5));
+        assert_eq!(ids(sessions.announced(&before, true, 5)), ["a", "asks"]);
+        assert_eq!(ids(sessions.announced(&before, true, 6)), ["a"]);
+        sessions.list.pop();
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(first_seen_since(secs(20), 100_000), 80_000, "since the app started");
+        assert_eq!(first_seen_since(secs(3600), 100_000), 10_000, "not long ago");
         assert!(sessions.hide("a", 1));
         assert!(!sessions.shows(sessions.get("a").unwrap(), true));
         assert_eq!(sessions.states().len(), 4);
@@ -909,6 +947,18 @@ mod tests {
         assert_eq!(headline(&named, Status::Done), "shop is done");
         assert_eq!(headline(&named, Status::NeedsInput), "shop needs you");
         assert_eq!(Status::NeedsInput.label(), "Needs you");
+    }
+
+    /// Every kind of question Claude Code asks: its own permission, a worker's, an MCP server's.
+    #[test]
+    fn every_kind_of_question_needs_the_user() {
+        for kind in NEEDS_INPUT.iter().chain(&["idle_prompt"]) {
+            let mut s = Sessions::default();
+            s.apply(&msg("UserPromptSubmit", 1));
+            s.apply(&HookMessage { notification_type: Some((*kind).into()), ..msg("Notification", 2) });
+            let expected = if *kind == "idle_prompt" { Status::Working } else { Status::NeedsInput };
+            assert_eq!(status(&s), expected, "{kind}");
+        }
     }
 
     /// Every session that changed in one pass is announced (pushed, published), the ones
