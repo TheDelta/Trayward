@@ -156,14 +156,22 @@ impl WatchKind {
     /// ("Command running in background with ID: …"). Only there: an agent that ran to
     /// its end may say anything in its report, "running in background" too.
     fn started(self, result: &str) -> bool {
-        let marker = match self {
-            WatchKind::Command => "running in background",
-            WatchKind::Monitor => "Monitor started",
-            WatchKind::Agent => "Async agent launched",
-            WatchKind::Wakeup => "wakeup scheduled",
-        };
-        result.trim_start().lines().next().is_some_and(|first| first.contains(marker))
+        let Some(first) = result.trim_start().lines().next() else { return false };
+        match self {
+            WatchKind::Command => first.contains("running in background") || moved_to_background(first),
+            WatchKind::Monitor => first.contains("Monitor started"),
+            WatchKind::Agent => first.contains("Async agent launched"),
+            WatchKind::Wakeup => first.contains("wakeup scheduled"),
+        }
     }
+}
+
+/// Whether the first line of a command's result says that it runs on in the background though
+/// it wasn't started there: it took longer than its time limit ("Command did not complete within
+/// its 120s timeout and was moved to the background (ID: …)"), or the user or a message sent it there.
+fn moved_to_background(first: &str) -> bool {
+    first.starts_with("Command ")
+        && (first.contains("moved to the background (ID: ") || first.contains("backgrounded by user with ID: "))
 }
 
 /// How long a monitor runs when its result doesn't say.
@@ -214,6 +222,9 @@ pub(crate) struct Parser {
     cache_ttl: Option<i64>,
     /// Background work by the id of the tool call that started it.
     background: Vec<(String, Watcher)>,
+    /// Commands without a result yet that weren't started in the background: one may still be
+    /// moved there (see [`moved_to_background`]).
+    foreground: HashMap<String, Watcher>,
     /// Task ids (as TaskStop names them) to tool call ids.
     task_ids: HashMap<String, String>,
     last_prompt_at: Option<i64>,
@@ -337,6 +348,7 @@ impl Parser {
     /// Tools' results, when something waits for one: background work that
     /// started, and agents that ended.
     fn results_line(&mut self, line: &str) {
+        self.foreground_result(line);
         if !self.background.is_empty() {
             self.background_result(line);
         }
@@ -351,6 +363,19 @@ impl Parser {
             let text = if waited_for { result_text(item) } else { continue };
             if let Some(agent) = agent_id_in(&text).filter(|_| !WatchKind::Agent.started(&text)) {
                 self.agent_ended(agent, at);
+            }
+        }
+    }
+
+    /// Commands that ended, or that were moved to the background: those run on.
+    fn foreground_result(&mut self, line: &str) {
+        let answered = |id: &str| line.contains(&format!("\"tool_use_id\":\"{id}\""));
+        let ids: Vec<String> = self.foreground.keys().filter(|id| answered(id)).cloned().collect();
+        let moved = line.contains("moved to the background (ID: ") || line.contains("backgrounded by user with ID: ");
+        for id in ids {
+            // (Whether it was this result that said so, `background_result` finds out.)
+            if let Some(w) = self.foreground.remove(&id).filter(|_| moved) {
+                self.background.push((id, w));
             }
         }
     }
@@ -441,8 +466,13 @@ impl Parser {
             until,
         };
         let w = match name {
-            "Bash" | "PowerShell" if in_background => {
-                watcher(WatchKind::Command, text("description").or(text("command")), None)
+            "Bash" | "PowerShell" => {
+                let w = watcher(WatchKind::Command, text("description").or(text("command")), None);
+                if !in_background {
+                    self.foreground.insert(id.to_string(), w);
+                    return;
+                }
+                w
             }
             // Any agent call: forks run in the background without saying so in
             // their input. Its result tells ("Async agent launched"); until then
@@ -494,7 +524,7 @@ impl Parser {
                 continue;
             }
             // The id TaskStop and notifications use.
-            let task = ["with ID: ", "(task ", "agentId: "].iter().find_map(|p| {
+            let task = ["with ID: ", "(ID: ", "(task ", "agentId: "].iter().find_map(|p| {
                 let (_, rest) = text.split_once(p)?;
                 let task = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().filter(|t| !t.is_empty())?;
                 Some(task.to_string())
@@ -851,6 +881,31 @@ mod tests {
         p.line(&tool("t6", "TaskStop", r#"{"task_id":"b2"}"#));
         p.line(&tool("t7", "ScheduleWakeup", r#"{"stop":true}"#));
         assert!(p.stats().watchers.is_empty());
+    }
+
+    /// A command that wasn't started in the background can end up there.
+    #[test]
+    fn a_command_moved_to_the_background_runs_on() {
+        let moved = [
+            "Command did not complete within its 120s timeout and was moved to the background (ID: b1). Output is being written to: x",
+            "Command was moved to the background (ID: b1) after running for 60s. Output is being written to: x",
+            "Command was moved to the background (ID: b1) so that a message that arrived while it was running can reach you",
+            "Command was manually backgrounded by user with ID: b1. Output is being written to: x",
+        ];
+        for text in moved {
+            let mut p = Parser::default();
+            p.line(&tool("t1", "Bash", r#"{"command":"npm run build","description":"Build"}"#));
+            p.line(&tool("t2", "PowerShell", r#"{"command":"Get-Date"}"#));
+            assert!(p.stats().watchers.is_empty(), "still in the foreground");
+            p.line(&result("t1", text, false));
+            // The other one ended; what it printed says nothing about itself.
+            p.line(&result("t2", "It was moved to the background (ID: b9)", false));
+            let w = p.stats().watchers;
+            assert_eq!(w.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["Build"], "{text}");
+            assert!(p.foreground.is_empty());
+            p.line(&tool("t3", "TaskStop", r#"{"task_id":"b1"}"#));
+            assert!(p.stats().watchers.is_empty(), "{text}");
+        }
     }
 
     #[test]

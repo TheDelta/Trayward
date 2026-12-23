@@ -77,7 +77,8 @@ Code window name is the fixed start of `window.title` in the workspace's `.vscod
 your user settings), else the folder name.
 
 **Background work (👀).** A session can finish its turn but leave something running that will wake
-it up again: a command started with `run_in_background`, a `Monitor`, a background agent, or a
+it up again: a command started with `run_in_background` or moved to the background while it ran (it
+took longer than its time limit, or a message arrived), a `Monitor`, a background agent, or a
 `ScheduleWakeup`. The transcript shows when each starts ("Command running in background with ID
 …", "Monitor started (task …, expires in 30m …)") and when it ends (a `<task-notification>` with a
 status, or `TaskStop`), so the flyout lists what is still running under the session. Monitors and
