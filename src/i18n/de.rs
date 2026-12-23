@@ -465,6 +465,8 @@ Vom Handy antworten einschalten?"),
     ("Shown when your plan has one", "Wird angezeigt, wenn dein Tarif eins hat"),
     ("Broker", "Broker"),
     ("Programs of your own show what they do in the tooltip and the flyout: each writes a JSON file into this folder. Trayward only reads it; nothing in it is run, opened or sent anywhere.", "Eigene Programme zeigen im Tooltip und im Flyout, was sie tun: Jedes schreibt eine JSON-Datei in diesen Ordner. Trayward liest sie nur; nichts darin wird ausgeführt, geöffnet oder irgendwohin gesendet."),
+    ("Options", "Optionen"),
+    ("Your program follows what you pick here at its next update.", "Dein Programm richtet sich beim nächsten Aktualisieren nach dem, was du hier auswählst."),
     ("No extension files found yet. The page's \"?\" has the format, and an example.", "Noch keine Erweiterungsdateien gefunden. Das „?“ der Seite hat das Format und ein Beispiel."),
     ("Trayward keeps watch over your AI coding agents from the taskbar: your usage limits next to the clock, your sessions one click away, and a bubble or a sound when a session needs you or is done. Click the widget for the details, right-click it for the menu.", "Trayward behält deine KI-Coding-Agenten von der Taskleiste aus im Blick: deine Nutzungslimits neben der Uhr, deine Sitzungen einen Klick entfernt, und eine Sprechblase oder ein Ton, wenn eine Sitzung dich braucht oder fertig ist. Klick auf das Widget für die Details, Rechtsklick für das Menü."),
     // From stats_window/:

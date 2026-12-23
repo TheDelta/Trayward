@@ -82,9 +82,19 @@ pub fn usage(data: &[u8]) {
     }
 }
 
-/// An extension's JSON file.
+/// An extension's JSON file, and the file with what was picked for one.
 pub fn extension(data: &[u8]) {
-    let _ = crate::extensions::parse(&text(data), 0);
+    let text = text(data);
+    let _ = crate::extensions::parse(&text, 0);
+    let _ = crate::extensions::options::apply(&text, &mut options());
+}
+
+/// Options to pick: one of each kind.
+fn options() -> [crate::extensions::options::Setting; 2] {
+    use crate::extensions::options::{Choice, Kind, Setting};
+    let choices = ["all", "mine"].map(|v| Choice { value: v.into(), label: v.into() }).to_vec();
+    let one = |id: &str, kind| Setting { id: id.into(), label: id.into(), description: String::new(), kind };
+    [one("runners", Kind::Choice { choices, value: "mine".into() }), one("quiet", Kind::Switch(false))]
 }
 
 /// Codex's and Copilot's session files, line by line (Codex's from the bytes, as a read
@@ -411,6 +421,11 @@ mod tests {
                 }
             }
             match (target.as_str(), name.as_str()) {
+                ("extension", "picks.json") => {
+                    let mut picked = options();
+                    assert_eq!(crate::extensions::options::apply(&text, &mut picked), Some(true));
+                    assert!(picked.iter().zip(options()).all(|(now, before)| now.kind != before.kind));
+                }
                 ("extension", _) => drop(crate::extensions::parse(&text, 0).unwrap()),
                 ("session", "list.json") => assert!(crate::registry::parse(&json(), None).is_some()),
                 ("session", "hook.json") => {

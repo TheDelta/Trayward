@@ -562,6 +562,31 @@ fn the_users_extensions_show_and_do_nothing_else() {
     assert_eq!(state.files[2].detail, "not JSON");
     assert!(state.dir.is_some());
 
+    // The options one offers go to the settings window as they stand.
+    assert!(state.files[0].options.is_empty() && state.files[1].options.is_empty());
+    let dir = std::env::temp_dir().join(format!("trayward-tray-options-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ci = r#"{"version": 1, "id": "ci", "label": "CI",
+        "options": [{"id": "quiet", "label": "Quiet", "type": "switch", "default": true}]}"#;
+    let ci = File { name: "ci.json".into(), read: trayward_core::extensions::parse(ci, now()) };
+    let with = Snapshot { dir: Some(dir.clone()), files: vec![ci], more: 0 };
+    t.app.handle(Event::Extensions(Box::new(with)), &t.conn);
+    assert_eq!(t.app.window_state().extensions.files[0].options.len(), 1);
+    // Its program is told that it's off, and then that it's on.
+    let told = |on: bool| {
+        let file = trayward_core::extensions::options::path(&dir, "ci");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&format!("\"on\": {on}"))) {
+            assert!(Instant::now() < end, "not told: {on}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    told(false);
+    let before = t.app.prefs.clone();
+    t.app.own.set(&before, &Prefs { extensions_on: vec!["ci".into()], ..before.clone() });
+    told(true);
+    let _ = std::fs::remove_dir_all(&dir);
+
     // Switched off: the folder is no longer read, nothing of it kept or shown.
     let before = t.app.prefs.clone();
     let off = Prefs { own_extensions: false, ..before.clone() };

@@ -1,7 +1,7 @@
 //! The settings window's pages: the sidebar, and each page's cards.
 
 use super::forms::{away_minutes_form, broker_form, daily_budget_card, day_budgets_form, inbox_list, push_form};
-use super::layout::{DescStyle, Drawn, Layout};
+use super::layout::{BUTTON_SPACE, DescStyle, Drawn, Layout};
 use super::status::{
     forge_status, gpg_status, host_rows, host_status, monitor_fit, position_fit, tone_color, tool_status,
 };
@@ -454,6 +454,11 @@ pub(super) fn render<'a>(
                 c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
             }
         }
+        page::OWN_EXTENSIONS if shown_options(m, form).is_some() => {
+            if let Some((e, file)) = shown_options(m, form) {
+                extension_options(&mut l, e, file, y)?;
+            }
+        }
         page::OWN_EXTENSIONS => {
             // Switched on and off on the Extensions page only; here, what's found.
             const H: f32 = COMPACT_CARD_H;
@@ -482,7 +487,17 @@ pub(super) fn render<'a>(
                     Ok(e) => {
                         let desc = file.detail();
                         let on = p.extensions_on.contains(&e.id);
-                        l.toggle_card_h(y, H, &e.label, &desc, on, Action::Extension(e.id.clone()))?
+                        // Its options, if it has any, open with a button beside its card.
+                        let edit = Action::Edit(Form::ExtensionOptions(e.key()));
+                        let button = if e.options.is_empty() { None } else { Some(l.button_w("Options", &edit)?) };
+                        let (left, w) = (NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD);
+                        l.column = button.map(|bw| (left, w - bw - BUTTON_SPACE));
+                        let used = l.toggle_card_h(y, H, &e.label, &desc, on, Action::Extension(e.id.clone()))?;
+                        l.column = None;
+                        if button.is_some() {
+                            l.button(left + w, true, y + H / 2.0, "Options", false, edit)?;
+                        }
+                        used
                     }
                     Err(why) => {
                         l.desc_style = Some(DescStyle { color: pal.crit, spin: None });
@@ -934,6 +949,55 @@ pub(super) fn volume_card(l: &mut Layout, y: f32, h: f32, p: &settings::Prefs) -
         "For the built-in sounds"
     };
     l.choice_card_h(y, h, "Volume", desc, &options)
+}
+
+/// The extension whose options `form` shows, and its file's name; none when it's gone or offers
+/// none any more.
+fn shown_options(m: &Model, form: Option<Form>) -> Option<(&crate::extensions::Extension, &str)> {
+    let Some(Form::ExtensionOptions(key)) = form else { return None };
+    let files = m.extensions.files.iter();
+    files
+        .filter_map(|f| Some((f.read.as_ref().ok()?, f.name.as_str())))
+        .find(|(e, _)| e.key() == key && !e.options.is_empty())
+}
+
+/// An extension's options, in place of its page's cards: whose they are with Back, then a card
+/// each, a switch or a drop-down list. All their texts are the file's: as written.
+fn extension_options(l: &mut Layout, e: &crate::extensions::Extension, file: &str, mut y: f32) -> Result<()> {
+    use crate::extensions::options::{Kind, Pick};
+    const H: f32 = COMPACT_CARD_H;
+    l.verbatim = true;
+    y += l.buttons_card_h(
+        y,
+        H,
+        &e.label,
+        &format!("{} · {file}", e.id),
+        &[("Back".to_string(), Action::CancelForm, false)],
+    )?;
+    for (i, o) in e.options.iter().enumerate() {
+        let action = |pick| Action::PickOption(e.id.clone(), o.id.clone(), pick);
+        l.verbatim = true;
+        y += match &o.kind {
+            Kind::Switch(on) => l.toggle_card_h(y, H, &o.label, &o.description, *on, action(Pick::On(!on)))?,
+            Kind::Choice { choices, value } => {
+                let list: Vec<_> = choices
+                    .iter()
+                    .map(|c| (c.label.clone(), action(Pick::Value(c.value.clone())), c.value == *value))
+                    .collect();
+                l.select_card_h(y, H, &o.label, &o.description, Select::ExtensionOption(i), &list)?
+            }
+        };
+    }
+    let note = l.g.wrapped(
+        t("Your program follows what you pick here at its next update."),
+        12.0,
+        NORMAL,
+        WIDTH - NAV_W - 2.0 * PAD - 8.0,
+    )?;
+    if let (Some(c), true) = (l.c, y + 8.0 + note.height <= HEIGHT - 8.0) {
+        c.text(&note, NAV_W + PAD + 4.0, y + 8.0, l.pal.text_dim);
+    }
+    Ok(())
 }
 
 /// The Language card (General, Welcome), `h` high: the languages in their own names.
@@ -1524,6 +1588,68 @@ mod tests {
             draw(&ext, page::EXTENSIONS, None, None, None, Some((x + w / 2.0, y + h / 2.0)));
         }
         assert!(!drawn.tips.is_empty());
+    }
+
+    /// An extension that offers options has a button for them; they take the page's place, each
+    /// with what's picked, until Back. Gone meanwhile, the page's cards are back.
+    #[test]
+    fn an_extensions_options_open_in_its_pages_place() {
+        use crate::extensions::options::Pick;
+        i18n::set(Choice::English);
+        let file = r#"{"version":1,"id":"ci","label":"CI","options":[
+            {"id":"runners","label":"Runners","type":"choice","default":"mine",
+             "choices":[{"value":"all","label":"All"},{"value":"mine","label":"Yours"}]},
+            {"id":"quiet","label":"Quiet","description":"Failures only","type":"switch","default":false}]}"#;
+        let ci = crate::extensions::File { name: "ci.json".into(), read: crate::extensions::parse(file, 0) };
+        let form = Form::ExtensionOptions(ci.read.as_ref().unwrap().key());
+        let mut m = model();
+        m.extensions.files.truncate(2);
+        m.extensions.files.push(ci);
+        let has = |hits: &[crate::settings_window::Hit], a: &Action| hits.iter().filter(|h| h.action == *a).count();
+        let edit = Action::Edit(form);
+        let drawn = draw(&m, page::OWN_EXTENSIONS, None, None, None, None);
+        assert_eq!((has(&drawn.hits, &edit), has(&drawn.hits, &Action::Extension("ci".into()))), (1, 1));
+        let button = drawn.hits.iter().find(|h| h.action == edit).unwrap();
+        assert_eq!(button.desc.name, "Options (CI)");
+        // Its options instead of the cards; the list open: its values, the one that holds marked.
+        let pick = |option: &str, pick| Action::PickOption("ci".into(), option.into(), pick);
+        let select = Select::ExtensionOption(0);
+        let drawn = draw(&m, page::OWN_EXTENSIONS, None, Some(form), None, None);
+        for action in [Action::CancelForm, Action::Select(select), pick("quiet", Pick::On(true))] {
+            assert_eq!(has(&drawn.hits, &action), 1, "{action:?}");
+        }
+        assert_eq!(has(&drawn.hits, &Action::ExtensionsFolder), 0);
+        let open = draw(&m, page::OWN_EXTENSIONS, None, Some(form), Some(select), None);
+        let list: Vec<Action> = open.hits[open.top.unwrap()..].iter().map(|h| h.action.clone()).collect();
+        assert_eq!(list, ["all", "mine"].map(|v| pick("runners", Pick::Value(v.into()))));
+        assert_eq!(open.chosen, open.top.map(|t| t + 1));
+        m.extensions.files.pop();
+        let drawn = draw(&m, page::OWN_EXTENSIONS, None, Some(form), None, None);
+        assert_eq!(has(&drawn.hits, &Action::ExtensionsFolder), 1);
+    }
+
+    /// As many options as there can be: all inside the window, also the last one's list.
+    #[test]
+    fn the_most_options_fit_the_page() {
+        use crate::extensions::options::{MAX_CHOICES, MAX_OPTIONS};
+        let values: Vec<String> = (0..MAX_CHOICES).map(|i| format!(r#"{{"value":"v{i}"}}"#)).collect();
+        let options: Vec<String> = (0..MAX_OPTIONS)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"o{i}","label":"Option {i}","type":"choice","default":"v0","choices":[{}]}}"#,
+                    values.join(",")
+                )
+            })
+            .collect();
+        let file = format!(r#"{{"version":1,"id":"many","label":"Many","options":[{}]}}"#, options.join(","));
+        let e = crate::extensions::parse(&file, 0).unwrap();
+        let form = Some(Form::ExtensionOptions(e.key()));
+        let mut m = model();
+        m.extensions.files = vec![crate::extensions::File { name: "many.json".into(), read: Ok(e) }];
+        for select in [None, Some(Select::ExtensionOption(0)), Some(Select::ExtensionOption(MAX_OPTIONS - 1))] {
+            let drawn = draw(&m, page::OWN_EXTENSIONS, None, form, select, None);
+            assert!(drawn.hits.iter().all(|h| h.y >= 0.0 && h.y + h.h <= HEIGHT), "{select:?}");
+        }
     }
 
     #[test]

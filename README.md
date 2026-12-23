@@ -391,8 +391,9 @@ automation:
 
 - Programs of your own can show what they do in the tooltip and the flyout: a backup's
   progress, when a job runs next, a build's state.
-- Each writes a JSON file with rows (a progress bar, a time, a text); Trayward only reads
-  it, and nothing in it is run, opened or sent.
+- Each writes a JSON file with rows (a progress bar, a time, a text, numbers side by side, how
+  something stands); Trayward only reads it, and nothing in it is run, opened or sent.
+- It can offer options too: you pick them in Trayward's settings, and the program reads your picks.
 - Switch it on in Settings → **Extensions** → **Your custom extensions**; each
   extension's file then has its own switch. The format:
   [docs/extensions.md](docs/extensions.md).
@@ -564,7 +565,7 @@ of its own.
 - **Writes** only its own folder `%LOCALAPPDATA%\Trayward` (its state `state.json`, kept
   statistics in `kept` while **Keep statistics** is on (with the starts of your prompts and the
   commands that ran), and the folder `extensions` once
-  your own extensions are switched on), with the web companion on its certificates and keys (in
+  your own extensions are switched on, with what you pick for the options they offer), with the web companion on its certificates and keys (in
   your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the
   GitLab and GitHub tokens you gave it (in Windows Credential Manager, as `trayward:gitlab:<host>`
   and `trayward:github:<host>`), the "Start with Windows" entry, CSV files you export (to Downloads), the demo's made-up data

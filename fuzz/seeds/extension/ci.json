@@ -5,18 +5,36 @@
   "icon": "gitlab",
   "position": "after-changes",
   "tooltip": [
-    { "label": "Runners", "type": "status", "value": "active", "detail": "4 of 6", "state": "busy" }
+    {
+      "label": "Runners",
+      "type": "status",
+      "value": "active",
+      "detail": "4 of 6",
+      "state": "busy"
+    }
   ],
   "flyout": [
     {
       "label": "Pipelines",
       "type": "counts",
       "value": [
-        { "label": "pending", "value": 3, "state": "warn" },
-        { "label": "running", "value": 5, "state": "busy" }
+        {
+          "label": "pending",
+          "value": 3,
+          "state": "warn"
+        },
+        {
+          "label": "running",
+          "value": 5,
+          "state": "busy"
+        }
       ]
     },
-    { "label": "Runners", "type": "group", "value": "1 active · 1 offline" },
+    {
+      "label": "Runners",
+      "type": "group",
+      "value": "1 active · 1 offline"
+    },
     {
       "label": "build-1",
       "type": "status",
@@ -32,5 +50,29 @@
       "state": "off"
     }
   ],
-  "stale_after": 180
+  "stale_after": 180,
+  "options": [
+    {
+      "id": "runners",
+      "label": "Runners",
+      "description": "Whose",
+      "type": "choice",
+      "default": "mine",
+      "choices": [
+        {
+          "value": "all",
+          "label": "All"
+        },
+        {
+          "value": "mine"
+        }
+      ]
+    },
+    {
+      "id": "quiet",
+      "label": "Quiet",
+      "type": "switch",
+      "default": false
+    }
+  ]
 }

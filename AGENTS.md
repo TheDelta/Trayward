@@ -211,7 +211,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
   mailbox.rs         the session mailbox (opt-in, off by default): unread and handled messages
-  extensions.rs      the user's own extensions (off by default): JSON files read, never run (docs/extensions.md)
+  extensions.rs      the user's own extensions (off by default): JSON files read, never run (docs/extensions.md);
+                     extensions/options.rs: the options they offer, and the file with the user's picks
   forge.rs           merge/pull requests and pipelines via glab and gh (off by default)
   push.rs            away mode: pushes to ntfy, Gotify, Discord, Slack or a JSON address (off by default)
   away.rs            away mode's rules: who counts as away, what goes to the phone, waiting for a reply
@@ -544,7 +545,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
 - **Extensions:** an optional feature is an extension: its switch is on the Extensions page,
   and only while it's on does its page show in the sidebar (`settings_window::page_shown`) or
   its part of the flyout. A new optional feature becomes one too. The user's own extensions
-  (`extensions.rs`) are files Trayward only reads: never let one run, open or send anything (no
+  (`extensions.rs`) are files Trayward only reads (beside them it writes the user's picks, only values
+  the file offers: `extensions/options.rs`): never let one run, open or send anything (no
   links, commands, notifications, MQTT or push), and keep the format (`docs/extensions.md`,
   version 1) readable by every later version: new fields and row types are optional, and a row
   type a version doesn't know is skipped. What needs a login or the network for such rows is an

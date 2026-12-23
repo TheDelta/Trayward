@@ -1,12 +1,15 @@
 //! Your own extensions: information from programs of your own, shown in the
 //! tooltip and the flyout (on Linux, the tray's menu). A program writes a JSON file into
 //! `%LOCALAPPDATA%\Trayward\extensions\` (`~/.local/share/trayward/extensions/` on Linux);
-//! Trayward only reads it. Nothing in the file is run, opened or sent anywhere: a file can only
+//! Trayward only reads it, and writes beside it what the user picks of the options it offers
+//! ([`options`]). Nothing in the file is run, opened or sent anywhere: a file can only
 //! say what's shown (text, a bar, a time, numbers, how something stands), and only within limits. The format is in
 //! `docs/extensions.md`; it's a contract (version 1).
 //!
 //! The folder is read when the system tells of a change in it, and once a minute
 //! besides (a change can go untold); files that didn't change aren't read again.
+
+pub mod options;
 
 use crate::os::DirWatch;
 use serde_json::Value as Json;
@@ -174,6 +177,10 @@ pub struct Extension {
     pub position: Position,
     pub tooltip: Vec<Row>,
     pub flyout: Vec<Row>,
+    /// What the user can pick for it in the settings, as it stands.
+    pub options: Vec<options::Setting>,
+    /// Whether its program was told that it's switched on ([`Snapshot::tell`]).
+    pub told: Option<bool>,
     /// After this many seconds without a change to the file, it's shown as out of date.
     pub stale_after: Option<i64>,
     /// When the file last changed (unix seconds).
@@ -185,6 +192,14 @@ impl Extension {
     pub fn stale(&self, now: i64) -> Option<i64> {
         let age = now - self.changed;
         self.stale_after.filter(|limit| age > *limit).map(|_| age)
+    }
+
+    /// Its id as a number, for what names it by a value that's copied (the settings' form).
+    pub fn key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.id.hash(&mut hash);
+        hash.finish()
     }
 
     /// `Not updated for 2h`, when its file is out of date ([`Extension::stale`]).
@@ -411,6 +426,8 @@ pub fn parse(text: &str, changed: i64) -> Result<Extension, String> {
         },
         tooltip: rows(&v, "tooltip", MAX_ROWS)?,
         flyout: rows(&v, "flyout", MAX_FLYOUT_ROWS)?,
+        options: options::parse(&v["options"])?,
+        told: None,
         stale_after,
         changed,
     })
@@ -462,6 +479,10 @@ fn read(dir: &Path, known: &mut HashMap<PathBuf, Known>) -> Snapshot {
             } else {
                 ids.insert(e.id.clone(), name.clone());
             }
+        }
+        // What was picked for it, in a file of its own beside it.
+        if let Some(e) = read.as_mut().ok().filter(|e| !e.options.is_empty()) {
+            e.told = options::load(dir, &e.id, &mut e.options);
         }
         files.push(File { name, read });
     }

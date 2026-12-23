@@ -4,7 +4,7 @@ Programs of your own can show what they do in Trayward: a backup's progress, whe
 whether a build passed. Each writes a JSON file; Trayward reads it and shows its rows in the widget's
 tooltip and in the flyout (on Linux, in the tray's menu and tooltip).
 
-Trayward only **reads** these files. Nothing in them is run, opened, clicked or sent anywhere: a file
+Trayward only **reads** these files (and keeps your picks for the options they offer beside them). Nothing in them is run, opened, clicked or sent anywhere: a file
 can't start a program, open a link, show a notification or reach your network. It can only say
 which rows are shown, within the limits below. Your program runs on its own (from Task Scheduler,
 as a service, by hand); Trayward never starts it.
@@ -60,6 +60,7 @@ One file per extension, UTF-8, with the extension `.json`:
 | `flyout`      | no       | Rows for the flyout, under the extension's label, at most 20.                                                                                          |
 | `icon`        | no       | `gitlab` or `github`: that logo before the label in the flyout on Windows. Only these two, never a picture of your own.                                |
 | `position`    | no       | `after-changes`: in the flyout right after your merge and pull requests. Without it, after the mailbox.                                                |
+| `options`     | no       | What the user can pick for it in Trayward's settings, at most 6 (see [Options](#options)).                                                             |
 | `stale_after` | no       | Seconds. When the file hasn't changed for longer, it's shown as out of date (see below).                                                               |
 
 ### Rows
@@ -122,10 +123,56 @@ A CI server, for example, with its runners and pipelines:
 }
 ```
 
+### Options
+
+A program can offer options: Trayward shows them in its settings, and keeps what the user picks in a file
+the program reads. That way it needs no settings file of its own to be edited by hand.
+
+```json
+"options": [
+  {
+    "id": "runners",
+    "label": "Runners",
+    "description": "Whose runners are listed",
+    "type": "choice",
+    "choices": [
+      { "value": "all", "label": "All of the server's" },
+      { "value": "mine", "label": "Only yours" }
+    ],
+    "default": "mine"
+  },
+  { "id": "quiet", "label": "Failures only", "type": "switch", "default": false }
+]
+```
+
+| Field         | Required       | What it is                                                                                           |
+| ------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
+| `id`          | yes            | Its name in the picks' file: 1 to 40 lower-case letters, digits or hyphens, each one only once.      |
+| `label`       | yes            | Its name in the settings, up to 40 characters.                                                       |
+| `description` | no             | What it does, up to 100 characters.                                                                  |
+| `type`        | yes            | `switch` or `choice`. An option of a type this Trayward doesn't know is left out.                    |
+| `choices`     | for a `choice` | 2 to 8, each a `value` (as an `id`) and a `label` (up to 40 characters; without it the value shows). |
+| `default`     | yes            | What holds until the user picks: `true` or `false`, or one of the values.                            |
+
+The extension's card then has **Options** (on Linux its row unfolds). Trayward writes the picks beside the
+extension's file, as `<id>.options`, whole and at once:
+
+```json
+{ "version": 1, "id": "ci", "on": true, "options": { "runners": "all", "quiet": false } }
+```
+
+- `on` says whether the user switched the extension on. While it's `false`, its rows show nowhere, so the
+  program can save itself the work.
+- It holds one of the values the file offers, never anything else. A value that's no longer offered is as if
+  never picked.
+- Trayward doesn't tell the program: read the file at each update. Without one (Trayward isn't running yet, or
+  is older than this), go by your defaults.
+- Never offer passwords or tokens as options: the file is plain text.
+
 ### Older versions
 
 Trayward 0.4.0 and older read version 1 too, but don't know everything above. They leave out `status`,
-`counts` and `group` rows and ignore `icon` and `position`. They don't show a file at all that has more
+`counts` and `group` rows and ignore `icon`, `position` and `options`. They don't show a file at all that has more
 than 8 rows in `flyout`, or `busy` or `off` on a `progress`, `time` or `text` row.
 
 Text is shown as written but for control characters and invisible direction marks, which are taken
@@ -180,4 +227,4 @@ Move-Item -Force $temp (Join-Path $dir "nas-backup.json")
 
 ## Removing an extension
 
-Delete its file. Its switch is kept in case it comes back under the same id.
+Delete its file, and `<id>.options` if it had options. Its switch is kept in case it comes back under the same id.

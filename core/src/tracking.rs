@@ -151,16 +151,8 @@ fn write(path: &Path, value: &Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     text.push('\n');
     let tmp = path.with_extension(format!("json.trayward-{}.tmp", std::process::id()));
-    // On disk before it replaces the settings: a power cut right after the
-    // rename must not leave an empty file.
-    let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        std::io::Write::write_all(&mut f, text.as_bytes())?;
-        f.sync_all()
-    });
-    written.and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e])
-    })
+    crate::os::replace_file(path, &tmp, text.as_bytes())
+        .map_err(|e| crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e]))
 }
 
 pub fn exe_path() -> Result<String, String> {

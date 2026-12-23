@@ -1,0 +1,1 @@
+{ "version": 1, "id": "ci", "on": true, "options": { "runners": "all", "quiet": true } }

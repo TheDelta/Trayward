@@ -2529,6 +2529,8 @@ mod tests {
                 row("Last run", Value::Time(NOW - 3600), State::Bad),
                 row("Documents", Value::Text("Done".into()), State::Ok),
             ],
+            options: Vec::new(),
+            told: None,
             stale_after: Some(600),
             changed,
         }
