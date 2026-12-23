@@ -464,7 +464,18 @@ pub const DE: Table = &[
     ("5-hour (simulated)", "5 Stunden (simuliert)"),
     ("Up to {0}% of your weekly limit", "Bis zu {0}% deines Wochenlimits"),
     ("Fable", "Fable"),
+    // From welcome.rs:
+    ("No agent found yet: Trayward fills in once you use Claude Code, Codex or Copilot's agent.", "Noch kein Agent gefunden: Trayward füllt sich, sobald du Claude Code, Codex oder den Agenten von Copilot nutzt."),
+    ("Found on this PC: {0}", "Auf diesem PC gefunden: {0}"),
+    ("Looking for your agents…", "Suche nach deinen Agenten…"),
     // Used by both apps' windows (not the core's own texts):
+    ("Welcome", "Willkommen"),
+    ("Show", "Anzeigen"),
+    ("What Trayward does, and the settings to start with", "Was Trayward tut, und die Einstellungen für den Anfang"),
+    ("Welcome to Trayward", "Willkommen bei Trayward"),
+    ("All of this can be changed later in the settings.", "All das lässt sich später in den Einstellungen ändern."),
+    ("Get started", "Los geht's"),
+    ("All settings", "Alle Einstellungen"),
     ("{0} · resets {1}", "{0} · Reset {1}"),
     ("Plan", "Plan"),
     ("None active", "Keine aktiv"),

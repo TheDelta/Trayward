@@ -7,27 +7,15 @@
 use super::layout::{BUTTON_SPACE, Layout};
 use super::pages::{hooks_card, language_card, volume_card};
 use super::status::tone_color;
-use super::{Action, HEIGHT, Model, PAD, Status, Tone, WIDTH};
+use super::{Action, HEIGHT, Model, PAD, WIDTH};
 use crate::gfx::{NORMAL, SEMIBOLD};
 use crate::hits::{Desc, Kind};
-use crate::i18n::{f, t};
+use crate::i18n::t;
+use crate::welcome::agents_line;
 use windows::core::Result;
 
 /// The cards here: lower than elsewhere, so the intro fits above them.
 const WELCOME_CARD_H: f32 = 50.0;
-
-/// What the page says about the agents on this PC: being looked for (blue), found
-/// (green), or none yet (blue: nothing wrong, it fills in once one is used).
-fn agents_line(m: &Model) -> Status {
-    match m.agents.map(super::Agents::names) {
-        None => Status::new(Tone::Busy, t("Looking for your agents…")),
-        Some(names) if names.is_empty() => Status::new(
-            Tone::Info,
-            t("No agent found yet: Trayward fills in once you use Claude Code, Codex or Copilot's agent."),
-        ),
-        Some(names) => Status::new(Tone::Good, f("Found on this PC: {0}", &[&names.join(", ")])),
-    }
-}
 
 /// Lays the page out (and draws it, with a canvas) into `l`.
 pub(super) fn render(l: &mut Layout, m: &Model) -> Result<()> {
@@ -54,7 +42,7 @@ pub(super) fn render(l: &mut Layout, m: &Model) -> Result<()> {
         c.text(&intro, x, y, pal.text);
     }
     y += intro.height + 8.0;
-    let found = agents_line(m);
+    let found = agents_line(m.agents);
     let line = l.g.wrapped(&found.text, 12.0, NORMAL, w)?;
     let later_text = t("All of this can be changed later in the settings.");
     let later = l.g.wrapped(later_text, 12.0, NORMAL, w)?;
@@ -103,7 +91,7 @@ mod tests {
     use crate::settings_window::layout::Drawn;
     use crate::settings_window::pages::render as page;
     use crate::settings_window::tests::model;
-    use crate::settings_window::{Agents, Select, page};
+    use crate::settings_window::{Agents, Select, Tone, page};
 
     fn laid_out(m: &Model) -> Drawn {
         page(None, m, page::WELCOME, None, None, None, None).unwrap()
@@ -162,10 +150,8 @@ mod tests {
         ] {
             let m = Model { agents, ..model() };
             assert_eq!(actions(&laid_out(&m)).contains(&Action::Hooks), hooks, "{agents:?}");
-            assert_eq!(agents_line(&m).tone, tone, "{agents:?}");
+            assert_eq!(agents_line(m.agents).tone, tone, "{agents:?}");
         }
-        let all = Agents { claude: true, codex: true, copilot: true };
-        assert_eq!(all.names(), ["Claude Code", "Codex", "Copilot"]);
     }
 
     /// Drawn, in both languages and both themes: the same areas as laid out, nothing cut off.

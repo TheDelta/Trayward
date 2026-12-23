@@ -114,8 +114,8 @@ pub fn run() {
         // The Welcome page on the first start and after an update from a Trayward without
         // it; the demo never shows it on its own (nor keeps the version).
         let welcome = match crate::demo::active() {
-            true => settings::Welcome { show: false, mark: false },
-            false => settings::welcome(settings::settings_version()),
+            true => crate::welcome::Welcome { show: false, mark: false },
+            false => crate::welcome::welcome(settings::settings_version()),
         };
         if welcome.mark {
             settings::set_settings_version();
@@ -327,7 +327,7 @@ pub fn run() {
         dispatch(Event::MqttNote(None));
         // Starts the web companion, if it's on.
         with(|a| a.configure_web());
-        if welcome.show || settings::welcome_asked(std::env::args().skip(1)) {
+        if welcome.show || crate::welcome::asked(std::env::args().skip(1)) {
             dispatch(Event::OpenSettings);
             dispatch(Event::SettingsPage(crate::settings_window::page::WELCOME));
         }

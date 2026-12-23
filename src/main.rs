@@ -16,7 +16,7 @@
 use trayward_core::{
     alerts, away, codex, collector, copilot, demo, extensions, flyout_text, forecast, forge, gpg, hook, keep, live,
     mailbox, mqtt, push, refresh, registry, rich, sessions, setup, sounds, stats, store, timefmt, tracking,
-    transcripts, update, usage, vscode, vscode_state, web,
+    transcripts, update, usage, vscode, vscode_state, web, welcome,
 };
 
 mod a11y;
