@@ -207,6 +207,10 @@ impl Output {
     }
 }
 
+/// The most a program run with [`run`] may write to one of its outputs: far more than any
+/// of the tools answers, and no more than Trayward should hold.
+const MAX_OUTPUT: usize = 8 << 20;
+
 /// Runs a command-line tool without a console window and returns what it
 /// wrote, or why it couldn't be started. One that takes longer than
 /// `timeout` is stopped (see [`Output::complete`]). Blocking: never on the UI
@@ -214,7 +218,8 @@ impl Output {
 ///
 /// Its output is read on threads while it runs: a tool that writes more than
 /// a pipe holds would otherwise wait forever for someone to read, and a
-/// program it started may keep the pipe open after it ended.
+/// program it started may keep the pipe open after it ended. One that writes
+/// more than 8 MB (`MAX_OUTPUT`) is stopped.
 pub fn run(program: &std::ffi::OsStr, args: &[&str], timeout: std::time::Duration) -> Result<Output, String> {
     run_env(program, args, &[], timeout)
 }
@@ -241,6 +246,7 @@ pub fn run_started(
 ) -> Result<Output, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     let name = std::path::Path::new(program).file_stem().unwrap_or(program).to_string_lossy().into_owned();
@@ -251,6 +257,11 @@ pub fn run_started(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+        // Not Trayward's own folder (often Downloads): a `.cmd` wrapper would look there first
+        // for the programs it names.
+        if let Some(folder) = system_program("cmd.exe").as_deref().and_then(std::path::Path::parent) {
+            command.current_dir(folder);
+        }
     }
     // A process group of its own, led by it: what it starts is in it too, and is
     // stopped with it (`ProcessTree`).
@@ -272,11 +283,11 @@ pub fn run_started(
         let _ = child.wait();
     };
     type Pipe = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
-    // What a pipe gave so far, and a signal once it's closed.
-    fn reader(pipe: Option<impl Read + Send + 'static>) -> Pipe {
+    // What a pipe gave so far, and a signal once it's closed. `too_much`: it gave more than it may.
+    fn reader(pipe: Option<impl Read + Send + 'static>, too_much: &Arc<AtomicBool>) -> Pipe {
         let (got, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), std::sync::mpsc::channel());
         if let Some(mut pipe) = pipe {
-            let got = got.clone();
+            let (got, too_much) = (got.clone(), too_much.clone());
             std::thread::spawn(move || {
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = pipe.read(&mut chunk) {
@@ -284,7 +295,12 @@ pub fn run_started(
                         break;
                     }
                     let read = chunk.get(..n).unwrap_or_default();
-                    got.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(read);
+                    let mut got = got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if got.len() + read.len() > MAX_OUTPUT {
+                        too_much.store(true, Relaxed);
+                        return;
+                    }
+                    got.extend_from_slice(read);
                 }
                 let _ = tx.send(());
             });
@@ -293,12 +309,15 @@ pub fn run_started(
         }
         (got, rx)
     }
-    let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
+    let too_much = Arc::new(AtomicBool::new(false));
+    let (stdout, stderr) = (reader(child.stdout.take(), &too_much), reader(child.stderr.take(), &too_much));
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if start.elapsed() < timeout && !too_much.load(Relaxed) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             Ok(None) => break None,
             Err(e) => {
                 stop(&mut child);
@@ -466,6 +485,28 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let left: Vec<u32> = pings().difference(&before).copied().collect();
         assert!(left.is_empty(), "still running: {left:?}");
+    }
+
+    /// A tool that never stops writing is stopped long before its time is up.
+    #[test]
+    fn stops_a_program_that_writes_too_much() {
+        let start = std::time::Instant::now();
+        #[cfg(windows)]
+        let (shell, args) = (system_program("cmd.exe").unwrap(), ["/C", "for /L %i in (0,0,1) do @type shell32.dll"]);
+        #[cfg(not(windows))]
+        let (shell, args) = (PathBuf::from("/bin/sh"), ["-c", "yes"]);
+        let out = run(shell.as_os_str(), &args, Duration::from_secs(60)).unwrap();
+        assert!(!out.complete && out.stdout.len() <= MAX_OUTPUT);
+        assert!(start.elapsed() < Duration::from_secs(40));
+    }
+
+    /// A tool doesn't start in the folder Trayward runs in.
+    #[cfg(windows)]
+    #[test]
+    fn runs_a_program_in_the_windows_folder() {
+        let cmd = system_program("cmd.exe").unwrap();
+        let out = run(cmd.as_os_str(), &["/C", "cd"], Duration::from_secs(20)).unwrap();
+        assert!(cmd.parent().unwrap().as_os_str().eq_ignore_ascii_case(out.stdout_text().trim()));
     }
 
     /// A program a shell started in the background is stopped with it (its process group).
