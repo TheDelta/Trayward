@@ -708,7 +708,12 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            track_leave(hwnd);
             dispatch(Event::BubbleMouse);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch(Event::BubbleLeave);
             LRESULT(0)
         }
         WM_SETCURSOR => {

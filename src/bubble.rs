@@ -1,17 +1,17 @@
 //! A small speech bubble above the widget that says a session is done or
 //! needs you. It shows for a few seconds without taking focus; hovering keeps
-//! it open, clicking it switches to the session, right-clicking closes it (a
+//! it open (and for those seconds after), clicking it switches to the session, right-clicking closes it (a
 //! finished session then counts as seen).
 
 use crate::frame;
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::sessions::Status;
 use crate::theme::{self, Palette};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, GetCursorPos, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -119,15 +119,31 @@ pub struct Bubble {
     pub hwnd: Option<HWND>,
     pub model: Option<Model>,
     scale: f32,
+    /// Where the pointer was when it showed.
+    pointer: (i32, i32),
+}
+
+/// The mouse pointer's place on the screen.
+fn pointer() -> (i32, i32) {
+    let mut p = POINT::default();
+    // SAFETY: a valid out-pointer; without a desktop it stays at 0, 0.
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
 }
 
 impl Bubble {
     pub const fn new() -> Bubble {
-        Bubble { hwnd: None, model: None, scale: 1.0 }
+        Bubble { hwnd: None, model: None, scale: 1.0, pointer: (0, 0) }
     }
 
     pub fn create(&mut self) {
         self.create_of(CLASS);
+    }
+
+    /// Whether the pointer moved since the bubble showed. One that shows under a pointer nobody
+    /// moves gets mouse messages too: it closes on its own all the same.
+    pub fn pointed_at(&self) -> bool {
+        self.pointer != pointer()
     }
 
     /// Creates the window, of `class` (the app's, or the tests' own).
@@ -172,6 +188,7 @@ impl Bubble {
             // Out of the taskbar's edge, whichever it is.
             let (x, y) = crate::taskbars::popup(&anchor, w, h, margin, false);
             self.model = Some(model);
+            self.pointer = pointer();
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }

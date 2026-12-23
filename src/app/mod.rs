@@ -183,6 +183,8 @@ pub enum Event {
     /// A right-click on the bubble: noted, without switching to anything.
     BubbleDismiss,
     BubbleMouse,
+    /// The mouse left the bubble.
+    BubbleLeave,
     BubbleTimeout,
     /// The mouse rested on a widget: show the tooltip.
     TipDue,
@@ -961,6 +963,12 @@ impl App {
                 }
             }
             Event::BubbleMouse => {
+                if self.bubble.visible() && self.bubble.pointed_at() {
+                    // SAFETY: our own window and timer; it runs again once the pointer leaves.
+                    let _ = unsafe { KillTimer(Some(self.ctl), T_BUBBLE) };
+                }
+            }
+            Event::BubbleLeave => {
                 if self.bubble.visible() {
                     // SAFETY: our own window; re-setting the timer restarts it.
                     unsafe { SetTimer(Some(self.ctl), T_BUBBLE, BUBBLE_MS, None) };
