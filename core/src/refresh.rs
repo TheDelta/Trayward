@@ -12,6 +12,9 @@ use std::time::Duration;
 
 /// How often the usage can be asked for (seconds), in both apps.
 pub const INTERVALS: [u32; 5] = [60, 120, 300, 600, 900];
+
+/// How often the session lists are read again, in seconds: the choices.
+pub const SESSION_POLLS: [u32; 3] = [2, 5, 10];
 /// How often the plan's name is asked for: it changes rarely, and the login file's is
 /// only updated when signing in.
 pub const PLAN_EVERY_SECS: i64 = 6 * 3600;

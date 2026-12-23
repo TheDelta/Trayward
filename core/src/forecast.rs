@@ -6,7 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{f, t};
 use crate::stats::{Offset, day_start_at};
+use crate::status::{Status, Tone};
+use crate::usage::{Limit, Usage};
 
 const DAY: i64 = 86_400;
 /// The weekly limit's window.
@@ -74,7 +77,8 @@ fn segment(history: &[Sample], resets_at: i64) -> (&[Sample], bool) {
 }
 
 /// How a day's budget is set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Budget {
     /// What's left of the week when a day begins, spread over it and the days
     /// after: what a day leaves unused goes to the days after it, what it uses
@@ -88,6 +92,44 @@ pub enum Budget {
 /// The user's own budgets: a percentage of the week for any weekday, Monday to
 /// Sunday; the days without one share what the others leave, adaptive or even.
 pub type DayBudgets = [Option<u8>; 7];
+
+/// The most a day's own budget can be (percent of the week).
+pub const DAY_BUDGET_MAX: u8 = 100;
+
+/// What the settings say of the user's own budgets: how many days have one, or (yellow) that
+/// they're more than the week.
+pub fn budgets_line(budgets: Option<DayBudgets>) -> Status {
+    let set: Vec<u8> = budgets.map(|b| b.iter().flatten().copied().collect()).unwrap_or_default();
+    let total: u32 = set.iter().map(|&v| u32::from(v)).sum();
+    let line = match set.len() {
+        0 => t("Adaptive: a day's rest goes on").to_string(),
+        _ if total > 100 => return Status::new(Tone::Warn, f("Set days: {0} %, too much", &[&total])),
+        7 => t("Every day set").to_string(),
+        1 => t("1 day set, the rest auto").to_string(),
+        n => f("{0} days set, the rest auto", &[&n]),
+    };
+    Status::new(Tone::Plain, line)
+}
+
+/// The usage to show at `now`: as reported, without Fable's own limit unless `fable`; and with
+/// `simulate`, on plans without a 5-hour limit, a simulated one (a day's share of the week).
+/// Also says whether it's simulated.
+pub fn shown_usage(usage: Option<Usage>, history: &[Sample], fable: bool, simulate: bool, now: i64) -> (Usage, bool) {
+    let mut u = usage.unwrap_or_default();
+    if !fable {
+        u.fable = None;
+    }
+    let simulate = simulate && u.five_hour.is_none() && usage.is_some();
+    if simulate {
+        let weekly = u.weekly.map(|w| (w.used_at(now), w.resets_at));
+        let window = weekly.and_then(|(used, reset)| five_hour_window(history, used, reset, now));
+        u.five_hour = Some(match window {
+            Some(w) => Limit { used: (w.used / FIVE_HOUR_SHARE * 100.0).min(100.0), resets_at: Some(w.ends) },
+            None => Limit { used: 0.0, resets_at: None },
+        });
+    }
+    (u, simulate)
+}
 
 /// How a week is split into its days where nothing else is chosen: what's left spread over the
 /// days to come, no day with a budget of its own.
@@ -1075,5 +1117,36 @@ mod tests {
         let history = [old.clone(), Sample { at: DAY / 2, used: 95.0, ..old }, s(DAY / 2 + 60, 0.0), s(DAY, 5.0)];
         let p = pace(&history).unwrap();
         assert!((p - 10.0 / ((DAY / 2 + DAY / 2 - 60) as f64 / DAY as f64)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn says_how_many_days_have_a_budget() {
+        crate::i18n::set(crate::i18n::Choice::English);
+        let line = |set: &[(usize, u8)]| {
+            let mut days = [None; 7];
+            for &(d, v) in set {
+                days[d] = Some(v);
+            }
+            budgets_line(own_budgets(days))
+        };
+        assert_eq!(line(&[]).text, "Adaptive: a day's rest goes on");
+        assert_eq!(line(&[(5, 0)]).text, "1 day set, the rest auto");
+        assert_eq!(line(&[(5, 0), (6, 10)]).text, "2 days set, the rest auto");
+        assert_eq!(budgets_line(Some([Some(14); 7])).text, "Every day set");
+        assert_eq!(line(&[(0, 60), (1, 50)]), Status::new(Tone::Warn, "Set days: 110 %, too much"));
+    }
+
+    #[test]
+    fn shows_fables_limit_and_a_simulated_one_as_set() {
+        let weekly = Some(Limit { used: 30.0, resets_at: Some(RESET) });
+        let fable = Some(crate::usage::ModelLimit { limit: Limit { used: 5.0, resets_at: None }, share: None });
+        let u = Usage { weekly, fable, ..Usage::default() };
+        let now = RESET - 2 * DAY;
+        assert_eq!(shown_usage(Some(u), &[], true, false, now), (u, false));
+        let (shown, simulated) = shown_usage(Some(u), &[], false, true, now);
+        assert!(simulated && shown.fable.is_none() && shown.five_hour.is_some());
+        // Nothing read yet, or a plan that has one: nothing to simulate.
+        assert!(!shown_usage(None, &[], true, true, now).1);
+        assert!(!shown_usage(Some(Usage { five_hour: weekly, ..u }), &[], true, true, now).1);
     }
 }

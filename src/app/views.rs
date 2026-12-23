@@ -663,24 +663,8 @@ impl App {
     /// The usage to show: as reported, plus a simulated 5-hour limit on plans
     /// without one when that's switched on. Also says whether it's simulated.
     pub(super) fn shown_usage(&self) -> (Usage, bool) {
-        let mut u = self.usage.unwrap_or_default();
-        if !self.prefs.fable {
-            u.fable = None;
-        }
-        let simulate = self.prefs.simulate_five_hour && u.five_hour.is_none() && self.usage.is_some();
-        if simulate {
-            let t = now();
-            let weekly = u.weekly.map(|w| (w.used_at(t), w.resets_at));
-            let window = weekly.and_then(|(used, reset)| forecast::five_hour_window(&self.history, used, reset, t));
-            u.five_hour = Some(match window {
-                Some(w) => usage::Limit {
-                    used: (w.used / forecast::FIVE_HOUR_SHARE * 100.0).min(100.0),
-                    resets_at: Some(w.ends),
-                },
-                None => usage::Limit { used: 0.0, resets_at: None },
-            });
-        }
-        (u, simulate)
+        let p = &self.prefs;
+        forecast::shown_usage(self.usage, &self.history, p.fable, p.simulate_five_hour, now())
     }
 
     /// The live view's session, as it is now; none once it ended.
