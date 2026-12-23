@@ -320,13 +320,13 @@ pub(crate) fn run_with_own_login(forge: Forge, host: &str, args: &[&str]) -> Res
 
 /// A date at the start of `s` (`2027-11-21`, as GitLab's `expires_at` and
 /// GitHub's `github-authentication-token-expiration` begin), as unix seconds.
-fn date_at_start(s: &str) -> Option<i64> {
+pub(crate) fn date_at_start(s: &str) -> Option<i64> {
     let day = s.trim().get(..10)?;
     crate::timefmt::parse_rfc3339(&format!("{day}T00:00:00Z"))
 }
 
 /// When GitHub says the token of a `gh api --include` answer expires.
-fn github_expiry(answer: &str) -> Option<i64> {
+pub(crate) fn github_expiry(answer: &str) -> Option<i64> {
     let header = "github-authentication-token-expiration:";
     answer
         .lines()
@@ -401,7 +401,7 @@ fn git_dirs(start: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// `[remote "origin"] url = …` from a git config.
-fn origin_url(config: &str) -> Option<String> {
+pub(crate) fn origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -419,7 +419,7 @@ fn origin_url(config: &str) -> Option<String> {
 
 /// The host and project of a remote URL: `git@host:group/p.git`,
 /// `ssh://git@host:2222/group/p.git`, `https://host/group/p`.
-fn parse_remote(url: &str) -> Option<Repo> {
+pub(crate) fn parse_remote(url: &str) -> Option<Repo> {
     let (host, path) = if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
         let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
         let (host, path) = rest.split_once('/')?;
@@ -609,7 +609,7 @@ fn change_of(forge: Forge, v: &Value) -> Option<Change> {
 type BranchState = Option<(Option<Change>, Option<(Checks, i64)>)>;
 
 /// A host's answer: each branch's state (in the order asked) and the user's own.
-fn parse(forge: Forge, answer: &Value, asked: usize) -> (Vec<BranchState>, Vec<Change>) {
+pub(crate) fn parse(forge: Forge, answer: &Value, asked: usize) -> (Vec<BranchState>, Vec<Change>) {
     let data = &answer["data"];
     let list = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let branches = (0..asked)

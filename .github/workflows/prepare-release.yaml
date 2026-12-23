@@ -13,9 +13,7 @@ on:
         type: string
 
 # The bot pushes and opens the pull request; the workflow's own token only reads
-permissions:
-  contents: read
-  pull-requests: read # authors and closed issues for the changelog
+permissions: {}
 
 concurrency:
   group: prepare-release
@@ -29,6 +27,9 @@ jobs:
     name: Spell-check the notes
     runs-on: ubuntu-24.04
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read # authors and closed issues for the changelog
     outputs:
       words: ${{ steps.spell.outputs.words }}
     steps:
@@ -44,6 +45,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
+          package-manager-cache: false # on by itself otherwise (devEngines names npm)
 
       - run: npm ci --ignore-scripts --no-audit --no-fund
         env:
@@ -69,6 +71,9 @@ jobs:
     needs: spelling
     runs-on: ubuntu-24.04
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read # as above
     environment: release # the bot's key; limit the environment to main
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

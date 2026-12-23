@@ -1,9 +1,17 @@
 {
   "version": 1,
-  "name": "Backup",
-  "rows": [
-    { "type": "progress", "label": "Photos", "value": 0.4 },
-    { "type": "time", "label": "Next run", "at": "2026-11-23T02:00:00Z" },
-    { "type": "text", "label": "State", "text": "Copying" }
-  ]
+  "id": "nas-backup",
+  "label": "Backup",
+  "description": "Nightly backup of the NAS",
+  "tooltip": [
+    { "label": "Backup", "type": "progress", "value": 42 },
+    { "label": "Next run", "type": "time", "value": "2026-11-18T23:00:00+01:00" }
+  ],
+  "flyout": [
+    { "label": "Photos", "type": "progress", "value": 412, "max": 640, "text": "412 of 640 GB" },
+    { "label": "Documents", "type": "text", "value": "Done", "state": "ok" },
+    { "label": "Videos", "type": "text", "value": "Share offline", "state": "bad" },
+    { "label": "Started", "type": "time", "value": "2026-11-18T13:12:00+01:00" }
+  ],
+  "stale_after": 600
 }

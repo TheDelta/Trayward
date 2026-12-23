@@ -188,6 +188,13 @@ pub fn load(path: &Path) -> Option<Loaded> {
     Some(loaded)
 }
 
+/// A kept file's statistics: the session's, then its subagents'.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn parse(bytes: &[u8]) -> Option<Vec<Stats>> {
+    let kept: Kept = serde_json::from_slice(bytes).ok()?;
+    Some(std::iter::once(kept.stats).chain(kept.agents).collect())
+}
+
 /// The kept file of session `id` of `source`.
 fn file(source: &Source, id: &str) -> Option<PathBuf> {
     Some(folder(source)?.join(format!("{id}.json")))

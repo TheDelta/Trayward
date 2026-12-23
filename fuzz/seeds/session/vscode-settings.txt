@@ -1,0 +1,5 @@
+// VS Code allows comments here
+{
+  "editor.fontSize": 13,
+  "window.title": "Shop | ${activeEditorShort}",
+}

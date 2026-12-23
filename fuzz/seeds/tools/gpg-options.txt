@@ -1,0 +1,2 @@
+default-cache-ttl:24:0:expire cached PINs after N seconds:3:3:N:600::1800
+max-cache-ttl:24:2:set maximum PIN cache lifetime to N seconds:3:3:N:7200::

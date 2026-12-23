@@ -40,6 +40,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json # devEngines.runtime
+          package-manager-cache: false # on by itself otherwise (devEngines names npm)
 
       - run: npm ci --ignore-scripts --no-audit --no-fund
         env:

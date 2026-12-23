@@ -1,0 +1,5 @@
+[core]
+	bare = false
+[remote "origin"]
+	url = git@gitlab.example.com:group/shop.git
+	fetch = +refs/heads/*:refs/remotes/origin/*

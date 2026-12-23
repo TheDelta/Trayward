@@ -226,7 +226,7 @@ pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String>
 
 /// What in the settings isn't shaped as Claude Code writes it, where our
 /// entries go. Such a file is the user's to fix: nothing of theirs is replaced.
-fn unexpected(settings: &Value) -> Option<String> {
+pub(crate) fn unexpected(settings: &Value) -> Option<String> {
     if !settings.is_object() {
         return Some("it doesn't contain a JSON object".into());
     }
@@ -433,7 +433,10 @@ mod tests {
         let linked = std::os::windows::fs::symlink_file(&real, settings_path(&dir));
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(&real, settings_path(&dir));
-        // Windows makes links only in developer mode or as an administrator.
+        // Windows makes links only in developer mode or as an administrator (as in CI).
+        if cfg!(unix) || std::env::var_os("CI").is_some() {
+            linked.as_ref().unwrap();
+        }
         if linked.is_ok() {
             set(&dir, true).unwrap();
             assert!(std::fs::symlink_metadata(settings_path(&dir)).unwrap().file_type().is_symlink());

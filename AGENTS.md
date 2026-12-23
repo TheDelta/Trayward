@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the main platform: the `windows` crate,
-  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  its companions `windows-core` and `windows-numerics`, serde and serde_json, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
@@ -492,7 +492,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   `pull_request_target` and `workflow_run` workflows never run a pull request's code.
   zizmor checks the workflows. New releases of dependencies wait 3 days (Dependabot
   cooldown, `.npmrc`).
-- **`npm run check`** runs every check CI runs; `npm run format` fixes what it can.
+- **`npm run check`** runs every check CI runs; `npm run format` runs only what
+  fixes files (formatting, simple lint).
 - **Renaming a CI job** renames a required check: the `main` ruleset on GitHub must
   change with it.
 
@@ -566,9 +567,10 @@ without Claude Code.
   is measured in CI (cargo-llvm-cov, coverage.py) and aims at 80 % (SonarQube Cloud;
   what it leaves out, and why, is in `sonar-project.properties`).
 - **Fuzzing** (`fuzz/`, cargo-fuzz): random bytes into the core's parsers (the agents'
-  files, the usage endpoint's answer, the state file, addresses, the web companion's
-  requests) through
-  `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
+  files, the usage endpoint's answer, the state file, addresses, git's, `gh`'s and GnuPG's
+  output, the web companion's requests) through `trayward_core::fuzzing`; no input may panic.
+  `cargo test` runs a few hundred damaged copies of each seed, and checks that each seed is
+  what its parser reads. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).
 - **Keys in a terminal** (the core's `terminal/`, what a phone and the live view press): the checks

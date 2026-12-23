@@ -1,10 +1,186 @@
 {
-  "usage": null,
+  "usage": {
+    "five_hour": {
+      "used": 31.0,
+      "resets_at": 1795007800
+    },
+    "weekly": {
+      "used": 46.0,
+      "resets_at": 1795198000
+    },
+    "fable": {
+      "limit": {
+        "used": 4.0,
+        "resets_at": 1795198000
+      },
+      "share": 50.0
+    }
+  },
   "fetched_at": 1795000000,
   "plan": "Max",
-  "history": [[1795000000, 41.0]],
-  "sessions": {},
-  "warned": {},
+  "history": [
+    {
+      "at": 1793383600,
+      "used": 2.7,
+      "resets_at": 1793988400,
+      "plan": null
+    },
+    {
+      "at": 1793524000,
+      "used": 19.7,
+      "resets_at": 1793988400,
+      "plan": null
+    },
+    {
+      "at": 1793664400,
+      "used": 41.3,
+      "resets_at": 1793988400,
+      "plan": null
+    },
+    {
+      "at": 1793804800,
+      "used": 62.9,
+      "resets_at": 1793988400,
+      "plan": null
+    },
+    {
+      "at": 1793945200,
+      "used": 79.8,
+      "resets_at": 1793988400,
+      "plan": null
+    },
+    {
+      "at": 1794085600,
+      "used": 12.7,
+      "resets_at": 1794593200,
+      "plan": null
+    },
+    {
+      "at": 1794226000,
+      "used": 28.2,
+      "resets_at": 1794593200,
+      "plan": null
+    },
+    {
+      "at": 1794366400,
+      "used": 43.8,
+      "resets_at": 1794593200,
+      "plan": null
+    },
+    {
+      "at": 1794506800,
+      "used": 63.1,
+      "resets_at": 1794593200,
+      "plan": null
+    },
+    {
+      "at": 1794647200,
+      "used": 5.7,
+      "resets_at": 1795198000,
+      "plan": null
+    },
+    {
+      "at": 1794787600,
+      "used": 23.0,
+      "resets_at": 1795198000,
+      "plan": null
+    },
+    {
+      "at": 1794928000,
+      "used": 40.3,
+      "resets_at": 1795198000,
+      "plan": null
+    },
+    {
+      "at": 1794992800,
+      "used": 46.0,
+      "resets_at": 1795198000,
+      "plan": null
+    }
+  ],
+  "sessions": {
+    "list": [],
+    "hidden": {}
+  },
+  "warned": [["weekly", 1795000000]],
+  "snoozed_until": null,
   "pinned": null,
-  "weeks": []
+  "summary_week": null,
+  "weeks": [
+    {
+      "start": 1794300000,
+      "sessions": 3,
+      "prompts": 9,
+      "tokens": 1200,
+      "cost": 1.5,
+      "working": 4000
+    }
+  ],
+  "limit_weeks": [
+    {
+      "resets_at": 1794593200,
+      "used": 71.0,
+      "days": [
+        {
+          "begin": 1793988400,
+          "end": 1794092400,
+          "budget": 17.195767195767196,
+          "used": 12.7,
+          "before": 0.0
+        },
+        {
+          "begin": 1794092400,
+          "end": 1794178800,
+          "budget": 15.061341853035144,
+          "used": 10.100000000000001,
+          "before": 12.7
+        },
+        {
+          "begin": 1794178800,
+          "end": 1794265200,
+          "budget": 16.095752895752895,
+          "used": 10.2,
+          "before": 22.8
+        },
+        {
+          "begin": 1794265200,
+          "end": 1794351600,
+          "budget": 17.648780487804878,
+          "used": 10.100000000000001,
+          "before": 33.0
+        },
+        {
+          "begin": 1794351600,
+          "end": 1794438000,
+          "budget": 20.34834437086093,
+          "used": 10.199999999999996,
+          "before": 43.1
+        },
+        {
+          "begin": 1794438000,
+          "end": 1794524400,
+          "budget": 25.9979381443299,
+          "used": 10.100000000000001,
+          "before": 53.3
+        },
+        {
+          "begin": 1794524400,
+          "end": 1794593200,
+          "budget": 36.6,
+          "used": 7.600000000000001,
+          "before": 63.4
+        }
+      ]
+    }
+  ],
+  "update_checked": null,
+  "update_announced": null,
+  "update": null,
+  "update_skipped": null,
+  "gpg_unlocked": null,
+  "mailbox_found": null,
+  "web_devices": [],
+  "web_activity": {
+    "entries": []
+  }
 }

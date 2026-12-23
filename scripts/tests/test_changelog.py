@@ -70,6 +70,36 @@ class Lines(unittest.TestCase):
         # Long titles full of backticks take no longer than short ones
         self.assertEqual(changelog.code_spans("`" * 20_000 + "a"), [])
 
+    def test_a_title_that_refers_to_a_pull_request_does_not_list_it(self):
+        first = self.entries("docs: prepare for #12 (#11)")
+        self.assertIn("Prepare for `#12` in [#11]", first[0][1])
+        body = changelog.add("", first)
+        # Merged after the notes were made: still added
+        self.assertEqual(len(self.entries("feat: sort by name (#12)", body=body)), 1)
+        self.assertEqual(self.entries("docs: prepare for #12 (#11)", body=body), [])
+        # A line written by hand lists it, linked or not
+        for line in ("- Sorting (#12)", "- Sorting, in [#12](https://github.com/o/r/pull/12)"):
+            self.assertEqual(self.entries("feat: sort by name (#12)", body=line), [])
+
+    def test_only_comments_are_left_out(self):
+        self.assertEqual(changelog.without_comments("a <!-- b\n`c` --> d <!-- e -->"), "a  d")
+        for text in (
+            "`<!--` opens one\n- and `-->` ends it",
+            "\\<!-- opens\n- ends -->",
+            "a <!-- b",
+        ):
+            self.assertEqual(changelog.without_comments(text), text)
+        notes = "".join(
+            line for _, line in self.entries("fix: read <!-- (#1)", "fix: read --> (#2)")
+        )
+        self.assertEqual(changelog.without_comments(notes), notes)
+
+    def test_only_a_release_is_left_out(self):
+        for title in ("chore(release): v1.2.0 (#5)", "chore(release): v1.2.0-rc.1 (#5)"):
+            self.assertEqual(self.entries(title), [], title)
+        for title in ("chore(release): sign the exe (#5)", "chore(release): v2 of the flow (#5)"):
+            self.assertEqual(len(self.entries(title)), 1, title)
+
     def test_only_a_commit_is_taken_to_start_from(self):
         with self.assertRaises(ValueError):
             changelog.commits(

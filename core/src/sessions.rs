@@ -185,8 +185,7 @@ impl Session {
         trimmed.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or("Claude")
     }
 
-    /// Finished within `window_ms` before `at`, seen or not.
-    /// Seen or not; a seen one counts from when it was seen, so looking at one
+    /// Finished within `window_ms` before `at`, seen or not; a seen one counts from when it was seen, so looking at one
     /// that finished long ago doesn't drop it from the list at once.
     pub fn recently_done(&self, at: i64, window_ms: i64) -> bool {
         let since = self.done_at.map(|d| d.max(self.seen_at.unwrap_or(d)));

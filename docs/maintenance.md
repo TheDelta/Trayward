@@ -14,7 +14,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   URL the changelog links to). The app shows it from `CARGO_PKG_VERSION` (settings
   window), and the exe carries it in its version information (Properties → Details:
   version, author, copyright, description), which `build.rs` writes from `Cargo.toml`'s
-  `version`, `authors`, `description` and `homepage` and `LICENSE`'s copyright line. `package.json` has no version (private, it would drift). `Cargo.lock`
+  `version`, `authors`, `description` and `repository` and `LICENSE`'s copyright line. `package.json` has no version (private, it would drift). `Cargo.lock`
   follows it (`release.py` updates both).
 - **CHANGELOG.md** (Keep a Changelog's layout, generated, editable): Prepare release
   adds a line per pull request since the last tag (`scripts/changelog.py`, from the
@@ -132,7 +132,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   check: rustfmt, Clippy, Prettier, markdownlint, CSpell, Ruff lint + format,
   actionlint, zizmor, LF line endings, then the Rust tests and the release scripts'
   tests. CI's "Lint and checks" job runs it without Rust (`--no-rust`), and the Rust
-  jobs run the Rust part on Windows; `npm run format` fixes what can be fixed. Tools
+  jobs run the Rust part on Windows; `npm run format` runs only the
+  tools that fix files, without the other checks and the tests. Tools
   come from `node_modules` and `.venv` (or PATH), no activation needed.
 - **Workflows** (overview for humans: `.github/workflows/README.md`; keep it in step):
   - `ci.yaml` (push to main, pull requests, by hand): "Lint and checks" (Linux),
@@ -258,8 +259,9 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   `expect_used`, `panic` (tests may: `clippy.toml`), `dbg_macro`, `todo`,
   `unimplemented`, `print_stdout`, `print_stderr` and `allow_attributes_without_reason`;
   `unsafe_op_in_unsafe_fn` and `unused_must_use` denied; rustdoc's broken and private
-  links and stray HTML denied (`cargo doc` in `npm run check` and CI). Not yet:
-  `indexing_slicing` and `string_slice` (about 250 places; ROADMAP.md). rustfmt
+  links and stray HTML denied (`cargo doc` in `npm run check` and CI). Text is
+  never cut by position (`string_slice`). Not yet: `indexing_slicing` (about 100 places;
+  ROADMAP.md). rustfmt
   (`rustfmt.toml`): 120 columns, `use_small_heuristics = "Max"`.
 - **Dependencies** (`deny.toml`, cargo-deny 0.21.0): RustSec advisories (vulnerable,
   unmaintained, yanked), licenses MIT or Apache-2.0 (exceptions by crate name: `foldhash`

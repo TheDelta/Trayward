@@ -127,9 +127,9 @@ const T_TIP: usize = 6;
 const TIP_MS: u32 = 600;
 /// How long a bubble stays (longer while the mouse is on it).
 const BUBBLE_MS: u32 = 6_000;
-/// Right after start-up, sessions settle from the saved state: no sounds or bubbles yet.
 /// How long statistics stay cached after their window is closed.
 const STATS_KEEP_MS: i64 = 10 * 60 * 1000;
+/// Right after start-up, sessions settle from the saved state: no sounds or bubbles yet.
 const STARTUP_QUIET: Duration = crate::alerts::STARTUP_QUIET;
 /// How long a VS Code window must be in front to count as looking at a finished session.
 const FOCUS_SEEN: Duration = Duration::from_secs(2);
@@ -521,11 +521,11 @@ pub struct Fetched {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
-    /// The settings' text field that had the focus when the window was left
-    /// (Alt+Tab): it gets it back on return, as in a dialog.
     /// The state's writer, also when App is busy (Windows shutting down can ask
     /// in the middle of an event): what it was handed last goes to disk then.
     static STATE_WRITER: RefCell<Option<store::Writer>> = const { RefCell::new(None) };
+    /// The settings' text field that had the focus when the window was left
+    /// (Alt+Tab): it gets it back on return, as in a dialog.
     static SETTINGS_FOCUS: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
 }
 

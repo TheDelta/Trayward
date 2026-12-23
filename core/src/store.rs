@@ -8,62 +8,46 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Saved {
     pub usage: Option<Usage>,
     /// When `usage` was fetched (unix seconds).
     pub fetched_at: Option<i64>,
     /// Name of the subscription plan, e.g. "Ultra".
-    #[serde(default)]
     pub plan: Option<String>,
     /// Readings of the weekly limit, for the daily budget and pace.
-    #[serde(default)]
     pub history: Vec<crate::forecast::Sample>,
-    #[serde(default)]
     pub sessions: Sessions,
     /// Limit warnings already shown: (which, the window's reset time).
-    #[serde(default)]
     pub warned: Vec<(String, i64)>,
     /// Notifications are snoozed until then (unix seconds).
-    #[serde(default)]
     pub snoozed_until: Option<i64>,
     /// The session pinned to the taskbar.
-    #[serde(default)]
     pub pinned: Option<String>,
     /// The week (its Monday, unix seconds) the weekly summary was last made for.
-    #[serde(default)]
     pub summary_week: Option<i64>,
     /// The weeks that are over, as they were summed up, the latest first.
-    #[serde(default)]
     pub weeks: Vec<crate::alerts::Week>,
     /// The weekly limit's windows that are over, with their days, the latest first.
-    #[serde(default)]
     pub limit_weeks: Vec<crate::forecast::LimitWeek>,
     /// When the update check last asked GitHub (unix seconds).
-    #[serde(default)]
     pub update_checked: Option<i64>,
     /// The newer version a bubble already told about.
-    #[serde(default)]
     pub update_announced: Option<String>,
     /// The newer release the last check found, shown until a check finds none or this
     /// version is it (`update::still_newer`).
-    #[serde(default)]
     pub update: Option<crate::update::Release>,
     /// The newer version the user skipped (the flyout's ×): it then shows only in
     /// Settings → About and the menu; a newer one shows everywhere again.
-    #[serde(default)]
     pub update_skipped: Option<String>,
     /// The GPG agent's process id and when it unlocked the signing key.
-    #[serde(default)]
     pub gpg_unlocked: Option<(u32, i64)>,
     /// The session mailbox's folder last found (not one set in the settings).
-    #[serde(default)]
     pub mailbox_found: Option<String>,
     /// The web companion's paired devices: their ids, names, and their keys' hashes (not
     /// the keys: a hash lets no one in).
-    #[serde(default)]
     pub web_devices: Vec<crate::web::pairing::Device>,
     /// The web companion's activity log: what phones did and tried (`web::activity`).
-    #[serde(default)]
     pub web_activity: crate::web::activity::Activity,
 }
 
@@ -270,6 +254,8 @@ mod tests {
         let (saved, whole) = parse(ok).unwrap();
         assert!(whole);
         assert_eq!((saved.history.len(), saved.warned.len()), (1, 1));
+        // Every field may be missing: a file from before it was kept.
+        assert!(parse(b"{}").is_some_and(|(_, whole)| whole));
         // A session list it can't read: the history stays.
         let bad = br#"{"history":[{"at":1,"used":5.0,"resets_at":null}],"sessions":{"list":[{"id":7}]}}"#;
         let (saved, whole) = parse(bad).unwrap();

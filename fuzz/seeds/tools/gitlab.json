@@ -1,0 +1,55 @@
+{
+  "data": {
+    "b0": {
+      "mergeRequests": {
+        "nodes": [
+          {
+            "iid": "37",
+            "title": "Fix login",
+            "webUrl": "https://gitlab.example.com/g/p/-/merge_requests/37",
+            "state": "opened",
+            "draft": false,
+            "sourceBranch": "fix/login",
+            "project": {
+              "fullPath": "g/p"
+            },
+            "headPipeline": {
+              "status": "RUNNING",
+              "createdAt": "2026-11-12T09:58:00Z",
+              "startedAt": "2026-11-12T10:00:00Z"
+            }
+          }
+        ]
+      },
+      "pipelines": {
+        "nodes": [
+          {
+            "status": "SUCCESS"
+          }
+        ]
+      }
+    },
+    "mine": {
+      "authoredMergeRequests": {
+        "nodes": [
+          {
+            "iid": "37",
+            "title": "Fix login",
+            "webUrl": "https://gitlab.example.com/g/p/-/merge_requests/37",
+            "state": "opened",
+            "draft": false,
+            "sourceBranch": "fix/login",
+            "project": {
+              "fullPath": "g/p"
+            },
+            "headPipeline": {
+              "status": "RUNNING",
+              "createdAt": "2026-11-12T09:58:00Z",
+              "startedAt": "2026-11-12T10:00:00Z"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

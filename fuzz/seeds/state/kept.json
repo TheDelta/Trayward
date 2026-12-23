@@ -1,0 +1,152 @@
+{
+  "version": 2,
+  "parser": 3,
+  "stats": {
+    "cwd": null,
+    "title": "Parser tests",
+    "first_prompt": "Add a test for the parser",
+    "first_at": 1795341600,
+    "last_at": 1795345500,
+    "prompts": [
+      {
+        "at": 1795341600,
+        "text": "Add a test for the parser"
+      }
+    ],
+    "replies": [
+      {
+        "at": 1795341605,
+        "model": 0,
+        "tokens": {
+          "input": 12,
+          "cache_read": 18000,
+          "cache_write": 2048,
+          "cache_write_1h": 0,
+          "output": 340,
+          "thinking": 0
+        },
+        "web": 0
+      },
+      {
+        "at": 1795345200,
+        "model": 1,
+        "tokens": {
+          "input": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "cache_write_1h": 0,
+          "output": 5,
+          "thinking": 0
+        },
+        "web": 0
+      }
+    ],
+    "models": ["claude-opus-5-5", "claude-sonnet-5-5"],
+    "calls": [
+      {
+        "at": 1795341605,
+        "tool": "Bash",
+        "detail": "cargo test",
+        "path": null,
+        "added": 0,
+        "removed": 0,
+        "error": null
+      },
+      {
+        "at": 1795345200,
+        "tool": "Agent",
+        "detail": "Explore: Look around",
+        "path": null,
+        "added": 0,
+        "removed": 0,
+        "error": null
+      }
+    ],
+    "compactions": [1795345500],
+    "orphan_errors": 0,
+    "setup": {
+      "known": false,
+      "skills": 0,
+      "mcp_servers": 0,
+      "mcp_tools": 0,
+      "agents": 0,
+      "instruction_files": 0,
+      "memory": false,
+      "chars": {
+        "system": 0,
+        "skills": 0,
+        "mcp": 0,
+        "agents": 0,
+        "instructions": 0,
+        "memory": 0
+      }
+    },
+    "counted": [8057613385525057993, 3806773770262443031, 3806774869774071242, 8057610086990173360],
+    "custom_title": true,
+    "open": {
+      "toolu_2": 1
+    }
+  },
+  "agents": [
+    {
+      "cwd": null,
+      "title": null,
+      "first_prompt": null,
+      "first_at": null,
+      "last_at": null,
+      "prompts": [],
+      "replies": [
+        {
+          "at": 1795341605,
+          "model": 0,
+          "tokens": {
+            "input": 12,
+            "cache_read": 18000,
+            "cache_write": 2048,
+            "cache_write_1h": 0,
+            "output": 340,
+            "thinking": 0
+          },
+          "web": 0
+        },
+        {
+          "at": 1795345200,
+          "model": 1,
+          "tokens": {
+            "input": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0,
+            "output": 5,
+            "thinking": 0
+          },
+          "web": 0
+        }
+      ],
+      "models": ["claude-opus-5-5", "claude-sonnet-5-5"],
+      "calls": [],
+      "compactions": [],
+      "orphan_errors": 0,
+      "setup": {
+        "known": false,
+        "skills": 0,
+        "mcp_servers": 0,
+        "mcp_tools": 0,
+        "agents": 0,
+        "instruction_files": 0,
+        "memory": false,
+        "chars": {
+          "system": 0,
+          "skills": 0,
+          "mcp": 0,
+          "agents": 0,
+          "instructions": 0,
+          "memory": 0
+        }
+      }
+    }
+  ],
+  "offset": 500,
+  "mark": 7,
+  "agent_files": []
+}

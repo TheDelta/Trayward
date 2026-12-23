@@ -299,7 +299,7 @@ fn bin_of(configured: Option<PathBuf>) -> Option<PathBuf> {
 
 /// The current value of a gpg-agent option from `gpgconf --list-options`
 /// (field 10), else its default (field 8).
-fn agent_option(listing: &str, name: &str) -> Option<u64> {
+pub(crate) fn agent_option(listing: &str, name: &str) -> Option<u64> {
     let line = listing.lines().find(|l| l.split(':').next() == Some(name))?;
     let fields: Vec<&str> = line.split(':').collect();
     [fields.get(9), fields.get(7)].into_iter().flatten().find_map(|v| v.parse().ok())
@@ -307,7 +307,7 @@ fn agent_option(listing: &str, name: &str) -> Option<u64> {
 
 /// Keygrip of the signing key in `gpg --with-colons --with-keygrip` output:
 /// the first key or subkey whose own capabilities include signing.
-fn signing_grip(listing: &str) -> Option<String> {
+pub(crate) fn signing_grip(listing: &str) -> Option<String> {
     let mut can_sign = false;
     for line in listing.lines() {
         let f: Vec<&str> = line.split(':').collect();
@@ -354,7 +354,7 @@ pub fn detect() -> Result<Setup, Missing> {
 
 /// Reads `gpg-connect-agent "GETINFO pid" "KEYINFO <grip>"` output. Nothing
 /// at all: no agent runs, so nothing is cached. None: the agent doesn't know the key.
-fn agent_in(output: &str) -> Option<Agent> {
+pub(crate) fn agent_in(output: &str) -> Option<Agent> {
     if !output.lines().any(|l| l.starts_with("OK") || l.starts_with("ERR")) {
         return Some(Agent { pid: None, cached: false });
     }
@@ -388,7 +388,7 @@ fn signs_entry(msg: &str) -> bool {
 
 /// The time of the last signed entry in a reflog
 /// (`<old> <new> <name> <<email>> <unix time> <zone>\t<message>`).
-fn last_signed_in(reflog: &str) -> Option<i64> {
+pub(crate) fn last_signed_in(reflog: &str) -> Option<i64> {
     reflog.lines().rev().find_map(|line| {
         let (head, msg) = line.split_once('\t')?;
         if !signs_entry(msg) {

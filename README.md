@@ -102,6 +102,8 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
   warning before a limit runs out.
 - **Statistics:** prompts, tokens, what they'd cost at API prices and the time worked, per
   day, week, project and session, also after Claude Code has deleted the transcripts.
+- **For everyone:** its windows work with the keyboard alone and with screen readers
+  (Narrator, NVDA), and follow Windows' light and dark mode and contrast themes.
 
 **Optional**, each off until you switch it on in Settings → **Extensions** (the last two
 rows say where theirs is):
@@ -507,6 +509,7 @@ cargo build --release
 | Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                                 |
 | Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · web companion · your own extensions                                                                      |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                                            |
+| GitLab and GitHub | With merge and pull requests on: how `glab` and `gh` stand on each host · a read-only token per host (paste, remove) · where they show (flyout, bubbles or both)                                                                                                                             |
 | Away              | Away mode · after 5 to 30 minutes without input, or any time up to 10 hours (0: always) · the push service · notify when done, when a cache runs out: ntfy, Gotify, Discord, Slack or a webhook (edit, paste, test, remove) · ntfy's and Gotify's priority for each kind                     |
 | MQTT              | On or off · the broker (edit, test, remove); Home Assistant finds the entities by itself                                                                                                                                                                                                     |
 | Mailbox           | Off by default · its folder: found, or pasted                                                                                                                                                                                                                                                |
@@ -560,8 +563,9 @@ of its own.
   statistics in `kept` while **Keep statistics** is on (with the starts of your prompts and the
   commands that ran), and the folder `extensions` once
   your own extensions are switched on), with the web companion on its certificates and keys (in
-  your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the "Start
-  with Windows" entry, CSV files you export (to Downloads), the demo's made-up data
+  your account's certificate store `Trayward`) and its paired devices (in `state.json`), its preferences (`HKCU\Software\Trayward`), the
+  GitLab and GitHub tokens you gave it (in Windows Credential Manager, as `trayward:gitlab:<host>`
+  and `trayward:github:<host>`), the "Start with Windows" entry, CSV files you export (to Downloads), the demo's made-up data
   (`%TEMP%\trayward-demo`), and (only if you turn on Claude Code hooks) its own hook entries
   in `~/.claude/settings.json`. Turning them off removes exactly those entries.
 - **Starts** VS Code (to open a session), Explorer (to show a folder, only one on a
@@ -600,7 +604,9 @@ number comes from.
 3. Optionally delete `%LOCALAPPDATA%\Trayward` and the registry key
    `HKCU\Software\Trayward`; if you ran the demo, `%TEMP%\trayward-demo` too. If you used the
    web companion: first **Forget everything** on its page (removes its certificates and keys), and
-   remove its certificate from your phones.
+   remove its certificate from your phones. If you gave it tokens for GitLab or GitHub: **Remove**
+   them first on the **GitLab and GitHub** page, or delete the entries that start with `trayward:`
+   in Windows' Credential Manager.
 4. If you used MQTT: delete the Trayward device in Home Assistant. Its last state stays
    on the broker (retained, under `trayward/`) until you clear it there.
 

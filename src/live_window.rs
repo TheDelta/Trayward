@@ -25,7 +25,7 @@ use crate::live::{self, Entry, Found, Snapshot, What};
 use crate::rich::{self, Doc};
 use crate::rich_view::{self, Link};
 use crate::sessions::Status;
-use crate::theme;
+use crate::theme::{self, Palette};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -257,20 +257,15 @@ fn moved(old: &Layout, new: &Layout, scroll: f32) -> f32 {
     shown.filter_map(|(seq, y, _)| now.get(&seq).map(|n| n - y)).next().unwrap_or(0.0)
 }
 
-/// Lays out (and with a canvas draws) the window.
-fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
+/// The header: the session's name; its state and project; the button to it.
+fn header(c: Option<&Canvas>, v: &View, pal: &Palette, hits: &mut Vec<Hit>) -> Result<()> {
     let g = gfx::get()?;
-    let pal = theme::palette(v.m.dark);
-    let mut hits: Vec<Hit> = Vec::new();
-    let hovered = |hits: &[Hit]| v.hover == Some(hits.len());
-    let (w, h) = (v.w, v.h);
-
-    // The header: the session's name; its state and project; the button to it.
+    let w = v.w;
     let label = g.text(t("Go to session"), 12.0, NORMAL, None)?;
     let glyph = g.glyph(OPEN, 12.0)?;
     let (bw, bh) = (12.0 + glyph.width + 6.0 + label.width + 12.0, 30.0);
     let (bx, by) = (w - PAD - bw, 18.0);
-    let open_hovered = hovered(&hits);
+    let open_hovered = v.hover == Some(hits.len());
     hits.push(Hit::new(bx, by, bw, bh, Action::Open, false).named(t("Go to session")));
     let title = g.text(&v.m.title, 16.0, SEMIBOLD, Some((bx - PAD - 12.0).max(40.0)))?;
     let state = g.text(&v.m.status_text, 12.0, NORMAL, None)?;
@@ -288,69 +283,210 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         c.text(&label, bx + 12.0 + glyph.width + 6.0, by + (bh - label.height) / 2.0, pal.text);
         c.fill_rect(0.0, HEADER_H, w, 1.0, pal.divider);
     }
+    Ok(())
+}
 
+/// The banner of a session that waits: what it wants, the call it waits on, and the dialog's
+/// options. Returns where the list begins below it.
+fn banner(
+    c: Option<&Canvas>,
+    v: &View,
+    pal: &Palette,
+    hits: &mut Vec<Hit>,
+    wants: &str,
+    call: Option<&str>,
+) -> Result<f32> {
+    let g = gfx::get()?;
+    let w = v.w;
+    let y = HEADER_H + GAP;
+    let tw = (w - 2.0 * PAD - 2.0 * INSET - 14.0).max(60.0);
+    let first = g.wrapped(wants, 13.0, SEMIBOLD, tw)?;
+    let second = call.map(|c| g.wrapped(c, 12.0, NORMAL, tw)).transpose()?;
+    // The dialog's options, as buttons in a row below (as many as fit).
+    let options: Vec<(u32, String, crate::gfx::Text)> =
+        v.m.choices
+            .iter()
+            .map(|(n, label)| {
+                let name = format!("{n}. {label}");
+                g.text(&name, 12.0, NORMAL, Some(tw)).map(|t| (*n, name, t))
+            })
+            .collect::<Result<_>>()?;
+    // What the dialog asks, as the terminal shows it: what a click approves.
+    let asked = (!options.is_empty() && !v.m.asks.is_empty())
+        .then(|| g.wrapped(&v.m.asks.join("\n"), 12.0, NORMAL, tw))
+        .transpose()?;
+    let asked_h = asked.as_ref().map_or(0.0, |a| 8.0 + a.height);
+    let row_h = if options.is_empty() { 0.0 } else { 8.0 + CHOICE_H };
+    let bh = 10.0 + first.height + second.as_ref().map_or(0.0, |s| 4.0 + s.height) + asked_h + row_h + 10.0;
+    let name = match call {
+        Some(call) => format!("{wants}. {call}"),
+        None => wants.to_string(),
+    };
+    let name = if asked.is_some() { format!("{name}. {}", v.m.asks.join(" ")) } else { name };
+    let mut hit = Hit::new(PAD, y, w - 2.0 * PAD, bh, Action::Banner, false).named(name);
+    hit.desc.kind = Kind::Info;
+    hits.push(hit);
+    let tx = PAD + INSET + 14.0;
+    let by = y + bh - 10.0 - CHOICE_H;
+    if let (Some(c), Some(a)) = (c, &asked) {
+        c.text(a, tx, by - 8.0 - a.height, pal.text_dim);
+    }
+    let mut bx = tx;
+    for (number, name, label) in &options {
+        let bw = 12.0 + label.width + 12.0;
+        if bx + bw > w - PAD - INSET {
+            break;
+        }
+        let over = v.hover == Some(hits.len());
+        hits.push(Hit::new(bx, by, bw, CHOICE_H, Action::Answer(*number), false).named(name.clone()));
+        if let Some(c) = c {
+            c.fill_round_rect(bx, by, bw, CHOICE_H, 6.0, if over { pal.card_hover } else { pal.card });
+            c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, CHOICE_H - 1.0, 6.0, 1.0, pal.divider);
+            c.text(label, bx + 12.0, by + (CHOICE_H - label.height) / 2.0, pal.text);
+        }
+        bx += bw + 8.0;
+    }
+    if let Some(c) = c {
+        c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.wash(pal.needs_input, 0.16));
+        c.fill_round_rect(PAD, y, 4.0, bh, 2.0, pal.needs_input);
+        let tx = PAD + INSET + 14.0;
+        c.fill_circle(PAD + INSET + 4.0, y + 10.0 + first.height / 2.0, 4.0, pal.needs_input);
+        c.text(&first, tx, y + 10.0, pal.text);
+        if let Some(s) = &second {
+            c.text(s, tx, y + 10.0 + first.height + 4.0, pal.text);
+        }
+    }
+    Ok(y + bh + GAP)
+}
+
+/// The button down to new entries, over the list.
+fn new_below(c: Option<&Canvas>, v: &View, pal: &Palette, hits: &mut Vec<Hit>) -> Result<()> {
+    let g = gfx::get()?;
+    let (w, h) = (v.w, v.h);
+    let label = g.text(t("New below"), 12.0, SEMIBOLD, None)?;
+    let arrow = g.glyph(DOWN, 11.0)?;
+    let (nw, nh) = (12.0 + arrow.width + 6.0 + label.width + 14.0, 30.0);
+    let (nx, ny) = ((w - nw) / 2.0, h - nh - 14.0);
+    let over = v.hover == Some(hits.len());
+    hits.push(Hit::new(nx, ny, nw, nh, Action::End, false).named(t("New below")));
+    if let Some(c) = c {
+        let face = if over { pal.faint(pal.accent, 0.85) } else { pal.accent };
+        c.fill_round_rect(nx, ny, nw, nh, nh / 2.0, face);
+        c.text(&arrow, nx + 12.0, ny + (nh - arrow.height) / 2.0 + 1.0, pal.on_accent);
+        c.text(&label, nx + 12.0 + arrow.width + 6.0, ny + (nh - label.height) / 2.0, pal.on_accent);
+    }
+    Ok(())
+}
+
+/// The link under the mouse: its address, over everything, below the mouse (above it
+/// near the window's bottom). Only shown: nothing opens it.
+fn link_tip(c: &Canvas, v: &View, pal: &Palette, url: &str, (mx, my): (f32, f32)) -> Result<()> {
+    let g = gfx::get()?;
+    let (w, h) = (v.w, v.h);
+    let tw = (w - 2.0 * PAD).clamp(60.0, TIP_W);
+    let text = g.wrapped(url, 12.0, NORMAL, tw - 20.0)?;
+    let (bw, bh) = (text.width + 20.0, text.height + 12.0);
+    let bx = (mx - 12.0).clamp(8.0, (w - bw - 8.0).max(8.0));
+    let by = if my + 22.0 + bh <= h - 4.0 { my + 22.0 } else { (my - 10.0 - bh).max(4.0) };
+    c.fill_round_rect(bx, by, bw, bh, 6.0, pal.window);
+    c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
+    c.text(&text, bx + 10.0, by + 6.0, pal.text);
+    Ok(())
+}
+
+/// An entry's Copy button; `done`: it was just copied.
+fn copy_button(
+    c: &Canvas,
+    pal: &Palette,
+    (cx, cy, cw, chh): (f32, f32, f32, f32),
+    button_hovered: bool,
+    done: bool,
+) -> Result<()> {
+    let g = gfx::get()?;
+    if button_hovered {
+        c.fill_round_rect(cx, cy, cw, chh, 4.0, pal.row_hover);
+    }
+    let mark = g.glyph(if done { CHECK } else { COPY }, 12.0)?;
+    let ink = if done {
+        pal.done
+    } else if button_hovered {
+        pal.text
+    } else {
+        pal.text_dim
+    };
+    c.text(&mark, cx + (cw - mark.width) / 2.0, cy + (chh - mark.height) / 2.0, ink);
+    Ok(())
+}
+
+/// A tool call: its state, name and what it's about, and the first lines of its result. Returns its
+/// height; `canvas` gives the canvas for that height when the entry shows.
+fn call_entry<'a>(
+    canvas: &impl Fn(f32) -> Option<&'a Canvas<'a>>,
+    pal: &Palette,
+    (x0, top, ew): (f32, f32, f32),
+    tool: &str,
+    summary: &str,
+    result: Option<&live::Done>,
+    waits: bool,
+) -> Result<f32> {
+    let g = gfx::get()?;
+    let text_w = (ew - 2.0 * INSET - COPY_W).max(40.0);
+    let name = g.text(tool, 12.5, SEMIBOLD, Some(text_w - 18.0))?;
+    let about_w = (text_w - 18.0 - name.width - 8.0).max(40.0);
+    // In short: one line of what it's about, the first lines of its result (Copy
+    // takes them whole).
+    let summary = live::summary_line(summary);
+    let about = (!summary.is_empty()).then(|| g.wrapped(&summary, 12.0, NORMAL, about_w)).transpose()?;
+    let line1 = about.as_ref().map_or(name.height, |a| a.height.max(name.height));
+    let state = call_state(result, waits);
+    let out = match result.filter(|d| !d.text.is_empty()) {
+        Some(d) => format!("{state} · {}", live::result_preview(&d.text)),
+        None => state,
+    };
+    let out = g.wrapped(&out, 11.5, NORMAL, text_w - 18.0)?;
+    let eh = 8.0 + line1 + 4.0 + out.height + 8.0;
+    if let Some(c) = canvas(eh) {
+        let failed = result.is_some_and(|d| d.error);
+        let ink = match result {
+            Some(_) if failed => pal.crit,
+            Some(_) => pal.done,
+            None if waits => pal.needs_input,
+            None => pal.working,
+        };
+        c.fill_round_rect(x0, top, ew, eh, 6.0, pal.card);
+        c.stroke_round_rect(x0 + 0.5, top + 0.5, ew - 1.0, eh - 1.0, 6.0, 1.0, pal.divider);
+        // Its state: ✓ done, ✗ failed, a dot while it waits for the user, a ring while it runs.
+        let mid = top + 8.0 + name.height / 2.0;
+        match result {
+            Some(_) => {
+                let mark = g.glyph(if failed { CROSS } else { CHECK }, 11.0)?;
+                c.text(&mark, x0 + INSET, mid - mark.height / 2.0, ink);
+            }
+            None if waits => c.fill_circle(x0 + INSET + 5.0, mid, 4.0, ink),
+            None => c.stroke_circle(x0 + INSET + 5.0, mid, 3.6, 1.5, ink),
+        }
+        let tx = x0 + INSET + 18.0;
+        c.text(&name, tx, top + 8.0, pal.text);
+        if let Some(a) = &about {
+            c.text(a, tx + name.width + 8.0, top + 8.5, pal.text_dim);
+        }
+        c.text(&out, tx, top + 8.0 + line1 + 4.0, if failed || waits { ink } else { pal.text_dim });
+    }
+    Ok(eh)
+}
+
+/// Lays out (and with a canvas draws) the window.
+fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
+    let g = gfx::get()?;
+    let pal = theme::palette(v.m.dark);
+    let mut hits: Vec<Hit> = Vec::new();
+    let (w, h) = (v.w, v.h);
+
+    header(c, v, &pal, &mut hits)?;
     // While it waits: what it wants, and the call it waits on.
     let mut list_top = HEADER_H + 1.0;
     if let Some((wants, call)) = banner_lines(v) {
-        let y = HEADER_H + GAP;
-        let tw = (w - 2.0 * PAD - 2.0 * INSET - 14.0).max(60.0);
-        let first = g.wrapped(&wants, 13.0, SEMIBOLD, tw)?;
-        let second = call.as_deref().map(|c| g.wrapped(c, 12.0, NORMAL, tw)).transpose()?;
-        // The dialog's options, as buttons in a row below (as many as fit).
-        let options: Vec<(u32, String, crate::gfx::Text)> =
-            v.m.choices
-                .iter()
-                .map(|(n, label)| {
-                    let name = format!("{n}. {label}");
-                    g.text(&name, 12.0, NORMAL, Some(tw)).map(|t| (*n, name, t))
-                })
-                .collect::<Result<_>>()?;
-        // What the dialog asks, as the terminal shows it: what a click approves.
-        let asked = (!options.is_empty() && !v.m.asks.is_empty())
-            .then(|| g.wrapped(&v.m.asks.join("\n"), 12.0, NORMAL, tw))
-            .transpose()?;
-        let asked_h = asked.as_ref().map_or(0.0, |a| 8.0 + a.height);
-        let row_h = if options.is_empty() { 0.0 } else { 8.0 + CHOICE_H };
-        let bh = 10.0 + first.height + second.as_ref().map_or(0.0, |s| 4.0 + s.height) + asked_h + row_h + 10.0;
-        let name = match &call {
-            Some(call) => format!("{wants}. {call}"),
-            None => wants.clone(),
-        };
-        let name = if asked.is_some() { format!("{name}. {}", v.m.asks.join(" ")) } else { name };
-        let mut hit = Hit::new(PAD, y, w - 2.0 * PAD, bh, Action::Banner, false).named(name);
-        hit.desc.kind = Kind::Info;
-        hits.push(hit);
-        let tx = PAD + INSET + 14.0;
-        let by = y + bh - 10.0 - CHOICE_H;
-        if let (Some(c), Some(a)) = (c, &asked) {
-            c.text(a, tx, by - 8.0 - a.height, pal.text_dim);
-        }
-        let mut bx = tx;
-        for (number, name, label) in &options {
-            let bw = 12.0 + label.width + 12.0;
-            if bx + bw > w - PAD - INSET {
-                break;
-            }
-            let over = hovered(&hits);
-            hits.push(Hit::new(bx, by, bw, CHOICE_H, Action::Answer(*number), false).named(name.clone()));
-            if let Some(c) = c {
-                c.fill_round_rect(bx, by, bw, CHOICE_H, 6.0, if over { pal.card_hover } else { pal.card });
-                c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, CHOICE_H - 1.0, 6.0, 1.0, pal.divider);
-                c.text(label, bx + 12.0, by + (CHOICE_H - label.height) / 2.0, pal.text);
-            }
-            bx += bw + 8.0;
-        }
-        if let Some(c) = c {
-            c.fill_round_rect(PAD, y, w - 2.0 * PAD, bh, 8.0, pal.wash(pal.needs_input, 0.16));
-            c.fill_round_rect(PAD, y, 4.0, bh, 2.0, pal.needs_input);
-            let tx = PAD + INSET + 14.0;
-            c.fill_circle(PAD + INSET + 4.0, y + 10.0 + first.height / 2.0, 4.0, pal.needs_input);
-            c.text(&first, tx, y + 10.0, pal.text);
-            if let Some(s) = &second {
-                c.text(s, tx, y + 10.0 + first.height + 4.0, pal.text);
-            }
-        }
-        list_top = y + bh + GAP;
+        list_top = banner(c, v, &pal, &mut hits, &wants, call.as_deref())?;
     }
 
     // The list, scrolled.
@@ -422,48 +558,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
                 eh
             }
             What::Call { tool, summary, result } => {
-                let name = g.text(tool, 12.5, SEMIBOLD, Some(text_w - 18.0))?;
-                let about_w = (text_w - 18.0 - name.width - 8.0).max(40.0);
-                // In short: one line of what it's about, the first lines of its result (Copy
-                // takes them whole).
-                let summary = live::summary_line(summary);
-                let about = (!summary.is_empty()).then(|| g.wrapped(&summary, 12.0, NORMAL, about_w)).transpose()?;
-                let line1 = about.as_ref().map_or(name.height, |a| a.height.max(name.height));
-                let state = call_state(result.as_ref(), waits);
-                let out = match result.as_ref().filter(|d| !d.text.is_empty()) {
-                    Some(d) => format!("{state} · {}", live::result_preview(&d.text)),
-                    None => state,
-                };
-                let out = g.wrapped(&out, 11.5, NORMAL, text_w - 18.0)?;
-                let eh = 8.0 + line1 + 4.0 + out.height + 8.0;
-                if let Some(c) = canvas(eh) {
-                    let failed = result.as_ref().is_some_and(|d| d.error);
-                    let ink = match result {
-                        Some(_) if failed => pal.crit,
-                        Some(_) => pal.done,
-                        None if waits => pal.needs_input,
-                        None => pal.working,
-                    };
-                    c.fill_round_rect(x0, top, ew, eh, 6.0, pal.card);
-                    c.stroke_round_rect(x0 + 0.5, top + 0.5, ew - 1.0, eh - 1.0, 6.0, 1.0, pal.divider);
-                    // Its state: ✓ done, ✗ failed, a dot while it waits for the user, a ring while it runs.
-                    let mid = top + 8.0 + name.height / 2.0;
-                    match result {
-                        Some(_) => {
-                            let mark = g.glyph(if failed { CROSS } else { CHECK }, 11.0)?;
-                            c.text(&mark, x0 + INSET, mid - mark.height / 2.0, ink);
-                        }
-                        None if waits => c.fill_circle(x0 + INSET + 5.0, mid, 4.0, ink),
-                        None => c.stroke_circle(x0 + INSET + 5.0, mid, 3.6, 1.5, ink),
-                    }
-                    let tx = x0 + INSET + 18.0;
-                    c.text(&name, tx, top + 8.0, pal.text);
-                    if let Some(a) = &about {
-                        c.text(a, tx + name.width + 8.0, top + 8.5, pal.text_dim);
-                    }
-                    c.text(&out, tx, top + 8.0 + line1 + 4.0, if failed || waits { ink } else { pal.text_dim });
-                }
-                eh
+                call_entry(&canvas, &pal, (x0, top, ew), tool, summary, result.as_ref(), waits)?
             }
         };
         // Its Copy button, before the entry so it wins the click; shown while the entry
@@ -487,19 +582,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
         if let Some(c) = canvas(eh) {
             let pointed = mouse.is_some_and(|(mx, my)| mx >= x0 && mx < x0 + ew && my >= top && my < top + eh);
             if pointed || v.focus == Some(copy_index) || done {
-                let button_hovered = v.hover == Some(copy_index);
-                if button_hovered {
-                    c.fill_round_rect(cx, cy, cw, chh, 4.0, pal.row_hover);
-                }
-                let mark = g.glyph(if done { CHECK } else { COPY }, 12.0)?;
-                let ink = if done {
-                    pal.done
-                } else if button_hovered {
-                    pal.text
-                } else {
-                    pal.text_dim
-                };
-                c.text(&mark, cx + (cw - mark.width) / 2.0, cy + (chh - mark.height) / 2.0, ink);
+                copy_button(c, &pal, (cx, cy, cw, chh), v.hover == Some(copy_index), done)?;
             }
         }
         y = top + eh + GAP;
@@ -516,18 +599,7 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
 
     // New entries below while scrolled up: a button down to them, over the list.
     if v.unseen {
-        let label = g.text(t("New below"), 12.0, SEMIBOLD, None)?;
-        let arrow = g.glyph(DOWN, 11.0)?;
-        let (nw, nh) = (12.0 + arrow.width + 6.0 + label.width + 14.0, 30.0);
-        let (nx, ny) = ((w - nw) / 2.0, h - nh - 14.0);
-        let over = hovered(&hits);
-        hits.push(Hit::new(nx, ny, nw, nh, Action::End, false).named(t("New below")));
-        if let Some(c) = c {
-            let face = if over { pal.faint(pal.accent, 0.85) } else { pal.accent };
-            c.fill_round_rect(nx, ny, nw, nh, nh / 2.0, face);
-            c.text(&arrow, nx + 12.0, ny + (nh - arrow.height) / 2.0 + 1.0, pal.on_accent);
-            c.text(&label, nx + 12.0 + arrow.width + 6.0, ny + (nh - label.height) / 2.0, pal.on_accent);
-        }
+        new_below(c, v, &pal, &mut hits)?;
     }
     // Outside the list: the ring of what's over it, "New below" included.
     if let (Some(c), Some(hit)) = (c, v.focus.and_then(|i| hits.get(i)).filter(|h| !h.tag)) {
@@ -542,17 +614,8 @@ fn render(c: Option<&Canvas>, v: &View) -> Result<Layout> {
             c.fill_round_rect(w - 9.0, top, 4.0, thumb, 2.0, pal.faint(pal.text_dim, 0.45));
         }
     }
-    // The link under the mouse: its address, over everything, below the mouse (above it
-    // near the window's bottom). Only shown: nothing opens it.
-    if let (Some(c), Some((url, (mx, my)))) = (c, v.tip) {
-        let tw = (w - 2.0 * PAD).clamp(60.0, TIP_W);
-        let text = g.wrapped(url, 12.0, NORMAL, tw - 20.0)?;
-        let (bw, bh) = (text.width + 20.0, text.height + 12.0);
-        let bx = (mx - 12.0).clamp(8.0, (w - bw - 8.0).max(8.0));
-        let by = if my + 22.0 + bh <= h - 4.0 { my + 22.0 } else { (my - 10.0 - bh).max(4.0) };
-        c.fill_round_rect(bx, by, bw, bh, 6.0, pal.window);
-        c.stroke_round_rect(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
-        c.text(&text, bx + 10.0, by + 6.0, pal.text);
+    if let (Some(c), Some((url, at))) = (c, v.tip) {
+        link_tip(c, v, &pal, url, at)?;
     }
     Ok(Layout { hits, links, content_h, list_top })
 }

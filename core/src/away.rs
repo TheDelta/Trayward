@@ -40,6 +40,13 @@ impl Kind {
         matches!(self, Kind::NeedsYou | Kind::Done)
     }
 
+    /// Whether the last reply leaves the PC with this push: only when the user switched that on
+    /// (`reply`) and lets the transcripts be read at all (`transcripts`), and never with a
+    /// warning about a cache.
+    pub fn sends_reply(self, reply: bool, transcripts: bool) -> bool {
+        reply && transcripts && self.with_reply()
+    }
+
     /// The push's text: the notification's headline, and at its end an emoji for the
     /// state, to tell them apart at a glance on the phone's lock screen.
     pub fn text(self, headline: &str) -> String {
@@ -166,6 +173,13 @@ mod tests {
         assert_eq!(Kind::Cache.text("shop: cache expires in 4m"), "shop: cache expires in 4m ⏳");
         // Only a session that needs you or is done sends its last reply along.
         assert!(Kind::NeedsYou.with_reply() && Kind::Done.with_reply() && !Kind::Cache.with_reply());
+        // The reply goes only with both switches on.
+        for kind in Kind::ALL {
+            assert_eq!(kind.sends_reply(true, true), kind != Kind::Cache);
+            assert!(
+                !kind.sends_reply(false, true) && !kind.sends_reply(true, false) && !kind.sends_reply(false, false)
+            );
+        }
     }
 
     #[test]

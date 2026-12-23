@@ -12,6 +12,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { styleText } from "node:util";
 import { root } from "./tools.mjs";
 
 /** In WSL: Linux, with Windows' programs reachable under /mnt. */
@@ -44,7 +45,7 @@ const powershell = system32 && join(system32, "WindowsPowerShell", "v1.0", "powe
 const taskkill = system32 && join(system32, "taskkill.exe");
 const debug = join(root, "target", "debug", "trayward.exe");
 
-/** A WSL path as Windows sees it (`/mnt/w/dev` → `W:\dev`), or back; elsewhere as it is. */
+/** A WSL path as Windows sees it (`/mnt/c/work` → `C:\work`), or back; elsewhere as it is. */
 function wslPath(path, toWindows) {
   if (!wsl) {
     return path;
@@ -61,9 +62,7 @@ function powershellOut(command) {
     encoding: "utf8",
   });
   if (r.error || typeof r.stdout !== "string") {
-    console.error(
-      `\n✗ Couldn't run Windows PowerShell (${powershell}): ${r.error?.message ?? "no output"}.`,
-    );
+    problem(`Couldn't run Windows PowerShell (${powershell}): ${r.error?.message ?? "no output"}.`);
     process.exit(1);
   }
   return r.stdout;
@@ -74,8 +73,13 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 /** A step, numbered: "[1/3] Building the release". */
 let step = 0;
 let steps = 0;
-const say = (text) => console.log(`\n[${++step}/${steps}] ${text}`);
-const info = (text) => console.log(`      ${text}`);
+// Without a terminal or with NO_COLOR, styleText leaves the text plain.
+const say = (text) =>
+  console.log(`\n${styleText("cyan", `[${++step}/${steps}]`)} ${styleText("bold", text)}`);
+const info = (text) => console.log(styleText("dim", `      ${text}`));
+/** What went wrong, and what to do. */
+const problem = (text) =>
+  console.error(`\n${styleText(["bold", "red"], `✗ ${text}`, { stream: process.stderr })}`);
 const shown = (path) => relative(process.cwd(), path) || path;
 
 /**
@@ -92,7 +96,9 @@ function run(cmd, args) {
       })
     : spawnSync(cmd, args, { cwd: root, stdio: "inherit" });
   if (r.status !== 0) {
-    console.error(`\n✗ ${cmd} ${args.join(" ")} failed (exit code ${r.status ?? "none"}).`);
+    problem(
+      `${cmd} ${args.join(" ")} failed (exit code ${r.status ?? "none"}): fix what it says above.`,
+    );
     process.exit(r.status ?? 1);
   }
   info(`done in ${seconds(Date.now() - begin)}`);
@@ -204,7 +210,7 @@ async function close(demo) {
     await sleep(500);
   }
   if (running(demo).length > 0) {
-    console.error(`\n✗ The ${what} is still running; close it from its menu (right-click → Exit).`);
+    problem(`The ${what} is still running; close it from its menu (right-click → Exit).`);
     process.exit(1);
   }
   info(`closed in ${seconds(Date.now() - begin)}`);
@@ -214,7 +220,7 @@ async function close(demo) {
 function launch(exe, args = []) {
   say(`Starting ${shown(exe)}${args.length ? " " + args.join(" ") : ""}`);
   if (!existsSync(exe)) {
-    console.error(`\n✗ ${shown(exe)} doesn't exist.`);
+    problem(`${shown(exe)} doesn't exist: build it first (npm run build).`);
     process.exit(1);
   }
   if (wsl) {
@@ -237,8 +243,8 @@ const command = process.argv[2] ?? "start";
 const flags = process.argv.slice(3);
 console.log(`Trayward: ${command}${wsl ? " (from WSL, on Windows)" : ""}`);
 if (!powershell) {
-  console.error(
-    `\n✗ This starts the Windows app, which runs on Windows only (not on ${process.platform}).` +
+  problem(
+    `This starts the Windows app, which runs on Windows only (not on ${process.platform}).` +
       "\n  On Linux, build the Linux app: cargo build --release -p trayward-linux (docs/linux.md)" +
       "\n  In WSL, npm start builds and starts it on Windows, with Windows' cargo.",
   );
@@ -274,7 +280,8 @@ switch (command) {
     info(`→ ${shown(release)}`);
     break;
   default:
-    console.error(`Unknown command: ${command} (start, demo, stop, build)`);
+    problem(`Unknown command: ${command} (start, demo, stop, build)`);
     process.exit(2);
 }
-console.log(`\n✓ Done in ${seconds(Date.now() - started)}.`);
+const done = `✓ Done in ${seconds(Date.now() - started)}.`;
+console.log(`\n${styleText(["bold", "green"], done)}`);

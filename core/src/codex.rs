@@ -371,7 +371,7 @@ pub(crate) fn first_line(s: &str) -> String {
     out
 }
 
-fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<Session> {
+pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<Session> {
     // The id is the session's; else the file name's end (a UUID).
     let id = p.id.clone().or_else(|| {
         let stem = path.file_stem()?.to_string_lossy().to_string();

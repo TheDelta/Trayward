@@ -68,11 +68,12 @@ MENTION = r"(?<![\w`])@[\w.-]+(?:/[\w.-]+)?"
 TAG = r"</?[A-Za-z][\w:-]*/?>"
 # Bare addresses fail markdownlint's MD034
 ADDRESS = r"https?://[^\s`<>()]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-LITERAL = re.compile(rf"({ADDRESS}|{TAG}|{MENTION})")
+# A number that would link to (and count as listing) a pull request the title only refers to
+REFERENCE = r"(?<![\w`&])#\d+\b"
+LITERAL = re.compile(rf"({ADDRESS}|{TAG}|{MENTION}|{REFERENCE})")
 # Characters that would make emphasis, a link, HTML or (a backtick without its
 # partner, which would pair with one put around a name) a code span of a title
 SPECIAL = re.compile(r"([\\*_<>\[\]`])")
-COMMENT = re.compile(r"<!--.*?-->", re.S)
 # Lines that start a Markdown block of their own (not the rest of a paragraph)
 BLOCK_START = re.compile(r"(?:[-*+] |\d+[.)] |#|>|\||```|<)")
 
@@ -174,7 +175,9 @@ def section_of(c):
 
 
 def is_release(c):
-    return c["type"] == "chore" and c["scope"] == "release"
+    """The release's own commit, "chore(release): v1.2.0"; not another change to releases."""
+    version = re.fullmatch(r"v\d+\.\d+\.\d+(?:-[\w.]+)?", c["text"])
+    return c["type"] == "chore" and c["scope"] == "release" and version is not None
 
 
 def person(info):
@@ -186,7 +189,7 @@ def person(info):
 
 
 def plain(text):
-    """A title as literal Markdown: tags and @names in code spans, the characters
+    """A title as literal Markdown: tags, @names and #12 in code spans, the characters
     that would make emphasis, links or HTML escaped. Code spans stay as written."""
     out, at = [], 0
     for start, end in code_spans(text):
@@ -216,8 +219,10 @@ def line(c, info, url):
 
 
 def mentioned(c, text):
+    """Whether the notes list the change: its number (not one in a code span: a title that
+    refers to another pull request, see plain) or, without one, its commit."""
     if c["pr"]:
-        return re.search(rf"(?:#|/pull/){c['pr']}\b", text) is not None
+        return re.search(rf"(?:#|/pull/){c['pr']}\b", without_code(text)) is not None
     return c["sha"][:7] in text
 
 
@@ -309,8 +314,27 @@ def github_lookup(repo, token):
     return lookup
 
 
+def without_code(text):
+    out, at = [], 0
+    for start, end in code_spans(text):
+        out.append(text[at:start])
+        at = end
+    return "".join([*out, text[at:]])
+
+
 def without_comments(text):
-    return COMMENT.sub("", text).strip()
+    """The text without its HTML comments. One that a code span or an escaped `\\<!--` (a
+    title's, see plain) only shows is text."""
+    spans, out, at = code_spans(text), [], 0
+    start = text.find("<!--")
+    while start >= 0:
+        shown = text[:start].endswith("\\") or any(a <= start < b for a, b in spans)
+        end = -1 if shown else text.find("-->", start + 4)
+        if end >= 0:
+            out.append(text[at:start])
+            at = end + 3
+        start = text.find("<!--", max(at, start + 4))
+    return "".join([*out, text[at:]]).strip()
 
 
 def unwrap(text):

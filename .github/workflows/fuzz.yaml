@@ -19,7 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: fuzz-${{ github.ref }}
+  # A push to main doesn't end Sunday's long run
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -33,7 +34,7 @@ jobs:
   fuzz:
     name: Fuzzing
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150 # ten targets, ten minutes each on Sundays, and the build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

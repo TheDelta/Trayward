@@ -87,6 +87,8 @@ pub(crate) fn whole_lines(carry: &mut Vec<u8>, new: &[u8], each: &mut impl FnMut
     let complete = new.iter().rposition(|&b| b == b'\n').map_or(0, |i| before + i + 1);
     for line in carry.get(..complete).unwrap_or_default().split(|&b| b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
+        // A byte order mark some program put before the first line isn't part of it.
+        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
         if !line.is_empty() {
             each(&String::from_utf8_lossy(line));
         }
@@ -141,6 +143,19 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(tail.read(&path, None, |_| {}), Outcome::Unreadable);
         assert_eq!(tail.lines_end(), 4);
+    }
+
+    /// Bytes that are no UTF-8 cost only themselves, a byte order mark nothing.
+    #[test]
+    fn reads_lines_with_odd_bytes() {
+        let mut lines = Vec::new();
+        let mut carry = Vec::new();
+        whole_lines(&mut carry, b"\xef\xbb\xbf{\"a\":1}\n{\"b\":\"x\xff\xc3\"}\nf\xc3", &mut |l| {
+            lines.push(l.to_string())
+        });
+        assert_eq!(lines, ["{\"a\":1}", "{\"b\":\"x\u{fffd}\u{fffd}\"}"]);
+        whole_lines(&mut carry, b"\xbc r\n", &mut |l| lines.push(l.to_string()));
+        assert_eq!(lines.last().map(String::as_str), Some("fü r"));
     }
 
     /// A line longer than a few reads at once, and lines around it.
