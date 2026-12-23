@@ -25,9 +25,8 @@ pub use trayward_core::stats_text::CallFilter as Filter;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, SetWindowTextW,
+    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -150,8 +149,9 @@ pub enum Page {
         session: Option<String>,
         period: Period,
     },
-    /// Every session; `archived` filters.
+    /// The sessions of a period, or every one; `archived` filters.
     Sessions {
+        period: Period,
         archived: Option<bool>,
     },
     /// Every project.
@@ -173,7 +173,7 @@ impl Page {
             Page::Calls { session, period, .. } => {
                 Page::Calls { session: session.clone(), period: *period, filter: Filter::All }
             }
-            Page::Sessions { .. } => Page::Sessions { archived: None },
+            Page::Sessions { period, .. } => Page::Sessions { period: *period, archived: None },
             p => p.clone(),
         }
     }
@@ -194,6 +194,15 @@ impl Page {
             ) => a == b,
             _ => false,
         }
+    }
+}
+
+/// The period a list covers, in words.
+pub fn span(period: Period) -> String {
+    match period {
+        Period::Today => t("Today").to_string(),
+        Period::All => t("All time").to_string(),
+        p => f("Last {0}", &[&t(p.label())]),
     }
 }
 
@@ -293,12 +302,35 @@ pub enum Command {
     Open(PathBuf),
     /// Show a file in Explorer.
     Reveal(PathBuf),
-    /// Save CSV text under this file name and show it.
-    Export { name: String, csv: String },
+    /// Save what the page lists as CSV and show the file ([`Export::csv`], on a thread).
+    Export(Export),
     /// Put text on the clipboard.
     Copy(String),
     /// Open a session's live view.
     Live(String),
+}
+
+/// What is saved as CSV: the page as it was when its button was clicked. The text is made later,
+/// on the thread that writes it: a hundred thousand tool calls take a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Export {
+    page: Page,
+    data: std::sync::Arc<Data>,
+    search: String,
+    order: Order,
+    now: i64,
+    /// The limit's weeks, when the page lists those.
+    limit_weeks: Option<Vec<forecast::LimitWeek>>,
+}
+
+impl Export {
+    /// The file's name and its text; none on a page without a list.
+    pub fn csv(&self) -> Option<(String, String)> {
+        match &self.limit_weeks {
+            Some(weeks) => Some(limit_csv(weeks, &self.order, self.now)),
+            None => export(&self.page, &self.data, &self.search, &self.order, self.now),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -437,7 +469,7 @@ fn nav(ui: &Ui, v: &View) -> Result<()> {
     let mut y = PAD + 30.0;
     for (glyph, label, target) in [
         (CHART, "Overview", Page::Overview(v.period)),
-        (LIST, "All sessions", Page::Sessions { archived: None }),
+        (LIST, "All sessions", Page::Sessions { period: Period::All, archived: None }),
         (FOLDER, "Projects", Page::Projects),
         (CALENDAR, "Weeks", Page::Weeks),
         (DRIVE, "Storage", Page::Storage),
@@ -512,7 +544,11 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
             Ok(y + 20.0)
         }
         (
-            Page::Overview(Period::All) | Page::Sessions { .. } | Page::Projects | Page::Storage | Page::Weeks,
+            Page::Overview(Period::All)
+            | Page::Sessions { period: Period::All, .. }
+            | Page::Projects
+            | Page::Storage
+            | Page::Weeks,
             Data::Loading,
         ) => message(t("Reading all transcripts… the first time takes a few seconds.")),
         (_, Data::Loading) => message(t("Reading transcripts…")),
@@ -525,7 +561,7 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
             calls_page(ui, v, l, (session.as_ref(), *period), filter, y)
         }
         (Page::Files { .. }, Data::Files(l)) => files_page(ui, v, l, y),
-        (Page::Sessions { archived }, Data::Sessions(l)) => sessions_page(ui, v, l, *archived, y),
+        (Page::Sessions { period, archived }, Data::Sessions(l)) => sessions_page(ui, v, l, (*period, *archived), y),
         (Page::Storage, Data::Storage(s)) => storage_page(ui, s, y),
         (Page::Weeks, Data::Weeks(l)) => weeks_page(ui, v, l, y),
         _ => Ok(y),
@@ -544,7 +580,7 @@ fn export(page: &Page, data: &Data, search: &str, order: &Order, now: i64) -> Op
             ("tool-calls".to_string(), csv::calls(&rows, &l.title))
         }
         (Page::Files { .. }, Data::Files(l)) => ("files".to_string(), csv::files(&file_rows(l, search, order))),
-        (Page::Sessions { archived }, Data::Sessions(l)) => {
+        (Page::Sessions { archived, .. }, Data::Sessions(l)) => {
             ("sessions".to_string(), csv::sessions(&session_rows(l, *archived, search, order)))
         }
         (Page::Projects, Data::Projects(l)) => ("projects".to_string(), csv::projects(&project_rows(l, order))),
@@ -561,7 +597,7 @@ pub struct StatsWindow {
     pub page: Page,
     period: Period,
     model: Option<Model>,
-    data: Data,
+    data: std::sync::Arc<Data>,
     layout: Layout,
     hover: Option<usize>,
     /// The keyboard's focus: an index into the layout's hits, like `hover`.
@@ -599,7 +635,7 @@ impl StatsWindow {
             page: Page::Overview(Period::Week),
             period: Period::Week,
             model: None,
-            data: Data::Loading,
+            data: Data::Loading.into(),
             layout: Layout::default(),
             hover: None,
             focus: None,
@@ -620,11 +656,10 @@ impl StatsWindow {
 
     /// The page's data is being read: nothing to show yet but how far that is.
     fn loading(&mut self) {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.data = Data::Loading;
+        self.data = Data::Loading.into();
         new_data();
-        self.progress.done.store(0, Relaxed);
-        self.progress.total.store(0, Relaxed);
+        // (A new one: what still counts for an earlier page tells its own.)
+        self.progress = Default::default();
         if let Some(hwnd) = self.hwnd {
             // SAFETY: our own window; setting the timer again restarts it.
             unsafe { SetTimer(Some(hwnd), LOAD_TIMER, 100, None) };
@@ -703,7 +738,7 @@ impl StatsWindow {
                 let work = frame::work_area(&anchor);
                 let (w, h) = Self::window_size(dpi, work.bottom - work.top);
                 let (x, y) = frame::centred(&work, w, h);
-                let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                frame::place(hwnd, (x, y), (w, h));
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(hwnd);
@@ -718,7 +753,7 @@ impl StatsWindow {
         self.hover = None;
         (self.focus, self.keyboard, self.reset_focus) = (None, false, false);
         // Lists can be large; they're computed again when the window opens.
-        self.data = Data::Loading;
+        self.data = Data::Loading.into();
         new_data();
         self.loaded();
         self.layout = Layout::default();
@@ -769,7 +804,7 @@ impl StatsWindow {
                 crate::hits::keep(&old.hits, self.focus, hits, focusable)
             };
             // Until the page's data has come, and it's scrolled to where it goes.
-            self.reset_focus &= self.data == Data::Loading || self.scroll_to.is_some();
+            self.reset_focus &= *self.data == Data::Loading || self.scroll_to.is_some();
         }
         self.update_hover();
         self.invalidate();
@@ -798,7 +833,7 @@ impl StatsWindow {
     /// Shows computed statistics (ignored if they no longer fit the page).
     pub fn set_data(&mut self, key: &Page, data: Data) {
         if *key == self.page.data_key() {
-            self.data = data;
+            self.data = data.into();
             new_data();
             self.loaded();
             self.relayout();
@@ -810,7 +845,7 @@ impl StatsWindow {
 
     /// Switches to `page`; returns the page to compute if it needs new data.
     fn go(&mut self, page: Page, reload: bool) -> Option<Page> {
-        let reload = reload || page.data_key() != self.page.data_key() || self.data == Data::Loading;
+        let reload = reload || page.data_key() != self.page.data_key() || *self.data == Data::Loading;
         if let Page::Overview(p) = &page {
             self.period = *p;
         }
@@ -913,11 +948,14 @@ impl StatsWindow {
             Action::Export => {
                 let now = self.model.as_ref().map_or(0, |m| m.now);
                 let limits = self.model.as_ref().filter(|_| self.page == Page::Weeks && self.order.weeks_by_reset);
-                match limits {
-                    Some(m) => Some(limit_csv(&m.limit_weeks, &self.order, now)),
-                    None => export(&self.page, &self.data, &self.search, &self.order, now),
-                }
-                .map(|(name, csv)| Command::Export { name, csv })
+                Some(Command::Export(Export {
+                    page: self.page.clone(),
+                    data: self.data.clone(),
+                    search: self.search.clone(),
+                    order: self.order,
+                    now,
+                    limit_weeks: limits.map(|m| m.limit_weeks.clone()),
+                }))
             }
             Action::SortSessions(s) => {
                 let o = &mut self.order;
@@ -1664,8 +1702,8 @@ mod tests {
                 Data::Calls(Box::new(calls(false))),
             ),
             (Page::Files { session: None, period: Period::Week }, Data::Files(Box::new(files()))),
-            (Page::Sessions { archived: None }, Data::Sessions(session_list(12))),
-            (Page::Sessions { archived: Some(true) }, Data::Sessions(session_list(12))),
+            (Page::Sessions { period: Period::All, archived: None }, Data::Sessions(session_list(12))),
+            (Page::Sessions { period: Period::All, archived: Some(true) }, Data::Sessions(session_list(12))),
             (Page::Projects, Data::Projects(stats::projects(&session_list(12)))),
             (Page::Storage, Data::Storage(storage())),
             (Page::Weeks, Data::Weeks(weeks())),
@@ -1804,7 +1842,8 @@ mod tests {
             calls(Filter::Failed),
             calls(Filter::Tool("Grep".into())),
             Action::Go(Page::Files { session: None, period: Period::Month }),
-            Action::Go(Page::Sessions { archived: None }),
+            Action::Go(Page::Sessions { period: Period::Month, archived: None }),
+            Action::Go(Page::Sessions { period: Period::All, archived: None }),
             Action::Go(Page::Project { name: "project-0".into(), period: Period::Month }),
             Action::Go(Page::Session("s0".into())),
         ] {
@@ -1841,8 +1880,12 @@ mod tests {
         }
         // Lists with nothing in them, and nothing found.
         for (page, data, search) in [
-            (Page::Sessions { archived: None }, Data::Sessions(Vec::new()), ""),
-            (Page::Sessions { archived: None }, Data::Sessions(session_list(4)), "no such session"),
+            (Page::Sessions { period: Period::All, archived: None }, Data::Sessions(Vec::new()), ""),
+            (
+                Page::Sessions { period: Period::All, archived: None },
+                Data::Sessions(session_list(4)),
+                "no such session",
+            ),
             (Page::Projects, Data::Projects(Vec::new()), ""),
             (Page::Weeks, Data::Weeks(Vec::new()), ""),
             (Page::Storage, Data::Storage(Vec::new()), ""),
@@ -1965,14 +2008,17 @@ mod tests {
         // All sessions, the archived ones, a search; every sort.
         let sessions = Data::Sessions(session_list(12));
         let row = |a: &Action| matches!(a, Action::Go(Page::Session(_)));
-        assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "", order, &row), 12);
-        assert_eq!(rows(&Page::Sessions { archived: Some(true) }, &sessions, "", order, &row), 4);
-        assert_eq!(rows(&Page::Sessions { archived: Some(false) }, &sessions, "", order, &row), 8);
-        assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "UBUNTU", order, &row), 3);
+        assert_eq!(rows(&Page::Sessions { period: Period::All, archived: None }, &sessions, "", order, &row), 12);
+        assert_eq!(rows(&Page::Sessions { period: Period::All, archived: Some(true) }, &sessions, "", order, &row), 4);
+        assert_eq!(rows(&Page::Sessions { period: Period::All, archived: Some(false) }, &sessions, "", order, &row), 8);
+        assert_eq!(rows(&Page::Sessions { period: Period::All, archived: None }, &sessions, "UBUNTU", order, &row), 3);
         for &s in SessionSort::ORDERS {
             for desc in [true, false] {
                 let order = Order { sessions: s, sessions_desc: desc, ..order };
-                assert_eq!(rows(&Page::Sessions { archived: None }, &sessions, "", order, &row), 12);
+                assert_eq!(
+                    rows(&Page::Sessions { period: Period::All, archived: None }, &sessions, "", order, &row),
+                    12
+                );
             }
         }
         // Files: every sort, a search.
@@ -2056,7 +2102,7 @@ mod tests {
             MAX_ROWS
         );
         let data = Data::Sessions(vec![session_list(1).remove(0); MAX_ROWS + 1]);
-        let page = Page::Sessions { archived: None };
+        let page = Page::Sessions { period: Period::All, archived: None };
         assert_eq!(count(&render(None, &view(&m, &page, &data)).unwrap(), |a| matches!(a, Action::Go(_))), MAX_ROWS);
     }
 
@@ -2227,7 +2273,12 @@ mod tests {
                 "time,",
             ),
             (Page::Files { session: None, period: Period::Week }, Data::Files(Box::new(files())), "files", "path,"),
-            (Page::Sessions { archived: Some(false) }, Data::Sessions(session_list(6)), "sessions", "id,"),
+            (
+                Page::Sessions { period: Period::All, archived: Some(false) },
+                Data::Sessions(session_list(6)),
+                "sessions",
+                "id,",
+            ),
             (Page::Projects, Data::Projects(stats::projects(&session_list(6))), "projects", "project,"),
             (Page::Weeks, Data::Weeks(weeks()), "weeks", "week_start,"),
             (Page::Storage, Data::Storage(storage()), "storage", "where,"),
@@ -2311,7 +2362,7 @@ mod tests {
             let key = w.page.data_key();
             w.set_data(&key, data);
         };
-        let sessions = Page::Sessions { archived: None };
+        let sessions = Page::Sessions { period: Period::All, archived: None };
         assert_eq!(w.go(sessions.clone(), false), Some(sessions.clone()));
         load(&mut w, Data::Sessions(session_list(60)));
         w.type_text("cart");
@@ -2356,7 +2407,7 @@ mod tests {
         let mut w = StatsWindow::new();
         w.hwnd = Some(window.0);
         w.set_model(model(false));
-        let sessions = Page::Sessions { archived: None };
+        let sessions = Page::Sessions { period: Period::All, archived: None };
         w.go(sessions.clone(), false);
         let key = w.page.data_key();
         w.set_data(&key, Data::Sessions(session_list(60)));
@@ -2410,7 +2461,7 @@ mod tests {
         let mut w = StatsWindow::new();
         w.hwnd = Some(window.0);
         w.set_model(model(false));
-        let sessions = Page::Sessions { archived: None };
+        let sessions = Page::Sessions { period: Period::All, archived: None };
         w.go(sessions.clone(), false);
         let key = w.page.data_key();
         w.set_data(&key, Data::Sessions(session_list(60)));
@@ -2443,7 +2494,7 @@ mod tests {
             let key = w.page.data_key();
             w.set_data(&key, data);
         };
-        let sessions = Page::Sessions { archived: None };
+        let sessions = Page::Sessions { period: Period::All, archived: None };
         w.go(sessions.clone(), false);
         load(&mut w, Data::Sessions(session_list(60)));
         // Nothing focused yet: Enter and Space do nothing (Space types, but there's no search).
@@ -2507,7 +2558,7 @@ mod tests {
         load(&mut w, Data::Overview(Box::new(overview(Period::Week))));
         // Data of another page comes too late: it's left out.
         w.set_data(&Page::Weeks, Data::Weeks(weeks()));
-        assert!(matches!(w.data, Data::Overview(_)));
+        assert!(matches!(*w.data, Data::Overview(_)));
 
         // Another period: read again.
         let month = Page::Overview(Period::Month);
@@ -2515,7 +2566,8 @@ mod tests {
         assert_eq!(w.overview(), month);
         load(&mut w, Data::Overview(Box::new(overview(Period::Month))));
         match click(&mut w, |a| *a == Action::Export) {
-            Some(Command::Export { name, csv }) => {
+            Some(Command::Export(e)) => {
+                let (name, csv) = e.csv().unwrap();
                 assert!(name.starts_with("trayward-overview-30-days-"), "{name}");
                 assert!(csv.contains("tokens_written"));
             }
@@ -2556,7 +2608,7 @@ mod tests {
         assert_eq!(w.back(), None);
 
         // All sessions: sorting, the archived ones, a session's page.
-        let sessions = Page::Sessions { archived: None };
+        let sessions = Page::Sessions { period: Period::All, archived: None };
         assert_eq!(click(&mut w, |a| *a == Action::Nav(sessions.clone())), Some(Command::Load(sessions.clone())));
         load(&mut w, Data::Sessions(session_list(60)));
         assert!(!has(&w.layout, &Action::Back));
@@ -2566,7 +2618,7 @@ mod tests {
         assert!(!w.order.sessions_desc);
         assert_eq!(click(&mut w, |a| *a == Action::SortSessions(SessionSort::Title)), None);
         assert!(!w.order.sessions_desc, "titles start A to Z");
-        let archived = Page::Sessions { archived: Some(true) };
+        let archived = Page::Sessions { period: Period::All, archived: Some(true) };
         assert_eq!(click(&mut w, |a| *a == Action::Swap(archived.clone())), None);
         // Scrolling glides there, and stops at the end.
         let max = (w.layout.content_h - view_h()).max(0.0);
@@ -2659,7 +2711,7 @@ mod tests {
 
         w.retranslate();
         w.close();
-        assert_eq!(w.data, Data::Loading);
+        assert_eq!(*w.data, Data::Loading);
         assert!(w.layout.hits.is_empty());
         assert!(!w.hovering());
     }

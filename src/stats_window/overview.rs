@@ -123,8 +123,8 @@ pub(super) fn overview_page(
     let mut y = header(ui, y, W - 420.0, title, &subtitle)?;
     let all = project.is_none();
     let calls = |filter: Filter| all.then_some(Action::Go(Page::Calls { session: None, period, filter }));
-    let sessions =
-        tile(num(o.sessions.into()), "sessions").go(all.then_some(Action::Go(Page::Sessions { archived: None })));
+    let sessions = tile(num(o.sessions.into()), "sessions")
+        .go(all.then_some(Action::Go(Page::Sessions { period, archived: None })));
     y = summary_tiles(
         ui,
         y,
@@ -266,7 +266,7 @@ pub(super) fn overview_page(
         h,
         t("Top sessions"),
         t("by tokens written"),
-        Some((t("All sessions"), Action::Go(Page::Sessions { archived: None }))),
+        Some((t("All sessions"), Action::Go(Page::Sessions { period: Period::All, archived: None }))),
     )?;
     let mut ry = cy - 4.0;
     for s in &o.top {

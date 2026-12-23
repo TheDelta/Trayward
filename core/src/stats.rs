@@ -31,7 +31,7 @@ const WEEK: i64 = 7 * DAY;
 /// transcript count differently (a fix, or something new that's read from it).
 /// Kept statistics say which number made them; ones from another number are
 /// made again from their transcript, as long as it exists.
-pub const PARSER: u32 = 3;
+pub const PARSER: u32 = 4;
 
 /// A pause in activity this long ends a turn.
 const TURN_PAUSE: i64 = 30 * 60;
@@ -294,8 +294,6 @@ pub struct Stats {
     pub models: Vec<String>,
     pub calls: Vec<Call>,
     pub compactions: Vec<i64>,
-    /// Errors whose tool call wasn't found.
-    pub orphan_errors: u32,
     /// What the session loaded: skills, MCP servers, instructions, memory.
     pub setup: crate::setup::Setup,
     /// Replies, tool calls and prompts already counted (see
@@ -502,17 +500,25 @@ impl Stats {
             match (line.len() <= MAX_RESULT_LINE).then(|| serde_json::from_str::<Value>(line).ok()).flatten() {
                 Some(v) => self.tool_results(&v),
                 None => {
-                    // Too big (or damaged) to read: one error of no known call, counted once
-                    // however often the line is written again.
-                    let first = result_ids(line).next();
-                    if first.is_none_or(|id| self.counted.insert(crate::transcripts::once_key(b'E', id))) {
-                        self.orphan_errors += 1;
+                    // Too big (or damaged) to read. With one result in it, that's the one that
+                    // failed; with several, it isn't known which.
+                    let mut ids = result_ids(line);
+                    if let (Some(id), None) = (ids.next(), ids.next()) {
+                        self.failed(id, "Failed with a very long message");
                     }
                     self.answered(line);
                 }
             }
         } else {
             self.answered(line);
+        }
+    }
+
+    /// The open call `id` failed. An error for a call the transcript doesn't have counts nowhere:
+    /// no list could show it. (An index that isn't a call's comes from a damaged kept file.)
+    fn failed(&mut self, id: &str, error: &str) {
+        if let Some(call) = self.open.remove(id).and_then(|i| self.calls.get_mut(i)) {
+            call.error = Some(error.to_string());
         }
     }
 
@@ -633,9 +639,8 @@ impl Stats {
                 if data["success"] == false {
                     let e = &data["error"];
                     let text = e["message"].as_str().or(e.as_str()).unwrap_or("failed");
-                    match self.calls.get_mut(i) {
-                        Some(call) => call.error = Some(shorten(text, ERROR_CHARS)),
-                        None => self.orphan_errors += 1,
+                    if let Some(call) = self.calls.get_mut(i) {
+                        call.error = Some(shorten(text, ERROR_CHARS));
                     }
                 }
             }
@@ -724,10 +729,8 @@ impl Stats {
             if id.is_some_and(|id| !self.counted.insert(crate::transcripts::once_key(b'e', id))) {
                 continue;
             }
-            // (An index that isn't a call's comes from a damaged kept file.)
-            match id.and_then(|id| self.open.remove(id)).and_then(|i| self.calls.get_mut(i)) {
-                Some(call) => call.error = Some(error),
-                None => self.orphan_errors += 1,
+            if let Some(id) = id {
+                self.failed(id, &error);
             }
         }
     }
@@ -796,9 +799,6 @@ impl Stats {
                     read.insert(p.as_str());
                 }
             }
-        }
-        if from <= self.first_at.unwrap_or(0) && to > self.last_at.unwrap_or(0) {
-            s.errors += self.orphan_errors;
         }
         s.files_changed = changed.len() as u32;
         s.files_read = read.len() as u32;
@@ -1763,9 +1763,10 @@ pub struct TurnRow {
 }
 
 /// What a session did per hour, by when each hour starts: the active hours only.
-pub fn hourly(s: &Stats) -> BTreeMap<i64, Activity> {
+/// (Local hours: some time zones are half an hour off the full one.)
+pub fn hourly(s: &Stats, offset: Offset) -> BTreeMap<i64, Activity> {
     let mut hourly: BTreeMap<i64, Activity> = BTreeMap::new();
-    let hour = |t: i64| t - t.rem_euclid(HOUR);
+    let hour = |t: i64| t - (t + offset(t)).rem_euclid(HOUR);
     for p in &s.prompts {
         hourly.entry(hour(p.at)).or_default().prompts += 1;
     }
@@ -2348,19 +2349,33 @@ pub fn files(roots: &[Source], from: i64, to: i64) -> Vec<FileRow> {
 
 /// Every session, most recent first.
 pub fn sessions(roots: &[Source], archived: &HashSet<String>) -> Vec<SessionInfo> {
-    let mut out: Vec<SessionInfo> = transcripts(roots, 0)
+    sessions_of(roots, None, archived)
+}
+
+/// The sessions the overview of `from..to` counts, with what they did then, the latest first.
+pub fn sessions_in(roots: &[Source], from: i64, to: i64, archived: &HashSet<String>) -> Vec<SessionInfo> {
+    sessions_of(roots, Some((from, to)), archived)
+}
+
+fn sessions_of(roots: &[Source], range: Option<(i64, i64)>, archived: &HashSet<String>) -> Vec<SessionInfo> {
+    let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
+    let mut out: Vec<SessionInfo> = transcripts(roots, range.map_or(0, |(from, _)| from))
         .into_iter()
         .filter_map(|found| {
             let s = found.stats()?;
+            let sum = s.summary(from, to);
+            // As the overview counts them (`overview_of`).
+            let outside = s.last_at.is_none_or(|t| t < from) || s.first_at.is_some_and(|t| t >= to);
+            if range.is_some() && (outside || (sum.prompts == 0 && sum.replies == 0)) {
+                return None;
+            }
             // What Claude Code's files take on disk; kept statistics take none of it.
             let mut size = Size::default();
             if !found.kept {
                 size.add(size_of(&found.path));
                 size.add(size_of(&found.path.with_extension("")));
             }
-            let sum = s.summary(i64::MIN, i64::MAX);
-            let agents = found.agents();
-            let (agent_output, agent_cost) = agent_work(&agents, i64::MIN, i64::MAX);
+            let (agent_output, agent_cost) = agent_work(&found.agents(), from, to);
             Some(SessionInfo {
                 title: s.display_title(),
                 project: {
@@ -2385,7 +2400,7 @@ pub fn sessions(roots: &[Source], archived: &HashSet<String>) -> Vec<SessionInfo
                 id: found.id,
             })
         })
-        .filter(|s| s.prompts > 0 || s.output > 0)
+        .filter(|s| range.is_some() || s.prompts > 0 || s.output > 0)
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.last_at));
     out
@@ -2777,7 +2792,7 @@ mod tests {
     }
 
     /// Calls answered on a line with a failed one, or on one too big to read, aren't
-    /// remembered as open; the too big one is an error once, however often it's written.
+    /// remembered as open. In a line too big to read, the failed one is known when it's alone.
     #[test]
     fn calls_answered_next_to_an_error_are_not_kept_open() {
         let mut s = Stats::default();
@@ -2799,8 +2814,15 @@ mod tests {
         );
         s.line(&big);
         s.line(&big);
-        assert_eq!(s.orphan_errors, 1);
         assert!(s.open.is_empty(), "still open: {:?}", s.open);
+        assert_eq!(s.calls.iter().filter(|c| c.error.is_some()).count(), 1, "c or d: not known which");
+        s.line(&call("e"));
+        s.line(&format!(
+            r#"{{"type":"user","timestamp":"2026-11-11T10:00:03Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"e","is_error":true,"content":"{}"}}]}}}}"#,
+            "x".repeat(MAX_RESULT_LINE)
+        ));
+        assert!(s.calls.last().is_some_and(|c| c.error.is_some()));
+        assert_eq!(s.summary(i64::MIN, i64::MAX).errors, 2, "as many as the list of failed calls has");
     }
 
     #[test]
@@ -2812,18 +2834,18 @@ mod tests {
 
     /// Kept statistics bring along which calls are still open, by their place in
     /// the list. A file that doesn't fit itself (damaged, or changed by hand) must
-    /// not end the app: an error for a call that isn't there counts on its own.
+    /// not end the app: an error for a call that isn't there is left out.
     #[test]
-    fn an_error_for_a_call_that_is_not_there_counts_alone() {
+    fn an_error_for_a_call_that_is_not_there_is_left_out() {
         let mut s: Stats = serde_json::from_str(r#"{"open":{"t9":5,"c9":7}}"#).unwrap();
         s.line(
             r#"{"type":"user","timestamp":"2026-11-11T10:00:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"t9","is_error":true,"content":"boom"}]}}"#,
         );
-        assert_eq!((s.calls.len(), s.orphan_errors), (0, 1));
+        assert_eq!((s.calls.len(), s.summary(i64::MIN, i64::MAX).errors), (0, 0));
         s.copilot_line(
             r#"{"type":"tool.execution_complete","timestamp":"2026-11-11T10:00:01Z","data":{"toolCallId":"c9","success":false,"error":{"message":"boom"}}}"#,
         );
-        assert_eq!((s.calls.len(), s.orphan_errors), (0, 2));
+        assert_eq!((s.calls.len(), s.summary(i64::MIN, i64::MAX).errors), (0, 0));
         // A model id of Claude 3, which has its version first, and ones that only look like it.
         assert_eq!(family_first("3-7-sonnet-20250219"), "sonnet-3-7-20250219");
         assert_eq!(family_first("3-7"), "3-7");
@@ -2900,6 +2922,14 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert!(list[0].archived);
         assert_eq!(list[0].title, "hi");
+        // A period's list has the sessions its overview counts, with what they did then.
+        let nobody = HashSet::new();
+        let listed = sessions_in(&roots, week, now, &nobody);
+        assert_eq!(listed.len(), o.sessions as usize);
+        assert_eq!((listed[0].prompts, listed[0].output), (o.summary.prompts, o.summary.output()));
+        assert!(sessions_in(&roots, now, now + DAY, &nobody).is_empty(), "worked before it only");
+        let reply_only = sessions_in(&roots, now - 2 * HOUR + 1, now, &nobody);
+        assert_eq!((reply_only.len(), reply_only[0].prompts), (1, 0));
         assert_eq!(files(&roots, 0, now)[0].path, "b.rs");
         assert_eq!(calls(&roots, 0, now).len(), 1);
         // Its week, from Monday 2026-11-09: the same sums as the overview's.
@@ -3156,6 +3186,20 @@ mod tests {
         assert_eq!(calls.len(), s.calls.len());
         assert!(calls.len() > 1 && calls.iter().all(|c| c.session.is_none()));
         assert_eq!(calls.first().map(|c| &c.call), s.calls.last());
+    }
+
+    /// By local hours, also where the clocks are half an hour off (India).
+    #[test]
+    fn a_sessions_hours_are_local_ones() {
+        let mut s = Stats::default();
+        for (id, at) in [("a", "2026-11-11T10:20:00Z"), ("b", "2026-11-11T10:40:00Z")] {
+            s.line(&assistant(id, at, 10, 0, ""));
+        }
+        let ten = crate::timefmt::parse_rfc3339("2026-11-11T10:00:00Z").unwrap();
+        let starts = |offset| hourly(&s, &move |_| offset).into_keys().collect::<Vec<_>>();
+        assert_eq!(starts(0), [ten]);
+        assert_eq!(starts(HOUR), [ten]);
+        assert_eq!(starts(5 * HOUR + HOUR / 2), [ten - HOUR / 2, ten + HOUR / 2]);
     }
 
     #[test]
