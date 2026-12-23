@@ -5,10 +5,11 @@ use crate::i18n::{self, f, t};
 use crate::stats::{self, DAY, HOUR, Overview, Period, Turn};
 use crate::timefmt;
 use crate::transcripts::tokens;
+use trayward_core::stats_text::{before, setup_rows};
 use windows::core::Result;
 
 use super::lists::session_row;
-use super::session::{setup_card, setup_rows};
+use super::session::setup_card;
 use super::ui::{
     Bar, Tile, Ui, activity_lines, bucket_label, bucket_title, columns, duration, failures_card, header, list_card_h,
     num, percent, plural, tile, tiles, turn_time, turns_card, when,
@@ -130,17 +131,11 @@ pub(super) fn overview_page(
     let calls = |filter: Filter| all.then_some(Action::Go(Page::Calls { session: None, period, filter }));
     let sessions =
         tile(num(o.sessions.into()), "sessions").go(all.then_some(Action::Go(Page::Sessions { archived: None })));
-    let before = match period {
-        Period::Today => t("yesterday until this time"),
-        Period::Week => t("the 7 days before"),
-        Period::Month => t("the 30 days before"),
-        Period::All => "",
-    };
     y = summary_tiles(
         ui,
         y,
         s,
-        o.previous.as_ref().map(|p| (p, before)),
+        o.previous.as_ref().zip(before(period)),
         &calls,
         all.then_some(Action::Go(Page::Files { session: None, period })),
         (Some(sessions), None),

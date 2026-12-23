@@ -1810,6 +1810,7 @@ The core, in `core/src/`:
 | `gpg.rs`           | The GPG signing key's cache, and the timer's estimate of how long it stays unlocked                                                                   |
 | `status.rs`        | The settings' status lines both apps show: GnuPG, `glab` and `gh`, a host's login                                                                     |
 | `lists.rs`         | How the statistics' lists are searched and sorted; what Claude Code's own folders are for                                                             |
+| `stats_text.rs`    | What both apps' statistics say: the change against the period before, what a session loads, which calls a list shows                                  |
 | `export.rs`        | The statistics' lists as CSV, the same in both apps                                                                                                   |
 | `sysmon.rs`        | The system monitor's shared part: the sample, the loop that samples what's switched on, its words                                                     |
 | `flyout_text.rs`   | What both apps' flyouts say: the forecast, a day of the weekly bar, how many sessions stand how                                                       |

@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use trayward_core::lists::Order as _;
 pub use trayward_core::lists::{FileSort, LimitSort, ProjectSort, SessionSort, WeekSort};
+pub use trayward_core::stats_text::CallFilter as Filter;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -133,15 +134,6 @@ const CHECK: char = '\u{E73E}';
 const EYE: char = '\u{E890}';
 /// Monday 2026-11-09, noon UTC: for weekday names.
 const A_MONDAY: i64 = 1_794_225_600;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Filter {
-    All,
-    Failed,
-    Tool(String),
-    /// Failures with this [`stats::Call::signature`].
-    Error(String),
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -1203,13 +1195,14 @@ pub fn explore(path: &Path, select: bool) {
 #[cfg(test)]
 mod tests {
     use super::lists::{MAX_ROWS, storage_label};
-    use super::session::{agent_rows, counted, session_tallies, setup_rows};
+    use super::session::{agent_rows, counted, session_tallies};
     use super::ui::{activity_lines, bucket_label, bucket_title, local_path, percent, when};
     use super::weeks::limit_rows;
     use super::*;
     use crate::i18n;
     use crate::stats::{Activity, DAY, HOUR, Part, Turn};
     use trayward_core::lists::matches;
+    use trayward_core::stats_text::setup_rows;
 
     #[test]
     fn explorer_only_gets_whole_local_paths() {

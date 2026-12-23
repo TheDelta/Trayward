@@ -43,6 +43,7 @@ pub mod setup;
 pub mod snooze;
 pub mod sounds;
 pub mod stats;
+pub mod stats_text;
 pub mod status;
 pub mod store;
 pub mod sysmon;

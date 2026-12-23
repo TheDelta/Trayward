@@ -8,6 +8,7 @@ use crate::theme::Color;
 use crate::timefmt;
 use crate::transcripts::tokens;
 use std::collections::BTreeMap;
+use trayward_core::stats_text::{session_setup_rows, start_note, start_parts, tool_counts};
 use windows::core::Result;
 
 use super::lists::storage_row;
@@ -111,11 +112,7 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
 
     // What the session started with.
     starting_card(ui, X0, y, left_w, &s.setup, s.starting_context())?;
-    let mut rows = if s.setup.known { setup_rows(&s.setup) } else { Vec::new() };
-    if let Some(n) = d.memory_files {
-        rows.push((t("Memory files"), f("{0} in this project", &[&n])));
-    }
-    setup_card(ui, right_x, y, right_w, "", &rows)?;
+    setup_card(ui, right_x, y, right_w, "", &session_setup_rows(d))?;
     y += CHART_H + GAP;
 
     // Worked out once per data, not for every frame.
@@ -285,14 +282,7 @@ pub(super) fn session_tallies(s: &stats::Stats) -> SessionTallies {
         a.tool_calls += 1;
         a.errors += u32::from(c.error.is_some() && !c.declined());
     }
-    let mut tools: Vec<(String, f64)> = Vec::new();
-    for c in &s.calls {
-        match tools.iter_mut().find(|(k, _)| *k == c.tool) {
-            Some((_, n)) => *n += 1.0,
-            None => tools.push((c.tool.clone(), 1.0)),
-        }
-    }
-    tools.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let tools = tool_counts(s.calls.iter()).into_iter().map(|(tool, n)| (tool, n as f64)).collect();
     let mut edits: Vec<(String, f64)> = Vec::new();
     // Edits that went through: one that failed or was declined changed nothing.
     for c in s.calls.iter().filter(|c| c.edits() && c.error.is_none()) {
@@ -445,22 +435,6 @@ fn agent_map(ui: &Ui, v: &View, d: &SessionData, title: &str, y: f32) -> Result<
     Ok(y + h)
 }
 
-/// What a session loads, as rows for [`setup_card`].
-pub(super) fn setup_rows(s: &Setup) -> Vec<(&'static str, String)> {
-    let mcp = if s.mcp_tools > 0 {
-        f("{0} · {1} tools", &[&s.mcp_servers, &s.mcp_tools])
-    } else {
-        num(s.mcp_servers.into())
-    };
-    vec![
-        (t("Skills"), num(s.skills.into())),
-        (t("MCP servers"), mcp),
-        (t("Agent types"), num(s.agents.into())),
-        (t("Instruction files"), num(s.instruction_files.into())),
-        (t("Memory index"), if s.memory { t("loaded") } else { t("not loaded") }.to_string()),
-    ]
-}
-
 /// The "Setup" card: what is loaded, one row each.
 pub(super) fn setup_card(ui: &Ui, x: f32, y: f32, w: f32, note: &str, rows: &[(&str, String)]) -> Result<()> {
     let cy = ui.card(x, y, w, CHART_H, t("Setup"), note, None)?;
@@ -485,9 +459,9 @@ pub(super) fn setup_card(ui: &Ui, x: f32, y: f32, w: f32, note: &str, rows: &[(&
 /// transcript lists, and the rest of the first reply's context.
 fn starting_card(ui: &Ui, x: f32, y: f32, w: f32, setup: &Setup, context: Option<u64>) -> Result<()> {
     let pal = ui.pal;
-    let note = context.map_or(String::new(), |c| f("{0} before the first reply", &[&tokens(c)]));
+    let note = context.map_or(String::new(), start_note);
     let cy = ui.card(x, y, w, CHART_H, t("Starting context"), &note, None)?;
-    let parts = setup.parts(context.unwrap_or(0));
+    let parts = start_parts(setup, context);
     let Some(c) = ui.c else { return Ok(()) };
     if parts.is_empty() {
         let n = ui.text(t("Not in this transcript."), 12.0, false, None)?;
@@ -503,23 +477,22 @@ fn starting_card(ui: &Ui, x: f32, y: f32, w: f32, setup: &Setup, context: Option
         Part::Memory => pal.needs_input,
         Part::Rest => pal.text_dim.with_alpha(0.35),
     };
-    let total = parts.iter().map(|p| p.1).sum::<u64>().max(1) as f32;
     let (bx, bw) = (x + 16.0, w - 32.0);
     let mut px = bx;
     c.fill_round_rect(bx, cy, bw, 10.0, 5.0, pal.track);
-    for &(p, v) in &parts {
-        let pw = bw * v as f32 / total;
+    for p in &parts {
+        let pw = bw * p.share as f32;
         if pw >= 1.0 {
-            c.fill_rect(px, cy, pw, 10.0, color(p));
+            c.fill_rect(px, cy, pw, 10.0, color(p.part));
         }
         px += pw;
     }
     let mut ly = cy + 22.0;
-    for &(p, v) in &parts {
-        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color(p));
-        let n = ui.text(t(p.label()), 12.0, false, None)?;
-        let value = ui.text(&format!("~{}", tokens(v)), 12.0, true, None)?;
-        let share = ui.text(&format!("{:.0}%", v as f32 / total * 100.0), 12.0, false, None)?;
+    for p in &parts {
+        c.fill_circle(bx + 4.0, ly + 8.0, 4.0, color(p.part));
+        let n = ui.text(p.name, 12.0, false, None)?;
+        let value = ui.text(&p.size, 12.0, true, None)?;
+        let share = ui.text(&p.percent(), 12.0, false, None)?;
         c.text(&n, bx + 14.0, ly, pal.text_dim);
         c.text(&share, bx + bw - share.width, ly, pal.text_dim);
         c.text(&value, bx + bw - 44.0 - value.width, ly, pal.text);

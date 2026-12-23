@@ -245,6 +245,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
   lists.rs           how the statistics' lists are searched and sorted (the weeks too), what Claude Code's folders
                      are for, what a limit's week says of itself and its days
+  stats_text.rs      what both apps' statistics say: the change against the period before, what a session loads
+                     and its starting context's parts, which tool calls a list shows
   export.rs          the statistics' lists as CSV, the same in both apps: the file's name, text kept from
                      running as a formula
   sysmon.rs          the system monitor's shared part: its sample, the loop that samples what's on, its words

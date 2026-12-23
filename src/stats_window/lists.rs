@@ -16,6 +16,7 @@ use super::{
 use trayward_core::lists::Order as _;
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
 pub(super) use trayward_core::lists::storage_label;
+use trayward_core::stats_text::tool_counts;
 
 /// Every project: its sessions summed, the latest used first. A project leads to its page.
 pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32) -> Result<f32> {
@@ -268,35 +269,20 @@ pub(super) fn calls_page(
     filter: &Filter,
     y: f32,
 ) -> Result<f32> {
-    let failed = |r: &&CallRow| r.call.error.is_some() && !r.call.declined();
-    let title = match filter {
-        Filter::All => t("Tool calls").to_string(),
-        Filter::Failed => t("Failed tool calls").to_string(),
-        Filter::Tool(tool) => f("{0} calls", &[tool]),
-        Filter::Error(_) => t("Failures like this").to_string(),
-    };
     let tools_w = list_tools(ui, y, v.search)?;
-    let mut y = header(ui, y, W - tools_w, &title, &l.title)?;
+    let mut y = header(ui, y, W - tools_w, &filter.title(), &l.title)?;
     let page = |filter: Filter| Page::Calls { session: session.cloned(), period, filter };
     // Worked out once per data, filter, search and order, not for every frame.
     let key = ("calls", format!("{filter:?}"), v.search, v.order.calls_oldest_first);
     let list = memo(&key, || {
-        let mut counts: Vec<(String, u64)> = Vec::new();
-        for r in &l.items {
-            match counts.iter_mut().find(|(k, _)| *k == r.call.tool) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((r.call.tool.clone(), 1)),
-            }
-        }
-        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut groups = Vec::new();
         if matches!(filter, Filter::Failed | Filter::Error(_)) {
             groups = stats::failures(l.items.iter().map(|r| &r.call));
             groups.truncate(6);
         }
         CallList {
-            counts,
-            failed: l.items.iter().filter(failed).count(),
+            counts: tool_counts(l.items.iter().map(|r| &r.call)),
+            failed: l.items.iter().filter(|r| Filter::Failed.takes(&r.call)).count(),
             groups,
             rows: call_rows(l, filter, v.search, &v.order),
         }
@@ -420,12 +406,7 @@ pub(super) fn call_rows(l: &Listing<CallRow>, filter: &Filter, search: &str, ord
         .items
         .iter()
         .enumerate()
-        .filter(|(_, r)| match filter {
-            Filter::All => true,
-            Filter::Failed => r.call.error.is_some() && !r.call.declined(),
-            Filter::Tool(t) => r.call.tool == *t,
-            Filter::Error(sig) => r.call.signature().as_ref() == Some(sig),
-        })
+        .filter(|(_, r)| filter.takes(&r.call))
         .filter(|(_, r)| trayward_core::lists::call_matches(r, search))
         .map(|(i, _)| i)
         .collect();
