@@ -314,9 +314,12 @@ was kept.
 
 **Statistics…** opens what Claude Code did today, in the last 7 or 30 days or all time: the
 totals (sessions, prompts, tokens written, what it would have cost at API prices, the time it
-worked, tool calls and errors), a chart of when Claude wrote and the week's busiest hours, the
+worked, tool calls and errors), with how much more or less than the period before for the ones
+Windows compares too (today against yesterday until this time; point at it for what it's compared
+with), a chart of when Claude wrote and the week's busiest hours, the
 projects, the models, the tools and commands used most, and the sessions that wrote the most.
-They're counted from Claude Code's transcripts on this PC, as on Windows. The lists of the
+They're counted from Claude Code's transcripts on this PC, as on Windows. A tool opens its own
+calls in the period. The lists of the
 period's tool calls and files, its longest turns and common failures (each opens the calls that
 failed alike), and of every session and project, are searched as you type; files, sessions and
 projects are sorted as on Windows, either way. The storage page shows the space Claude Code's
@@ -325,7 +328,9 @@ the lists of tool calls, files, sessions, projects, weeks and the space used sav
 Windows: what the list shows, in its order, all of it); the longest turns and the calls that failed
 alike don't. A
 project opens its own numbers for the period, a session its page (when it ran, its context as it
-grew, its models and subagents, the space its files take, the command that resumes it in its
+grew, what its starting context was made of, what it loaded: skills, MCP servers, agent types,
+instructions and memory; the tools it used, each opening its calls, its own lists of tool calls and
+files, its models and subagents, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks: Monday to Sunday, or from one reset of the weekly limit
 to the next, each with what it used day by day against the day's budget, as on Windows (the tray
 keeps each week of the limit once it's over).
@@ -419,8 +424,5 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
-- **Some of Windows' statistics**: what a session loads (skills, MCP servers, instructions,
-  memory) and its starting context, a session's own lists of tool calls and files, the
-  comparison with the period before, and the calls of one tool.
 
 What comes when is in the [roadmap](../ROADMAP.md).

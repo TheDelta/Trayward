@@ -1,6 +1,7 @@
 //! The statistics' charts, drawn with cairo in a `gtk::DrawingArea`: bars (what Claude wrote per
 //! hour, day or week, a tooltip on each), the week's hours as a heat map, a line (a session's
-//! context as it grew), and a limit's week's days against their budgets. Their text is in labels
+//! context as it grew), a session's starting context by its parts, and a limit's week's days
+//! against their budgets. Their text is in labels
 //! around them, never drawn.
 
 use super::plot::{bar_height, scale, shade, slot_at};
@@ -8,6 +9,8 @@ use crate::i18n::t;
 use adw::prelude::*;
 use gtk::cairo;
 use std::rc::Rc;
+use trayward_core::setup::Part;
+use trayward_core::stats_text::StartPart;
 
 /// The bars' and the line's colour: GNOME's blue.
 const ACCENT: (f64, f64, f64) = (0.21, 0.52, 0.89);
@@ -74,6 +77,61 @@ pub fn line(points: Vec<(f64, f64)>, first: &str, last: &str) -> gtk::Widget {
         let _ = cr.stroke();
     });
     under(&area, first, last)
+}
+
+/// A starting context's parts' colours, GNOME's, told apart on light and dark.
+fn part_color(part: Part) -> (f64, f64, f64, f64) {
+    match part {
+        Part::System => (0.21, 0.52, 0.89, 1.0),
+        Part::Skills => (0.57, 0.25, 0.67, 1.0),
+        Part::Mcp => (0.13, 0.65, 0.63, 1.0),
+        Part::Agents => (0.18, 0.76, 0.49, 1.0),
+        Part::Instructions => (0.90, 0.38, 0.0, 1.0),
+        Part::Memory => (0.90, 0.65, 0.04, 1.0),
+        // Everything else: grey.
+        Part::Rest => (0.5, 0.5, 0.5, 0.5),
+    }
+}
+
+/// A session's starting context, as on Windows: a bar of its parts, and a line for each with its
+/// colour, name, size and share.
+pub fn parts(parts: &[StartPart]) -> gtk::Widget {
+    let area = gtk::DrawingArea::builder().content_height(10).hexpand(true).build();
+    let shares: Vec<f64> = parts.iter().map(|p| p.share).collect();
+    let colors: Vec<_> = parts.iter().map(|p| part_color(p.part)).collect();
+    area.set_draw_func(move |_, cr, width, height| {
+        for (at, (r, g, b, a)) in super::plot::segments(&shares, f64::from(width)).into_iter().zip(&colors) {
+            let Some((x, w)) = at else { continue };
+            cr.set_source_rgba(*r, *g, *b, *a);
+            cr.rectangle(x, 0.0, w, f64::from(height));
+            let _ = cr.fill();
+        }
+    });
+    let lines = gtk::Grid::builder().column_spacing(12).row_spacing(6).build();
+    for (row, p) in (0..).zip(parts) {
+        let dot = gtk::DrawingArea::builder().content_width(10).content_height(10).valign(gtk::Align::Center).build();
+        let (r, g, b, a) = part_color(p.part);
+        dot.set_draw_func(move |_, cr, width, height| {
+            let (w, h) = (f64::from(width), f64::from(height));
+            cr.set_source_rgba(r, g, b, a);
+            cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        });
+        let name = gtk::Label::builder().label(p.name).xalign(0.0).hexpand(true).build();
+        let size = gtk::Label::builder().label(&p.size).xalign(1.0).build();
+        size.add_css_class("numeric");
+        let share = gtk::Label::builder().label(p.percent()).xalign(1.0).width_chars(4).build();
+        share.add_css_class("numeric");
+        share.add_css_class("dim-label");
+        lines.attach(&dot, 0, row, 1, 1);
+        lines.attach(&name, 1, row, 1, 1);
+        lines.attach(&size, 2, row, 1, 1);
+        lines.attach(&share, 3, row, 1, 1);
+    }
+    let all = padded(12);
+    all.append(&area);
+    all.append(&lines);
+    all.upcast()
 }
 
 /// When in the week Claude was busy: a row per weekday (Monday first), a cell per hour, darker
@@ -185,12 +243,18 @@ fn under(chart: &impl IsA<gtk::Widget>, first: &str, last: &str) -> gtk::Widget 
         label.add_css_class("dim-label");
         names.append(&label);
     }
-    let all = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let all = padded(4);
+    all.append(chart);
+    all.append(&names);
+    all.upcast()
+}
+
+/// A column with room around it, `spacing` between what it holds.
+fn padded(spacing: i32) -> gtk::Box {
+    let all = gtk::Box::new(gtk::Orientation::Vertical, spacing);
     all.set_margin_top(12);
     all.set_margin_bottom(12);
     all.set_margin_start(12);
     all.set_margin_end(12);
-    all.append(chart);
-    all.append(&names);
-    all.upcast()
+    all
 }

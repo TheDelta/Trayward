@@ -30,6 +30,20 @@ pub fn scale(points: &[(f64, f64)], width: f64, height: f64) -> Option<Vec<(f64,
     Some(points.iter().map(|(x, y)| ((x - x0) / span * width, height - y / top * height + 1.0)).collect())
 }
 
+/// Where each of `shares` (from 0 to 1, side by side from the left) is across `width` pixels: its
+/// start and width. One narrower than a pixel isn't drawn, but keeps its place.
+pub fn segments(shares: &[f64], width: f64) -> Vec<Option<(f64, f64)>> {
+    let mut x = 0.0;
+    shares
+        .iter()
+        .map(|share| {
+            let (at, w) = (x, share * width);
+            x += w;
+            (w >= 1.0).then_some((at, w))
+        })
+        .collect()
+}
+
 /// How dark a heat cell of `n` is against the busiest `max`: from 0.25 for one, 1 for the busiest.
 pub fn shade(n: u32, max: u32) -> f64 {
     if n == 0 || max == 0 {
@@ -63,6 +77,17 @@ mod tests {
         assert_eq!(slot_at(100.0, 100.0, 4), None);
         assert_eq!(slot_at(-1.0, 100.0, 4), None);
         assert_eq!(slot_at(10.0, 100.0, 0), None);
+    }
+
+    #[test]
+    fn puts_shares_side_by_side() {
+        let at = segments(&[0.5, 0.001, 0.0, 0.499], 200.0);
+        assert_eq!(at.first(), Some(&Some((0.0, 100.0))));
+        // Too narrow to see, or nothing at all: not drawn.
+        assert_eq!(at.get(1..3), Some([None, None].as_slice()));
+        let (x, w) = at.last().copied().flatten().unwrap();
+        assert!((x - 100.2).abs() < 1e-9 && (x + w - 200.0).abs() < 1e-9);
+        assert!(segments(&[], 200.0).is_empty());
     }
 
     #[test]

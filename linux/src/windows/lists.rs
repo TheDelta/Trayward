@@ -1,13 +1,15 @@
-//! The statistics' lists: the tool calls and files of a period, every session and every project,
+//! The statistics' lists: the tool calls and files of a period or a session, every session and every project,
 //! each searched as you type and sorted as the core sorts them (`trayward_core::lists`), the
 //! longest turns and the common failures. A long list shows its first [`SHOWN`] matches (the
 //! search finds the rest).
 
 use super::format::{count, duration};
+use super::statistics::row;
 use crate::i18n::{f, t};
 use adw::prelude::*;
 use std::rc::Rc;
-use trayward_core::lists::Order;
+use trayward_core::export as csv;
+use trayward_core::lists::{FileSort, Order};
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use trayward_core::transcripts::tokens;
 
@@ -21,11 +23,14 @@ pub struct Sort<T, O> {
     pub sort: fn(&mut [&T], O, bool),
 }
 
+/// Makes the CSV of the rows it's given.
+type CsvOf<T> = Box<dyn Fn(&[&T]) -> String>;
+
 /// Saving a list as CSV: the kind in the file's name (`trayward-files-….csv`), and the core's CSV
 /// of the rows found, in the list's order (`trayward_core::export`).
 pub struct Export<T> {
     pub kind: &'static str,
-    pub csv: fn(&[&T]) -> String,
+    pub csv: CsvOf<T>,
 }
 
 /// What a list page offers over its rows: a search field (`search`: whether a row matches what's
@@ -72,20 +77,9 @@ impl<T> List<T, NoOrder> {
 
 impl<T, O> List<T, O> {
     /// With a button that saves it as CSV, `kind` in the file's name.
-    pub fn saved(self, kind: &'static str, csv: fn(&[&T]) -> String) -> List<T, O> {
-        List { export: Some(Export { kind, csv }), ..self }
+    pub fn saved(self, kind: &'static str, csv: impl Fn(&[&T]) -> String + 'static) -> List<T, O> {
+        List { export: Some(Export { kind, csv: Box::new(csv) }), ..self }
     }
-}
-
-/// A list page of `items` that isn't sorted: a search field over the rows `row` makes of those
-/// `matches` takes, and with `export`, saving them as CSV.
-pub fn unsorted<T: 'static>(
-    items: Vec<T>,
-    matches: fn(&T, &str) -> bool,
-    export: Option<Export<T>>,
-    row: impl Fn(&T) -> adw::ActionRow + 'static,
-) -> gtk::Widget {
-    page(items, List { export, ..List::searched(matches) }, row)
 }
 
 /// A list page of `items`: the rows `row` makes of them, with what `list` offers over them.
@@ -206,27 +200,24 @@ fn way_icon(most_first: bool) -> &'static str {
     if most_first { "view-sort-descending-symbolic" } else { "view-sort-ascending-symbolic" }
 }
 
-/// A row of text only (names come from the user's projects: never markup), with `value` at its end.
-pub fn row(title: &str, subtitle: &str, value: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
-    row.set_title_lines(2);
-    if !value.is_empty() {
-        let label = gtk::Label::new(Some(value));
-        label.add_css_class("numeric");
-        row.add_suffix(&label);
-    }
-    row
-}
-
 // ---------- tool calls ----------
 
+/// The page of a list of tool calls; `title` is their session's when it's one session's own list
+/// (its CSV names it, the rows don't).
+pub fn calls_page(calls: Vec<CallRow>, title: &str) -> gtk::Widget {
+    let title = title.to_string();
+    let list =
+        List::searched(trayward_core::lists::call_matches).saved("tool-calls", move |rows| csv::calls(rows, &title));
+    page(calls, list, call_row)
+}
+
 /// A tool call: its tool and what it did, its session and when; an error marked.
-pub fn call_row(c: &CallRow) -> adw::ActionRow {
+fn call_row(c: &CallRow) -> adw::ActionRow {
     let title =
         if c.call.detail.is_empty() { c.call.tool.clone() } else { format!("{}: {}", c.call.tool, c.call.detail) };
     let mut about = vec![super::format::when(c.call.at)];
     about.extend(c.session.as_ref().map(|(_, title)| title.clone()));
-    let row = row(&title, &about.join(" · "), "");
+    let row = row(&title, Some(&about.join(" · ")), "");
     if let Some(error) = &c.call.error {
         let icon = gtk::Image::from_icon_name("dialog-error-symbolic");
         icon.add_css_class("error");
@@ -238,8 +229,16 @@ pub fn call_row(c: &CallRow) -> adw::ActionRow {
 
 // ---------- files ----------
 
+/// The page of a list of files, sorted as on Windows: the most changed first at the start.
+pub fn files_page(files: Vec<FileRow>) -> gtk::Widget {
+    let list = List::searched(trayward_core::lists::file_matches)
+        .sorted(FileSort::Edits, trayward_core::lists::sort_files)
+        .saved("files", csv::files);
+    page(files, list, file_row)
+}
+
 /// A file: its name and folder, how often it was changed and read, and the lines.
-pub fn file_row(file: &FileRow) -> adw::ActionRow {
+fn file_row(file: &FileRow) -> adw::ActionRow {
     let (folder, name) = file.path.rsplit_once(['/', '\\']).unwrap_or(("", file.path.as_str()));
     let mut about = Vec::new();
     if file.edits > 0 {
@@ -254,7 +253,7 @@ pub fn file_row(file: &FileRow) -> adw::ActionRow {
     } else {
         String::new()
     };
-    let row = row(name, &format!("{folder}\n{}", about.join(" · ")), &lines);
+    let row = row(name, Some(&format!("{folder}\n{}", about.join(" · "))), &lines);
     row.set_subtitle_lines(2);
     row
 }
@@ -271,7 +270,7 @@ pub fn session_row(s: &SessionInfo) -> adw::ActionRow {
     if s.kept {
         about.push(t("transcript gone").to_string());
     }
-    row(&s.title, &about.join(" · "), &tokens(s.output))
+    row(&s.title, Some(&about.join(" · ")), &tokens(s.output))
 }
 
 /// A project: its name, its sessions and prompts, when it was last worked in.
@@ -279,7 +278,7 @@ pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
     let (sessions, prompts) = (super::format::sessions(p.sessions), super::format::prompts(p.prompts));
     let mut about = vec![sessions, prompts];
     about.extend(p.last_at.map(super::format::when));
-    row(&p.name, &about.join(" · "), &tokens(p.output))
+    row(&p.name, Some(&about.join(" · ")), &tokens(p.output))
 }
 
 // ---------- turns and failures ----------
@@ -287,14 +286,14 @@ pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
 /// A turn: its prompt, its session and when, how long it took.
 pub fn turn_row(r: &TurnRow) -> adw::ActionRow {
     let prompt = r.turn.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    row(&prompt, &format!("{} · {}", r.title, super::format::when(r.turn.at)), &duration(r.turn.secs))
+    row(&prompt, Some(&format!("{} · {}", r.title, super::format::when(r.turn.at))), &duration(r.turn.secs))
 }
 
 /// Failures that look alike: what they have in common, the latest one's error, how many.
 pub fn failure_row(f: &Failure) -> adw::ActionRow {
     let error = f.example.error.as_deref().unwrap_or_default();
     let first = error.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-    let row = row(&f.signature, first.trim(), &count(u64::from(f.count)));
+    let row = row(&f.signature, Some(first.trim()), &count(u64::from(f.count)));
     row.set_subtitle_lines(2);
     row
 }

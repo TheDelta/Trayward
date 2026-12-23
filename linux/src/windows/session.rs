@@ -1,17 +1,15 @@
-//! One session's page in the statistics: its numbers, when it ran, its context as it grew, its
-//! models and subagents, the space its files take, the command that resumes it in its folder, and
+//! One session's page in the statistics: its numbers, when it ran, its context as it grew, what it
+//! started with and loaded, its tools, its own lists of tool calls and files, its models and subagents, the space its files take, the command that resumes it in its folder, and
 //! its live view while it runs.
 
 use super::format::{self, count, duration};
-use super::statistics;
+use super::statistics::{self, TOP};
 use crate::i18n::t;
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use trayward_core::stats::{self, SessionData};
+use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
-
-/// How many of a list are shown.
-const TOP: usize = 10;
 
 /// Pushes session `id`'s page (titled `title`), counted on a thread.
 pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
@@ -22,8 +20,8 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
             trayward_core::registry::list(&statistics::roots()[0]).is_some_and(|l| l.iter().any(|l| l.id == id));
         (stats::session(&statistics::roots(), &id), running)
     };
-    statistics::push(nav, title, work, |(d, running), _| match d {
-        Some(d) => session_page(d, *running),
+    statistics::push(nav, title, work, |(d, running), nav| match d {
+        Some(d) => session_page(d, *running, nav),
         None => adw::StatusPage::builder()
             .icon_name("dialog-question-symbolic")
             .title(t("This session's transcript is gone"))
@@ -32,10 +30,10 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
     });
 }
 
-/// One session's page: its numbers, when it ran, its models and subagents, the space its files
-/// take, the command that resumes it in its folder (not once its transcript is gone), and its
+/// One session's page: its numbers, when it ran, what it started with, its tools and lists, its
+/// models and subagents, the space its files take, the command that resumes it in its folder (not once its transcript is gone), and its
 /// live view while it runs (`running`; Copilot's have none).
-fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
+fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gtk::Widget {
     let content = statistics::content();
     let s = &d.summary;
     let about = statistics::group(t("This session"));
@@ -77,6 +75,12 @@ fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
         let line = super::charts::line(points, &name(d.context.first()), &name(d.context.last()));
         context.add(&statistics::card(&line));
         content.append(&context);
+    }
+    content.append(&starting(d));
+    content.append(&setup(d));
+    if !d.stats.calls.is_empty() {
+        content.append(&tools(d, nav));
+        content.append(&lists(d, nav));
     }
 
     if !d.models.is_empty() {
@@ -133,6 +137,80 @@ fn session_page(d: &SessionData, running: bool) -> gtk::Widget {
         content.append(&more);
     }
     statistics::clamped(&content)
+}
+
+/// What a session's starting context is made of: estimates of what its transcript lists, and the
+/// rest of its first reply's context.
+fn starting(d: &SessionData) -> adw::PreferencesGroup {
+    let group = statistics::group(t("Starting context"));
+    let context = d.stats.starting_context();
+    let parts = stats_text::start_parts(&d.stats.setup, context);
+    if let Some(context) = context {
+        group.set_description(Some(&stats_text::start_note(context)));
+    }
+    if parts.is_empty() {
+        group.add(&statistics::row(t("Not in this transcript."), None, ""));
+    } else {
+        group.add(&statistics::card(&super::charts::parts(&parts)));
+    }
+    group
+}
+
+/// What a session loaded: skills, MCP servers, agent types, instructions, memory.
+fn setup(d: &SessionData) -> adw::PreferencesGroup {
+    let group = statistics::group(t("Setup"));
+    let rows = stats_text::session_setup_rows(d);
+    if rows.is_empty() {
+        group.add(&statistics::row(t("Not in this transcript."), None, ""));
+    }
+    for (name, value) in &rows {
+        group.add(&statistics::row(name, None, value));
+    }
+    group
+}
+
+/// The tools a session used most, each opening its calls.
+fn tools(d: &SessionData, nav: &adw::NavigationView) -> adw::PreferencesGroup {
+    let group = statistics::group(t("Tools"));
+    for (tool, n) in stats_text::tool_counts(d.stats.calls.iter()).into_iter().take(TOP) {
+        let row = statistics::row(&tool, None, &count(n));
+        group.add(&opens_calls(row, d, CallFilter::Tool(tool), nav));
+    }
+    group
+}
+
+/// A session's own lists: its tool calls, and the files it read or changed (if any).
+fn lists(d: &SessionData, nav: &adw::NavigationView) -> adw::PreferencesGroup {
+    let group = statistics::group(t("Lists"));
+    let calls = statistics::row(t("Tool calls"), Some(t("Each call, the newest first")), "");
+    group.add(&opens_calls(calls, d, CallFilter::All, nav));
+    if d.stats.calls.iter().any(|c| c.path.is_some() && c.error.is_none()) {
+        let files = statistics::row(t("Files"), Some(t("Read or changed, the most changed first")), "");
+        let (stats, distro, nav) = (d.stats.clone(), d.distro.clone(), nav.clone());
+        group.add(&statistics::opens(files, move || {
+            let (stats, distro) = (stats.clone(), distro.clone());
+            let work = move || stats::session_files(&stats, distro.as_ref());
+            statistics::push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| super::lists::files_page(f.clone()));
+        }));
+    }
+    group
+}
+
+/// `row`, opening the session's tool calls that `filter` takes.
+fn opens_calls(row: adw::ActionRow, d: &SessionData, filter: CallFilter, nav: &adw::NavigationView) -> adw::ActionRow {
+    let (stats, nav) = (d.stats.clone(), nav.clone());
+    statistics::opens(row, move || {
+        let (stats, taken) = (stats.clone(), filter.clone());
+        let title = stats.display_title();
+        let work = move || {
+            let mut calls = stats::session_calls(&stats);
+            calls.retain(|c| taken.takes(&c.call));
+            calls
+        };
+        statistics::push(&nav, &filter.title(), work, move |c: &Vec<stats::CallRow>, _| {
+            super::lists::calls_page(c.clone(), &title)
+        });
+    })
 }
 
 /// The command that resumes a session, to copy.

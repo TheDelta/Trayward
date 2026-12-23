@@ -1,6 +1,6 @@
 //! The statistics window: what Claude Code did in a period (today, the last 7 or 30 days, all
 //! time), from its transcripts as the core counts them (`trayward_core::stats::overview`):
-//! the totals, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
+//! the totals, against the period before, a chart of when Claude wrote and the week's busy hours (`charts.rs`), the
 //! projects, the models, the tools and commands, the sessions that wrote the most, and the lists
 //! of tool calls, files, sessions and projects (`lists.rs`). A project or a session opens a page
 //! of its own, and so do the weeks (Monday to Sunday, or the weekly limit's from reset to reset);
@@ -16,14 +16,15 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
-use trayward_core::lists::{FileSort, ProjectSort, SessionSort};
+use trayward_core::lists::{ProjectSort, SessionSort};
 use trayward_core::registry::Source;
-use trayward_core::stats::{self, Overview, Period, SessionInfo};
+use trayward_core::stats::{self, Overview, Period, SessionInfo, Summary};
+use trayward_core::stats_text::{self, CallFilter, Change};
 use trayward_core::transcripts::tokens;
 use trayward_core::{os, timefmt, usage, vscode_state};
 
 /// How many of a list are shown.
-const TOP: usize = 10;
+pub(super) const TOP: usize = 10;
 
 /// The statistics window: the period's overview, and the pages it opens over it.
 pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
@@ -124,11 +125,12 @@ fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &
     });
     let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
     glib::spawn_future_local(async move {
-        let Ok(o) = gio::spawn_blocking(move || count_period(period)).await else { return };
+        let Ok(o) = gio::spawn_blocking(move || count_period(period, None)).await else { return };
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
-        scroll.set_child(Some(&page(&o, None, format!("overview-{}", kind_of(period.label())), &nav)));
+        let kind = format!("overview-{}", kind_of(period.label()));
+        scroll.set_child(Some(&page(&o, period, None, kind, &nav)));
         stack.set_visible_child_name("shown");
     });
 }
@@ -171,12 +173,10 @@ pub(super) fn roots() -> [Source; 1] {
     [Source { distro: None, config_dir: usage::config_dir() }]
 }
 
-/// Everything in `period`, over this PC's Claude Code.
-fn count_period(period: Period) -> Overview {
-    let now = os::now_ms() / 1000;
-    let offset = timefmt::offsets();
-    let from = period.start(stats::day_start_at(now, &offset), &offset);
-    stats::overview(&roots(), from, now + 1, &offset, &archived())
+/// Everything in `period`, over this PC's Claude Code (or `project`'s sessions), and the sums of
+/// the time before it.
+fn count_period(period: Period, project: Option<&str>) -> Overview {
+    stats::overview_compared(&roots(), period, os::now_ms() / 1000, &timefmt::offsets(), &archived(), project)
 }
 
 /// The sessions archived in VS Code.
@@ -187,7 +187,35 @@ pub(super) fn archived() -> HashSet<String> {
 /// A row: a title, what it's about and its number, all shown as text (never as markup: names
 /// come from the user's projects).
 pub(super) fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::ActionRow {
-    super::lists::row(title, subtitle.unwrap_or_default(), value)
+    let row = adw::ActionRow::builder().title(title).subtitle(subtitle.unwrap_or_default()).use_markup(false).build();
+    row.set_title_lines(2);
+    if !value.is_empty() {
+        row.add_suffix(&number(value));
+    }
+    row
+}
+
+/// A row's number, its digits all as wide.
+fn number(value: &str) -> gtk::Label {
+    let label = gtk::Label::builder().label(value).xalign(1.0).build();
+    label.add_css_class("numeric");
+    label
+}
+
+/// [`row`] of a number with its `change` against the period before under it, if there is one: how
+/// much, and what it's compared with when pointed at.
+fn compared(title: &str, subtitle: Option<&str>, value: &str, change: Option<Change>) -> adw::ActionRow {
+    let Some(change) = change else { return row(title, subtitle, value) };
+    let row = row(title, subtitle, "");
+    let under = gtk::Label::builder().label(change.short()).xalign(1.0).tooltip_text(change.line()).build();
+    // Neither good nor bad by itself: no colour, as on Windows.
+    under.add_css_class("caption");
+    under.add_css_class("dim-label");
+    let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    both.append(&number(value));
+    both.append(&under);
+    row.add_suffix(&both);
+    row
 }
 
 /// [`row`] that opens a page: `open` when it's activated.
@@ -218,9 +246,10 @@ pub(super) fn clamped(content: &gtk::Box) -> gtk::Widget {
     adw::Clamp::builder().maximum_size(720).child(content).build().upcast()
 }
 
-/// The page of an overview: of all projects, or of `project`'s sessions (whose projects aren't
-/// listed). A project and a session open their pages over it.
-fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
+/// The page of the overview of `period`: of all projects, or of `project`'s sessions (whose
+/// projects aren't listed), saved as CSV named for `kind`. A project and a session open their pages
+/// over it.
+fn page(o: &Overview, period: Period, project: Option<&str>, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
     let content = content();
     let s = &o.summary;
     if o.sessions == 0 && s.prompts == 0 {
@@ -241,17 +270,27 @@ fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::Navigation
             if of_project { csv::models(&shown) } else { csv::overview(&shown) }
         },
     ));
+    // A number against the period before, where Windows compares it too.
+    let before = o.previous.as_ref().zip(stats_text::before(period));
+    let versus =
+        |number: &dyn Fn(&Summary) -> f64| before.and_then(|(b, what)| Change::new(number(s), number(b), what));
     let totals = group(t("Totals"));
     totals.add(&row(t("Sessions"), None, &count(u64::from(o.sessions))));
-    totals.add(&row(t("Prompts"), None, &count(u64::from(s.prompts))));
-    totals.add(&row(t("Tokens written"), Some(t("Claude's replies, subagents included")), &tokens(s.output())));
-    totals.add(&row(
+    totals.add(&compared(t("Prompts"), None, &count(u64::from(s.prompts)), versus(&|s| f64::from(s.prompts))));
+    totals.add(&compared(
+        t("Tokens written"),
+        Some(t("Claude's replies, subagents included")),
+        &tokens(s.output()),
+        versus(&|s| s.output() as f64),
+    ));
+    totals.add(&compared(
         t("At API prices"),
         Some(t("What it would have cost without a subscription")),
         &stats::dollars(s.total_cost()),
+        versus(&Summary::total_cost),
     ));
-    totals.add(&row(t("Time working"), None, &duration(s.working_secs())));
-    totals.add(&row(t("Tool calls"), None, &count(u64::from(s.tool_calls))));
+    totals.add(&compared(t("Time working"), None, &duration(s.working_secs()), versus(&|s| s.working_secs() as f64)));
+    totals.add(&compared(t("Tool calls"), None, &count(u64::from(s.tool_calls)), versus(&|s| f64::from(s.tool_calls))));
     totals.add(&row(t("Errors"), None, &count(u64::from(s.errors))));
     content.append(&totals);
     content.append(&activity(o));
@@ -267,8 +306,8 @@ fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::Navigation
         let projects = group(t("Projects"));
         for p in o.projects.iter().take(TOP) {
             let sessions = super::format::sessions(p.sessions);
-            let (name, from, to, nav) = (p.name.clone(), o.from, o.to, nav.clone());
-            let open = move || open_project(&nav, &name, from, to);
+            let (name, nav) = (p.name.clone(), nav.clone());
+            let open = move || open_project(&nav, &name, period);
             projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
         }
         content.append(&projects);
@@ -280,15 +319,26 @@ fn page(o: &Overview, project: Option<&str>, kind: String, nav: &adw::Navigation
         }
         content.append(&models);
     }
-    for (title, list) in [(t("Tools"), &o.tools), (t("Commands"), &o.commands)] {
-        if list.is_empty() {
-            continue;
+    if !o.tools.is_empty() {
+        let tools = group(t("Tools"));
+        for (name, n) in o.tools.iter().take(TOP) {
+            let tool = row(name, None, &count(u64::from(*n)));
+            // A project's page would list every project's calls: those are the period's.
+            if project.is_some() {
+                tools.add(&tool);
+                continue;
+            }
+            let (filter, from, to, nav) = (CallFilter::Tool(name.clone()), o.from, o.to, nav.clone());
+            tools.add(&opens(tool, move || open_calls(&nav, &filter.title(), filter.clone(), from, to)));
         }
-        let g = group(title);
-        for (name, n) in list.iter().take(TOP) {
-            g.add(&row(name, None, &count(u64::from(*n))));
+        content.append(&tools);
+    }
+    if !o.commands.is_empty() {
+        let commands = group(t("Commands"));
+        for (name, n) in o.commands.iter().take(TOP) {
+            commands.add(&row(name, None, &count(u64::from(*n))));
         }
-        content.append(&g);
+        content.append(&commands);
     }
     if !o.top.is_empty() {
         let top = group(t("Sessions that wrote the most"));
@@ -347,7 +397,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(longest.clone(), found::turn_matches, None, move |r| {
+                let list = lists::page(longest.clone(), lists::List::searched(found::turn_matches), move |r| {
                     let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
                     opens(lists::turn_row(r), move || super::session::open_session(&nav, &id, &title))
                 });
@@ -362,9 +412,11 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
             let nav = nav.clone();
             move || {
                 let over = nav.clone();
-                let list = lists::unsorted(failures.clone(), found::failure_matches, None, move |f| {
+                let list = lists::page(failures.clone(), lists::List::searched(found::failure_matches), move |f| {
                     let (signature, nav) = (f.signature.clone(), over.clone());
-                    opens(lists::failure_row(f), move || open_failure(&nav, &signature, from, to))
+                    opens(lists::failure_row(f), move || {
+                        open_calls(&nav, &signature, CallFilter::Error(signature.clone()), from, to);
+                    })
                 });
                 show(&nav, t("Common failures"), &scrolled(&list));
             }
@@ -402,7 +454,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
                     .saved("projects", csv::projects);
                 lists::page(list.clone(), offers, move |p| {
                     let (name, nav) = (p.name.clone(), nav.clone());
-                    opens(lists::project_row(p), move || open_project(&nav, &name, 0, os::now_ms() / 1000 + 1))
+                    opens(lists::project_row(p), move || open_project(&nav, &name, Period::All))
                 })
             });
         }
@@ -420,15 +472,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
 fn calls_row(from: i64, to: i64, nav: &adw::NavigationView) -> adw::ActionRow {
     let nav = nav.clone();
     opens(row(t("Tool calls"), Some(t("Each call, the newest first")), ""), move || {
-        let work = move || stats::calls(&roots(), from, to);
-        push(&nav, t("Tool calls"), work, |c: &Vec<stats::CallRow>, _| {
-            super::lists::unsorted(
-                c.clone(),
-                trayward_core::lists::call_matches,
-                Some(calls_csv()),
-                super::lists::call_row,
-            )
-        });
+        open_calls(&nav, t("Tool calls"), CallFilter::All, from, to);
     })
 }
 
@@ -437,31 +481,19 @@ fn files_row(from: i64, to: i64, nav: &adw::NavigationView) -> adw::ActionRow {
     let nav = nav.clone();
     opens(row(t("Files"), Some(t("Read or changed, the most changed first")), ""), move || {
         let work = move || stats::files(&roots(), from, to);
-        push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| {
-            let list = super::lists::List::searched(trayward_core::lists::file_matches)
-                .sorted(FileSort::Edits, trayward_core::lists::sort_files)
-                .saved("files", csv::files);
-            super::lists::page(f.clone(), list, super::lists::file_row)
-        });
+        push(&nav, t("Files"), work, |f: &Vec<stats::FileRow>, _| super::lists::files_page(f.clone()));
     })
 }
 
-/// Saving a list of tool calls as CSV (each has its session).
-fn calls_csv() -> super::lists::Export<stats::CallRow> {
-    super::lists::Export { kind: "tool-calls", csv: |rows| csv::calls(rows, "") }
-}
-
-/// Pushes the tool calls of `from..to` that failed alike (`signature`), counted on a thread.
-fn open_failure(nav: &adw::NavigationView, signature: &str, from: i64, to: i64) {
-    let wanted = signature.to_string();
+/// Pushes the tool calls of `from..to` that `filter` takes (one tool's, those that failed alike),
+/// titled `title`, counted on a thread.
+fn open_calls(nav: &adw::NavigationView, title: &str, filter: CallFilter, from: i64, to: i64) {
     let work = move || {
         let mut calls = stats::calls(&roots(), from, to);
-        calls.retain(|c| c.call.signature().as_deref() == Some(wanted.as_str()));
+        calls.retain(|c| filter.takes(&c.call));
         calls
     };
-    push(nav, signature, work, |c: &Vec<stats::CallRow>, _| {
-        super::lists::unsorted(c.clone(), trayward_core::lists::call_matches, Some(calls_csv()), super::lists::call_row)
-    });
+    push(nav, title, work, |c: &Vec<stats::CallRow>, _| super::lists::calls_page(c.clone(), ""));
 }
 
 /// The space Claude Code's folders take: each folder of its own, largest first, and the
@@ -495,13 +527,14 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     clamped(&content)
 }
 
-/// Pushes project `name`'s page for `from..to`, counted on a thread.
-fn open_project(nav: &adw::NavigationView, name: &str, from: i64, to: i64) {
+/// Pushes project `name`'s page for `period`, counted on a thread.
+fn open_project(nav: &adw::NavigationView, name: &str, period: Period) {
     let project = name.to_string();
-    let work = move || {
-        let offset = timefmt::offsets();
-        stats::overview_of(&roots(), from, to, &offset, &archived(), Some(&project))
-    };
     let name = name.to_string();
-    push(nav, &name.clone(), work, move |o, nav| page(o, Some(&name), format!("project-{}", kind_of(&name)), nav));
+    push(
+        nav,
+        &name.clone(),
+        move || count_period(period, Some(&project)),
+        move |o, nav| page(o, period, Some(&name), format!("project-{}", kind_of(&name)), nav),
+    );
 }
