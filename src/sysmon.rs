@@ -39,7 +39,8 @@ pub fn main_vram(items: &[(String, f64)], cards: &[((u32, u32), u64)]) -> Option
     let used_by = |luid| items.iter().filter(|(n, _)| luid_of(n) == Some(luid)).map(|(_, v)| *v).sum::<f64>();
     if let Some((luid, size)) = cards.iter().max_by_key(|(_, size)| *size) {
         if items.iter().any(|(n, _)| luid_of(n) == Some(*luid)) {
-            return Some((used_by(*luid), Some(*size as f64)));
+            // Of size 0 (a virtual PC, a remote desktop: shared memory only): unknown, not a share of 0.
+            return Some((used_by(*luid), (*size > 0).then_some(*size as f64)));
         }
     }
     let mut adapters: Vec<(u32, u32)> = items.iter().filter_map(|(n, _)| luid_of(n)).collect();
@@ -416,6 +417,7 @@ mod tests {
         // Size unknown: the adapter using the most.
         assert_eq!(main_vram(&items, &[]), Some((2.0 * GIB, None)));
         assert_eq!(main_vram(&[], &cards), None);
+        assert_eq!(main_vram(&items, &[((0, 0xD2E1), 0)]), Some((2.0 * GIB, None)));
     }
 
     #[test]
