@@ -186,6 +186,14 @@ impl Notes {
     }
 }
 
+/// A short hash of `text` (FNV-1a), the same on every system and in every version. Its own, not the
+/// core's SHA-256: that is OpenSSL's on Linux, whose version differs between distributions, and one
+/// program is for all of them.
+fn short_hash(text: &str) -> String {
+    let hash = text.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("{hash:08x}")
+}
+
 /// An extension's id for a host: `gitlab-gitlab-example-com`; a long one is cut, with a hash that
 /// keeps it apart from another.
 pub fn id(forge: Forge, host: &str) -> String {
@@ -196,9 +204,8 @@ pub fn id(forge: Forge, host: &str) -> String {
     if id.len() <= extensions::MAX_NAME {
         return id;
     }
-    let hash: String = os::sha256(host.as_bytes()).map(|h| os::hex(&h)).unwrap_or_default().chars().take(8).collect();
     let start: String = id.chars().take(extensions::MAX_NAME - 9).collect();
-    format!("{start}-{hash}")
+    format!("{start}-{}", short_hash(host))
 }
 
 /// `1 job`, `2 jobs`.

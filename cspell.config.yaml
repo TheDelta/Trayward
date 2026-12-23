@@ -203,6 +203,8 @@ words:
   - libdbus
   - libfontconfig
   - libfuzzer
+  - libgcc
+  - libm
   - libnvidia
   - libsecret
   - libsqlite
@@ -306,6 +308,7 @@ words:
   - Qube
   - rawfile
   - rayward
+  - readelf
   - readlink
   - readreg
   - recv

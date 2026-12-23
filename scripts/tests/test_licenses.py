@@ -11,7 +11,9 @@ import licenses
 
 
 def package(name, folder, version="1.0.0"):
+    own = name.startswith("trayward")
     return {
+        "source": None if own else "registry+https://github.com/rust-lang/crates.io-index",
         "id": f"{name} {version}",
         "name": name,
         "version": version,
@@ -61,6 +63,26 @@ class Crates(unittest.TestCase):
             },
         }
         self.assertEqual([p["name"] for p in licenses.crates(meta)], ["builder", "deeper", "used"])
+
+    def test_takes_an_add_ons_crates_of_both_systems_once(self):
+        def meta(*used):
+            names = ["trayward-ci", "trayward-core", *used]
+            nodes = [
+                {"id": "trayward-ci 1.0.0", "deps": [dep("trayward-core 1.0.0", None)]},
+                # The core is another workspace's, and Trayward's own all the same
+                {"id": "trayward-core 1.0.0", "deps": [dep(f"{n} 1.0.0", None) for n in used]},
+                *({"id": f"{n} 1.0.0", "deps": []} for n in used),
+            ]
+            return {
+                "packages": [package(name, "x") for name in names],
+                "workspace_members": ["trayward-ci 1.0.0"],
+                "resolve": {"nodes": nodes},
+            }
+
+        found = licenses.every_crate(
+            [meta("windows", "serde"), meta("serde", "dbus")], "trayward-ci"
+        )
+        self.assertEqual([p["name"] for p in found], ["dbus", "serde", "windows"])
 
 
 class Texts(unittest.TestCase):

@@ -1,9 +1,10 @@
 # An add-on of Trayward's, a program of its own: it asks GitLab and GitHub for runners and
 # pipelines and writes them into extension files (docs/extensions.md), which Trayward only reads. A
-# workspace of its own, so the app's builds, its lock file and its version don't change with it.
+# workspace of its own, so the app's builds and its lock file don't change with it. Released with
+# the app, under its version (scripts/release.py sets it here too).
 [package]
 name = "trayward-ci"
-version = "0.1.0"
+version = "0.4.0"
 authors = ["Alex 'Delta' Diller"]
 edition = "2024"
 rust-version = "1.85"

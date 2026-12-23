@@ -29,10 +29,20 @@ queued and started, how long it waited, and how long it has been running.
 
 ## Setting it up
 
-It takes a Trayward newer than 0.4.0: that one shows an error instead of so many rows.
+It takes a Trayward newer than 0.4.0 (that one shows an error instead of so many rows) and has the
+version of the Trayward it was released with: take both from the same release.
 
-1. Build it (there's no download yet), in this folder: `cargo build --release`. The program is then
-   `target/release/trayward-ci` (`.exe` on Windows); put it where you like.
+1. Download it from the [latest release](https://github.com/TheDelta/Trayward/releases/latest) and put it where
+   you like:
+   - **Windows:** `trayward-ci.exe`. Like `trayward.exe` it isn't code-signed yet: SmartScreen may warn, and
+     Smart App Control may block it.
+   - **Linux** (x86-64; Ubuntu 24.04, Debian 13, Fedora 45 or newer): `trayward-ci-linux-x86_64`, for example
+     `install -Dm755 trayward-ci-linux-x86_64 ~/.local/bin/trayward-ci`.
+
+   `trayward-ci-SHA256SUMS.txt` has their SHA-256 sums, and `gh attestation verify <file> --owner TheDelta`
+   checks that GitHub built them from this repository. Or build it yourself, in this folder:
+   `cargo build --release` puts it into `target/release/`.
+
 2. It needs [glab](https://gitlab.com/gitlab-org/cli) for GitLab and [gh](https://cli.github.com) for GitHub,
    their command-line tools, in your PATH, and a login (below).
 3. Try it: `trayward-ci --once` says what it found, or what's wrong.
@@ -166,6 +176,11 @@ didn't change since the last time isn't counted by GitHub, so most of them cost 
 runners are asked for them every 15 minutes only. When less than a tenth of the hour's requests is left, it
 waits for the next hour and says so, so your other programs can go on. With `--once` nothing is remembered:
 every request counts.
+
+## Updating it
+
+Stop the program, replace it with the new release's and start it again. It doesn't look for updates itself;
+Trayward does (Settings → About), and the two are released together.
 
 ## Removing it
 

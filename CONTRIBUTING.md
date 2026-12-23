@@ -239,9 +239,9 @@ Nobody tags by hand:
    notes, so the release pull request's "Release notes" check fails. Run Prepare
    release again with the same version (it replaces the branch, so edits made there
    are lost), or add the line to `CHANGELOG.md` on the branch.
-3. The merge publishes the release: `trayward.exe` is built on Windows and attached
-   to the GitHub release with its SHA-256 sum, the crates' licenses and a build provenance attestation,
-   and the tag is created.
+3. The merge publishes the release: `trayward.exe`, the Linux packages and the add-on `trayward-ci`
+   (Windows and Linux) are built and attached to the GitHub release with their SHA-256 sums, the
+   crates' licenses and a build provenance attestation, and the tag is created.
 
 The first release may keep the version `Cargo.toml` already has: run Prepare release
 with that exact version (e.g. `0.1.0`).

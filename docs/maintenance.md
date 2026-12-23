@@ -47,7 +47,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   1. Actions → **Prepare release** (`prepare-release.yaml`, input `patch` / `minor` /
      `major` / `rc` / `prepatch` / `preminor` / `premajor` / an exact version).
      `scripts/release.py prepare` adds the changelog lines, sets the version in
-     `Cargo.toml` and `Cargo.lock` (and, for a final version, in the Linux packages' recipes,
+     `Cargo.toml` and `Cargo.lock` (the app's and the add-on `trayward-ci`'s, and, for a final version, in the Linux packages' recipes,
      `packaging/rpm/trayward.spec` and `packaging/arch/PKGBUILD`) and, for a final version, turns `[Unreleased]`
      into `[x.y.z] - <date>` with a fresh `[Unreleased]` above it and compare links at
      the bottom. It pushes `release/vX.Y.Z` and opens the pull request
@@ -99,8 +99,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   token is made in the last step, for the commit and the pull request alone. The dev tools
   from npm (CSpell, for the notes) run in a job of their own before it, which passes on only
   the words it doesn't know: no npm package runs where the token is, or where the commit's
-  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock`,
-  `CHANGELOG.md` and the two recipes. The release exe is built without a
+  files are made, and the commit may change only `Cargo.toml`, `Cargo.lock` (the app's
+  and the add-on's), `CHANGELOG.md` and the two recipes. The release exe is built without a
   cache (zizmor: cache poisoning), on Windows, and published from Linux, where the
   attestation and `gh` live. It has the C runtime linked in (`.cargo/config.toml`,
   `+crt-static`, for every build): `VCRUNTIME140.dll` isn't part of Windows, and "one
@@ -181,10 +181,23 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
     each on Sundays; not a required check (it doesn't run on every pull request). It also
     counts for OpenSSF Scorecard's Fuzzing check, which looks for `libfuzzer_sys` in the
     Rust files.
-- **Add-ons** (`addons/trayward-ci/`): a workspace of its own with its own `Cargo.lock` and version, so
-  the app's crates, exe and releases don't change with it. It builds the app's core, so both lock
+- **Add-ons** (`addons/trayward-ci/`): a workspace of its own with its own `Cargo.lock`, so
+  the app's crates and exe don't change with it. It builds the app's core, so both lock
   files move together: Dependabot has the two folders in one entry. ci.yaml's jobs "Rust", "Core on
   Linux" and "Rust dependencies" check it with the app; the scripts and hooks name it beside it.
+  - **Released with the app, under its version** (`release.py` sets both, a test holds them equal):
+    it's built from the app's core and writes for the app's reader of extensions, so the pair that
+    fits comes from one release, and there's one changelog and one release flow. Its own releases
+    would need tags of another name and must never be GitHub's "latest", which the app's update
+    check reads. The price: a fix of the add-on waits for the app's next release.
+  - **`trayward-ci.yaml`** builds it for Windows and Linux, in CI (artifacts to try) and in a
+    release: `trayward-ci.exe`, `trayward-ci-linux-x86_64`, `trayward-ci-SHA256SUMS.txt` and
+    `trayward-ci-THIRD-PARTY-LICENSES.txt` (one for both, `licenses.py --addon`). As with the Linux
+    packages, its failure doesn't hold back a release, which then says it's missing.
+  - **One Linux program for every distribution**, not a package each: it may link only the C
+    library and libdbus. The core can use OpenSSL, whose major version differs (Fedora 45 has 4,
+    Ubuntu and Debian 3), so nothing in the add-on may call what needs it (hashes, HTTPS); the
+    workflow fails when the program links anything else.
 - **Rulesets** (set up in GitHub, not in the repository) on `main`:
   - `main`: pull requests only, squash, signed and linear history, no force push or
     deletion, and the five job names of ci.yaml and pull-request.yaml ("Lint and

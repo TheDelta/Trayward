@@ -321,8 +321,9 @@ scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python,
                      (npm start, stop, demo), extension-example.mjs (a sample extension file),
                      web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
 scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
-addons/trayward-ci/  an add-on, a program of its own (its own workspace, version and README): CI runners
-                     and pipelines of GitLab and GitHub, written as extension files; Trayward doesn't start or know it
+addons/trayward-ci/  an add-on, a program of its own (its own workspace and README, released with the app under
+                     its version): CI runners and pipelines of GitLab and GitHub, written as extension files;
+                     Trayward doesn't start or know it
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
 packaging/           the Linux packages' recipes: linux/ (install.sh, the launcher, AppStream), rpm/ (the
                      spec), arch/ (PKGBUILD), deb/ (build-deb.sh); release.py keeps their versions

@@ -9,7 +9,7 @@ can't start a program, open a link, show a notification or reach your network. I
 which rows are shown, within the limits below. Your program runs on its own (from Task Scheduler,
 as a service, by hand); Trayward never starts it.
 
-One such program comes with Trayward's source: [trayward-ci](../addons/trayward-ci/README.md) shows your
+One such program comes with each release of Trayward: [trayward-ci](../addons/trayward-ci/README.md) shows your
 CI runners and pipelines on GitLab and GitHub.
 
 ## Switching it on
