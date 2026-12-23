@@ -177,6 +177,31 @@ fn moved_to_background(first: &str) -> bool {
 /// How long a monitor runs when its result doesn't say.
 const MONITOR_DEFAULT_SECS: i64 = 30 * 60;
 
+/// How long a monitor runs as its result says it, in seconds: "expires in 1m 30s", "timeout
+/// 300000ms"; `Some(None)` for one that runs until it's stopped ("persistent"), `None` when
+/// the result doesn't say.
+fn monitor_runs(result: &str) -> Option<Option<i64>> {
+    let first = result.trim_start().lines().next()?;
+    let (_, said) = first.split_once("Monitor started")?;
+    if let Some((_, rest)) = said.split_once("expires in ") {
+        // Its parts, e.g. "1m" and "30s", up to the first word that isn't one.
+        let parts: Vec<i64> = rest
+            .split_whitespace()
+            .map_while(|word| duration_secs(word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric())))
+            .collect();
+        return (!parts.is_empty()).then(|| Some(parts.into_iter().fold(0, i64::saturating_add)));
+    }
+    if let Some((_, rest)) = said.split_once("timeout ") {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        return rest
+            .strip_prefix(&digits)?
+            .starts_with("ms")
+            .then(|| digits.parse::<i64>().ok())?
+            .map(|ms| Some(ms / 1000));
+    }
+    said.contains("persistent").then_some(None)
+}
+
 /// The text between `open` and `close` after each `open` in `s`.
 fn tagged<'a>(s: &'a str, open: &str, close: &str) -> Vec<&'a str> {
     s.match_indices(open)
@@ -255,8 +280,9 @@ fn line_time(line: &str) -> Option<i64> {
     crate::timefmt::parse_rfc3339(rest.split('"').next()?)
 }
 
-/// Cache lifetime in seconds from a request's `promptCacheRequested` (`"1h"`, `"5m"`).
-fn ttl_secs(s: &str) -> Option<i64> {
+/// A time as Claude Code writes it (`"1h"`, `"5m"`), in seconds: a request's cache lifetime
+/// (`promptCacheRequested`), when a monitor expires.
+fn duration_secs(s: &str) -> Option<i64> {
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
     let n: i64 = n.parse().ok()?;
     match unit {
@@ -404,7 +430,7 @@ impl Parser {
             self.latest = self.latest.max(at);
         }
         let created = &m["usage"]["cache_creation"];
-        let ttl = v["promptCacheRequested"].as_str().and_then(ttl_secs).or_else(|| {
+        let ttl = v["promptCacheRequested"].as_str().and_then(duration_secs).or_else(|| {
             if created["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0) > 0 {
                 Some(3600)
             } else if created["ephemeral_5m_input_tokens"].as_u64().unwrap_or(0) > 0 {
@@ -532,19 +558,9 @@ impl Parser {
             if let Some(task) = task {
                 self.task_ids.insert(task, id.to_string());
             }
-            // A monitor says when it expires: "expires in 30m".
-            if let Some((_, rest)) = text.split_once("expires in ") {
-                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                let unit = rest.chars().nth(digits.len());
-                if let (Ok(n), Some(unit)) = (digits.parse::<i64>(), unit) {
-                    let secs = match unit {
-                        'h' => n.saturating_mul(3600),
-                        's' => n,
-                        _ => n.saturating_mul(60),
-                    };
-                    if let Some((_, w)) = self.background.iter_mut().find(|(b, _)| b == id) {
-                        w.until = Some(w.since.saturating_add(secs));
-                    }
+            if let (WatchKind::Monitor, Some(runs)) = (kind, monitor_runs(&text)) {
+                if let Some((_, w)) = self.background.iter_mut().find(|(b, _)| b == id) {
+                    w.until = runs.map(|secs| w.since.saturating_add(secs));
                 }
             }
         }
@@ -883,6 +899,26 @@ mod tests {
         assert!(p.stats().watchers.is_empty());
     }
 
+    #[test]
+    fn a_monitor_runs_as_long_as_its_result_says() {
+        let until = |text: &str| {
+            let mut p = Parser::default();
+            p.line(&tool("t1", "Monitor", r#"{"command":"tail -f log"}"#));
+            p.line(&result("t1", text, false));
+            p.stats().watchers.first().map(|w| w.until.map(|u| u - w.since))
+        };
+        assert_eq!(until("Monitor started (task b2, expires in 5m unless the source ends first)"), Some(Some(300)));
+        assert_eq!(until("Monitor started (task b2, expires in 1m 30s unless the source ends)"), Some(Some(90)));
+        assert_eq!(until("Monitor started (task b2, expires in 2h; you get one notice)"), Some(Some(7200)));
+        assert_eq!(until("Monitor started (task b2, timeout 60000ms)"), Some(Some(60)));
+        // Until it's stopped or the session ends: no time.
+        assert_eq!(until("Monitor started (task b2, persistent — runs until TaskStop or session end)"), Some(None));
+        // Not said, or not understood: as long as one runs by default.
+        for text in ["Monitor started (task b2)", "Monitor started (task b2, expires in a while)"] {
+            assert_eq!(until(text), Some(Some(MONITOR_DEFAULT_SECS)), "{text}");
+        }
+    }
+
     /// A command that wasn't started in the background can end up there.
     #[test]
     fn a_command_moved_to_the_background_runs_on() {
@@ -1140,9 +1176,9 @@ mod tests {
                 .replace("{\"type\":\"assistant\",", "{\"type\":\"assistant\",\"timestamp\":\"2026-11-11T14:10:00Z\","),
         );
         assert_eq!(q.stats().cache_expires_at, Some(1_794_406_200 + 300));
-        assert_eq!(ttl_secs("1h"), Some(3600));
-        assert_eq!(ttl_secs("5m"), Some(300));
-        assert_eq!(ttl_secs("x"), None);
+        assert_eq!(duration_secs("1h"), Some(3600));
+        assert_eq!(duration_secs("5m"), Some(300));
+        assert_eq!(duration_secs("x"), None);
     }
 
     #[test]
@@ -1236,9 +1272,9 @@ mod tests {
         // An agent call without an id isn't waited for.
         p.line(&assistant("m9", 1, (1, 0, 0), r#"{"type":"tool_use","name":"Agent"}"#));
         assert!(p.stats().agent_calls.is_empty());
-        assert_eq!((ttl_secs("30s"), ttl_secs("5d")), (Some(30), None));
+        assert_eq!((duration_secs("30s"), duration_secs("5d")), (Some(30), None));
         // Numbers too big for the time: none, not an overflow.
-        assert_eq!(ttl_secs("9223372036854775807h"), None);
+        assert_eq!(duration_secs("9223372036854775807h"), None);
     }
 
     #[test]
