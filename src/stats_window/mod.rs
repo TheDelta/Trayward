@@ -1530,6 +1530,7 @@ mod tests {
             sessions: 12,
             summary,
             active_hours: 31,
+            first_at: Some(from + bucket),
             bucket,
             buckets,
             heat,
@@ -2102,6 +2103,7 @@ mod tests {
         assert_eq!(activity_lines(&Activity { output: 10, ..Default::default() }).len(), 2);
         // A time shows its date once it's more than six days ago.
         assert!(when(NOW - 7 * DAY, NOW).len() > when(NOW - HOUR, NOW).len());
+        assert!(when(NOW - 366 * DAY, NOW).ends_with(" 2025"));
         assert_eq!(percent(None), "–");
         assert_eq!(percent(Some(0.25)), "25%");
         assert_eq!(counted(["fork", "Explore", "fork", ""].into_iter()), "fork ×2 · Explore");

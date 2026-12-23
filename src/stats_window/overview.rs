@@ -107,10 +107,7 @@ pub(super) fn overview_page(
     ui.button(X0 + W - 330.0, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let since = match period {
         Period::Today => t("Today").to_string(),
-        Period::All => o
-            .buckets
-            .first()
-            .map_or(t("All time").into(), |(at, _)| f("Since {0}", &[&timefmt::local_date(*at + 12 * HOUR)])),
+        Period::All => o.first_at.map_or(t("All time").into(), |at| f("Since {0}", &[&timefmt::dated(at, v.m.now)])),
         p => f("Last {0}", &[&t(p.label())]),
     };
     let sessions_text = plural(o.sessions.into(), "{0} session", "{0} sessions");

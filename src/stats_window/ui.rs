@@ -592,9 +592,13 @@ pub(super) use crate::timefmt::duration;
 
 pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, plural, turn_time};
 
-/// A point in time, with as much date as it needs.
+/// A point in time, with as much date as it needs: one of another year has that instead of
+/// the time of day.
 pub(super) fn when(t: i64, now: i64) -> String {
-    if now - t > 6 * DAY {
+    let date = timefmt::dated(t, now);
+    if date != timefmt::local_date(t) {
+        date
+    } else if now - t > 6 * DAY {
         format!("{} {}", timefmt::local_date(t), timefmt::local_time(t, false))
     } else {
         timefmt::local_time(t, now - t > 20 * HOUR)

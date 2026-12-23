@@ -1827,6 +1827,8 @@ pub struct Overview {
     pub summary: Summary,
     /// Hours with any activity.
     pub active_hours: u32,
+    /// The first of them.
+    pub first_at: Option<i64>,
     /// Length of one chart bucket (an hour, a day or a week).
     pub bucket: i64,
     /// Chart buckets, oldest first: (start, activity).
@@ -2132,6 +2134,8 @@ impl<'a> Tally<'a> {
         o.summary.files_changed = files.len() as u32;
         o.summary.files_read = read.len() as u32;
         o.active_hours = hourly.values().filter(|a| a.prompts + a.replies > 0).count() as u32;
+        // (Things without a time of their own have the time 0.)
+        o.first_at = hourly.iter().filter(|(h, a)| **h > 0 && a.prompts + a.replies > 0).map(|(h, _)| *h).min();
         (o.bucket, o.buckets) = buckets(hourly, from, to, offset);
         o.tools = sorted(&tools);
         o.models = ModelUse::ranked(models);
@@ -2866,6 +2870,8 @@ mod tests {
         assert_eq!(o.summary.agent_output, 40);
         assert_eq!(o.bucket, DAY);
         assert_eq!(o.buckets.len(), 7);
+        // The first active hour, not the first bucket's start.
+        assert_eq!(o.first_at, Some(now - 2 * HOUR));
         assert_eq!(o.buckets[6].1.output, 100);
         assert_eq!(o.buckets[6].1.agent_output, 40);
         assert_eq!(o.projects[0].name, "proj");
