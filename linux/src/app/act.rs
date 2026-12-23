@@ -46,6 +46,18 @@ impl App {
             Action::Hooks => self.set_tracking(),
             Action::Opened => self.seen(),
             Action::Link(url) => open_link(&url),
+            Action::SkipUpdate(version) => {
+                self.saved.update_skipped = Some(version);
+                self.save();
+            }
+            Action::Snooze(minutes) => {
+                self.saved.snoozed_until = Some(snooze::until(minutes, now()));
+                self.save();
+            }
+            Action::Resume => {
+                self.saved.snoozed_until = None;
+                self.save();
+            }
             Action::Folder(path) => files::open_folder(&path),
             Action::Quit => self.quit = true,
         }
@@ -81,6 +93,7 @@ impl App {
                     self.configure_web();
                 }
             }
+            Request::CheckUpdate => self.check_update(true),
             Request::Recheck => {
                 // The user asked: a locked keyring may be unlocked now, for the tokens too.
                 self.read_secrets(true);

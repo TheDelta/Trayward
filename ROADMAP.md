@@ -50,7 +50,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
     docs/linux.md lists under "What's not there yet".
   - a phone typing into sessions in other terminals than tmux, GNU screen, kitty and WezTerm
     (which work): the others take no keys from outside (Fedora's kernel turns off TIOCSTI);
-    zellij's actions reach only the pane in focus, so it waits for a way to name one.
+    zellij's actions reach only the pane in focus, so it waits for a way to name one. To evaluate: a
+    start command (`trayward run claude`) that runs the agent in a terminal of its own inside any
+    other and passes keys on. It would stand between the user and every session started so, so it
+    needs a look at its risks first (a crash that takes the session along, what else could type).
   - published packages (see Published packages, above).
   - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
     app; the drawing behind an interface the flyout, settings and statistics windows can share.

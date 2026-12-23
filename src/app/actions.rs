@@ -6,8 +6,8 @@ use super::{
 };
 use crate::win::{self, SendHwnd, post_boxed};
 use crate::{
-    copilot, extensions, forge, i18n, live_window, mailbox, menu, settings, settings_window, sound, stats_window,
-    tracking, transcripts, usage,
+    copilot, extensions, forge, i18n, live_window, mailbox, settings, settings_window, sound, stats_window, tracking,
+    transcripts, usage,
 };
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -957,7 +957,7 @@ Switch on answering from the phone?",
             p.muted = true;
             set(p);
         }
-        Action::Snooze(minutes) => dispatch(Event::Snooze(minutes.map(|m| menu::snooze_until(m, now())))),
+        Action::Snooze(minutes) => dispatch(Event::Snooze(minutes.map(|m| crate::snooze::until(m, now())))),
         Action::Sound(kind, n) => {
             let choice = match n {
                 0 => Some(Some(SoundChoice::Off)),

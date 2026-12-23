@@ -223,6 +223,7 @@ pub fn run() {
             update_skipped: saved.update_skipped,
             update_checking: false,
             update_error: None,
+            free_held: Default::default(),
             codex: codex::Snapshot::default(),
             codex_on: codex_on.clone(),
             copilot: Vec::new(),

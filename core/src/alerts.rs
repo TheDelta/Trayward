@@ -316,11 +316,14 @@ pub struct Freed {
     pub reset: i64,
 }
 
+/// A limit used to this level (percent) before its reset is worth telling about after it.
+const FREE_BELOW: f64 = 80.0;
+
 /// The limits that are free again at `t` and weren't announced yet.
 pub fn freed(u: &Usage, warned: &[(String, i64)], t: i64) -> Vec<Freed> {
     let mut out = Vec::new();
     for (key, weekly, limit) in [("free-weekly", true, u.weekly), ("free-5h", false, u.five_hour)] {
-        let Some(reset) = limit.filter(|l| l.used >= 80.0).and_then(|l| l.resets_at) else { continue };
+        let Some(reset) = limit.filter(|l| l.used >= FREE_BELOW).and_then(|l| l.resets_at) else { continue };
         // (`shown`: the reading right after the reset can still say the old window,
         // with its reset time a little off.)
         if reset <= t && t - reset < 600 && !shown(warned, key, reset) {
@@ -328,6 +331,31 @@ pub fn freed(u: &Usage, warned: &[(String, i64)], t: i64) -> Vec<Freed> {
         }
     }
     out
+}
+
+/// Limits that got free again while notifications were held back (snoozed, Do not disturb):
+/// told once that's over, if they're still free then. The fresh numbers fetched meanwhile
+/// no longer say that a limit was nearly used up.
+#[derive(Debug, Default)]
+pub struct Held(Vec<Freed>);
+
+impl Held {
+    /// What to tell now of the limits `free` (as [`freed`] found them) and of those kept: none
+    /// while `quiet`, which keeps them.
+    pub fn due(&mut self, free: Vec<Freed>, u: &Usage, quiet: bool, t: i64) -> Vec<Freed> {
+        for one in free {
+            self.0.retain(|h| h.key != one.key);
+            self.0.push(one);
+        }
+        if quiet {
+            return Vec::new();
+        }
+        let still_free = |one: &Freed| {
+            let limit = if one.weekly { u.weekly } else { u.five_hour };
+            limit.is_some_and(|l| l.used_at(t) < FREE_BELOW)
+        };
+        std::mem::take(&mut self.0).into_iter().filter(still_free).collect()
+    }
 }
 
 /// The bubble's headline for limits that are free again.
@@ -362,6 +390,26 @@ mod tests {
         assert_eq!(warned.last(), Some(&("free-5h".to_string(), 20_000)));
         let d = Levels::default();
         assert_eq!((d.weekly, d.five_hour, d.pace), (80, 90, true));
+    }
+
+    #[test]
+    fn tells_after_the_quiet_what_is_still_free() {
+        let old = Usage { five_hour: Some(Limit { used: 95.0, resets_at: Some(T) }), ..usage(Some(40.0), None) };
+        let fresh = |used| Usage { five_hour: Some(Limit { used, resets_at: Some(T + 5 * HOUR) }), ..old };
+        let mut held = Held::default();
+        // The limit resets while it's quiet: kept, once, also with fresh numbers since.
+        for t in [T + 1, T + 2] {
+            assert!(held.due(freed(&old, &[], t), &old, true, t).is_empty());
+        }
+        assert!(held.due(freed(&fresh(10.0), &[], T + HOUR), &fresh(10.0), true, T + HOUR).is_empty());
+        let told = held.due(Vec::new(), &fresh(10.0), false, T + 2 * HOUR);
+        assert_eq!(told.iter().map(|f| f.key).collect::<Vec<_>>(), ["free-5h"]);
+        assert!(held.due(Vec::new(), &fresh(10.0), false, T + 2 * HOUR).is_empty(), "told once");
+        // Used up again meanwhile: nothing to tell.
+        held.due(freed(&old, &[], T + 1), &old, true, T + 1);
+        assert!(held.due(Vec::new(), &fresh(90.0), false, T + 2 * HOUR).is_empty());
+        // Not quiet: at once.
+        assert_eq!(held.due(freed(&old, &[], T + 1), &old, false, T + 1).len(), 1);
     }
 
     const T: i64 = 1_794_490_000;

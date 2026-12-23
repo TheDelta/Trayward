@@ -62,6 +62,10 @@ impl App {
         let Some((limit, reset)) = self.copilot_shown().and_then(|q| Some((q.limit, q.limit.resets_at?))) else {
             return;
         };
+        // Later rather than lost.
+        if self.snoozed().is_some() {
+            return;
+        }
         let due = alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
@@ -119,7 +123,10 @@ impl App {
     pub(super) fn push_away(&mut self, text: &str, kind: away::Kind, session: Option<&str>) {
         let settings = self.prefs.away();
         // (How long it's been idle comes from the idle watch's thread: nothing waits here.)
-        if !settings.on || self.push.is_none() || !away::wanted(&settings, kind, false, self.idle.secs()) {
+        if !settings.on
+            || self.push.is_none()
+            || !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs())
+        {
             return;
         }
         let Some(config) = self.push.clone() else { return };
@@ -152,7 +159,11 @@ impl App {
     /// A kind's sound, as the core's rules let it play: none while sounds are off, and one
     /// for several notifications of a moment.
     pub(super) fn sound(&mut self, kind: Kind) -> Sound {
-        if self.sounds.pass(kind, !self.prefs.sounds) { Sound::Play(kind) } else { Sound::Silent }
+        if self.sounds.pass(kind, !self.prefs.sounds || self.snoozed().is_some()) {
+            Sound::Play(kind)
+        } else {
+            Sound::Silent
+        }
     }
 
     /// The first limit warning that's due and wasn't given yet. Right after the start it
@@ -164,6 +175,10 @@ impl App {
         }
         let t = now();
         alerts::forget_reset(&mut self.saved.warned, t);
+        // Later rather than lost.
+        if self.snoozed().is_some() {
+            return;
+        }
         let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
@@ -177,7 +192,10 @@ impl App {
         if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
-        let free = alerts::freed(&u, &self.saved.warned, now());
+        let at = now();
+        // Snoozed, it's kept, and told afterwards if the limit is still free.
+        let free = alerts::freed(&u, &self.saved.warned, at);
+        let free = self.free_held.due(free, &u, self.snoozed().is_some(), at);
         if free.is_empty() {
             return;
         }
@@ -198,7 +216,7 @@ impl App {
 
     /// [`App::summarize_week`] at `t` (unix seconds).
     pub(super) fn summarize_week_at(&mut self, t: i64) {
-        let on = self.prefs.week_summary && self.prefs.notifications;
+        let on = self.prefs.week_summary && self.prefs.notifications && self.snoozed().is_none();
         if !on || self.week_pending.is_some() || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
@@ -230,8 +248,79 @@ impl App {
         self.save();
     }
 
+    /// Until when notifications are snoozed; none while they aren't.
+    pub(super) fn snoozed(&self) -> Option<i64> {
+        self.saved.snoozed_until.filter(|until| *until > now())
+    }
+
+    /// Forgets a snooze that's over, so the menu offers one again.
+    pub(super) fn end_snooze(&mut self) {
+        if self.saved.snoozed_until.is_some() && self.snoozed().is_none() {
+            self.saved.snoozed_until = None;
+            self.changed = true;
+            self.save();
+        }
+    }
+
+    /// The newer release found, while the update check is on.
+    pub(super) fn shown_update(&self) -> Option<&Release> {
+        self.saved.update.as_ref().filter(|_| self.prefs.update_check)
+    }
+
+    /// The newer release to point at: one shown and not skipped.
+    pub(super) fn new_update(&self) -> Option<&Release> {
+        update::to_tell(self.shown_update(), self.saved.update_skipped.as_deref())
+    }
+
+    /// The update check: once a day while it's on, or now when `asked`, on a thread of its own.
+    /// The demo never asks.
+    pub(super) fn check_update(&mut self, asked: bool) {
+        if self.update_checking || demo::active() {
+            return;
+        }
+        let due = self.prefs.update_check && update::due(self.saved.update_checked, now());
+        if !asked && (!due || self.started.elapsed() < alerts::STARTUP_QUIET) {
+            return;
+        }
+        self.update_checking = true;
+        self.changed = true;
+        let (events, ask) = (self.events.clone(), self.ask_update);
+        std::thread::spawn(move || {
+            let _ = events.send(Event::Update(Box::new(ask(VERSION))));
+        });
+    }
+
+    /// GitHub's answer: kept for the next start too.
+    pub(super) fn on_update(&mut self, answer: Result<Option<Release>, String>) {
+        self.update_checking = false;
+        self.saved.update_checked = Some(now());
+        self.update_error = None;
+        match answer {
+            Ok(newer) => self.saved.update = newer,
+            Err(e) => self.update_error = Some(e),
+        }
+        self.save();
+        self.announce_update();
+    }
+
+    /// A notification, once per version, when a newer release is out; its click opens the page.
+    /// A snooze holds it back.
+    pub(super) fn announce_update(&mut self) {
+        if !self.prefs.notifications || self.snoozed().is_some() || self.started.elapsed() < alerts::STARTUP_QUIET {
+            return;
+        }
+        let Some(release) = self.new_update().cloned() else { return };
+        if self.saved.update_announced.as_deref() == Some(release.version.as_str()) {
+            return;
+        }
+        self.saved.update_announced = Some(release.version.clone());
+        self.save();
+        let link = |url: String| open_link(&url);
+        notify::show_link(release.headline(), update::detail().to_string(), Sound::Silent, release.url, link);
+    }
+
     pub(super) fn notify(&self, conn: &LocalConnection, headline: &str, body: &str, sound: Sound) {
-        if self.prefs.notifications {
+        if self.prefs.notifications && self.snoozed().is_none() {
             notify::show(conn, headline, body, sound);
         }
     }

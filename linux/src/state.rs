@@ -28,6 +28,8 @@ pub struct State {
     /// Something Trayward keeps is in a locked keyring: it's used once that's unlocked (the
     /// windows offer it: `App1.Recheck`).
     pub keyring_locked: bool,
+    /// How the update check stands.
+    pub update: Status,
     /// The menu's switches as they are, so the window's follow what the menu changed.
     pub menu: Menu,
 }
@@ -260,6 +262,7 @@ mod tests {
             },
             idle: Some(false),
             keyring_locked: true,
+            update: Status::new(Tone::Info, "Version 0.5.0 is out"),
             mailbox: Mailbox {
                 line: Status::new(Tone::Good, "✓ /m"),
                 inboxes: vec![InboxRow { name: "shop".into(), unread: 2, session: true, ..InboxRow::default() }],

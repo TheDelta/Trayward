@@ -199,6 +199,11 @@ impl ItemState {
                 self.requests.push(Request::Recheck);
                 Ok(msg.method_return())
             }
+            // GitHub is asked for a newer version now.
+            (APP, "CheckUpdate") if path == PANEL_PATH => {
+                self.requests.push(Request::CheckUpdate);
+                Ok(msg.method_return())
+            }
             // Ping and the like, as the library answers them; everything else is unknown.
             _ => return dbus::channel::default_reply(msg),
         };
@@ -309,10 +314,15 @@ impl ItemState {
             })
         };
         let items = self.panel_items(0);
-        // What the flyout doesn't show itself: the switches, pairing a phone, Quit.
+        // What the flyout doesn't show itself: the switches, snoozing, pairing a phone, Quit. Of the
+        // submenus only that one: the live view's sessions have it in their rows.
         let more: Vec<i32> = self
             .children(0)
-            .filter(|(_, e)| matches!(e, Entry::Toggle(..) | Entry::Action(_, Action::Pair | Action::Quit)))
+            .filter(|(_, e)| match e {
+                Entry::Toggle(..) | Entry::Action(_, Action::Pair | Action::Quit) => true,
+                Entry::Submenu(_, inner) => inner.iter().any(|e| matches!(e, Entry::Action(_, Action::Snooze(_)))),
+                _ => false,
+            })
             .map(|(id, _)| id)
             .collect();
         let id = |action: &Action| {
@@ -565,6 +575,7 @@ fn introspect(path: &str) -> String {
 <interface name="io.github.thedelta.Trayward.App1">
 <method name="Reload"/>
 <method name="Recheck"/>
+<method name="CheckUpdate"/>
 <method name="Look"><arg type="s" name="session" direction="in"/></method>
 <method name="Answer"><arg type="s" name="session" direction="in"/><arg type="u" name="option" direction="in"/><arg type="s" name="dialog" direction="in"/></method>
 <method name="State"><arg type="s" name="state" direction="out"/></method>
@@ -1031,6 +1042,7 @@ mod tests {
             call(PANEL_PATH, APP, "Answer").append3("s1", 2u32, "k"),
             call(PANEL_PATH, APP, "Answer").append2("s1", 3u32),
             call(PANEL_PATH, APP, "Recheck"),
+            call(PANEL_PATH, APP, "CheckUpdate"),
         ] {
             assert_eq!(state.answer(&m).unwrap().msg_type(), MessageType::MethodReturn);
         }
@@ -1051,6 +1063,7 @@ mod tests {
             Request::LiveAnswer("s1".into(), 2, Some("k".into())),
             Request::LiveAnswer("s1".into(), 3, None),
             Request::Recheck,
+            Request::CheckUpdate,
         ]);
         assert!(state.clicks.is_empty(), "no menu click");
         assert_eq!(state.requests, want);

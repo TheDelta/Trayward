@@ -1,8 +1,7 @@
 //! Notifications: bubbles, sounds, limit warnings, the week summary, away mode's pushes and MQTT.
 
 use super::{
-    App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, STARTUP_QUIET, T_BUBBLE, UPDATE_EVERY_SECS, VERSION, now,
-    stats_roots,
+    App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, STARTUP_QUIET, T_BUBBLE, VERSION, now, stats_roots,
 };
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
@@ -114,7 +113,7 @@ impl App {
             return;
         }
         if !now_asked {
-            let due = timefmt::due(self.update_checked, UPDATE_EVERY_SECS, now());
+            let due = crate::update::due(self.update_checked, now());
             if !self.prefs.update_check || !due || self.started.elapsed() < STARTUP_QUIET {
                 return;
             }
@@ -148,8 +147,8 @@ impl App {
             session_id: format!("url:{}", u.url),
             status: Status::Done,
             urgent: false,
-            headline: i18n::f("Trayward {0} is out", &[&u.version]),
-            detail: i18n::t("Click for what's new and the download").into(),
+            headline: u.headline(),
+            detail: crate::update::detail().into(),
             badge: None,
         };
         self.update_announced = Some(u.version.clone());
@@ -339,8 +338,12 @@ impl App {
         if !self.prefs.notify_free || self.started.elapsed() < STARTUP_QUIET {
             return false;
         }
-        let free = crate::alerts::freed(&u, &self.warned, now());
-        if free.is_empty() || self.quiet() {
+        let t = now();
+        let free = crate::alerts::freed(&u, &self.warned, t);
+        // While it's quiet it's kept, and told afterwards if the limit is still free.
+        let quiet = self.quiet();
+        let free = self.free_held.due(free, &u, quiet, t);
+        if free.is_empty() {
             return false;
         }
         crate::alerts::mark_freed(&mut self.warned, &free);

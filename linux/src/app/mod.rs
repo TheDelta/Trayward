@@ -31,11 +31,12 @@ use trayward_core::registry::Source;
 use trayward_core::sessions::{self, Status};
 use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
+use trayward_core::update::{self, Release};
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::web::data::Provider;
 use trayward_core::{
-    alerts, codex, collector, copilot, demo, forecast, forge, gpg, os, status, store, timefmt, tracking, vscode,
-    vscode_state, web,
+    alerts, codex, collector, copilot, demo, forecast, forge, gpg, os, snooze, status, store, timefmt, tracking,
+    vscode, vscode_state, web,
 };
 
 mod act;
@@ -114,6 +115,8 @@ enum Event {
     Monitor(Box<trayward_core::sysmon::Sample>),
     /// The session mailbox now.
     Mailbox(Box<trayward_core::mailbox::Snapshot>),
+    /// GitHub's answer to the update check.
+    Update(Box<Result<Option<Release>, String>>),
     /// The user's own extensions' folder now.
     Extensions(Box<trayward_core::extensions::Snapshot>),
     /// The live view's session's dialog as read (none found), by the read with that number.
@@ -273,6 +276,8 @@ struct App {
     /// The sessions archived in VS Code, read for last week's summary (the program reads VS
     /// Code's state; a test reads nothing of the PC's).
     archived: fn() -> Option<HashSet<String>>,
+    /// Asks for a release newer than a version (the program asks GitHub; a test asks nobody).
+    ask_update: fn(&str) -> Result<Option<Release>, String>,
     /// Secrets are read from the desktop's keyring (the program; a test never touches the user's).
     keyring: bool,
     /// The session mailbox: its reader and what it read.
@@ -280,6 +285,11 @@ struct App {
     /// The user's own extensions: their reader and what it read.
     own: files::Own,
     events: Sender<Event>,
+    /// GitHub is being asked for a newer release; why it couldn't say, the last time.
+    update_checking: bool,
+    update_error: Option<String>,
+    /// Limits free again during a snooze, told afterwards.
+    free_held: alerts::Held,
     /// Something changed since the view was made.
     changed: bool,
     view_at: Instant,
@@ -298,6 +308,7 @@ struct Parts {
     windows: Option<PathBuf>,
     switch: Option<Way>,
     archived: fn() -> Option<HashSet<String>>,
+    ask_update: fn(&str) -> Result<Option<Release>, String>,
     keyring: bool,
     mqtt: mqtt::Publisher,
     readers: Readers,
@@ -441,10 +452,14 @@ impl App {
             monitor_on: parts.monitor_on,
             monitor: None,
             archived: parts.archived,
+            ask_update: parts.ask_update,
             keyring: parts.keyring,
             mail: parts.mail,
             own: parts.own,
             events: parts.events,
+            update_checking: false,
+            update_error: None,
+            free_held: alerts::Held::default(),
             changed: true,
             view_at: now,
             quit: false,
@@ -463,7 +478,7 @@ impl App {
             return;
         }
         let Some(news) = forge::Announcement::of(news) else { return };
-        if !self.prefs.notifications {
+        if !self.prefs.notifications || self.snoozed().is_some() {
             return;
         }
         let sound = self.sound(if news.failed() { Kind::NeedsYou } else { Kind::Done });
@@ -561,6 +576,7 @@ impl App {
                 }
             }
             Event::Then(then) => then(self, conn),
+            Event::Update(answer) => self.on_update(*answer),
             // A sample can still come after it was switched off.
             Event::Monitor(sample) => self.monitor = (self.prefs.monitor.bits() != 0).then_some(*sample),
             Event::Mailbox(snap) => self.on_mailbox(*snap),
@@ -610,7 +626,10 @@ impl App {
         if at >= self.next_snapshot {
             self.request_snapshot(false);
         }
+        self.end_snooze();
         self.announce_freed(conn);
+        self.check_update(false);
+        self.announce_update();
         // The activity log's old entries go also while no phone does anything (as on Windows).
         if !demo::active() && self.saved.web_activity.prune(os::now_ms()) {
             self.save();

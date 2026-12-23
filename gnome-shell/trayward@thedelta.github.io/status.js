@@ -197,6 +197,17 @@ export function pick(items, ids) {
   return items.filter((i) => ids.includes(i.id));
 }
 
+/**
+ * What the flyout leaves to the menu, under it: "More" with the switches and Quit, and each
+ * submenu (snoozing) beside it, as the Shell closes a submenu when one inside it opens.
+ */
+export function moreItems(status) {
+  const items = pick(status.items, status.more);
+  const own = items.filter((i) => i.type === "submenu");
+  const rest = items.filter((i) => i.type !== "submenu");
+  return [...own, { id: 0, type: "submenu", label: status.flyout.more, items: rest }];
+}
+
 /** How long a bar's part is, in the stylesheet's pixels: something used shows at least a dot. */
 export function partWidth(fill, width, height) {
   return fill > 0 ? Math.max(height, Math.round(fill * width)) : 0;

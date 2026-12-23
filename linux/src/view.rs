@@ -2,15 +2,17 @@
 //! next to it, the tooltip and the menu. A plain value, so the tray can tell what changed
 //! (and tell the desktop only that), and the tests can read it.
 
-use crate::i18n::{f, t};
+use crate::i18n::{f, t, tr};
 use crate::prefs::Monitor;
 use std::path::PathBuf;
 use trayward_core::extensions::{Extension, Row as ExtensionRow};
 use trayward_core::gpg::Countdown;
 use trayward_core::mailbox;
 use trayward_core::sessions::Status;
+use trayward_core::snooze;
 use trayward_core::sysmon::{self, Sample};
 use trayward_core::timefmt;
+use trayward_core::update::{self, Release};
 use trayward_core::usage::{Limit, Usage};
 
 /// What the tray shows.
@@ -69,8 +71,14 @@ pub enum Action {
     Quit,
     /// Not a click: the menu was opened, so what's done counts as seen.
     Opened,
-    /// Opens a merge or pull request's page in the browser.
+    /// Opens a page in the browser: a merge or pull request's, a newer release's.
     Link(String),
+    /// Doesn't point at this newer version again.
+    SkipUpdate(String),
+    /// Holds notifications back for so many minutes (0: until the morning).
+    Snooze(i64),
+    /// Ends a snooze.
+    Resume,
     /// Opens a folder of the session mailbox (an inbox, or the mailbox) in the file manager.
     Folder(PathBuf),
 }
@@ -91,6 +99,8 @@ pub enum Request {
     /// The settings window kept or removed a token, or asks again: GitLab and GitHub are asked
     /// again, and a locked keyring to unlock.
     Recheck,
+    /// The settings window asks GitHub for a newer version now.
+    CheckUpdate,
 }
 
 /// A session as the menu lists it.
@@ -154,6 +164,10 @@ pub struct State<'a> {
     pub mailbox: Option<&'a mailbox::Snapshot>,
     /// The user's own extensions that are switched on: only ever read, never clicked.
     pub extensions: &'a [&'a Extension],
+    /// The newer release found, and whether the user skipped it.
+    pub update: Option<(&'a Release, bool)>,
+    /// Until when notifications are snoozed, while they are.
+    pub snoozed_until: Option<i64>,
 }
 
 /// The view of `s`.
@@ -226,6 +240,13 @@ pub fn build(s: &State) -> View {
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Refresh now").to_string(), Action::Refresh));
     menu.push(Entry::Toggle(t("Notifications").to_string(), Action::Notifications, s.notifications));
+    menu.push(match s.snoozed_until {
+        Some(until) => Entry::Action(snooze::resume_line(until), Action::Resume),
+        None => {
+            let choice = |&(label, minutes): &(&str, i64)| Entry::Action(tr(label), Action::Snooze(minutes));
+            Entry::Submenu(snooze::title().to_string(), snooze::CHOICES.iter().map(choice).collect())
+        }
+    });
     if let Some(on) = s.hooks {
         menu.push(Entry::Toggle(t("Claude Code hooks").to_string(), Action::Hooks, on));
     }
@@ -237,6 +258,14 @@ pub fn build(s: &State) -> View {
         }
         menu.push(Entry::Action(t("Statistics…").to_string(), Action::Statistics));
         menu.push(Entry::Action(t("Settings…").to_string(), Action::Settings));
+    }
+    // A skipped one can still be downloaded from here, as on Windows.
+    if let Some((release, skipped)) = s.update {
+        menu.push(Entry::Separator);
+        menu.push(Entry::Action(release.menu_line(), Action::Link(release.url.clone())));
+        if !skipped {
+            menu.push(Entry::Action(update::skip().to_string(), Action::SkipUpdate(release.version.clone())));
+        }
     }
     menu.push(Entry::Separator);
     menu.push(Entry::Action(t("Quit").to_string(), Action::Quit));
@@ -254,6 +283,13 @@ pub fn build(s: &State) -> View {
         tooltip.push(format!("{}: {}", t("Mailbox"), mail.summary()));
     }
     tooltip.extend(s.gpg.as_ref().filter(|k| k.unlocked).map(gpg_line));
+    if let Some(until) = s.snoozed_until {
+        let (label, line) = snooze::row(until);
+        tooltip.push(format!("{label}: {line}"));
+    }
+    if let Some((release, false)) = s.update {
+        tooltip.push(format!("Trayward: {}", release.line()));
+    }
     // The extensions' tooltip rows, each under its label; out of date, the label says so and the
     // rows are left out, as on Windows.
     let mut details = Vec::new();
@@ -570,7 +606,36 @@ mod tests {
             monitor: None,
             mailbox: None,
             extensions: &[],
+            update: None,
+            snoozed_until: None,
         }
+    }
+
+    #[test]
+    fn offers_a_newer_release_and_snoozing() {
+        trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+        let release = Release { version: "0.5.0".into(), url: "https://github.com/x".into() };
+        let get = Entry::Action("Version 0.5.0 is out: download".into(), Action::Link(release.url.clone()));
+        let skip = Entry::Action("Skip this version".into(), Action::SkipUpdate("0.5.0".into()));
+        let v = build(&State { update: Some((&release, false)), ..empty() });
+        assert!(v.menu.contains(&get) && v.menu.contains(&skip));
+        assert!(v.tooltip.contains(&"Trayward: Version 0.5.0 is out".to_string()));
+        // Skipped: still to be had, and nothing points at it.
+        let v = build(&State { update: Some((&release, true)), ..empty() });
+        assert!(v.menu.contains(&get) && !v.menu.contains(&skip));
+        assert!(!v.tooltip.iter().any(|l| l.contains("0.5.0")));
+        // Snoozing: its choices, or its end while it lasts.
+        let snooze = |v: &View| {
+            v.menu.iter().find_map(|e| match e {
+                Entry::Submenu(title, inner) if title == "Snooze notifications" => Some(inner.len()),
+                _ => None,
+            })
+        };
+        assert_eq!(snooze(&v), Some(4));
+        let v = build(&State { snoozed_until: Some(3600), ..empty() });
+        assert_eq!(snooze(&v), None);
+        assert!(v.menu.iter().any(|e| matches!(e, Entry::Action(_, Action::Resume))));
+        assert!(v.tooltip.iter().any(|l| l.starts_with("Snoozed: until")));
     }
 
     /// A mailbox with `shop`'s two unread messages (the oldest an hour old) and `api`'s handled ones.
@@ -737,7 +802,7 @@ mod tests {
         assert_eq!(live, Some(vec![Entry::Action("shop · Fix the login".into(), Action::Live("id-shop".into()))]));
         // Without the windows' program there's no live view to open.
         let without = build(&State { rows: &rows, windows: false, ..empty() });
-        assert!(!without.menu.iter().any(|e| matches!(e, Entry::Submenu(..))));
+        assert!(!without.menu.iter().any(|e| matches!(e, Entry::Submenu(label, _) if label == "Live view")));
     }
 
     #[test]

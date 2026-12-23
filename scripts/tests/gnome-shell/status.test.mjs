@@ -10,6 +10,7 @@ import {
   menuItems,
   parseStatus,
   partWidth,
+  moreItems,
   pick,
   tipPlace,
   mayRaise,
@@ -254,6 +255,17 @@ test("reads the flyout the app sends", () => {
     ["Backup", null, "plain", false, true],
   ]);
   assert.deepEqual(f.sections[0].rows[0].bar, { fill: 0.64, tone: "plain" });
+});
+
+test("snoozing gets a submenu beside More, not inside it", () => {
+  const toggle = { id: 1, type: "toggle", label: "Notifications", on: true };
+  const snooze = { id: 2, type: "submenu", label: "Snooze notifications", items: [] };
+  const quit = { id: 3, type: "action", label: "Quit" };
+  const status = { items: [toggle, snooze, quit], more: [1, 2, 3], flyout: { more: "More" } };
+  assert.deepEqual(moreItems(status), [
+    snooze,
+    { id: 0, type: "submenu", label: "More", items: [toggle, quit] },
+  ]);
 });
 
 test("an older Trayward sends no flyout: its menu shows", () => {

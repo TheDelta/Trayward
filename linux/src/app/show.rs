@@ -61,6 +61,8 @@ impl App {
             monitor: self.monitor.map(|s| (self.prefs.monitor, s)),
             mailbox: self.mailbox_shown(),
             extensions: &extensions,
+            update: self.shown_update().map(|u| (u, self.new_update().is_none())),
+            snoozed_until: self.snoozed(),
         });
         view.flyout = self.flyout(at);
         view
@@ -115,6 +117,8 @@ impl App {
             extensions: &extensions,
             monitor: monitor.unwrap_or_default(),
             gpg: if self.prefs.gpg_timer { self.gpg.view(at / 1000) } else { None },
+            snoozed_until: self.snoozed(),
+            update: self.new_update(),
             windows: live,
         })
     }
@@ -168,6 +172,12 @@ impl App {
             extensions: self.extensions_state(),
             idle: self.idle.known(),
             keyring_locked: self.keyring_locked,
+            update: update::status(
+                self.update_checking,
+                self.shown_update(),
+                self.update_error.as_deref(),
+                self.saved.update_checked,
+            ),
             menu: state::Menu {
                 notifications: Some(self.prefs.notifications),
                 autostart: Some(self.autostart),

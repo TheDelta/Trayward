@@ -26,7 +26,7 @@ import {
   mayRaise,
   menuItems,
   parseStatus,
-  pick,
+  moreItems,
   pickWindow,
   sameShape,
 } from "./status.js";
@@ -209,14 +209,7 @@ const Indicator = GObject.registerClass(
         this.menu.box.remove_style_class_name(name);
       this.menu.box.add_style_class_name(this._theme());
       this._flyout.show(status.flyout);
-      const items = [
-        {
-          id: 0,
-          type: "submenu",
-          label: status.flyout.more,
-          items: pick(status.items, status.more),
-        },
-      ];
+      const items = moreItems(status);
       if (this._items && sameShape(this._items, items)) {
         this._updateItems(this._entries, items);
       } else {

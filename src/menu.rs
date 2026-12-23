@@ -3,8 +3,9 @@
 //! has its own message loop.
 
 use crate::app::{self, Event};
-use crate::i18n::{f, t};
+use crate::i18n::t;
 use crate::settings::Prefs;
+use crate::snooze;
 use crate::taskbars::Edge;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,17 +26,8 @@ const ID_BUBBLES: usize = 6;
 const ID_RESUME: usize = 7;
 const ID_UPDATE: usize = 8;
 const ID_ABOUT: usize = 9;
-/// Snooze choices, from this id on (`SNOOZE`).
+/// Snooze choices, from this id on (`snooze::CHOICES`).
 const ID_SNOOZE: usize = 20;
-/// Snooze for: label and minutes (0: until 8:00 tomorrow).
-const SNOOZE: [(&str, i64); 4] = [("30 minutes", 30), ("1 hour", 60), ("2 hours", 120), ("Until tomorrow morning", 0)];
-/// When a snooze of `minutes` from `now` ends (0: at 8:00 next).
-pub fn snooze_until(minutes: i64, now: i64) -> i64 {
-    match minutes {
-        0 => crate::timefmt::next_local(now, 8),
-        minutes => now + minutes * 60,
-    }
-}
 
 /// Demo mode: the plans, from this id on (`demo::PLANS`).
 const ID_DEMO_PLAN: usize = 100;
@@ -82,15 +74,15 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         let _ = AppendMenuW(menu, check(prefs.bubbles), ID_BUBBLES, &HSTRING::from(t("Notifications")));
         match snoozed_until {
             Some(until) => {
-                let text = f("Snoozed until {0}: resume", &[&crate::timefmt::local_time(until, true)]);
+                let text = snooze::resume_line(until);
                 let _ = AppendMenuW(menu, MF_STRING | MF_CHECKED, ID_RESUME, &HSTRING::from(text));
             }
             None => {
-                if let Ok(snooze) = CreatePopupMenu() {
-                    for (i, (label, _)) in SNOOZE.iter().enumerate() {
-                        let _ = AppendMenuW(snooze, MF_STRING, ID_SNOOZE + i, &HSTRING::from(t(label)));
+                if let Ok(choices) = CreatePopupMenu() {
+                    for (i, (label, _)) in snooze::CHOICES.iter().enumerate() {
+                        let _ = AppendMenuW(choices, MF_STRING, ID_SNOOZE + i, &HSTRING::from(t(label)));
                     }
-                    let _ = AppendMenuW(menu, MF_POPUP, snooze.0 as usize, &HSTRING::from(t("Snooze notifications")));
+                    let _ = AppendMenuW(menu, MF_POPUP, choices.0 as usize, &HSTRING::from(snooze::title()));
                 }
             }
         }
@@ -98,7 +90,7 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, &HSTRING::from(t("Settings…")));
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, &HSTRING::from(t("About Trayward")));
         if let Some(u) = update {
-            let text = f("Version {0} is out: download", &[&u.version]);
+            let text = u.menu_line();
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, &HSTRING::from(text));
         }
         // The demo can show every plan, to see how each looks.
@@ -149,10 +141,10 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         ID_MUTE => app::dispatch(Event::SetPrefs(Box::new(Prefs { muted: !prefs.muted, ..prefs.clone() }))),
         ID_BUBBLES => app::dispatch(Event::SetPrefs(Box::new(Prefs { bubbles: !prefs.bubbles, ..prefs.clone() }))),
         ID_RESUME => app::dispatch(Event::Snooze(None)),
-        id if (ID_SNOOZE..ID_SNOOZE + SNOOZE.len()).contains(&id) => {
+        id if (ID_SNOOZE..ID_SNOOZE + snooze::CHOICES.len()).contains(&id) => {
             let now = crate::win::now_ms() / 1000;
-            let minutes = SNOOZE.get(id - ID_SNOOZE).map_or(30, |(_, m)| *m);
-            app::dispatch(Event::Snooze(Some(snooze_until(minutes, now))));
+            let minutes = snooze::CHOICES.get(id - ID_SNOOZE).map_or(30, |(_, m)| *m);
+            app::dispatch(Event::Snooze(Some(snooze::until(minutes, now))));
         }
         id if (ID_DEMO_PLAN..ID_DEMO_PLAN + crate::demo::PLANS.len()).contains(&id) => {
             app::dispatch(Event::DemoPlan(id - ID_DEMO_PLAN));
