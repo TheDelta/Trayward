@@ -94,7 +94,8 @@ fn path() -> Option<PathBuf> {
 /// can be read of it, never set aside or written.
 pub fn read() -> Saved {
     if crate::demo::active() {
-        return load();
+        // With the limits its tray would have fetched.
+        return Saved { usage: Some(crate::demo::usage(crate::os::now_ms() / 1000)), ..load() };
     }
     read_from(path().as_deref())
 }

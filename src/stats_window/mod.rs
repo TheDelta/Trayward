@@ -1195,14 +1195,14 @@ pub fn explore(path: &Path, select: bool) {
 #[cfg(test)]
 mod tests {
     use super::lists::{MAX_ROWS, storage_label};
-    use super::session::{agent_rows, counted, session_tallies};
+    use super::session::session_tallies;
     use super::ui::{activity_lines, bucket_label, bucket_title, local_path, percent, when};
     use super::weeks::limit_rows;
     use super::*;
     use crate::i18n;
     use crate::stats::{Activity, DAY, HOUR, Part, Turn};
     use trayward_core::lists::matches;
-    use trayward_core::stats_text::setup_rows;
+    use trayward_core::stats_text::{agent_rows, counted, setup_rows};
 
     #[test]
     fn explorer_only_gets_whole_local_paths() {

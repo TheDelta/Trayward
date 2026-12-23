@@ -16,7 +16,7 @@ use super::{
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
 pub(super) use trayward_core::lists::storage_label;
 use trayward_core::lists::{CallSort, Order as _};
-use trayward_core::stats_text::{call_error, call_filters};
+use trayward_core::stats_text::{call_error, call_filters, failure_groups};
 
 /// Every project: its sessions summed, the latest used first. A project leads to its page.
 pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32) -> Result<f32> {
@@ -273,11 +273,7 @@ pub(super) fn calls_page(
     // Worked out once per data, filter, search and order, not for every frame.
     let key = ("calls", format!("{filter:?}"), v.search, v.order.calls_oldest_first);
     let list = memo(&key, || {
-        let mut groups = Vec::new();
-        if matches!(filter, Filter::Failed | Filter::Error(_)) {
-            groups = stats::failures(l.items.iter().map(|r| &r.call));
-            groups.truncate(6);
-        }
+        let groups = if filter.groups_failures() { failure_groups(&l.items) } else { Vec::new() };
         CallList { filters: call_filters(&l.items), groups, rows: call_rows(l, filter, v.search, &v.order) }
     });
     let chips: Vec<(String, bool, Action)> =
@@ -301,8 +297,16 @@ pub(super) fn calls_page(
             let mut ry = cy - 4.0;
             for g in groups {
                 let selected = *filter == Filter::Error(g.signature.clone());
-                let target = if selected { Filter::Failed } else { Filter::Error(g.signature.clone()) };
-                failure_row(ui, v.m.now, X0 + 6.0, ry, W - 12.0, g, selected, Action::Swap(page(target)))?;
+                failure_row(
+                    ui,
+                    v.m.now,
+                    X0 + 6.0,
+                    ry,
+                    W - 12.0,
+                    g,
+                    selected,
+                    Action::Swap(page(filter.picked(&g.signature))),
+                )?;
                 ry += 46.0;
             }
             y += h + GAP;

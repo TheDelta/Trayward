@@ -17,7 +17,7 @@
 use crate::registry::Source;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1759,6 +1759,36 @@ pub struct TurnRow {
     pub id: String,
     pub title: String,
     pub turn: Turn,
+}
+
+/// What a session did per hour, by when each hour starts: the active hours only.
+pub fn hourly(s: &Stats) -> BTreeMap<i64, Activity> {
+    let mut hourly: BTreeMap<i64, Activity> = BTreeMap::new();
+    let hour = |t: i64| t - t.rem_euclid(HOUR);
+    for p in &s.prompts {
+        hourly.entry(hour(p.at)).or_default().prompts += 1;
+    }
+    for r in &s.replies {
+        let a = hourly.entry(hour(r.at)).or_default();
+        a.replies += 1;
+        a.output += r.tokens.output;
+        a.cost += s.reply_cost(r);
+    }
+    for c in &s.calls {
+        let a = hourly.entry(hour(c.at)).or_default();
+        a.tool_calls += 1;
+        a.errors += u32::from(c.error.is_some() && !c.declined());
+    }
+    hourly
+}
+
+/// A session's `most` longest turns, the longest first; one that took no time isn't listed.
+pub fn longest_turns(s: &Stats, most: usize) -> Vec<Turn> {
+    let mut turns = s.turns();
+    turns.retain(|t| t.secs > 0);
+    turns.sort_by_key(|t| std::cmp::Reverse(t.secs));
+    turns.truncate(most);
+    turns
 }
 
 /// Failures that look alike.

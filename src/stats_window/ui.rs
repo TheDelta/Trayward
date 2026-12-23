@@ -4,7 +4,7 @@
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::hits::Kind;
 use crate::i18n::{self, f, t};
-use crate::stats::{self, Activity, DAY, Failure, HOUR, Turn};
+use crate::stats::{DAY, Failure, HOUR, Turn};
 use crate::theme::{Color, Palette};
 use crate::timefmt;
 use crate::transcripts::tokens;
@@ -589,16 +589,7 @@ fn normalize(points: &[(i64, f64)], x_min: i64, x_max: i64, y_max: f64) -> Vec<(
 
 pub(super) use crate::timefmt::duration;
 
-pub(super) fn percent(v: Option<f64>) -> String {
-    v.map_or("–".into(), |v| format!("{:.0}%", v * 100.0))
-}
-
-pub(super) use trayward_core::stats_text::num;
-
-/// `n` in the template `one` or `many`, e.g. `"{0} file"` and `"{0} files"`.
-pub(super) fn plural(n: u64, one: &'static str, many: &'static str) -> String {
-    f(if n == 1 { one } else { many }, &[&num(n)])
-}
+pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, plural, turn_time};
 
 /// A point in time, with as much date as it needs.
 pub(super) fn when(t: i64, now: i64) -> String {
@@ -624,15 +615,6 @@ pub(super) fn parent(path: &str) -> &str {
     p.rsplit_once(['\\', '/']).map_or("", |(folder, _)| folder)
 }
 
-pub(super) fn bucket_title(t: i64, bucket: i64) -> String {
-    let mid = t + 12 * HOUR;
-    match bucket {
-        HOUR => format!("{} – {}", timefmt::local_time(t, true), timefmt::local_time(t + HOUR, false)),
-        DAY => format!("{} {}", timefmt::weekday(mid), timefmt::local_date(mid)),
-        _ => f("Week of {0}", &[&timefmt::local_date(mid)]),
-    }
-}
-
 pub(super) fn bucket_label(t: i64, bucket: i64, i: usize, n: usize) -> String {
     let mid = t + 12 * HOUR;
     let every = |k: usize| (n - 1 - i) % k.max(1) == 0;
@@ -642,36 +624,6 @@ pub(super) fn bucket_label(t: i64, bucket: i64, i: usize, n: usize) -> String {
         DAY if every(n.div_ceil(7)) => timefmt::local_date(mid),
         b if b > DAY && every(n.div_ceil(7)) => timefmt::local_date(mid),
         _ => String::new(),
-    }
-}
-
-pub(super) fn activity_lines(a: &Activity) -> Vec<String> {
-    let mut lines = vec![if a.agent_output > 0 {
-        f("{0} tokens written ({1} by agents)", &[&tokens(a.output + a.agent_output), &tokens(a.agent_output)])
-    } else {
-        f("{0} tokens written", &[&tokens(a.output)])
-    }];
-    lines.push(format!(
-        "{} · {}",
-        plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
-        plural(a.replies.into(), "{0} reply", "{0} replies")
-    ));
-    if a.tool_calls > 0 {
-        let failed = if a.errors > 0 { format!(" · {}", f("{0} failed", &[&a.errors])) } else { String::new() };
-        lines.push(format!("{}{failed}", plural(a.tool_calls.into(), "{0} tool call", "{0} tool calls")));
-    }
-    if a.cost > 0.0 {
-        lines.push(f("≈ {0} at API prices", &[&stats::dollars(a.cost)]));
-    }
-    lines
-}
-
-/// A turn's length: `45s`, `3m 10s`, `1h 05m`.
-pub(super) fn turn_time(secs: i64) -> String {
-    match secs.max(0) {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m {:02}s", s / 60, s % 60),
-        s => duration(s),
     }
 }
 
