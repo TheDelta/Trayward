@@ -1,0 +1,2 @@
+aaa bbb Someone <a@example.com> 1795000000 +0100	commit (initial): first
+bbb ccc Someone <a@example.com> 1795000100 +0100	checkout: moving from main to fix

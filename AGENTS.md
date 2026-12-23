@@ -567,9 +567,10 @@ without Claude Code.
   is measured in CI (cargo-llvm-cov, coverage.py) and aims at 80 % (SonarQube Cloud;
   what it leaves out, and why, is in `sonar-project.properties`).
 - **Fuzzing** (`fuzz/`, cargo-fuzz): random bytes into the core's parsers (the agents'
-  files, the usage endpoint's answer, the state file, addresses, the web companion's
-  requests) through
-  `trayward_core::fuzzing`; no input may panic. The workflow "Fuzzing" runs every target
+  files, the usage endpoint's answer, the state file, addresses, git's, `gh`'s and GnuPG's
+  output, the web companion's requests) through `trayward_core::fuzzing`; no input may panic.
+  `cargo test` runs a few hundred damaged copies of each seed, and checks that each seed is
+  what its parser reads. The workflow "Fuzzing" runs every target
   on pull requests that touch the core and longer every Sunday. A new parser of outside
   input gets an entry point there (and its target and seeds in `fuzz/`).
 - **Keys in a terminal** (the core's `terminal/`, what a phone and the live view press): the checks

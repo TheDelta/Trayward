@@ -1,0 +1,5 @@
+From: infra
+To: shop
+Topic: staging database moved
+
+The staging database has a new address.

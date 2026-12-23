@@ -314,13 +314,13 @@ fn messages_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The value of a `Key: value` header line among the first lines of `text`.
-fn header<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().take(12).find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// A message's sender and topic from its file name `<time>-<from>-<topic>.md`
 /// (`from` from its header helps where the project's name has dashes itself).
-fn name_parts(stem: &str, from: Option<&str>) -> String {
+pub(crate) fn name_parts(stem: &str, from: Option<&str>) -> String {
     // The time: digits and a T, ending in Z.
     let rest = match stem.split_once('-') {
         Some((time, rest)) if time.ends_with('Z') && time.chars().next().is_some_and(|c| c.is_ascii_digit()) => rest,

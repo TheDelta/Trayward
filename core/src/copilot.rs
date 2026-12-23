@@ -354,7 +354,7 @@ impl Reader {
 }
 
 /// The session in the folder `folder`, whose events last changed at `changed`.
-fn session(folder: &str, p: &Parsed, workspace: &str, changed: i64, now: i64) -> Option<Session> {
+pub(crate) fn session(folder: &str, p: &Parsed, workspace: &str, changed: i64, now: i64) -> Option<Session> {
     if p.closed {
         return None;
     }

@@ -1,5 +1,7 @@
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "\"trayward.exe\" trayward-hook" }] }]
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "trayward.exe", "args": ["trayward-hook"] }] }
+    ]
   }
 }

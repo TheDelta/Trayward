@@ -1,0 +1,5 @@
+HTTP/2.0 200 OK
+Content-Type: application/json
+Github-Authentication-Token-Expiration: 2027-01-31 10:00:00 UTC
+
+{"login":"someone"}

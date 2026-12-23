@@ -226,7 +226,7 @@ pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String>
 
 /// What in the settings isn't shaped as Claude Code writes it, where our
 /// entries go. Such a file is the user's to fix: nothing of theirs is replaced.
-fn unexpected(settings: &Value) -> Option<String> {
+pub(crate) fn unexpected(settings: &Value) -> Option<String> {
     if !settings.is_object() {
         return Some("it doesn't contain a JSON object".into());
     }

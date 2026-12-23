@@ -1,0 +1,82 @@
+{
+  "data": {
+    "b0": {
+      "pullRequests": {
+        "nodes": [
+          {
+            "number": 12,
+            "title": "Feat",
+            "url": "https://github.com/o/r/pull/12",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefName": "feat",
+            "repository": {
+              "nameWithOwner": "o/r"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS",
+                      "contexts": {
+                        "nodes": [
+                          {
+                            "startedAt": "2026-11-12T10:00:00Z",
+                            "completedAt": "2026-11-12T10:03:00Z"
+                          },
+                          {
+                            "createdAt": "2026-11-12T10:04:00Z"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "mine": {
+      "pullRequests": {
+        "nodes": [
+          {
+            "number": 12,
+            "title": "Feat",
+            "url": "https://github.com/o/r/pull/12",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefName": "feat",
+            "repository": {
+              "nameWithOwner": "o/r"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS",
+                      "contexts": {
+                        "nodes": [
+                          {
+                            "startedAt": "2026-11-12T10:00:00Z",
+                            "completedAt": "2026-11-12T10:03:00Z"
+                          },
+                          {
+                            "createdAt": "2026-11-12T10:04:00Z"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
