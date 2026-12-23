@@ -119,7 +119,6 @@ pub fn downloads_folder() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads"))
 }
 
-/// Whether Ctrl is held.
 /// Whether Trayward runs as administrator (elevated). Windows then drops messages from
 /// programs that don't (UIPI): the hooks of sessions started normally never arrive.
 pub fn elevated() -> bool {
@@ -150,6 +149,7 @@ pub fn elevated() -> bool {
     })
 }
 
+/// Whether Ctrl is held.
 pub fn ctrl_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
     // SAFETY: plain query.

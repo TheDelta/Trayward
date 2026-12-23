@@ -18,7 +18,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 ## Hard constraints
 
 - **One native exe.** On Windows 11, the main platform: the `windows` crate,
-  serde, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
+  its companions `windows-core` and `windows-numerics`, serde and serde_json, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, and looking at a terminal,
   `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the

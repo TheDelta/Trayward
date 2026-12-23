@@ -474,7 +474,7 @@ fn retry_after(failures: u32) -> Duration {
 }
 
 /// Asks for the limit every few minutes (and right away when `poke` is set)
-/// while `on`, and posts a [`QuotaResult`] to `send` when it changed.
+/// while `on`, and posts every [`QuotaResult`] to `send`, also an unchanged one.
 pub fn spawn_quota(send: impl Fn(QuotaResult) + Send + 'static, on: Arc<AtomicBool>, poke: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         crate::os::background_thread();

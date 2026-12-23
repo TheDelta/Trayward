@@ -349,13 +349,13 @@ pub fn run() {
 
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
-/// Saves the state now and waits until it's on disk (Windows is ending the session).
 /// Whether the widget needs UI Automation for its own settings: the room for
 /// the bars, or the Widgets button's place.
 pub(super) fn needs_uia(o: &widget::Options) -> bool {
     o.bars == settings::Bars::Auto || o.place == settings::Place::Widgets
 }
 
+/// Saves the state now and waits until it's on disk (Windows is ending the session).
 fn flush_state() {
     // Busy: its latest save (half a minute old at most) is written all the same.
     with(|a| a.save());

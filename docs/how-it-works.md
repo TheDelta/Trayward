@@ -230,7 +230,8 @@ find its window:
   - **Otherwise** the window named after the session's folder comes to the front, without picking
     the terminal.
 
-Sessions in a terminal in WSL can't be switched to: their process ids belong to Linux.
+A session in a terminal in WSL is switched to through the Windows console that shows its Linux
+terminal (how that one is found: [The web companion](#the-web-companion)).
 
 What happens to a console happens to every process attached to it: when it closes (its tab or
 window is closed), Windows ends them all, and gives a process no clean way to stay. So Trayward
@@ -492,8 +493,9 @@ days before it show no use, and the pace leaves the jump out. The plan's name is
 few hours; a fall of the percentage, or a rise of more than 10 points between two readings, asks
 for it with the next refresh.
 
-The usage endpoint only reports the current percentage, so Trayward keeps its own history: a sample
-at most every 15 minutes when it changes, kept for eight weeks in `state.json`. This week's pace
+The usage endpoint only reports the current percentage, so Trayward keeps its own history: every
+reading that changed, and an unchanged one at most every 15 minutes, kept for eight weeks in
+`state.json`. This week's pace
 appears once six hours of it have passed, the past weeks' once a few hours of them were recorded.
 
 **Limit warnings.** With bubbles on, a bubble warns once per limit window when the weekly limit
@@ -1754,6 +1756,7 @@ The app:
 | `src/qr.rs`              | QR codes (`qrcodegen`) as whole-pixel rectangles, with their quiet zone              |
 | `src/rich_view.rs`       | Draws Markdown as `rich.rs` reads it: styled text, lists, code, quotes, tables       |
 | `src/sysmon.rs`          | The optional system monitor: CPU, memory, GPU, network and disk use                  |
+| `src/frame.rs`           | What the drawn windows share: scale, title bar, corners, the focus ring              |
 | `src/gfx.rs`             | Direct2D and DirectWrite drawing                                                     |
 | `src/theme.rs`           | Light and dark colours, and a contrast theme's                                       |
 | `src/uia.rs`             | Where the taskbar buttons end and the clocks of other taskbars start (UI Automation) |
@@ -1773,7 +1776,7 @@ The core, in `core/src/`:
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `lib.rs`           | What the core is: the logic without the UI                                                                                                            |
 | `os/mod.rs`        | What it asks of the system; the clock, running and finding programs, folders                                                                          |
-| `os/windows/`      | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports                                                                          |
+| `os/windows/`      | Windows: processes, time, language, folders, HTTPS, TLS, certificates, ports, secrets                                                                 |
 | `os/linux/`        | Linux: processes, time, language, folders, HTTPS and TLS (OpenSSL) through the environment's proxy, certificates, secrets (Secret Service), addresses |
 | `os/other.rs`      | Fallbacks: what Linux lacks yet, and every part on other systems (FreeBSD in CI)                                                                      |
 | `os/sqlite.rs`     | One value read from an SQLite database with the system's own SQLite                                                                                   |
@@ -1784,6 +1787,7 @@ The core, in `core/src/`:
 | `vscode.rs`        | VS Code windows: which one holds a session, its name                                                                                                  |
 | `vscode_state.rs`  | Archived sessions, from VS Code's global state                                                                                                        |
 | `i18n.rs`          | English and German: the language; the core's German in `i18n/de.rs`                                                                                   |
+| `fuzzing.rs`       | The fuzzer's entry points (`fuzz/`): every parser of outside input                                                                                    |
 | `docs.rs`          | Where the docs' headings are on GitHub: the settings' help, on both systems                                                                           |
 | `stats.rs`         | Statistics from transcripts, prices, disk usage                                                                                                       |
 | `setup.rs`         | What a session loads: skills, MCP servers, instructions, memory, and their sizes                                                                      |

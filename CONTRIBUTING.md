@@ -92,7 +92,8 @@ before you start.
   decide, `npm run format` applies them.
 - **YAML files end in `.yaml`**, everywhere (workflows, Dependabot, issue forms, tool
   configs).
-- **New dependencies are rare.** Trayward is the `windows` crate, serde,
+- **New dependencies are rare.** Trayward is the `windows` crate (with `windows-core` and
+  `windows-numerics`), serde and serde_json,
   `schannel` (TLS for MQTT and the web companion), `pulldown-cmark` (Markdown in the live view)
   and `qrcodegen` (the web companion's pairing QR code); on Linux the core adds `openssl` (the
   system's OpenSSL, `openssl-devel` or `libssl-dev` to build), `libc` and `dbus` (the system's

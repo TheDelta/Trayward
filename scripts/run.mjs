@@ -45,7 +45,7 @@ const powershell = system32 && join(system32, "WindowsPowerShell", "v1.0", "powe
 const taskkill = system32 && join(system32, "taskkill.exe");
 const debug = join(root, "target", "debug", "trayward.exe");
 
-/** A WSL path as Windows sees it (`/mnt/w/dev` → `W:\dev`), or back; elsewhere as it is. */
+/** A WSL path as Windows sees it (`/mnt/c/work` → `C:\work`), or back; elsewhere as it is. */
 function wslPath(path, toWindows) {
   if (!wsl) {
     return path;

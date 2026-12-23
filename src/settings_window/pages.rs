@@ -1711,10 +1711,10 @@ mod tests {
                 page::MAILBOX,
                 Model {
                     mailbox_folder: trayward_core::mailbox::Folder::Found {
-                        path: r"W:\dev\.mailbox".into(),
+                        path: r"C:\work\.mailbox".into(),
                         set: true,
                     },
-                    prefs: Prefs { mailbox_dir: Some(r"W:\dev\.mailbox".into()), ..base.prefs.clone() },
+                    prefs: Prefs { mailbox_dir: Some(r"C:\work\.mailbox".into()), ..base.prefs.clone() },
                     // Unread, without knowing for how long.
                     mailbox_inboxes: vec![InboxRow { waiting: None, unread: 3, ..base.mailbox_inboxes[1].clone() }],
                     ..model()
