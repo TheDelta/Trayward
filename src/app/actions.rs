@@ -665,6 +665,7 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
                 "Pushes about agent sessions will carry what the agent wrote last. A reply can hold your code, file paths, project names and secrets the agent printed. Your push service gets it and keeps it, and your phone may show it on its lock screen.\n\nInclude the last reply?",
             );
             if p.away_reply || message(ask, MB_YESNO | MB_ICONWARNING) == IDYES {
+                let mut p = after_dialog(p);
                 p.away_reply = !p.away_reply;
                 set(p);
             }
