@@ -296,13 +296,18 @@ fn works_in_a_wezterm_pane() {
     let runtime = dir.at("run");
     std::fs::create_dir(&runtime).unwrap();
     set_mode(&runtime, 0o700);
-    let server = Command::new("wezterm-mux-server")
-        .arg("--daemonize")
+    // Not as a daemon: a server left without panes goes on running, so the test ends it itself.
+    let mut server = Command::new("wezterm-mux-server")
         .env("WEZTERM_CONFIG_FILE", &config)
         .env("XDG_RUNTIME_DIR", &runtime)
-        .status()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .unwrap();
-    assert!(server.success());
+    let _server = Ends(Box::new(move || {
+        let _ = server.kill();
+        let _ = server.wait();
+    }));
     for _ in 0..50 {
         if Path::new(&socket).exists() {
             break;
@@ -318,27 +323,6 @@ fn works_in_a_wezterm_pane() {
             .output()
             .unwrap()
     };
-    let _server = Ends(Box::new({
-        let runtime = runtime.clone();
-        let socket = socket.clone();
-        move || {
-            // The server ends with its last pane.
-            let list = Command::new("wezterm")
-                .args(["cli", "--no-auto-start", "list", "--format", "json"])
-                .env("WEZTERM_UNIX_SOCKET", &socket)
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .output();
-            let panes: Vec<serde_json::Value> =
-                list.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
-            for pane in panes.iter().filter_map(|p| p.get("pane_id")?.as_u64()) {
-                let _ = Command::new("wezterm")
-                    .args(["cli", "--no-auto-start", "kill-pane", "--pane-id", &pane.to_string()])
-                    .env("WEZTERM_UNIX_SOCKET", &socket)
-                    .env("XDG_RUNTIME_DIR", &runtime)
-                    .status();
-            }
-        }
-    }));
     works(Kind::WezTerm, TEXT, |mode, draft, n| {
         let log = dir.at(&format!("{n}.log"));
         let out = cli(&["spawn", "--new-window", "--", "python3", &fake, &log, mode, draft]);
