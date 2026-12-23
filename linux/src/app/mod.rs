@@ -226,6 +226,8 @@ struct App {
     /// Trayward's GNOME Shell extension runs: it can bring windows to the front too.
     shell: bool,
     started: Instant,
+    /// The first pass of the collector was taken in: what it finds was there before the start.
+    sessions_read: bool,
     /// The week whose summary is being counted (its Monday).
     week_pending: Option<i64>,
     /// When each kind of sound last played (the core's rules).
@@ -431,6 +433,7 @@ impl App {
             switch: parts.switch,
             shell: false,
             started: now,
+            sessions_read: false,
             week_pending: None,
             sounds: chimes::Gate::default(),
             push: None,
@@ -767,7 +770,10 @@ impl App {
         }
         // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
         self.read_at = Some(at);
-        self.announce(&before, conn);
+        // (The first pass may take longer than the quiet after the start.)
+        if std::mem::replace(&mut self.sessions_read, true) {
+            self.announce(&before, conn);
+        }
         self.read_at = None;
         self.send_away(Some(at));
         self.forges.set_folders(self.forge_folders());

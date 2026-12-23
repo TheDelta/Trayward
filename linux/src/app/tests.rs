@@ -59,6 +59,7 @@ impl Test {
         });
         // Long enough ago that what comes is news.
         app.started = Instant::now().checked_sub(alerts::STARTUP_QUIET * 2).unwrap();
+        app.sessions_read = true;
         app.changed = false;
         Some(Test {
             app,
