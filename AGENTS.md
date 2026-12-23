@@ -56,9 +56,10 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   one-time code from a QR code (each with a key of its own, revocable on its own, removed
   after 90 days unseen); nothing on the page changes anything on the PC, but for one thing the
   user switches on (off by default, `web/send.rs`): a phone they allow, after a PIN, may type a
-  line of text into a session that runs in a terminal and waits for a prompt, and, with a switch of
-  its own, answer the dialog such a session shows while it waits for the user (one-time options
-  only, `web/screen.rs`); every text and answer shows on the PC.
+  line of text into a session that runs in a terminal and waits for a prompt, stop the turn such a
+  session works on (Esc, only while the terminal shows a turn running), and, with a switch of its
+  own, answer the dialog such a session shows while it waits for the user (one-time options only,
+  `web/screen.rs`); every text and answer shows on the PC.
 - **The UI thread never blocks.** Window procedures turn messages into `Event`s that
   `App::handle` processes one at a time (`app/mod.rs`). Network, transcripts, disk sizes,
   WSL, VS Code's state and UI Automation run on background threads and post results
