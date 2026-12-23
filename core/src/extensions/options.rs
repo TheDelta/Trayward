@@ -215,8 +215,8 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{self as extensions, File};
     use super::*;
+    use crate::extensions::{self, File};
 
     const FILE: &str = r#"{"version":1,"id":"ci","label":"CI","options":[
         {"id":"runners","label":"Runners","description":"Whose","type":"choice","default":"auto",
