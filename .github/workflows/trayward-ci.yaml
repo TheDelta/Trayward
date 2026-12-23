@@ -76,7 +76,7 @@ jobs:
           echo "$needed"
           other=$(echo "$needed" | grep -vxE 'libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-x86-64\.so\.2|libdbus-1\.so\.3' | paste -sd' ' - || true)
           if [ -n "$other" ]; then
-            echo "::error::trayward-ci links $other, which isn't the same on every distribution"
+            echo "::error::trayward-ci links $other, which isn't the same on every distribution. Something in the add-on calls a part of the core that needs it (OpenSSL: a hash, HTTPS): do without that part"
             exit 1
           fi
 

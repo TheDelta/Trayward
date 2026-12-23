@@ -319,6 +319,16 @@ class Prepare(unittest.TestCase):
         )
         self.assertEqual(addon.group(1), version)
 
+    def test_one_rust_builds_everything_published(self):
+        rust = {
+            name: re.findall(
+                r'^  RUST: "([^"]+)"$', release.read(ROOT, f".github/workflows/{name}.yaml"), re.M
+            )
+            for name in ("release", "linux-packages", "trayward-ci")
+        }
+        self.assertEqual(len(rust["release"]), 1)
+        self.assertEqual(set(map(tuple, rust.values())), {tuple(rust["release"])}, rust)
+
     def test_the_first_release_may_keep_the_version(self):
         self.assertEqual(release.bump("0.1.0", "0.1.0", first=True), "0.1.0")
         self.assertEqual(release.bump("0.1.0", "1.0.0", first=True), "1.0.0")

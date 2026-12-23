@@ -9,7 +9,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
 - **SemVer** (settings, the command-line flags `--demo`, `--welcome` and `trayward-hook`, the hook
   entries in Claude Code's settings, where Trayward keeps its data and the names of its tokens in
   the credential store, `trayward:gitlab:<host>` and
-  `trayward:github:<host>`, which the add-on `trayward-ci` reads, are contracts;
+  `trayward:github:<host>`, which the add-on `trayward-ci` reads, are contracts, and so
+  are that add-on's own options and its `config.json`, as it has the app's version;
   a major version means one of them breaks). `trayward-terminal`, which Trayward starts itself
   with to look at a terminal, is not one: nothing else calls it.
 - **Single source:** `version` in `Cargo.toml`'s `[package]` (with `repository`, the
@@ -17,7 +18,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   window), and the exe carries it in its version information (Properties → Details:
   version, author, copyright, description), which `build.rs` writes from `Cargo.toml`'s
   `version`, `authors`, `description` and `repository` and `LICENSE`'s copyright line. `package.json` has no version (private, it would drift). `Cargo.lock`
-  follows it (`release.py` updates both).
+  follows it, and so do the add-on `trayward-ci`'s two (`release.py` updates them all).
 - **CHANGELOG.md** (Keep a Changelog's layout, generated, editable): Prepare release
   adds a line per pull request since the last tag (`scripts/changelog.py`, from the
   squash titles on `main`), sorted by type into emoji sections (⚠️ Breaking changes,
@@ -58,11 +59,12 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
      merged release pull request; other pull requests that touch the version publish
      nothing) that changed the version to that untagged one (the first release may
      keep it): builds `trayward.exe` on Windows (`--locked`, no cache) and the Linux
-     packages (`linux-packages.yaml`: `.deb` on Ubuntu 24.04, `.rpm` in Fedora 45), adds their
+     packages (`linux-packages.yaml`: `.deb` on Ubuntu 24.04, `.rpm` in Fedora 45) and the add-on
+     (`trayward-ci.yaml`, see "Add-ons" below), adds their
      SHA-256 sums, the licenses of the crates in it and a build provenance attestation, then `gh release create --target
-<sha>` creates the tag and the release from the changelog section with the exe and the packages.
-     The packages aren't a required check: when they fail, the release goes out with the exe
-     alone and says so in its summary (a broken recipe shouldn't hold back Windows). A release
+<sha>` creates the tag and the release from the changelog section with the exe, the packages and the add-on.
+     The packages and the add-on aren't required checks: when one fails, the release goes out without
+     it and says so in its summary (a broken recipe shouldn't hold back Windows). A release
      candidate's packages are named with `.` where Debian and rpm write `~` (`1.0.0.rc.1`):
      GitHub serves an asset's `~` as `.`, and the sums name what's downloaded.
      Notes are checked before anything is built or published (in "Is this a
@@ -82,8 +84,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
      (GitHub keeps one pending run per group, so a later push could cancel a waiting
      release); its build and publish jobs each queue in their own group, and only
      real releases reach them. The release exe is built with a pinned Rust (`RUST` in
-     `release.yaml`), the one toolchain input of the published exe; raise it by pull
-     request.
+     `release.yaml`, and the same in `linux-packages.yaml` and `trayward-ci.yaml`: a test holds
+     them equal), the one toolchain input of the published exe; raise it by pull request.
 - **Why it's built this way:** pushes, tags and pull requests made with the
   workflow's `GITHUB_TOKEN` don't start other workflows. So the tag is created in the
   same run that publishes, and Prepare release uses the **release bot**, a GitHub App
@@ -193,7 +195,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   - **`trayward-ci.yaml`** builds it for Windows and Linux, in CI (artifacts to try) and in a
     release: `trayward-ci.exe`, `trayward-ci-linux-x86_64`, `trayward-ci-SHA256SUMS.txt` and
     `trayward-ci-THIRD-PARTY-LICENSES.txt` (one for both, `licenses.py --addon`). As with the Linux
-    packages, its failure doesn't hold back a release, which then says it's missing.
+    packages, its failure doesn't hold back a release, whose notes then say it's missing (its users look there).
   - **One Linux program for every distribution**, not a package each: it may link only the C
     library and libdbus. The core can use OpenSSL, whose major version differs (Fedora 45 has 4,
     Ubuntu and Debian 3), so nothing in the add-on may call what needs it (hashes, HTTPS); the
@@ -271,8 +273,8 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   SHA. The ranges are `devEngines`: Node `^24`, and npm `^11 || ^12` (only a warning
   otherwise). CI uses the npm that comes with Node 24; npm 12 writes the same lockfile and
   knows `min-release-age` and `save-exact` too (checked with 12.2.0).
-- **Release supply chain:** a signed GitHub build attestation for `trayward.exe`
-  and the Linux packages (public repository), and their SHA-256 sums next to them.
+- **Release supply chain:** a signed GitHub build attestation for `trayward.exe`,
+  the Linux packages and the add-on `trayward-ci` (public repository), and their SHA-256 sums next to them.
 - **Rust lints** (`Cargo.toml` `[workspace.lints]`, both crates): Clippy's default set
   as warnings (errors in CI), plus `undocumented_unsafe_blocks`, `unwrap_used`,
   `expect_used`, `panic` (tests may: `clippy.toml`), `dbg_macro`, `todo`,
@@ -291,7 +293,7 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   (taiki-e/install-action, checksums); locally `cargo install --locked`. Its version
   follows the 3-day rule like everything else.
 - **Third-party licenses** (`scripts/licenses.py`): MIT and Apache-2.0 want their text
-  to go with every copy, and the release is one exe. So each release has
+  to go with every copy, and the app is one exe. So each release has
   `THIRD-PARTY-LICENSES.txt` next to it: the crates `Cargo.lock` pins for the Windows exe
   (those it's built from, not the ones only tests use) with the license files from their
   own sources, each different text once, and a line for Rust's standard library. It's
@@ -299,7 +301,9 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   every crate update). The README links to the latest one, Settings → About →
   **Licenses** to the one of the running version (`update::licenses_url`). The same
   script without `--out` is a check (`npm run check`, CI's "Rust dependencies"): a crate
-  that ships no license file fails it, and gets its text in the script's `EXTRA`.
+  that ships no license file fails it, and gets its text in the script's `EXTRA`. The Linux
+  packages have a file of their own inside (`--linux`), the add-on `trayward-ci` one next to it
+  (`--addon`).
 - **Ruff** (`ruff.toml`): F, E9, B, UP, SIM, DTZ, C90 (max complexity 10), S, I, A, C4,
   PIE, RET, PERF, RUF for the release scripts; `S310` (urlopen on GitHub's fixed API
   URL) ignored. **100 columns** for the scripts and docs (Ruff `line-length`, Prettier

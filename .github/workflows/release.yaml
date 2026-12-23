@@ -24,7 +24,8 @@ permissions:
   contents: read
 
 # The Rust that builds the published exe; raise it by pull request (CI tests the
-# newest stable and the oldest supported one)
+# newest stable and the oldest supported one). linux-packages.yaml and trayward-ci.yaml name
+# it too: a test holds the three equal
 env:
   RUST: "1.100.0"
 
@@ -182,7 +183,7 @@ jobs:
             cat linux/SHA256SUMS-linux.txt >> "$GITHUB_STEP_SUMMARY"
             echo "linux=true" >> "$GITHUB_OUTPUT"
           else
-            echo "⚠️ No Linux packages: the Linux packages job failed; this release has the exe only." >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ No Linux packages: their job failed (see it for why); this release is without them." >> "$GITHUB_STEP_SUMMARY"
             echo "linux=false" >> "$GITHUB_OUTPUT"
           fi
           if [ -d addon ]; then
@@ -190,7 +191,9 @@ jobs:
             cat addon/trayward-ci-SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
             echo "addon=true" >> "$GITHUB_OUTPUT"
           else
-            echo "⚠️ No add-on trayward-ci: its job failed; this release is without it." >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ No add-on trayward-ci: its job failed (see it for why); this release is without it." >> "$GITHUB_STEP_SUMMARY"
+            # On the release page too: the add-on's README sends its users there
+            printf '\n\n> [!NOTE]\n> This release is without the add-on trayward-ci: its build failed.\n' >> "$RUNNER_TEMP/notes.md"
             echo "addon=false" >> "$GITHUB_OUTPUT"
           fi
 

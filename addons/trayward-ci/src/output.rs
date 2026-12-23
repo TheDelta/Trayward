@@ -7,7 +7,7 @@ use crate::status::{Failure, Job, MAX_RUNNERS, Project, Runner, RunnerState, Sta
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use trayward_core::forge::Forge;
-use trayward_core::{extensions, os, timefmt};
+use trayward_core::{extensions, os, timefmt, transcripts};
 
 /// Most runners and projects listed; the rest is counted. With the headings, the lines for "more"
 /// and the two lines of a failed update it's the flyout's limit.
@@ -186,12 +186,10 @@ impl Notes {
     }
 }
 
-/// A short hash of `text` (FNV-1a), the same on every system and in every version. Its own, not the
-/// core's SHA-256: that is OpenSSL's on Linux, whose version differs between distributions, and one
-/// program is for all of them.
+/// A short hash of `text`, the same on every system and in every version. Not the core's SHA-256: that
+/// is OpenSSL's on Linux, whose version differs between distributions, and one program is for all of them.
 fn short_hash(text: &str) -> String {
-    let hash = text.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    format!("{hash:08x}")
+    format!("{:08x}", transcripts::fnv1a(text.bytes()) & 0xffff_ffff)
 }
 
 /// An extension's id for a host: `gitlab-gitlab-example-com`; a long one is cut, with a hash that
@@ -643,6 +641,9 @@ mod tests {
         let long = |end: &str| id(Forge::GitLab, &format!("{}.{end}", "a-long-name-of-a-server".repeat(3)));
         assert_ne!(long("one"), long("two"));
         assert!(long("one").len() <= extensions::MAX_NAME);
+        // Never another one for a host: its file and the user's picks are found by it
+        // cspell:disable-next-line
+        assert_eq!(long("one"), "gitlab-a-long-name-of-a-servera-5fb196f1");
     }
 
     #[test]

@@ -223,8 +223,8 @@ Nobody tags by hand:
    release candidate (below) or an exact version. It adds a line to `[Unreleased]`
    in `CHANGELOG.md` for every pull request merged since the last release (sorted
    into 🚀 Features, 🐛 Fixes, … by their titles, with authors and fixed issues),
-   sets the version in `Cargo.toml` and `Cargo.lock` (a final one also in the packages'
-   recipes, `packaging/`), and opens the pull request
+   sets the version in `Cargo.toml` and `Cargo.lock`, the app's and the add-on `trayward-ci`'s (a final
+   one also in the packages' recipes, `packaging/`), and opens the pull request
    "chore(release): v1.2.0" with the notes.
 2. Check the notes and squash merge. To change them, edit `CHANGELOG.md` on that
    branch: reword lines, add highlights at the top, and **describe breaking

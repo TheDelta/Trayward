@@ -491,7 +491,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
 
 - **SemVer:** settings, command-line flags (`--demo`, `--welcome`, `trayward-hook`), the hook
   entries, where Trayward keeps its data and the names of its tokens in the credential store
-  (`forge::token_target`, which `trayward-ci` reads) are contracts (`trayward-terminal` is not: only
+  (`forge::token_target`, which `trayward-ci` reads) are contracts, and so are the options and settings
+  file of `trayward-ci`, which has the app's version (`trayward-terminal` is not: only
   Trayward starts itself with it). The version in
   `Cargo.toml` is the only one; nobody tags by hand (Prepare release, then the merge
   publishes).
