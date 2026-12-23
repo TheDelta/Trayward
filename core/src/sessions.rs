@@ -7,8 +7,8 @@
 //! - Hook events (`hook.rs`). They arrive instantly, count subagents, and tell
 //!   a finished turn (`Stop`) apart from an interrupted one.
 //!
-//! Each source only overrides the state when its information is newer than the
-//! last change. Pure logic, no Win32, so it is unit-tested.
+//! The list only overrides the state when it's newer than the last change (`sync`); hook
+//! events are taken in the order they arrive (`apply`). Pure logic, no Win32, so it is unit-tested.
 
 use crate::hook::HookMessage;
 use crate::transcripts::{self, Stats, WatchKind, Watcher};

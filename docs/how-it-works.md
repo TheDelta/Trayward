@@ -56,7 +56,9 @@ Every 2 seconds (5 or 10 in the settings) a background thread reads the list of 
 Claude Code keeps in `~/.claude/sessions/<pid>.json`: session id, folder, and whether it is busy,
 waiting for you or idle (`shell` is idle too: a command started in the background still runs, the
 session's own or a subagent's; the flyout says "shell" with the background work, when the
-transcript shows no command of its own running). Sessions in WSL are read the same way from
+transcript shows no command of its own running). One that waits with the dialog of your own slash
+command open (`"waitingFor": "dialog open"`, e.g. `/config`) doesn't count as needing you; a few of
+Claude Code's own dialogs are listed the same way, and only show with Claude Code hooks on. Sessions in WSL are read the same way from
 `\\wsl.localhost\<distro>\home\<user>\.claude`, but only for distributions that are already running
 (`wsl --list --running`), since opening a stopped one would start it; whether their process still
 runs is checked in `/proc`. New distributions are looked for every 15 seconds, and `wsl` is asked

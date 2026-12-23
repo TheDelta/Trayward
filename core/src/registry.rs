@@ -1,6 +1,6 @@
 //! Reads Claude Code's own list of running sessions: one file per Claude Code
 //! process in `<config>/sessions/<pid>.json` with its session id, folder and
-//! state (`busy`, `waiting`, `idle`).
+//! state (`busy`, `waiting`, `idle`, `shell`).
 //!
 //! Sessions run on Windows (`~/.claude`) or inside WSL distributions
 //! (`\\wsl.localhost\<distro>\home\<user>\.claude`). Only distributions that
@@ -41,6 +41,9 @@ pub(crate) fn parse(v: &Value, distro: Option<&str>) -> Option<Listed> {
     if v["spare"] == Value::Bool(true) || v["kind"].as_str().is_some_and(|k| k != "interactive") {
         return None;
     }
+    // The user's own slash command (`/model`, `/config`) has its dialog open: Claude doesn't wait
+    // for them. (A few of Claude Code's own dialogs say so too; the hooks tell those apart.)
+    let own_dialog = v["status"] == "waiting" && v["waitingFor"] == "dialog open";
     Some(Listed {
         id: text("sessionId").filter(|id| crate::hook::valid_session_id(id))?,
         pid: u32::try_from(v["pid"].as_u64()?).ok()?,
@@ -48,7 +51,11 @@ pub(crate) fn parse(v: &Value, distro: Option<&str>) -> Option<Listed> {
         started: v["procStart"].as_str().and_then(|s| s.parse().ok()),
         cwd: text("cwd").unwrap_or_default(),
         name: text("name"),
-        state: ListedState::parse(v["status"].as_str().unwrap_or_default()),
+        state: if own_dialog {
+            ListedState::Unknown
+        } else {
+            ListedState::parse(v["status"].as_str().unwrap_or_default())
+        },
         shell: v["status"] == "shell",
         state_at_ms: v["statusUpdatedAt"].as_i64().or_else(|| v["updatedAt"].as_i64()).unwrap_or(0),
         entrypoint: text("entrypoint"),
@@ -160,6 +167,28 @@ mod tests {
         let shell = parse(&shell, None).unwrap();
         assert_eq!((shell.state, shell.shell), (ListedState::Idle, true));
         assert!(!l.shell);
+    }
+
+    /// A slash command's own dialog (`/model`) isn't Claude waiting for the user: no news.
+    #[test]
+    fn a_slash_commands_dialog_is_no_news() {
+        let v = json!({
+            "pid": 7, "sessionId": "b", "kind": "interactive", "status": "waiting", "waitingFor": "dialog open",
+            "statusUpdatedAt": 5
+        });
+        let mut l = parse(&v, None).unwrap();
+        assert_eq!(l.state, ListedState::Unknown);
+        // A turn that finished stays done, through the dialog and after it.
+        let mut sessions = crate::sessions::Sessions::default();
+        let status = |s: &crate::sessions::Sessions| s.get("b").map(|s| s.status);
+        for (state, at) in [(ListedState::Busy, 1), (ListedState::Idle, 2)] {
+            sessions.sync(&[Listed { state, state_at_ms: at, ..l.clone() }], at);
+        }
+        assert_eq!(status(&sessions), Some(crate::sessions::Status::Done));
+        sessions.sync(&[l.clone()], 6);
+        (l.state, l.state_at_ms) = (ListedState::Idle, 9);
+        sessions.sync(&[l], 9);
+        assert_eq!(status(&sessions), Some(crate::sessions::Status::Done));
     }
 
     #[test]
