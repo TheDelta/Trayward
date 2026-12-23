@@ -18,8 +18,6 @@ const PUSH_FORM_H: f32 = 198.0;
 
 /// The daily budget's card while its days' budgets are edited.
 const DAY_BUDGETS_FORM_H: f32 = 150.0;
-/// Monday 2026-11-09, noon UTC: for weekday names.
-const A_MONDAY: i64 = 1_794_225_600;
 
 /// Away mode's own time, edited in its card: the minutes in a field, Save and Cancel.
 pub(super) fn away_minutes_form(l: &mut Layout, y: f32, minutes: u32) -> Result<f32> {
@@ -49,11 +47,6 @@ pub(super) fn away_minutes_form(l: &mut Layout, y: f32, minutes: u32) -> Result<
     bx += l.button(bx, false, cy, "Save", true, Action::SaveForm)? + BUTTON_SPACE;
     l.button(bx, false, cy, "Cancel", false, Action::CancelForm)?;
     Ok(CARD_H + GAP)
-}
-
-/// The weekdays' short names, Monday first, in the current language.
-fn weekday_names() -> [String; 7] {
-    std::array::from_fn(|d| crate::timefmt::weekday(A_MONDAY + d as i64 * 86_400))
 }
 
 /// The daily budget's card: Adaptive or Even, and Edit for the days' own budgets.
@@ -207,7 +200,7 @@ pub(super) fn day_budgets_form(
     let ry = y + 52.0;
     let gap = 10.0;
     let field_w = (cw - 6.0 * gap) / 7.0;
-    for (d, name) in weekday_names().iter().enumerate() {
+    for (d, name) in crate::timefmt::weekday_names().iter().enumerate() {
         let fx = cx + d as f32 * (field_w + gap);
         let text = budgets.and_then(|b| b[d]).map(|v| v.to_string()).unwrap_or_default();
         // An empty field shows what the day gets this week.

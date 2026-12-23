@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use trayward_core::stats_text::Change;
 use windows::core::Result;
 
-use super::{A_MONDAY, Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
+use super::{Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
 
 /// What kind of control an area that does `action` is, for screen readers (rows of a
 /// list say so where they're laid out).
@@ -393,9 +393,10 @@ impl Ui<'_> {
         let cell = mouse.map(|(mx, my)| {
             ((((my - y) / (cell_h + gap)) as usize).min(6), (((mx - x - label_w) / (cell_w + gap)) as usize).min(23))
         });
-        for (d, row) in heat.iter().enumerate().take(7) {
+        let days = timefmt::weekday_names();
+        for (d, (row, day)) in heat.iter().zip(&days).enumerate() {
             let cy = y + d as f32 * (cell_h + gap);
-            let name = self.text(&timefmt::weekday(A_MONDAY + d as i64 * DAY), 11.0, false, None)?;
+            let name = self.text(day, 11.0, false, None)?;
             c.text(&name, x, cy + (cell_h - name.height) / 2.0, self.pal.text_dim);
             for (hr, &v) in row.iter().enumerate() {
                 let cx = x + label_w + hr as f32 * (cell_w + gap);
@@ -417,7 +418,7 @@ impl Ui<'_> {
         if let Some((d, hr)) = cell {
             // The grid is 7 × 24 by the core's making; anything else counts as nothing.
             let v = heat.get(d).and_then(|row| row.get(hr)).copied().unwrap_or(0);
-            let day = timefmt::weekday(A_MONDAY + d as i64 * DAY);
+            let day = days.get(d).map_or("", String::as_str);
             let cx = x + label_w + hr as f32 * (cell_w + gap) + cell_w / 2.0;
             let what = match v {
                 0 => t("Nothing").to_string(),

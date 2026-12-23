@@ -110,6 +110,16 @@ pub fn weekday(unix: i64) -> String {
     local_time(unix, true).split_whitespace().next().unwrap_or_default().to_string()
 }
 
+/// The weekdays' short names, Monday first, in the user's language.
+pub fn weekday_names() -> [String; 7] {
+    // Monday 2026-11-09 at noon, on the local clock (noon in UTC is the next day east of UTC+12).
+    const A_MONDAY: i64 = 1_794_225_600;
+    std::array::from_fn(|day| {
+        let noon = A_MONDAY + day as i64 * 86_400;
+        weekday(noon - utc_offset(noon))
+    })
+}
+
 /// UTC time as RFC 3339, e.g. `2026-11-12T03:15:00Z`.
 pub fn rfc3339(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
@@ -195,6 +205,15 @@ mod tests {
         assert_eq!(countdown(61), "2m");
         assert_eq!(countdown(3600 + 5 * 60), "1h 05m");
         assert_eq!(countdown(2 * 86_400 + 3 * 3600), "2d 3h");
+    }
+
+    #[test]
+    fn names_the_weekdays_from_monday() {
+        let names = weekday_names();
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 7);
+        // 2026-11-11 was a Wednesday, whatever this PC's time zone.
+        let noon = 1_794_398_400;
+        assert_eq!(names[2], weekday(noon - utc_offset(noon)));
     }
 
     #[test]

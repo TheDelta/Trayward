@@ -132,8 +132,6 @@ const DOWNLOAD: char = '\u{E896}';
 const COPY: char = '\u{E8C8}';
 const CHECK: char = '\u{E73E}';
 const EYE: char = '\u{E890}';
-/// Monday 2026-11-09, noon UTC: for weekday names.
-const A_MONDAY: i64 = 1_794_225_600;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -1292,7 +1290,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
     /// Thursday 2026-11-12, 14:30 UTC: "now" for every page, so nothing depends on the clock.
-    const NOW: i64 = A_MONDAY + 3 * DAY + 2 * HOUR + 1800;
+    const NOW: i64 = 1_794_493_800;
 
     /// Eleven open sessions (more than the navigation lists), the demo's weekly limit readings.
     fn model(dark: bool) -> Model {
