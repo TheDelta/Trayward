@@ -36,6 +36,7 @@ pub(super) fn away_minutes_form(l: &mut Layout, y: f32, minutes: u32) -> Result<
         c.stroke_round_rect(bx + 0.5, by + 0.5, field_w - 1.0, FIELD_H - 1.0, 4.0, 1.0, l.pal.divider.with_alpha(2.5));
     }
     let line = 18.0;
+    l.field_at.push(l.hits.len());
     l.fields.push(crate::edit::Want {
         id: Field::AwayMinutes,
         rect: (bx + 9.0, cy - line / 2.0, field_w - 18.0, line),

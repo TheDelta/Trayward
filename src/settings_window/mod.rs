@@ -465,14 +465,15 @@ enum Stop {
 /// The settings' Tab order: the areas in layout order, each text field at its
 /// place among them (`fields`: before which hit). With a list open (its options
 /// from `top`), only its options. With `tab`, of the sidebar's pages only the
-/// one shown, so Tab goes from it into the page; Up and Down go through them all.
+/// one shown, so Tab goes from it into the page; Up and Down go through them all, and pass the
+/// text fields by.
 fn stops(hits: &[Hit], fields: &[(usize, Field)], top: Option<usize>, page: usize, tab: bool) -> Vec<Stop> {
     if let Some(top) = top {
         return (top..hits.len()).map(Stop::Hit).collect();
     }
     let mut out = Vec::new();
     for i in 0..=hits.len() {
-        out.extend(fields.iter().filter(|(at, _)| *at == i).map(|(_, id)| Stop::Field(*id)));
+        out.extend(fields.iter().filter(|(at, _)| tab && *at == i).map(|(_, id)| Stop::Field(*id)));
         let other_page = |h: &Hit| matches!(h.action, Action::Page(p) if p != page);
         // What only shows something (a log's entry): the keyboard passes it by.
         if hits.get(i).is_some_and(|h| !(tab && other_page(h)) && h.desc.kind != hits::Kind::Info) {
@@ -1131,20 +1132,34 @@ mod tests {
     #[test]
     fn tab_goes_through_the_areas_and_the_text_fields_in_their_order() {
         let m = model();
+        // Every form's fields have their place in the order.
+        let forms = [
+            (page::MQTT, Form::Broker { tls: false }),
+            (page::AWAY, Form::Push { service: crate::push::Service::Ntfy }),
+            (page::AWAY, Form::AwayMinutes),
+            (page::LIMITS, Form::DayBudgets),
+            (page::WEB, Form::WebPort),
+            (page::WEB, Form::WebPin),
+        ];
+        for (page, form) in forms {
+            let drawn = render(None, &m, page, None, Some(form), None, None).unwrap();
+            assert!(!drawn.fields.is_empty(), "{form:?}");
+            assert_eq!(drawn.field_at.len(), drawn.fields.len(), "{form:?}");
+        }
         let drawn = render(None, &m, page::MQTT, None, Some(Form::Broker { tls: false }), None, None).unwrap();
         let fields: Vec<_> = drawn.field_at.iter().copied().zip(drawn.fields.iter().map(|f| f.id)).collect();
         assert!(!fields.is_empty());
         let all = stops(&drawn.hits, &fields, None, page::MQTT, false);
         let tab = stops(&drawn.hits, &fields, None, page::MQTT, true);
-        // Every area and every field, once.
-        assert_eq!(all.len(), drawn.hits.len() + fields.len());
+        // Up and Down: every area once, no field.
+        assert_eq!(all.len(), drawn.hits.len());
         // Each field between the areas laid out before and after it.
         for (at, id) in &fields {
-            let pos = all.iter().position(|s| *s == Stop::Field(*id)).unwrap();
+            let pos = tab.iter().position(|s| *s == Stop::Field(*id)).unwrap();
             if *at > 0 {
-                assert!(all[..pos].contains(&Stop::Hit(at - 1)), "{id:?}");
+                assert!(tab[..pos].contains(&Stop::Hit(at - 1)), "{id:?}");
             }
-            assert!(!all[..pos].contains(&Stop::Hit(*at)), "{id:?}");
+            assert!(!tab[..pos].contains(&Stop::Hit(*at)), "{id:?}");
         }
         // Tab: of the sidebar's pages only the one shown.
         let pages = |s: &[Stop]| {
