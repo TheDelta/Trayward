@@ -46,7 +46,7 @@ the few the theme has: the text next to them says the rest.
 - [Mailbox](#mailbox-page): mail between sessions in a shared folder
 - [Web companion](#web-companion-page): your sessions on your phone, over your local network
 - [Custom extensions](#custom-extensions-page): what your own programs report
-- [About](#about-page): the update check
+- [About](#about-page): the update check, where the exe is, the log
 
 ## General page
 
@@ -204,8 +204,9 @@ timer.
 Also lists Claude Code's sessions in WSL, in distributions that are already running (Trayward never
 starts one, and leaves one without sessions alone long enough for WSL to stop it), and includes
 them in the statistics. On by default. Switch it off if you don't use Claude Code in WSL. The first
-session in a distribution can take up to 30 seconds to show. Sessions in a WSL terminal can't be
-switched to; in VS Code they can.
+session in a distribution can take up to 30 seconds to show. A session in a WSL
+terminal is switched to through the console on Windows that shows it; one that no console shows (over
+ssh, in WSLg, or in a terminal of VS Code's WSL window outside tmux) can't be.
 
 ### Keep statistics
 
@@ -484,8 +485,8 @@ that shows what the session's agent writes, as it writes it, a second or so late
 - **What it waits for:** while the session needs you, a yellow banner on top says what (the
   notification Claude Code sent, e.g. "Claude needs your permission to use Bash", with
   [Claude Code hooks](#claude-code-hooks) on) and the tool call it waits on. **Go to session** brings
-  you to its VS Code window or terminal, where you answer it. For a session in a terminal on
-  Windows, the banner also shows the dialog as its terminal shows it (the command, the file, the
+  you to its VS Code window or terminal, where you answer it. For a session in a terminal, on
+  Windows or in WSL, the banner also shows the dialog as its terminal shows it (the command, the file, the
   question: what a click approves) and its options as buttons, read from the terminal: a
   permission's one-time **Yes** and **No**, a question's own options (others, such as "Yes, and
   don't ask again", stay in the terminal). A click presses the option's number there, if the same

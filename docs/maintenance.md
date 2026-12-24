@@ -275,7 +275,7 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   knows `min-release-age` and `save-exact` too (checked with 12.2.0).
 - **Release supply chain:** a signed GitHub build attestation for `trayward.exe`,
   the Linux packages and the add-on `trayward-ci` (public repository), and their SHA-256 sums next to them.
-- **Rust lints** (`Cargo.toml` `[workspace.lints]`, both crates): Clippy's default set
+- **Rust lints** (`Cargo.toml` `[workspace.lints]`, all three crates): Clippy's default set
   as warnings (errors in CI), plus `undocumented_unsafe_blocks`, `unwrap_used`,
   `expect_used`, `panic` (tests may: `clippy.toml`), `dbg_macro`, `todo`,
   `unimplemented`, `print_stdout`, `print_stderr` and `allow_attributes_without_reason`;
@@ -326,7 +326,7 @@ false` on every checkout that doesn't push; top-level `permissions` minimal,
   again under coverage.py and uploads `coverage-python` (Cobertura XML) for it too, and the
   web companion's page's tests under Node's runner (`coverage-js`, lcov with relative paths).
   "Core on Linux" measures the core and the Linux app the same way (`coverage-rust-linux`), and
-  the SonarQube job passes both Rust reports. **Coverage** aims at 80 % overall, Sonar's bar for
+  the SonarQube job passes all three Rust reports (Windows, Linux, the add-on's). **Coverage** aims at 80 % overall, Sonar's bar for
   new code: the windows are laid out and drawn in tests into memory (`gfx::testing::offscreen`,
   no window), and the Linux app's D-Bus parts run on a bus its tests start (`linux/src/test_bus.rs`,
   `dbus-daemon` with stand-ins for the tray, notifications, KWin, the idle monitor). Left out of

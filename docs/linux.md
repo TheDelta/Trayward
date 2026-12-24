@@ -141,8 +141,9 @@ Each was tried on Fedora 45, Arch, Debian 13 and Ubuntu 24.04: built, installed,
 release attaches the `.rpm` and `.deb` CI builds from them (`.github/workflows/linux-packages.yaml`);
 none is in a package repository yet (see the [roadmap](../ROADMAP.md)).
 
-Run it from a terminal the first time: if no tray is there yet, it says so (and shows the
-icon as soon as one comes). `trayward --demo` shows made-up data and reads nothing of yours.
+If nothing shows it 20 seconds after the start (no tray, or GNOME without the extension), it says so
+in a notification, and the icon shows as soon as a tray comes. Starting it again from the app menu
+opens its settings. `trayward --demo` shows made-up data and reads nothing of yours.
 Quit it from its menu, or with Ctrl+C in the terminal: either way it saves what it keeps.
 
 Turn on **Start at login** in its menu to keep it: that writes
@@ -371,7 +372,9 @@ day, GitHub for a newer Trayward:
 **A newer version** shows in the flyout, the tooltip and the menu, and once in a notification, whose
 click opens its page on GitHub. Nothing is downloaded or installed: that stays with your package
 manager or the package on that page. **Skip this version** hides it until a newer one is out (the
-menu still has it). **Check for updates** on the General page switches the check off and says how it
+menu still has it). After an update, quit
+Trayward from its menu and start it again: the one that runs stays the old one until then (on GNOME, log
+out and in for a new extension). **Check for updates** on the General page switches the check off and says how it
 stands; **Check now** asks at once.
 
 **Behind a proxy**, Trayward goes through the one your environment names, as curl and Claude Code
@@ -412,7 +415,8 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 
 1. In the menu, turn **Claude Code hooks** off (removes them from `~/.claude/settings.json`)
    and **Start at login** off (removes `~/.config/autostart/trayward.desktop`).
-2. Quit Trayward from its menu and remove it:
+2. Quit Trayward from its menu and remove it (removed before step 1, Claude Code's hooks still name
+   it: delete the entries with `trayward-hook` in `~/.claude/settings.json`):
 
    ```sh
    sudo dnf remove trayward trayward-gnome-shell-extension      # Fedora
@@ -441,6 +445,9 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 - **Typing from the phone** into a session in another terminal than tmux, GNU screen, kitty and
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
-- **The log file** (Settings → About → Log on Windows).
+- **The log file** (Settings → About → Log on Windows), and an About page.
+- **In the list:** hiding a session, pinning one, and marking one as seen without switching to it.
+- **Settings** Windows has and Linux doesn't: switching **Session details** off, the weekly bar's
+  **Budgets** style, the system monitor's graphs, merge requests in bubbles only.
 
 What comes when is in the [roadmap](../ROADMAP.md).

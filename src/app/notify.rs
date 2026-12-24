@@ -226,10 +226,7 @@ impl App {
         let mut bubble = None;
         // Each change goes to the phone and to MQTT; the bubble shows the most urgent.
         for (s, status) in changed {
-            let headline = match status {
-                Status::NeedsInput => i18n::f("{0} in {1} needs you", &[&name, &s.project()]),
-                _ => i18n::f("{0} in {1} is done", &[&name, &s.project()]),
-            };
+            let headline = crate::sessions::agent_headline(name, s.project(), status);
             // Codex's and Copilot's readers don't keep what their agent wrote: no reply.
             self.push_away(&headline, Away::of(status), None);
             let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
@@ -479,14 +476,12 @@ impl App {
         };
         self.cache_warned.insert(id.clone(), expires);
         let Some(s) = self.sessions.get(&id) else { return };
-        let name = s.display_name();
-        let minutes = ((expires - now()) + 59) / 60;
         let model = bubble::Model {
             dark: self.dark,
             session_id: id.clone(),
             status: s.status,
             urgent: true,
-            headline: i18n::f("{0}: cache expires in {1}m", &[&name, &minutes]),
+            headline: crate::sessions::cache_headline(s, expires, now()),
             detail: s.description().unwrap_or_default().to_string(),
             badge: None,
         };

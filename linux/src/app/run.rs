@@ -5,7 +5,7 @@
 use super::{
     App, Arc, AtomicBool, AtomicU64, Duration, Event, Forges, Instant, Item, LocalConnection, Mutex, Ordering, Parts,
     PathBuf, Prefs, Readers, Receiver, RequestNameReply, Sender, VERSION, VIEW_EVERY, autostart, channel, codex,
-    collector, copilot, demo, f, files, forge, jobs, mqtt, os, say, signals, store, switch, t, update, usage,
+    collector, copilot, demo, f, files, forge, jobs, launch, mqtt, os, say, signals, store, switch, t, update, usage,
     vscode_state, web,
 };
 
@@ -109,6 +109,10 @@ impl Readers {
     }
 }
 
+/// How long after the start a tray, or the GNOME extension, may take to come (at login, the desktop
+/// starts them at the same time) before a notification says that nothing shows Trayward.
+const SHOWN_BY: Duration = Duration::from_secs(20);
+
 /// Runs the app; the exit code.
 pub fn main() -> i32 {
     // The version, for a bug report: the windows have no About page.
@@ -138,7 +142,17 @@ fn run(demo: bool) -> Result<(), String> {
     let name = if demo { DEMO_BUS_NAME } else { BUS_NAME };
     match conn.request_name(name, false, false, true).map_err(|e| e.to_string())? {
         RequestNameReply::PrimaryOwner => {}
-        _ => return Err(t("Trayward is running already.").to_string()),
+        // Started again (from the applications' list): its settings open, so there's a way to it
+        // also where nothing shows it.
+        _ => match windows_program() {
+            Some(windows) => {
+                say(t("Trayward is running already."));
+                let args: &[&str] = if demo { &["settings", "--demo"] } else { &["settings"] };
+                launch(&windows, args);
+                return Ok(());
+            }
+            None => return Err(t("Trayward is running already.").to_string()),
+        },
     }
     // Only now: a second demo would otherwise replace the running one's files.
     if demo {
@@ -257,6 +271,7 @@ impl App {
 
     /// The loop: D-Bus calls, the menu's clicks, the readers' results, the timers.
     fn run(&mut self, conn: &LocalConnection, item: &Item, received: &Receiver<Event>) -> Result<(), String> {
+        let mut hint = true;
         while !self.quit && !signals::stopping() {
             conn.process(Duration::from_millis(250)).map_err(|e| e.to_string())?;
             while conn.process(Duration::ZERO).map_err(|e| e.to_string())? {}
@@ -264,6 +279,13 @@ impl App {
             if self.shell != item.shell() {
                 self.shell = item.shell();
                 self.changed = true;
+            }
+            // Said where it's read: at login, nobody sees what it writes to a terminal.
+            if hint && self.started.elapsed() >= SHOWN_BY {
+                hint = false;
+                if !item.shown() {
+                    self.say_hidden(conn);
+                }
             }
             for action in item.clicks() {
                 self.act(action);

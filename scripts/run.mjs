@@ -8,7 +8,8 @@
 // Stopping is the same as Exit in its menu: its hidden control window is asked to close, and it
 // saves its state. (taskkill without /F doesn't reach that window: it would wait for nothing.)
 // In WSL it does the same with Windows' own tools: cargo and the exe run on Windows, through
-// Windows PowerShell. Elsewhere (Linux, macOS) Trayward can't run, and it says so.
+// Windows PowerShell. Elsewhere it says that this is the Windows app, and
+// how to build the Linux one.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";

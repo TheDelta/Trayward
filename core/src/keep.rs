@@ -271,44 +271,55 @@ pub fn store(source: &Source, id: &str, written: i64, saving: &Saving) -> bool {
         agent_files: saving.agents.iter().map(|(f, _)| f).collect(),
     };
     let placed = (|| {
-        let json = serde_json::to_vec(&keeping).ok()?;
+        let json = serde_json::to_vec(&keeping)?;
         let _writing = writing();
         // Switched off (and everything deleted) since, or a later version's file.
         if !enabled() || newer(&target) {
-            return None;
+            return Ok(false);
         }
-        std::fs::create_dir_all(target.parent()?).ok()?;
+        if let Some(folder) = target.parent() {
+            crate::os::create_private_dir(folder)?;
+        }
         // Written next to it first, so a half-written file never counts. Each write has a
         // name of its own: the statistics and `keep_all` may save a session at the same time.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = target.with_extension(format!("{}-{n}.tmp", std::process::id()));
-        let placed = (|| {
-            std::fs::write(&tmp, json).ok()?;
-            let file = std::fs::File::options().write(true).open(&tmp).ok()?;
-            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(written.max(0) as u64)).ok()?;
-            // On disk before it replaces the old one: a power cut right after the rename must not
-            // leave an empty file, which can't be made again once the transcript is gone.
-            file.sync_all().ok()?;
-            drop(file);
-            // Windows refuses to replace a file for a moment while another replace of it is under
-            // way, or a virus scanner or the indexer looks at it: tried again a few times.
-            (0..RENAME_TRIES).find_map(|n| {
-                if n > 0 {
-                    std::thread::sleep(RENAME_GAP);
-                }
-                std::fs::rename(&tmp, &target).ok()
-            })
-        })();
-        if placed.is_none() {
+        place(&json, &tmp, &target, written).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        }
-        placed
+        })?;
+        Ok(true)
     })();
-    if placed.is_some() {
+    // The kind only: the error's own text could hold a project's folder.
+    let why = placed.as_ref().err().map(|e: &std::io::Error| format!("couldn't be saved: {}", e.kind()));
+    crate::log::state("kept statistics", why.as_deref());
+    let placed = placed.unwrap_or(false);
+    if placed {
         cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&target);
     }
-    placed.is_some()
+    placed
+}
+
+/// Writes `json` to `tmp`, dated as the session was `written`, and moves it over `target`.
+fn place(json: &[u8], tmp: &std::path::Path, target: &std::path::Path, written: i64) -> std::io::Result<()> {
+    let mut file = crate::os::create_private(tmp)?;
+    std::io::Write::write_all(&mut file, json)?;
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(written.max(0) as u64))?;
+    // On disk before it replaces the old one: a power cut right after the rename must not
+    // leave an empty file, which can't be made again once the transcript is gone.
+    file.sync_all()?;
+    drop(file);
+    // Windows refuses to replace a file for a moment while another replace of it is under
+    // way, or a virus scanner or the indexer looks at it: tried again a few times.
+    let mut moved = std::fs::rename(tmp, target);
+    for _ in 1..RENAME_TRIES {
+        if moved.is_ok() {
+            break;
+        }
+        std::thread::sleep(RENAME_GAP);
+        moved = std::fs::rename(tmp, target);
+    }
+    moved
 }
 
 /// Saves the statistics of every session that changed since it was last kept

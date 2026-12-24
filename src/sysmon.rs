@@ -98,11 +98,11 @@ impl trayward_core::sysmon::Sampler for Sampler {
             let now = cpu_times();
             out.cpu = self.cpu.zip(now).and_then(|(a, b)| busy_percent(a, b));
             self.cpu = now;
-            log_reading("monitor (CPU)", now.is_some());
+            log_reading(CPU_LOG, now.is_some());
         }
         if bits & RAM != 0 {
             let memory = memory();
-            log_reading("monitor (memory)", memory.is_some());
+            log_reading(MEMORY_LOG, memory.is_some());
             if let Some((used, total)) = memory {
                 out.ram = Some((used / total * 100.0) as f32);
                 out.ram_bytes = Some((used, total));
@@ -110,7 +110,7 @@ impl trayward_core::sysmon::Sampler for Sampler {
         }
         if bits & NET != 0 {
             let adapters = net_bytes();
-            log_reading("monitor (network)", adapters.is_some());
+            log_reading(NETWORK_LOG, adapters.is_some());
             if let Some(adapters) = adapters {
                 let now = Instant::now();
                 if let Some((then, before)) = &self.net {
@@ -137,12 +137,12 @@ impl trayward_core::sysmon::Sampler for Sampler {
             q.collect();
             if bits & DISK != 0 {
                 out.disk = q.disk_busy();
-                log_reading("monitor (disk counters)", out.disk.is_some());
+                log_reading(DISK_LOG, out.disk.is_some());
                 (out.disk_read, out.disk_write) = q.disk_rates();
             }
             if bits & GPU != 0 {
                 out.gpu = q.gpu_busy();
-                log_reading("monitor (GPU counters)", out.gpu.is_some());
+                log_reading(GPU_LOG, out.gpu.is_some());
                 let cards = self.cards.get_or_insert_with(video_cards);
                 out.vram = q.vram().and_then(|items| main_vram(&items, cards));
             }
@@ -150,6 +150,21 @@ impl trayward_core::sysmon::Sampler for Sampler {
             self.pdh = None;
         }
         out
+    }
+}
+
+/// The readings' names in the log.
+const CPU_LOG: &str = "monitor (CPU)";
+const MEMORY_LOG: &str = "monitor (memory)";
+const NETWORK_LOG: &str = "monitor (network)";
+const DISK_LOG: &str = "monitor (disk counters)";
+const GPU_LOG: &str = "monitor (GPU counters)";
+
+/// The values that aren't in `bits` were switched off: in the log they neither fail nor work.
+pub fn forget_off(bits: u8) {
+    let areas = [(CPU, CPU_LOG), (RAM, MEMORY_LOG), (NET, NETWORK_LOG), (DISK, DISK_LOG), (GPU, GPU_LOG)];
+    for (_, area) in areas.iter().filter(|(bit, _)| bits & bit == 0) {
+        trayward_core::log::forget(area);
     }
 }
 

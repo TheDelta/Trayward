@@ -639,6 +639,16 @@ fn phones_type_only_where_the_desktop_says_how_long_the_pc_is_idle() {
     assert!(offered(&t));
 }
 
+/// Nothing shows it (GNOME without its extension): a notification says how to get it shown, even with
+/// notifications switched off.
+#[test]
+fn says_when_nothing_shows_it() {
+    let Some(mut t) = Test::new(Prefs { notifications: false, ..Prefs::default() }) else { return };
+    t.app.say_hidden(&t.conn);
+    let shown = t.shown(1);
+    assert!(shown[0].contains("nothing shows it yet") && shown[0].contains("gnome-extensions enable"), "{shown:?}");
+}
+
 #[test]
 fn a_phones_job_that_cant_be_done_is_refused_and_said() {
     let Some(mut t) = Test::new(Prefs { web_send: true, ..Prefs::default() }) else { return };

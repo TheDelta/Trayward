@@ -118,7 +118,10 @@ fn project_page(url: &str) -> bool {
 /// Whether a release found earlier (and kept in the state file) is still worth telling
 /// about: newer than `current`, the app's version, and still a page of this project.
 pub fn still_newer(r: &Release, current: &str) -> bool {
-    project_page(&r.url) && matches!((version(&r.version), version(current)), (Some(new), Some(now)) if new > now)
+    // A pre-release (`0.5.0-rc.1`) is older than the version it's for.
+    let (now, before) = current.split_once('-').map_or((current, false), |(now, _)| (now, true));
+    project_page(&r.url)
+        && matches!((version(&r.version), version(now)), (Some(new), Some(now)) if new > now || (before && new == now))
 }
 
 /// The release in GitHub's answer for the latest release, if it's newer than
@@ -222,6 +225,9 @@ mod tests {
         let r = |v: &str, url: &str| Release { version: v.into(), url: url.into() };
         let page = format!("{REPO_URL}/releases/tag/v0.3.0");
         assert!(still_newer(&r("0.3.0", &page), "0.2.0"));
+        // A release candidate hears of its release and later ones, not of the one before.
+        assert!(still_newer(&r("0.3.0", &page), "0.3.0-rc.1") && still_newer(&r("0.3.1", &page), "0.3.0-rc.1"));
+        assert!(!still_newer(&r("0.2.9", &page), "0.3.0-rc.1") && !still_newer(&r("0.3.0", &page), "0.3.0"));
         assert!(still_newer(&r("0.3.0", &page.to_ascii_lowercase()), "0.2.0"));
         // Updated meanwhile: this version is that one, or newer.
         assert!(!still_newer(&r("0.3.0", &page), "0.3.0"));

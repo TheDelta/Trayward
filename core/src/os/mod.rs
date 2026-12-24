@@ -409,15 +409,45 @@ fn runnable(path: &std::path::Path) -> bool {
 
 /// Writes a file whole: to `temp` beside it first, then renamed over the old one, so nobody reads
 /// half of it. It's on disk before that: a power cut right after the rename must not leave an
-/// empty file.
+/// empty file. On Unix it can be read as the old one could; a new one only by the user.
 pub fn replace_file(path: &std::path::Path, temp: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let written = std::fs::File::create(temp).and_then(|mut f| {
+    let written = create_private(temp).and_then(|mut f| {
+        #[cfg(unix)]
+        if let Ok(old) = std::fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
         std::io::Write::write_all(&mut f, bytes)?;
         f.sync_all()
     });
     written.and_then(|()| std::fs::rename(temp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(temp);
     })
+}
+
+/// Creates (or empties) a file that on Unix only the user can read. (On Windows a file is as its
+/// folder says: the user's own, in their profile.)
+pub fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = options.mode(0o600).open(path)?;
+        // One left there by an interrupted write has the mode it had.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    options.open(path)
+}
+
+/// Creates a folder and those above it that aren't there: on Unix, only the user's.
+pub fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut dir = std::fs::DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(path)
 }
 
 /// Bytes as lowercase hex digits, two to a byte (a hash, a random name).
@@ -429,6 +459,29 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    /// A file that isn't for everyone (Claude Code's settings can hold a key) stays so.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_is_read_by_who_could_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("trayward-replace-{}", std::process::id()));
+        create_private_dir(&dir).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        let (path, temp) = (dir.join("a.json"), dir.join("a.tmp"));
+        replace_file(&path, &temp, b"1").unwrap();
+        assert_eq!(mode(&path), 0o600, "a new one");
+        for kept in [0o600, 0o640, 0o644] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(kept)).unwrap();
+            // Left behind by an interrupted write, readable by all.
+            std::fs::write(&temp, b"old").unwrap();
+            replace_file(&path, &temp, b"2").unwrap();
+            assert_eq!((mode(&path), std::fs::read(&path).unwrap()), (kept, b"2".to_vec()));
+        }
+        assert!(!temp.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn writes_bytes_as_hex() {

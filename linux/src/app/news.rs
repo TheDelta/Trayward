@@ -3,7 +3,7 @@
 
 use super::{
     Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Release, Sound, Source, Status,
-    VERSION, alerts, away, codex, demo, f, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
+    VERSION, alerts, away, codex, demo, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
 };
 
 impl App {
@@ -25,11 +25,7 @@ impl App {
         let news = changed
             .into_iter()
             .map(|(s, status)| News {
-                headline: if status == Status::NeedsInput {
-                    f("{0} in {1} needs you", &[&name, &s.project()])
-                } else {
-                    f("{0} in {1} is done", &[&name, &s.project()])
-                },
+                headline: sessions::agent_headline(name, s.project(), status),
                 body: s.title.clone(),
                 status,
                 name: Some(format!("{name} · {}", s.project())),
@@ -96,10 +92,9 @@ impl App {
         let at = os::now_ms();
         let waiting = self.shown().filter(|s| s.status == Status::NeedsInput || s.finished(at));
         let Some((s, expires)) = sessions::cache_due(waiting, &self.cache_warned, now()) else { return };
-        let (id, name, about) = (s.id.clone(), s.display_name(), s.description().unwrap_or_default().to_string());
+        let (id, about) = (s.id.clone(), s.description().unwrap_or_default().to_string());
+        let headline = sessions::cache_headline(s, expires, now());
         self.cache_warned.insert(id.clone(), expires);
-        let minutes = (expires - now() + 59) / 60;
-        let headline = f("{0}: cache expires in {1}m", &[&name, &minutes]);
         let sound = self.sound(Kind::Cache);
         self.notify(conn, Popup::new(headline.clone(), about, sound).dot(Dot::Urgent).click(Action::Open(id.clone())));
         self.push_away(&headline, away::Kind::Cache, Some(&id));
@@ -341,6 +336,17 @@ impl App {
     /// Tells the user something, whatever the notification settings: where they say it shows.
     pub(super) fn say(&mut self, conn: &LocalConnection, popup: Popup) {
         self.show(conn, popup, self.prefs.popups);
+    }
+
+    /// Nothing shows Trayward (GNOME without its extension): how to get it shown. A click opens the
+    /// settings, if they're installed.
+    pub(super) fn say_hidden(&mut self, conn: &LocalConnection) {
+        let how = t(
+            "On GNOME, turn on its extension (new after an installation: log out and in once): gnome-extensions enable trayward@thedelta.github.io",
+        );
+        let popup = Popup::new(t("Trayward runs, but nothing shows it yet"), how, Sound::Silent);
+        let popup = if self.windows.is_some() { popup.click(Action::Settings) } else { popup };
+        self.say(conn, popup);
     }
 
     /// Whether notifications show as bubbles next to Trayward.

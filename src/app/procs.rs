@@ -117,7 +117,9 @@ pub fn run() {
         let config_dir = usage::config_dir();
         // Our hooks point at this exe; if it moved, point them at the new place.
         if tracking::current(&config_dir) == tracking::State::Outdated {
-            let _ = tracking::set(&config_dir, true);
+            // (The error's own text could hold a path.)
+            let set = tracking::set(&config_dir, true);
+            log::state("hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));
         }
         // The Welcome page on the first start and after an update from a Trayward without
         // it; the demo never shows it on its own (nor keeps the version).

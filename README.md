@@ -592,6 +592,7 @@ of its own.
   state, kept statistics, the built-in sounds, your extensions' folder, and the web companion's certificates and keys, as
   files only your account can read), **Start at login** to `~/.config/autostart/trayward.desktop`,
   and its own hook entries as above.
+- **Log:** none yet.
 - **Secrets** (the push service, the MQTT password, tokens for GitLab and GitHub, the PIN's hash) are
   kept in your desktop's keyring.
 - **Starts** your terminals' own programs (`tmux`, `screen`, `kitten`, `wezterm`) to reach a

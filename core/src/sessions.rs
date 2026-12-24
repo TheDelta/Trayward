@@ -838,6 +838,19 @@ pub fn headline(s: &Session, status: Status) -> String {
     }
 }
 
+/// [`headline`] for a session of another agent (`Codex`), which has no name of its own: its project's.
+pub fn agent_headline(agent: &str, project: &str, status: Status) -> String {
+    match status {
+        Status::NeedsInput => crate::i18n::f("{0} in {1} needs you", &[&agent, &project]),
+        _ => crate::i18n::f("{0} in {1} is done", &[&agent, &project]),
+    }
+}
+
+/// The warning's headline for a session whose prompt cache runs out at `expires`.
+pub fn cache_headline(s: &Session, expires: i64, now: i64) -> String {
+    crate::i18n::f("{0}: cache expires in {1}m", &[&s.display_name(), &((expires - now + 59) / 60)])
+}
+
 /// The sessions that just started to need the user or just finished, from each one's
 /// state before and now (sessions seen for the first time aren't in it): every one of
 /// them, those that need the user first, each in the order given.

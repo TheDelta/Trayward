@@ -411,6 +411,9 @@ struct Wsl {
     got: Receiver<Snapshot>,
     /// Asked, and not answered yet.
     busy: bool,
+    /// Asked in this pass: only then its answer is waited for (a share that hangs would hold up
+    /// every pass otherwise).
+    asked: bool,
     /// Wanted of the next pass it does: look for distributions right away, and read every
     /// transcript anew. (Kept while it's busy.)
     force: bool,
@@ -431,7 +434,7 @@ impl Wsl {
                 }
             }
         });
-        Wsl { ask, got, busy: false, force: false, forget: false, running: Vec::new() }
+        Wsl { ask, got, busy: false, asked: false, force: false, forget: false, running: Vec::new() }
     }
 
     /// Asks for a pass, unless the last one still runs; returns that one's answer if it came late.
@@ -444,7 +447,8 @@ impl Wsl {
             // Read anew in this pass: the app dropped what it had.
             late.stats.clear();
         }
-        if !self.busy {
+        self.asked = !self.busy;
+        if self.asked {
             let known = req.known.iter().filter(|k| k.distro.is_some()).cloned().collect();
             let req = Request { known, force: self.force, gpg: false, ..*req };
             self.busy = self.ask.send((req, self.forget)).is_ok();
@@ -457,6 +461,7 @@ impl Wsl {
     /// `wait`, else the `late` one of the pass before. With neither, its sessions stay as they are
     /// (a distribution that runs and wasn't read says nothing about them).
     fn join(&mut self, snapshot: &mut Snapshot, late: Option<Snapshot>, wsl: bool, wait: Duration) {
+        let wait = if self.asked { wait } else { Duration::ZERO };
         let now = if self.busy { self.got.recv_timeout(wait).ok() } else { None };
         self.busy &= now.is_none();
         let lists_now = now.is_some();
@@ -935,5 +940,25 @@ mod tests {
             );
             std::thread::sleep(Duration::from_secs(2));
         }
+    }
+
+    /// A share that hangs holds up the pass that asked, not every one after it.
+    #[test]
+    fn a_hung_wsl_is_waited_for_once() {
+        let (free, held) = channel::<()>();
+        let mut wsl = Wsl::spawn(move |_, _| {
+            let _ = held.recv();
+            Snapshot::default()
+        });
+        let req = Request { wsl: true, ..request(Vec::new(), true) };
+        let wait = Duration::from_millis(300);
+        for hangs_since in 0..3 {
+            let late = wsl.start(&req, false);
+            assert!(late.is_none());
+            let began = std::time::Instant::now();
+            wsl.join(&mut Snapshot::default(), late, true, wait);
+            assert_eq!(began.elapsed() >= wait, hangs_since == 0, "pass {hangs_since}");
+        }
+        drop(free);
     }
 }

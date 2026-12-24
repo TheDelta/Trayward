@@ -16,7 +16,7 @@ unmaintained = "all"
 # An advisory that doesn't apply goes here with its id and why.
 ignore = []
 
-# MIT or Apache-2.0, as AGENTS.md asks of every crate. Two crates other crates bring in have
+# MIT or Apache-2.0, as AGENTS.md asks of every crate. Three crates other crates bring in have
 # another permissive license too; they're allowed by name, nothing else.
 [licenses]
 allow = ["MIT", "Apache-2.0"]

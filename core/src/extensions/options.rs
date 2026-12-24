@@ -4,12 +4,13 @@
 //! can be picked, and a pick is one of those, so the file never holds anything else. Its ending
 //! isn't `.json`: it's no extension.
 
-use super::{MAX_BYTES, MAX_NAME, MAX_TEXT, Snapshot, VERSION, clean, read_limited, valid_id};
+use super::{MAX_BYTES, MAX_NAME, MAX_TEXT, Snapshot, VERSION, clean, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Most options of an extension: what the settings' page has room for.
 pub const MAX_OPTIONS: usize = 6;
@@ -121,12 +122,18 @@ pub fn path(dir: &Path, id: &str) -> PathBuf {
 }
 
 /// Takes over what was picked before, as far as it's still offered; whether the program was told
-/// that the extension is switched on (none: nothing was written yet).
-pub(super) fn load(dir: &Path, id: &str, options: &mut [Setting]) -> Option<bool> {
-    let path = path(dir, id);
+/// that the extension is switched on (none: nothing was written yet, or nothing that can be used).
+/// A file that is there and can't be read now (another program holds it) is an error: what's
+/// picked in it isn't known, so nothing may be written over it.
+pub(super) fn load(path: &Path, options: &mut [Setting]) -> std::io::Result<Option<bool>> {
     // A file, not a link elsewhere.
-    let meta = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file() && m.len() <= MAX_BYTES);
-    apply(&meta.and_then(|_| read_limited(&path).ok())?, options)
+    let bytes = std::fs::symlink_metadata(path)
+        .and_then(|m| if m.is_file() && m.len() <= MAX_BYTES { std::fs::read(path).map(Some) } else { Ok(None) });
+    match bytes {
+        Ok(bytes) => Ok(bytes.and_then(|b| apply(&String::from_utf8_lossy(&b), options))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Takes the picks in the file's `text` into `options`, those they offer; and its `on`.
@@ -164,32 +171,74 @@ pub fn save(dir: &Path, id: &str, options: &[Setting], on: bool) -> Result<(), S
     if !valid_id(id) {
         return Err(format!("not an id: {id}"));
     }
-    write(&path(dir, id), &text(id, options, on))
+    let path = path(dir, id);
+    write(&path, &text(id, options, on)).map_err(|e| crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e]))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
     crate::os::replace_file(path, &path.with_extension("options-tmp"), text.as_bytes())
-        .map_err(|e| crate::i18n::f("Can't write {0}: {1}", &[&path.display(), &e]))
 }
 
-/// Files still to be written: the newest text of each.
-static WAITING: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// What's still to be written into an extension's file.
+struct Change {
+    id: String,
+    /// The options it offers, as they stand here.
+    options: Vec<Setting>,
+    /// What the user picked since.
+    picks: Vec<(String, Pick)>,
+    /// Whether it's switched on, if that's to be told.
+    on: Option<bool>,
+}
+
+/// Files still to be written, with what changes in each.
+static WAITING: Mutex<BTreeMap<PathBuf, Change>> = Mutex::new(BTreeMap::new());
 /// Held while writing, so two threads don't write one file at once.
 static WRITING: Mutex<()> = Mutex::new(());
+/// A file couldn't be written: the reader says anew how things stand ([`take_failed`]).
+static FAILED: AtomicBool = AtomicBool::new(false);
 
-/// [`save`] on a thread, for a window's own: of several picks in a row, the last one stays. One
-/// that can't be written shows as it was once the folder is read again.
-fn save_soon(dir: &Path, id: &str, options: &[Setting], on: bool) {
+/// Whether a change couldn't be written since the last call.
+pub(super) fn take_failed() -> bool {
+    FAILED.swap(false, Ordering::Relaxed)
+}
+
+/// Makes a change in the file on a thread, for a window's own: what's picked in it stays, but for
+/// what changes (on Linux the settings window writes it too).
+fn save_soon(path: PathBuf, new: Change) {
     if let Ok(mut waiting) = WAITING.lock() {
-        waiting.insert(path(dir, id), text(id, options, on));
+        if let Some(change) = waiting.get_mut(&path) {
+            change.options = new.options;
+            change.picks.extend(new.picks);
+            change.on = new.on.or(change.on);
+        } else {
+            waiting.insert(path, new);
+        }
     }
     std::thread::spawn(|| {
         let Ok(_writing) = WRITING.lock() else { return };
         let files = WAITING.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
-        for (path, text) in files {
-            let _ = write(&path, &text);
+        for (path, change) in files {
+            let made = make(&path, change);
+            if made.is_err() {
+                FAILED.store(true, Ordering::Relaxed);
+            }
+            // The kind only: the error's own text could hold the path.
+            let why = made.err().map(|e| format!("what's picked couldn't be saved: {}", e.kind()));
+            crate::log::state("extension options", why.as_deref());
         }
     });
+}
+
+/// Writes `change` into the file at `path`, over what it has.
+fn make(path: &Path, change: Change) -> std::io::Result<()> {
+    let Change { id, mut options, picks, on } = change;
+    let told = load(path, &mut options)?;
+    for (option, pick) in picks {
+        if let Some(o) = options.iter_mut().find(|o| o.id == option) {
+            o.pick(&pick);
+        }
+    }
+    write(path, &text(&id, &options, on.or(told).unwrap_or(false)))
 }
 
 impl Snapshot {
@@ -202,7 +251,8 @@ impl Snapshot {
             let now = on && ids.contains(&e.id);
             if e.told != Some(now) {
                 e.told = Some(now);
-                save_soon(&dir, &e.id, &e.options, now);
+                let change = Change { id: e.id.clone(), options: e.options.clone(), picks: Vec::new(), on: Some(now) };
+                save_soon(path(&dir, &e.id), change);
             }
         }
     }
@@ -212,7 +262,9 @@ impl Snapshot {
         let Some(dir) = self.dir.clone() else { return };
         let Some(e) = self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).find(|e| e.id == id) else { return };
         if e.options.iter_mut().any(|o| o.id == option && o.pick(pick)) {
-            save_soon(&dir, &e.id, &e.options, e.told.unwrap_or(false));
+            let picks = vec![(option.to_string(), pick.clone())];
+            let change = Change { id: e.id.clone(), options: e.options.clone(), picks, on: e.told };
+            save_soon(path(&dir, &e.id), change);
         }
     }
 }
@@ -338,5 +390,35 @@ mod tests {
         none.pick("ci", "quiet", &Pick::On(true));
         assert_eq!(none.extensions().next().unwrap().told, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What another program holds for a moment isn't written over: what's picked in it would be lost.
+    #[test]
+    fn picks_that_cant_be_read_stay() {
+        let dir = folder("held");
+        let mut list = extensions::parse(FILE, 0).unwrap().options;
+        let file = path(&dir, "ci");
+        assert_eq!(load(&file, &mut list).unwrap(), None, "nothing there yet");
+        std::fs::write(&file, r#"{"version":1,"id":"ci","on":true,"options":{"runners":"none","quiet":true}}"#)
+            .unwrap();
+        // Told that it's off, with the options as they stood before they were read: the picks stay.
+        let defaults = extensions::parse(FILE, 0).unwrap().options;
+        let change = |picks, on| Change { id: "ci".into(), options: defaults.clone(), picks, on };
+        make(&file, change(Vec::new(), Some(false))).unwrap();
+        written(&dir, "ci", &json!({"version":1,"id":"ci","on":false,"options":{"runners":"none","quiet":true}}));
+        // A pick changes only its own option, and not whether it's on.
+        make(&file, change(vec![("quiet".into(), Pick::On(false))], None)).unwrap();
+        written(&dir, "ci", &json!({"version":1,"id":"ci","on":false,"options":{"runners":"none","quiet":false}}));
+        // One that can't be read is left alone.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+            assert!(load(&file, &mut list).is_err());
+            assert!(make(&file, change(Vec::new(), Some(true))).is_err());
+            drop(held);
+            written(&dir, "ci", &json!({"version":1,"id":"ci","on":false,"options":{"runners":"none","quiet":false}}));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

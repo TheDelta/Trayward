@@ -326,12 +326,15 @@ impl ItemState {
             })
         };
         let items = self.panel_items(0);
-        // What the flyout doesn't show itself: the switches, snoozing, pairing a phone, Quit. Of the
-        // submenus only that one: the live view's sessions have it in their rows.
+        // What the flyout doesn't show itself: the switches, snoozing, pairing a phone, Quit, and a
+        // newer release that was skipped (the menu then has no Skip). Of the submenus only that one:
+        // the live view's sessions have it in their rows.
+        let skipped = !self.children(0).any(|(_, e)| matches!(e, Entry::Action(_, Action::SkipUpdate(_))));
         let more: Vec<i32> = self
             .children(0)
             .filter(|(_, e)| match e {
                 Entry::Toggle(..) | Entry::Action(_, Action::Pair | Action::Quit) => true,
+                Entry::Action(_, Action::Link(_)) => skipped,
                 Entry::Submenu(_, inner) => inner.iter().any(|e| matches!(e, Entry::Action(_, Action::Snooze(_)))),
                 _ => false,
             })
@@ -655,6 +658,8 @@ pub struct Item {
     name: String,
     /// The tray (its watcher) came: register again.
     watcher_came: Rc<RefCell<bool>>,
+    /// A tray took it, or came since.
+    tray: std::cell::Cell<bool>,
 }
 
 /// Whether `name` has an owner on the bus now.
@@ -731,18 +736,24 @@ impl Item {
             .with_proxy(WATCHER, WATCHER_PATH, Duration::from_secs(2))
             .method_call::<(), _, _, _>(WATCHER, "RegisterStatusNotifierItem", (name.as_str(),))
             .is_ok();
-        Ok((Item { state, name, watcher_came }, registered))
+        Ok((Item { state, name, watcher_came, tray: registered.into() }, registered))
     }
 
     /// After messages were processed: registers with a tray that came, without waiting for
     /// its answer.
     pub fn keep_registered(&self, conn: &LocalConnection) {
         if std::mem::take(&mut *self.watcher_came.borrow_mut()) {
+            self.tray.set(true);
             let call = Message::new_method_call(WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierItem");
             if let Ok(call) = call {
                 let _ = conn.send(call.append1(self.name.as_str()));
             }
         }
+    }
+
+    /// Whether anything shows it: a tray, or Trayward's GNOME Shell extension.
+    pub fn shown(&self) -> bool {
+        self.tray.get() || self.shell()
     }
 
     /// Whether Trayward's GNOME Shell extension runs (and can bring windows to the front).
@@ -907,6 +918,19 @@ mod tests {
         let found: Vec<(i32, PropMap)> = group.read1().unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1["label"].0.as_str(), Some("5-hour: 40 %"));
+    }
+
+    /// The flyout leaves a skipped release out: the extension's own menu has it then.
+    #[test]
+    fn a_skipped_release_is_in_the_extensions_menu() {
+        let link = Entry::Action("Trayward 9.9.9".into(), Action::Link("https://example.com/9.9.9".into()));
+        let more = |v: View| ItemState::new(v).panel_json()["more"].as_array().unwrap().len();
+        let without = more(view());
+        let mut v = view();
+        v.menu.push(link);
+        assert_eq!(more(v.clone()), without + 1);
+        v.menu.push(Entry::Action("Skip this version".into(), Action::SkipUpdate("9.9.9".into())));
+        assert_eq!(more(v), without, "not skipped: the flyout shows it");
     }
 
     #[test]
@@ -1121,7 +1145,7 @@ mod tests {
         // No tray yet: it says so, and registers once one comes.
         let (item, registered) = Item::start(&conn, view()).unwrap();
         assert!(!registered);
-        assert!(!item.shell());
+        assert!(!item.shell() && !item.shown());
         let names: Arc<Mutex<Vec<String>>> = Arc::default();
         let kept = names.clone();
         let _tray = bus.serve(WATCHER, move |msg, _| {
@@ -1130,6 +1154,7 @@ mod tests {
         });
         assert!(until(&conn, || *item.watcher_came.borrow()), "the tray's coming is heard");
         item.keep_registered(&conn);
+        assert!(item.shown());
         assert!(until(&conn, || !names.lock().unwrap().is_empty()));
         assert_eq!(names.lock().unwrap()[0], item.name);
         // Registered at once where a tray runs.
