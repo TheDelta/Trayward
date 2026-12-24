@@ -1,7 +1,11 @@
 //! What the menu's, the flyout's and the windows' clicks do: switches, windows, a session
 //! brought to the front; and the settings file, read and saved off the loop.
 
-use super::*;
+use super::{
+    Action, App, Dot, Duration, Event, Kind, LocalConnection, Ordering, Path, Popup, Prefs, Request, Sound, Status,
+    Way, autostart, demo, f, files, hooks, keep, launch, now, open_link, os, say, sessions, snooze, switch, t,
+    tracking, vscode,
+};
 
 impl App {
     pub(super) fn act(&mut self, action: Action) {

@@ -328,7 +328,7 @@ export function parseBubble(json) {
 }
 
 /** Trayward's program as installed, and as cargo builds it. */
-const PROGRAMS = ["trayward", "trayward-linux"];
+const PROGRAMS = new Set(["trayward", "trayward-linux"]);
 
 /**
  * Whether a process may ask for a window (`Raise`): `asker` (its pid, as the bus says) is the
@@ -344,5 +344,5 @@ export function mayRaise(asker, owners, program) {
   if (typeof program !== "string") return false;
   // Replaced by an update while it runs, the kernel names the old file so.
   const path = program.endsWith(" (deleted)") ? program.slice(0, -" (deleted)".length) : program;
-  return PROGRAMS.includes(path.split("/").pop());
+  return PROGRAMS.has(path.split("/").pop());
 }

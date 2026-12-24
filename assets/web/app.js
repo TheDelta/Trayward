@@ -14,12 +14,6 @@ const worker = window.trustedTypes?.createPolicy("trayward-sw", {
     return url;
   },
 });
-navigator.serviceWorker
-  ?.register(worker ? worker.createScriptURL("/sw.js") : "/sw.js", { scope: "/" })
-  .catch(() => {
-    // Not installable here (an untrusted certificate, a browser without them): the page works.
-  });
-
 const page = new Page({
   document,
   window,
@@ -41,3 +35,10 @@ const page = new Page({
 });
 // Not awaited: each part of the page catches its own failures (offline, a refused request).
 void page.start();
+
+try {
+  const address = worker ? worker.createScriptURL("/sw.js") : "/sw.js";
+  await navigator.serviceWorker?.register(address, { scope: "/" });
+} catch {
+  // Not installable here (an untrusted certificate, a browser without them): the page works.
+}

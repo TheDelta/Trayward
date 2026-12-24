@@ -267,6 +267,18 @@ enum Of<'a> {
     Project(&'a str),
 }
 
+/// The projects of an overview, each opening its page.
+fn projects(o: &Overview, period: Period, nav: &adw::NavigationView) -> adw::PreferencesGroup {
+    let projects = group(t("Projects"));
+    for p in o.projects.iter().take(TOP) {
+        let sessions = super::format::sessions(p.sessions);
+        let (name, nav) = (p.name.clone(), nav.clone());
+        let open = move || open_project(&nav, &name, period);
+        projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
+    }
+    projects
+}
+
 /// The page of the overview of `period`: of all projects, or of one's sessions (whose
 /// projects aren't listed), saved as CSV named for `kind`. A project and a session open their pages
 /// over it.
@@ -364,14 +376,7 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
     content.append(&lists(o, project, nav));
 
     if project.is_none() && !o.projects.is_empty() {
-        let projects = group(t("Projects"));
-        for p in o.projects.iter().take(TOP) {
-            let sessions = super::format::sessions(p.sessions);
-            let (name, nav) = (p.name.clone(), nav.clone());
-            let open = move || open_project(&nav, &name, period);
-            projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
-        }
-        content.append(&projects);
+        content.append(&projects(o, period, nav));
     }
     if !o.models.is_empty() {
         content.append(&models(&o.models));

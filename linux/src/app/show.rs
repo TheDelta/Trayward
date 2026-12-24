@@ -1,7 +1,10 @@
 //! What the app shows, made from its state: the view (label, tooltip, menu), the GNOME
 //! extension's flyout, and how things stand for the settings window.
 
-use super::*;
+use super::{
+    App, Flyout, HashMap, Provider, Row, Status, Usage, View, alerts, codex, copilot, flyout, forecast, forge, now, os,
+    sessions, state, status, t, timefmt, tracking, update, usage, view,
+};
 
 impl App {
     /// What the tray shows now.

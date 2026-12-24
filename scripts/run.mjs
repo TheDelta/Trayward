@@ -74,12 +74,17 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 let step = 0;
 let steps = 0;
 // Without a terminal or with NO_COLOR, styleText leaves the text plain.
-const say = (text) =>
-  console.log(`\n${styleText("cyan", `[${++step}/${steps}]`)} ${styleText("bold", text)}`);
+const say = (text) => {
+  step += 1;
+  const at = styleText("cyan", `[${step}/${steps}]`);
+  console.log(`\n${at} ${styleText("bold", text)}`);
+};
 const info = (text) => console.log(styleText("dim", `      ${text}`));
 /** What went wrong, and what to do. */
-const problem = (text) =>
-  console.error(`\n${styleText(["bold", "red"], `✗ ${text}`, { stream: process.stderr })}`);
+const problem = (text) => {
+  const shown = styleText(["bold", "red"], `✗ ${text}`, { stream: process.stderr });
+  console.error(`\n${shown}`);
+};
 const shown = (path) => relative(process.cwd(), path) || path;
 
 /**

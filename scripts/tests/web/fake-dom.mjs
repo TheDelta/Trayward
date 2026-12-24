@@ -66,11 +66,16 @@ export class Element {
   append(...nodes) {
     for (const node of nodes) {
       const n = typeof node === "string" ? new Text(node) : node;
-      n.parentNode?.removeChild?.(n);
-      n.parentNode = this;
-      this.childNodes.push(n);
-      if (n.nodeType === 1) this.children.push(n);
+      this.insertBefore(n, null);
     }
+  }
+
+  before(...nodes) {
+    for (const node of nodes) this.parentNode?.insertBefore(node, this);
+  }
+
+  remove() {
+    this.parentNode?.removeChild(this);
   }
 
   removeChild(node) {

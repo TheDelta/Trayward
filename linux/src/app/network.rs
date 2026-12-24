@@ -1,6 +1,9 @@
 //! What the app serves and sends: the web companion with what its phones ask for, and MQTT.
 
-use super::*;
+use super::{
+    Action, App, Dot, Event, FetchError, Instant, Item, Kind, LocalConnection, Popup, Sound, VERSION, demo, f, jobs,
+    mqtt, now, os, sessions, t, web,
+};
 
 impl App {
     /// Tells the web companion whether it's on, its port, and whether phones may type (with

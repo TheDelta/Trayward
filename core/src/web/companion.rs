@@ -448,93 +448,110 @@ impl<B: Backend> Companion<B> {
                 let counted = self.running.is_some() && self.backend.answer_pairing(allow);
                 self.post(Report::Answered { allow, counted });
             }
-            Command::Revoke(id) => {
-                if self.running.is_none() || !self.backend.revoke(&id) {
-                    let mut devices = self.kept.devices();
-                    let before = devices.len();
-                    devices.retain(|d| d.id != id);
-                    if devices.len() != before {
-                        self.kept.save(&devices);
-                    }
-                }
-            }
-            Command::RevokeAll => {
-                if !self.kept.devices().is_empty() {
-                    if self.running.is_some() {
-                        self.backend.revoke_all();
-                    }
-                    if !self.kept.devices().is_empty() {
-                        self.kept.save(&[]);
-                    }
-                }
-            }
-            Command::Sending(pin) => {
-                if pin.is_none() && self.kept.devices().iter().any(|d| d.may_send) {
-                    if self.running.is_some() {
-                        self.backend.configure_sending(None);
-                    }
-                    // Not running (or a server that kept no rights): the kept list too.
-                    let mut devices = self.kept.devices();
-                    if devices.iter().any(|d| d.may_send) {
-                        devices.iter_mut().for_each(|d| d.may_send = false);
-                        self.kept.save(&devices);
-                    }
-                }
-                if self.running.is_some() {
-                    self.backend.configure_sending(pin.clone());
-                }
-                self.pin = pin;
-            }
-            Command::MaySend(id, allow) => {
-                // Given only while on, and on the running server (which checks it).
-                if self.running.is_some() {
-                    self.backend.allow_send(&id, allow);
-                } else if !allow {
-                    let mut devices = self.kept.devices();
-                    if let Some(d) = devices.iter_mut().find(|d| d.id == id && d.may_send) {
-                        d.may_send = false;
-                        self.kept.save(&devices);
-                    }
-                }
-            }
-            Command::Renew => {
-                if self.running.is_some() {
-                    self.apply(true);
-                } else {
-                    // Not listening: made now, for the next start. If it can't be (none made
-                    // yet names an address, or no key can be made), it stays as it was: it's
-                    // off or has no network, not failed; the next start makes one, or says why
-                    // it can't.
-                    let names = self.backend.names();
-                    if let Ok(info) = self.backend.certificate(&names, &[], true) {
-                        self.cert = Some(info);
-                        let phase = self.state.phase.clone();
-                        let nets = Networks {
-                            public: self.state.public.clone(),
-                            global: self.state.global.clone(),
-                            ..Networks::default()
-                        };
-                        self.set(phase, &nets);
-                    }
-                }
-            }
-            Command::Forget => {
-                self.stop();
-                self.on = false;
-                if !self.kept.devices().is_empty() {
-                    self.kept.save(&[]);
-                }
-                let _ = self.backend.delete_certificate();
-                self.cert = None;
-                self.seen = None;
-                self.set(Phase::Off, &Networks::default());
-            }
+            Command::Revoke(id) => self.revoke(&id),
+            Command::RevokeAll => self.revoke_all(),
+            Command::Sending(pin) => self.sending(pin),
+            Command::MaySend(id, allow) => self.may_send(&id, allow),
+            Command::Renew => self.renew(),
+            Command::Forget => self.forget(),
             Command::Stop => {
                 self.stop();
                 return false;
             }
         }
         true
+    }
+
+    /// Takes a device's key away: on the running server, or from the kept list.
+    fn revoke(&mut self, id: &str) {
+        if self.running.is_some() && self.backend.revoke(id) {
+            return;
+        }
+        let mut devices = self.kept.devices();
+        let before = devices.len();
+        devices.retain(|d| d.id != id);
+        if devices.len() != before {
+            self.kept.save(&devices);
+        }
+    }
+
+    fn revoke_all(&mut self) {
+        if self.kept.devices().is_empty() {
+            return;
+        }
+        if self.running.is_some() {
+            self.backend.revoke_all();
+        }
+        if !self.kept.devices().is_empty() {
+            self.kept.save(&[]);
+        }
+    }
+
+    /// Sending from phones, with `pin`, or off: that takes every device's right to.
+    fn sending(&mut self, pin: Option<Pin>) {
+        if pin.is_none() && self.kept.devices().iter().any(|d| d.may_send) {
+            if self.running.is_some() {
+                self.backend.configure_sending(None);
+            }
+            // Not running (or a server that kept no rights): the kept list too.
+            let mut devices = self.kept.devices();
+            if devices.iter().any(|d| d.may_send) {
+                devices.iter_mut().for_each(|d| d.may_send = false);
+                self.kept.save(&devices);
+            }
+        }
+        if self.running.is_some() {
+            self.backend.configure_sending(pin.clone());
+        }
+        self.pin = pin;
+    }
+
+    /// Whether a device may send: given only while on, and on the running server (which checks it).
+    fn may_send(&mut self, id: &str, allow: bool) {
+        if self.running.is_some() {
+            self.backend.allow_send(id, allow);
+            return;
+        }
+        let mut devices = self.kept.devices();
+        if let Some(d) = devices.iter_mut().find(|d| !allow && d.id == id && d.may_send) {
+            d.may_send = false;
+            self.kept.save(&devices);
+        }
+    }
+
+    /// Makes new certificates: with a new start, or, while it doesn't listen, for the next one.
+    fn renew(&mut self) {
+        if self.running.is_some() {
+            self.apply(true);
+            return;
+        }
+        // Not listening: made now, for the next start. If it can't be (none made yet names an
+        // address, or no key can be made), it stays as it was: it's off or has no network, not
+        // failed; the next start makes one, or says why it can't.
+        let names = self.backend.names();
+        if let Ok(info) = self.backend.certificate(&names, &[], true) {
+            self.cert = Some(info);
+            let phase = self.state.phase.clone();
+            let nets = Networks {
+                public: self.state.public.clone(),
+                global: self.state.global.clone(),
+                ..Networks::default()
+            };
+            self.set(phase, &nets);
+        }
+    }
+
+    /// Off, with every device and certificate gone.
+    fn forget(&mut self) {
+        self.stop();
+        self.on = false;
+        if !self.kept.devices().is_empty() {
+            self.kept.save(&[]);
+        }
+        let _ = self.backend.delete_certificate();
+        self.cert = None;
+        self.seen = None;
+        self.set(Phase::Off, &Networks::default());
     }
 
     /// Looks at the network (and the certificate) again: starts again when the private

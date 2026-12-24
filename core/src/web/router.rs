@@ -144,16 +144,7 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
         return Route::Respond(Response::error(Status::MethodNotAllowed));
     }
     if !api {
-        return Route::Respond(if request.path == CERTIFICATE_PATH {
-            let mut response = Response::file("application/x-x509-ca-cert", cx.certificate.to_vec());
-            response.headers.push(("Content-Disposition", "attachment; filename=\"trayward.crt\"".into()));
-            response
-        } else {
-            match cx.site.asset(&request.path) {
-                Some(asset) => Response::file(asset.content_type, asset.body.into_owned()),
-                None => Response::error(Status::NotFound),
-            }
-        });
+        return Route::Respond(file(request, cx));
     }
     let auth = lock(cx.pairing).authenticate(cx.from, request.header("cookie"), cx.now);
     let device = match auth {
@@ -170,18 +161,7 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
     };
     let path = request.path.as_str();
     if request.method == Method::Post {
-        return Route::Respond(if path == "/api/unlock" {
-            unlock(request, cx, &device)
-        } else {
-            let live = path.strip_prefix("/api/live/").and_then(|r| r.rsplit_once('/'));
-            match live {
-                Some((id, _)) if !session_id_ok(id) => Response::error(Status::NotFound),
-                Some((id, "send")) => send_text(request, cx, &device, id),
-                Some((id, "answer")) => answer(request, cx, &device, id),
-                Some((id, "stop")) => stop(request, cx, &device, id),
-                _ => Response::error(Status::MethodNotAllowed),
-            }
-        });
+        return Route::Respond(posted(request, cx, &device));
     }
     if path == "/api/me" {
         let me = access_json(lock(cx.pairing).access(&device, cx.now), cx);
@@ -210,6 +190,33 @@ pub fn route(request: &Request, cx: &Context<'_>) -> Route {
         (None, _) => Route::Respond(Response::error(Status::NotFound)),
         (Some(_), true) => Route::Stream(Topic::Live(id.to_string()), device),
         (Some(json), false) => Route::Respond(Response::json(json)),
+    }
+}
+
+/// One of the page's files, or the CA's certificate: for everyone, paired or not.
+fn file(request: &Request, cx: &Context<'_>) -> Response {
+    if request.path == CERTIFICATE_PATH {
+        let mut response = Response::file("application/x-x509-ca-cert", cx.certificate.to_vec());
+        response.headers.push(("Content-Disposition", "attachment; filename=\"trayward.crt\"".into()));
+        return response;
+    }
+    match cx.site.asset(&request.path) {
+        Some(asset) => Response::file(asset.content_type, asset.body.into_owned()),
+        None => Response::error(Status::NotFound),
+    }
+}
+
+/// What a paired `device` asks to be done: the PIN, a text, an answer, a stop.
+fn posted(request: &Request, cx: &Context<'_>, device: &str) -> Response {
+    if request.path == "/api/unlock" {
+        return unlock(request, cx, device);
+    }
+    match request.path.strip_prefix("/api/live/").and_then(|r| r.rsplit_once('/')) {
+        Some((id, _)) if !session_id_ok(id) => Response::error(Status::NotFound),
+        Some((id, "send")) => send_text(request, cx, device, id),
+        Some((id, "answer")) => answer(request, cx, device, id),
+        Some((id, "stop")) => stop(request, cx, device, id),
+        _ => Response::error(Status::MethodNotAllowed),
     }
 }
 

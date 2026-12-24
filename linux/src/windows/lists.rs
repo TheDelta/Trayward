@@ -71,7 +71,7 @@ type Found<T> = Rc<dyn Fn(&mut dyn FnMut(&[&T]))>;
 pub enum NoOrder {}
 
 impl Order for NoOrder {
-    const ORDERS: &'static [NoOrder] = &[];
+    const ORDERS: &[NoOrder] = &[];
     fn label(self) -> &'static str {
         match self {}
     }
@@ -187,83 +187,11 @@ pub fn page<T: 'static, O: Order>(
         })
     };
     if let Some((filters, at, over)) = filter {
-        let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
-        let choice = drop_down(&names, at.get());
-        choice.set_tooltip_text(Some(t("Show only")));
-        choice.set_hexpand(true);
-        let refill = fill.clone();
-        // (Later: what picks is itself replaced by it. Weak: the choice keeps what holds this.)
-        let to = choice.downgrade();
-        let pick: Rc<dyn Fn(usize)> = Rc::new(move |i| {
-            let to = to.clone();
-            glib::idle_add_local_once(move || {
-                if let (Some(to), Ok(i)) = (to.upgrade(), u32::try_from(i)) {
-                    to.set_selected(i);
-                }
-            });
-        });
-        let above = above.downgrade();
-        let show_over = move |i: usize| {
-            let Some(above) = above.upgrade() else { return };
-            while let Some(old) = above.first_child() {
-                above.remove(&old);
-            }
-            let shown = over(i, &pick);
-            above.set_visible(shown.is_some());
-            if let Some(shown) = shown {
-                above.append(&shown);
-            }
-        };
-        show_over(at.get());
-        choice.connect_selected_notify(move |c| {
-            let Some((i, filter)) = usize::try_from(c.selected()).ok().and_then(|i| Some((i, filters.get(i)?))) else {
-                return;
-            };
-            at.set(i);
-            // The page is called what it now lists, as on Windows.
-            let page = c.ancestor(adw::NavigationPage::static_type()).and_downcast::<adw::NavigationPage>();
-            if let Some(page) = page {
-                page.set_title(&filter.title);
-            }
-            show_over(i);
-            refill();
-        });
-        choices.append(&choice);
+        choices.append(&filter_choice(filters, at, over, &above, fill.clone()));
     }
     if let Some(sort) = sort {
-        let names: Vec<&str> = O::ORDERS.iter().map(|o| o.label()).collect();
-        let at = O::ORDERS.iter().position(|o| *o == sort.first).unwrap_or(0);
-        let choice = drop_down(&names, at);
-        choice.set_tooltip_text(Some(if O::TURNS { t("Sort by") } else { t("Order") }));
-        let desc = sort.first.most_first();
-        let way = gtk::ToggleButton::builder()
-            .icon_name(way_icon(desc))
-            .tooltip_text(t("The most first"))
-            .active(desc)
-            .visible(O::TURNS)
-            .build();
-        let (to, refill) = (by.clone(), fill.clone());
-        way.connect_toggled(move |b| {
-            b.set_icon_name(way_icon(b.is_active()));
-            to.set(to.get().map(|(order, _)| (order, b.is_active())));
-            refill();
-        });
-        // Another order starts its own way, as on Windows: names A to Z, the rest the most first.
-        let (to, refill, turn) = (by.clone(), fill.clone(), way.clone());
-        choice.connect_selected_notify(move |c| {
-            let Some(order) = usize::try_from(c.selected()).ok().and_then(|i| O::ORDERS.get(i)).copied() else {
-                return;
-            };
-            let desc = order.most_first();
-            to.set(Some((order, desc)));
-            if turn.is_active() == desc {
-                refill();
-            } else {
-                // Its own handler sorts again.
-                turn.set_active(desc);
-            }
-        });
         let row = if choices.is_visible() { &choices } else { &tools };
+        let (choice, way) = sort_choice(sort.first, &by, &fill);
         row.append(&choice);
         row.append(&way);
     }
@@ -279,6 +207,99 @@ pub fn page<T: 'static, O: Order>(
     fill();
     search.connect_search_changed(move |_| fill());
     adw::Clamp::builder().maximum_size(720).child(&content).build().upcast()
+}
+
+/// The choice of which rows a list shows, with what's `over` them put into `above`; `fill` fills
+/// the rows again.
+fn filter_choice<T: 'static>(
+    filters: Rc<Vec<Filter<T>>>,
+    at: Rc<Cell<usize>>,
+    over: Over,
+    above: &gtk::Box,
+    fill: Rc<dyn Fn()>,
+) -> gtk::DropDown {
+    let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
+    let choice = drop_down(&names, at.get());
+    choice.set_tooltip_text(Some(t("Show only")));
+    choice.set_hexpand(true);
+    // (Later: what picks is itself replaced by it. Weak: the choice keeps what holds this.)
+    let to = choice.downgrade();
+    let pick: Rc<dyn Fn(usize)> = Rc::new(move |i| {
+        let to = to.clone();
+        glib::idle_add_local_once(move || {
+            if let (Some(to), Ok(i)) = (to.upgrade(), u32::try_from(i)) {
+                to.set_selected(i);
+            }
+        });
+    });
+    let above = above.downgrade();
+    let show_over = move |i: usize| {
+        let Some(above) = above.upgrade() else { return };
+        while let Some(old) = above.first_child() {
+            above.remove(&old);
+        }
+        let shown = over(i, &pick);
+        above.set_visible(shown.is_some());
+        if let Some(shown) = shown {
+            above.append(&shown);
+        }
+    };
+    show_over(at.get());
+    choice.connect_selected_notify(move |c| {
+        let Some((i, filter)) = usize::try_from(c.selected()).ok().and_then(|i| Some((i, filters.get(i)?))) else {
+            return;
+        };
+        at.set(i);
+        // The page is called what it now lists, as on Windows.
+        let page = c.ancestor(adw::NavigationPage::static_type()).and_downcast::<adw::NavigationPage>();
+        if let Some(page) = page {
+            page.set_title(&filter.title);
+        }
+        show_over(i);
+        fill();
+    });
+    choice
+}
+
+/// How a list is sorted (`by`, `first` at the start) and which way; `fill` fills the rows again.
+fn sort_choice<O: Order>(
+    first: O,
+    by: &Rc<Cell<Option<(O, bool)>>>,
+    fill: &Rc<dyn Fn()>,
+) -> (gtk::DropDown, gtk::ToggleButton) {
+    let names: Vec<&str> = O::ORDERS.iter().map(|o| o.label()).collect();
+    let at = O::ORDERS.iter().position(|o| *o == first).unwrap_or(0);
+    let choice = drop_down(&names, at);
+    choice.set_tooltip_text(Some(if O::TURNS { t("Sort by") } else { t("Order") }));
+    let desc = first.most_first();
+    let way = gtk::ToggleButton::builder()
+        .icon_name(way_icon(desc))
+        .tooltip_text(t("The most first"))
+        .active(desc)
+        .visible(O::TURNS)
+        .build();
+    let (to, refill) = (by.clone(), fill.clone());
+    way.connect_toggled(move |b| {
+        b.set_icon_name(way_icon(b.is_active()));
+        to.set(to.get().map(|(order, _)| (order, b.is_active())));
+        refill();
+    });
+    // Another order starts its own way, as on Windows: names A to Z, the rest the most first.
+    let (to, refill, turn) = (by.clone(), fill.clone(), way.clone());
+    choice.connect_selected_notify(move |c| {
+        let Some(order) = usize::try_from(c.selected()).ok().and_then(|i| O::ORDERS.get(i)).copied() else {
+            return;
+        };
+        let desc = order.most_first();
+        to.set(Some((order, desc)));
+        if turn.is_active() == desc {
+            refill();
+        } else {
+            // Its own handler sorts again.
+            turn.set_active(desc);
+        }
+    });
+    (choice, way)
 }
 
 /// A drop-down list of `names`, the one at `selected` picked. A long name is cut in the middle in

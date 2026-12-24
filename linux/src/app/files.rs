@@ -3,7 +3,7 @@
 //! only read their folders; an extension's file is text to show, never anything to open, run or
 //! send (`docs/extensions.md`).
 
-use super::*;
+use super::{App, Arc, AtomicBool, Mutex, Ordering, Path, Prefs, launch, now, state, xdg_open};
 use trayward_core::extensions::{self, Extension};
 use trayward_core::mailbox;
 
