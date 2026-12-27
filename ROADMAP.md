@@ -10,6 +10,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Next
 
+- **Trayward updates itself** (Windows, when it's a plain exe: not with winget, Scoop or a package):
+  an "Update now" button, and installing by itself as an option that's off by default. It checks
+  the release's signature ([Signed updates](docs/maintenance.md#signed-updates), which the release
+  workflow has ready), keeps the old exe until the new one runs, and goes back to it if it doesn't.
 - **The web companion on real phones:** pairing from the QR code, installing the CA certificate
   and the page on Android (Chrome) and iOS (Safari): the certificate steps as the phones' settings
   name them today, how the page looks at their sizes, and how the event streams fare when the phone

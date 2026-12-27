@@ -128,7 +128,58 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
   attestation (`gh attestation verify trayward.exe --owner <owner>`), which prove
   where the exe was built, but Windows SmartScreen and Smart App Control look for an
   Authenticode signature. A free signing service for open source (e.g. SignPath
-  Foundation) would sign it in `release.yaml`, between the build and the release.
+  Foundation) would sign it in `release.yaml`, in the build job: it changes the file, so it
+  comes before the sums, the attestation and the update's signature (below), and conflicts with
+  none of them.
+
+### Signed updates
+
+For Trayward updating itself (planned, see the [roadmap](../ROADMAP.md)): a release's
+`trayward-update.txt` names the version and `trayward.exe`'s SHA-256 sum and size, and
+`trayward-update.txt.sig` is its signature (`scripts/update_signature.py`; ECDSA P-256 over
+SHA-256, which Windows and OpenSSL both check without a new crate).
+
+- **Why not the SHA-256 sum alone:** it's on the same page as the exe, so whoever can replace one
+  can replace both. The signature needs a key that isn't there. It covers the version too, so an
+  older release, correctly signed, can't pass for a new one. What it can't stop: someone who can
+  approve a run of the release workflow, or change it on `main`.
+- **Why a key of our own beside Authenticode:** a certificate expires and its publisher can change;
+  this key stays the same for every version out there, and works on Linux.
+- **The text is a contract** with every published version that updates itself: the first line names
+  the format, and lines a version doesn't know are left alone.
+- **Two keys** are in `assets/update-keys/`: `current.pem` and `spare.pem`, public keys only.
+  Either signature counts. The current private key is the secret `UPDATE_SIGNING_KEY` of the
+  environment `release-signing`, with a copy kept offline; the spare's is only offline, with a
+  passphrase.
+- **In the release:** the job "Sign the update" waits for the maintainer's approval, then signs;
+  the publishing job checks the signature against the exe it publishes. While `assets/update-keys/`
+  has no key, the job is skipped and releases go out unsigned. From the first key on, none goes out
+  without a signature: a rejected or failed signing publishes nothing.
+
+**Setting it up**, once, by the maintainer:
+
+1. The environment, under Settings → Environments → New environment: `release-signing`, with
+   "Required reviewers" (the maintainer; "Prevent self-review" off when there's only one), and
+   under "Deployment branches and tags" only the branch `main` and the tags `v*`. Do this before
+   the public keys are merged: GitHub makes a missing environment by itself, without any rule.
+2. The keys, in a folder outside the repository (Linux or WSL; the spare asks for its
+   passphrase):
+
+   ```sh
+   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out current.key
+   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes-256-cbc -out spare.key
+   openssl pkey -in current.key -pubout -out current.pem
+   openssl pkey -in spare.key -pubout -out spare.pem
+   ```
+
+3. `current.key`'s text goes into the environment's secret `UPDATE_SIGNING_KEY`. Both `.key` files
+   go into an offline backup (a password manager, a USB stick), then off the PC.
+4. `current.pem` and `spare.pem` go into `assets/update-keys/` by pull request.
+
+**When the current key is lost or stolen:** put the spare's private key into the secret (without
+its passphrase: `openssl pkey -in spare.key`) and release: versions out there accept it. In that
+release, `current.pem` is the old spare and `spare.pem` a new one, so a stolen key no longer counts
+once people have it. Versions that haven't updated yet still accept the stolen key.
 
 ## CI and updates
 

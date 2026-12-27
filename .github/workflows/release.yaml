@@ -41,6 +41,7 @@ jobs:
     outputs:
       release: ${{ steps.check.outputs.release }}
       version: ${{ steps.check.outputs.version }}
+      signed: ${{ steps.keys.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +63,13 @@ jobs:
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: python3 scripts/release.py notes --github "$VERSION" > /dev/null
+
+      # From the first public key on, no release goes out without its signature
+      - id: keys
+        name: Is there a key for updates?
+        run: |
+          if ls assets/update-keys/*.pem > /dev/null 2>&1; then signed=true; else signed=false; fi
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build trayward.exe
@@ -119,14 +127,53 @@ jobs:
     if: needs.version.outputs.release == 'true'
     uses: ./.github/workflows/trayward-ci.yaml # zizmor: ignore[self-repository] actionlint knows only ./
 
+  # Signs the exe's checksum and version for updates (docs/maintenance.md, "Signed updates").
+  # Waits for the maintainer's approval, which the environment asks for. The key is in this job
+  # alone, which runs nothing but Python and openssl. Last of what changes or signs the exe: an
+  # Authenticode signature changes the file, so it belongs in the build job
+  sign:
+    name: Sign the update
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true' && needs.version.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-signing # the key; needs an approval, and only main and v* tags
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-exe
+          path: ${{ runner.temp }}/exe
+
+      - name: Sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/signed"
+          python3 scripts/update_signature.py sign "$VERSION" "$RUNNER_TEMP/exe/trayward.exe" \
+            --out "$RUNNER_TEMP/signed"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signature
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Release v${{ needs.version.outputs.version }}
-    needs: [version, build, linux, addon]
+    needs: [version, build, linux, addon, sign]
     # The Linux packages and the add-on go with it when they were built: their failure doesn't
-    # hold back the Windows release (they aren't required checks either). The exe is required.
+    # hold back the Windows release (they aren't required checks either). The exe is required, and
+    # so is its signature once there's a key.
     if: >-
       ${{ !cancelled() && needs.version.outputs.release == 'true'
-      && needs.build.result == 'success' }}
+      && needs.build.result == 'success'
+      && (needs.sign.result == 'success' || needs.version.outputs.signed == 'false') }}
     runs-on: ubuntu-24.04
     concurrency:
       group: release-publish
@@ -163,6 +210,19 @@ jobs:
           pattern: trayward-ci-*
           merge-multiple: true
           path: ${{ runner.temp }}/dist/addon
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.version.outputs.signed == 'true'
+        with:
+          name: update-signature
+          path: ${{ runner.temp }}/dist/update
+
+      # The exe published here is the one signed, with a key the published versions know
+      - name: Check the update's signature
+        if: needs.version.outputs.signed == 'true'
+        run: |
+          python3 scripts/update_signature.py verify "$VERSION" "$RUNNER_TEMP/dist/trayward.exe" \
+            --manifest "$RUNNER_TEMP/dist/update/trayward-update.txt"
 
       # The .rpm's lie in folders by architecture. GitHub serves an asset whose name has a `~`
       # (a release candidate's version, as Debian and rpm write it) with a `.` in its place: the
@@ -227,6 +287,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LINUX: ${{ steps.sums.outputs.linux }}
           ADDON: ${{ steps.sums.outputs.addon }}
+          SIGNED: ${{ needs.version.outputs.signed }}
         run: |
           set -- --title "Trayward $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           case "$VERSION" in
@@ -246,6 +307,10 @@ jobs:
           # And the add-on: its two programs, their sums and licenses
           if [ "$ADDON" = true ]; then
             set -- "$@" "$RUNNER_TEMP"/dist/addon/*
+          fi
+          # What Trayward checks before it installs this version
+          if [ "$SIGNED" = true ]; then
+            set -- "$@" "$RUNNER_TEMP"/dist/update/trayward-update.txt*
           fi
           gh release create "v$VERSION" "$@" \
             "$RUNNER_TEMP/dist/trayward.exe" "$RUNNER_TEMP/dist/trayward.exe.sha256" \
