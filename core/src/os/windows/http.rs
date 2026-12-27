@@ -6,13 +6,14 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_ENABLE_FEATURE, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 pub use crate::os::Response;
+use crate::self_update::Reply;
 
 /// Responses larger than this are cut off; the usage API returns a few hundred bytes.
 const MAX_BODY: usize = 1 << 20;
@@ -45,6 +46,13 @@ pub fn get(host: &str, path: &str, headers: &[(&str, &str)]) -> Result<Response,
     request("GET", (host, 443, true), path, headers, &[])
 }
 
+/// `GET https://{host}{path}` for a file of up to `max` bytes. A redirect isn't followed: where it
+/// points is in the answer, and the caller decides (`self_update::next_hop`).
+pub fn download(host: &str, path: &str, max: usize) -> Result<Reply, String> {
+    let (answer, location) = exchange("GET", (host, 443, true), path, &[], &[], max)?;
+    Ok(Reply { status: answer.status, location, body: answer.body })
+}
+
 /// `POST https://{host}:{port}{path}` with a body; `http://` when `secure` is
 /// false (only a push address the user chose, on their own network).
 pub fn post(
@@ -63,6 +71,29 @@ fn request(
     headers: &[(&str, &str)],
     payload: &[u8],
 ) -> Result<Response, String> {
+    exchange(method, (host, port, secure), path, headers, payload, MAX_BODY).map(|(response, _)| response)
+}
+
+/// A header of the answer to `req` as text, if it has it and it fits `N` UTF-16 units.
+fn header<const N: usize>(req: &Handle, which: u32) -> Option<String> {
+    let mut text = [0u16; N];
+    let mut size = std::mem::size_of_val(&text) as u32;
+    let buffer = Some(text.as_mut_ptr() as *mut c_void);
+    // SAFETY: a live request handle; the buffer is ours and passed with its size in bytes.
+    unsafe { WinHttpQueryHeaders(req.0, which, PCWSTR::null(), buffer, &mut size, std::ptr::null_mut()) }.ok()?;
+    text.get(..size as usize / 2).map(String::from_utf16_lossy)
+}
+
+/// Sends a request; its answer with the body's first `max` bytes (and a little more), and the
+/// address a redirect names.
+fn exchange(
+    method: &str,
+    (host, port, secure): (&str, u16, bool),
+    path: &str,
+    headers: &[(&str, &str)],
+    payload: &[u8],
+    max: usize,
+) -> Result<(Response, Option<String>), String> {
     let header_block = headers.iter().fold(String::new(), |block, (k, v)| block + k + ": " + v + "\r\n");
     let header_block: Vec<u16> = header_block.encode_utf16().collect();
     // SAFETY: all handles are checked for null and closed by `Handle`; buffers outlive the calls.
@@ -109,7 +140,10 @@ fn request(
         }
         let len = payload.len() as u32;
         let optional = (!payload.is_empty()).then_some(payload.as_ptr() as *const c_void);
-        WinHttpSendRequest(req.0, Some(&header_block), optional, len, len, 0).map_err(net_err)?;
+        // None at all when there are none: WinHTTP takes an empty list for text that ends with a
+        // zero, and reads on.
+        let header_block = (!header_block.is_empty()).then_some(header_block.as_slice());
+        WinHttpSendRequest(req.0, header_block, optional, len, len, 0).map_err(net_err)?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(net_err)?;
 
         let mut status = 0u32;
@@ -125,25 +159,15 @@ fn request(
         .map_err(net_err)?;
         // As text: WinHTTP doesn't hand this header out as a number. Missing, or a
         // date instead of seconds: none.
-        let mut text = [0u16; 64];
-        let mut size = std::mem::size_of_val(&text) as u32;
-        let retry_after = WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_RETRY_AFTER,
-            PCWSTR::null(),
-            Some(text.as_mut_ptr() as *mut c_void),
-            &mut size,
-            std::ptr::null_mut(),
-        )
-        .ok()
-        .and_then(|()| text.get(..size as usize / 2))
-        .and_then(|units| String::from_utf16_lossy(units).trim().parse::<u32>().ok());
+        let retry_after =
+            header::<64>(&req, WINHTTP_QUERY_RETRY_AFTER).and_then(|text| text.trim().parse::<u32>().ok());
+        let location = header::<4096>(&req, WINHTTP_QUERY_LOCATION);
 
         let mut body = Vec::new();
         loop {
             let mut avail = 0u32;
             WinHttpQueryDataAvailable(req.0, &mut avail).map_err(net_err)?;
-            if avail == 0 || body.len() >= MAX_BODY {
+            if avail == 0 || body.len() > max {
                 break;
             }
             let start = body.len();
@@ -156,7 +180,7 @@ fn request(
                 break;
             }
         }
-        Ok(Response { status, body, retry_after })
+        Ok((Response { status, body, retry_after }, location))
     }
 }
 
@@ -240,6 +264,12 @@ mod tests {
         let (port, server) =
             serve("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\n\r\n", true);
         assert_eq!(post_to(port, false).unwrap().status, 302);
+        server.join().unwrap();
+        // Where it points is told, for a download.
+        let (port, server) =
+            serve("HTTP/1.1 302 Found\r\nLocation: https://example.com/a?b=c%2F\r\nContent-Length: 0\r\n\r\n", true);
+        let (r, to) = exchange("GET", ("127.0.0.1", port, false), "/", &[], &[], 9).unwrap();
+        assert_eq!((r.status, to.as_deref()), (302, Some("https://example.com/a?b=c%2F")));
         server.join().unwrap();
     }
 

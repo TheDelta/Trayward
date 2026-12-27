@@ -947,7 +947,12 @@ Switch on answering from the phone?",
             p.update_check = !p.update_check;
             set(p);
         }
+        Action::Updates { check, install } => {
+            (p.update_check, p.update_install) = (check, install);
+            set(p);
+        }
         Action::CheckNow => dispatch(Event::CheckUpdate),
+        Action::UpdateNow => dispatch(Event::UpdateNow),
         Action::LogLevel(level) => {
             p.log = level;
             set(p);

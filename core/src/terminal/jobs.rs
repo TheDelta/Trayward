@@ -363,6 +363,11 @@ impl Jobs {
         }
     }
 
+    /// Whether keys are being pressed for any session.
+    pub fn any(&self) -> bool {
+        !self.pressing.is_empty()
+    }
+
     /// Whether keys go into session `id` right now.
     pub fn pressing(&self, id: &str) -> bool {
         self.pressing.contains(id)

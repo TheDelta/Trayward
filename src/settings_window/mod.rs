@@ -169,6 +169,9 @@ pub struct Model {
     pub update_new: bool,
     /// What the update check says: "Up to date", "Checking…", an error.
     pub update_status: Status,
+    /// Trayward can install it itself; or why this copy can't, when there's something to say.
+    pub update_offered: bool,
+    pub update_why_not: Option<String>,
     /// How the mailbox's folder stands.
     pub mailbox_folder: trayward_core::mailbox::Folder,
     /// The angle of the turning arrow while the folder is looked for.
@@ -405,7 +408,13 @@ pub enum Action {
     /// Forget the MQTT broker and its password (asks first).
     RemoveBroker,
     UpdateCheck,
+    /// Check for updates, and install them.
+    Updates {
+        check: bool,
+        install: bool,
+    },
     CheckNow,
+    UpdateNow,
     LogLevel(crate::log::Level),
     /// Show the log file (About → Log).
     OpenLog,
@@ -1044,6 +1053,8 @@ mod tests {
             mqtt_password_set: true,
             update_new: true,
             update_status: Status::new(Tone::Info, "Version 0.12.0 is out"),
+            update_offered: true,
+            update_why_not: None,
             mailbox_folder: trayward_core::mailbox::Folder::Found { path: r"C:\work\.claude-mailbox".into(), set: false },
             mailbox_spin: 0,
             mailbox_note: None,

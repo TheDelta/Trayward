@@ -1,5 +1,5 @@
 //! The update check: once a day (Settings → About), the newest release of
-//! Trayward on GitHub. It only reads: nothing is downloaded or installed.
+//! Trayward on GitHub. It only reads; installing one is `self_update`'s.
 
 use crate::i18n::{f, t};
 use crate::status::{Status, Tone};
@@ -51,6 +51,11 @@ impl Release {
     /// The menu's line, which opens its page.
     pub fn menu_line(&self) -> String {
         f("Version {0} is out: download", &[&self.version])
+    }
+
+    /// The menu's line where Trayward can install it itself.
+    pub fn update_line(&self) -> String {
+        f("Update to version {0}", &[&self.version])
     }
 
     /// A short line under Trayward's name (the tooltip, the settings).
@@ -186,6 +191,7 @@ mod tests {
         assert!(due(None, 1_794_490_000) && !due(Some(1_794_490_000), 1_794_490_000 + 3600));
         assert!(due(Some(1_794_490_000), 1_794_490_000 + EVERY_SECS));
         assert_eq!(r.headline(), "Trayward 0.5.0 is out");
+        assert_eq!(r.update_line(), "Update to version 0.5.0");
         assert!(r.flyout_line().starts_with(&r.headline()) && r.menu_line().starts_with(&r.line()));
         assert!(!detail().is_empty() && !skip().is_empty());
     }

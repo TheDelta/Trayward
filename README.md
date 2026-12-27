@@ -554,8 +554,10 @@ of its own.
   With **answering** on, it also reads the dialog a waiting session shows and sends it to the
   allowed phone that asks (the command, the file or the question, and its one-time options).
 - **Update check:** once a day, `api.github.com` is asked for Trayward's newest release
-  (Settings → About; switch it off there). It only tells you: nothing is downloaded or
-  installed.
+  (Settings → About; switch it off there). It only tells you, unless you choose **Install** there or
+  click **Update**: then the release is downloaded from GitHub (`github.com` and its file
+  hosts), and installed only when it's signed with Trayward's key
+  ([how](docs/how-it-works.md#updating-itself)).
 - **Your login** (`~/.claude/.credentials.json`) is read, never written or sent
   anywhere else.
 - **Reads** Claude Code's session list, transcripts and IDE files under `~/.claude`

@@ -22,6 +22,7 @@
 # Fuzz seeds as sent: HTTP requests keep their CRLF, DER is bytes
 *.http  binary
 *.der   binary
+*.sig   binary
 
 Cargo.lock -diff linguist-generated
 package-lock.json -diff linguist-generated

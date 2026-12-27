@@ -279,7 +279,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Extensions folder",
         "Where your programs put their files, one per extension. Each one found gets its switch below, off until you switch it on.",
     ),
-    ("Check for updates", "It only tells you: nothing is downloaded or installed. Check now asks right away."),
+    (
+        "Check for updates",
+        "Tell me only tells you. Install also installs it, once its signature is checked and no window of Trayward is open; the old version comes back if the new one doesn't start.",
+    ),
     (
         "Location",
         "The folder trayward.exe is in. To replace it with a newer one, exit Trayward first. Moved? Start it once from there: Start with Windows and the hooks follow.",

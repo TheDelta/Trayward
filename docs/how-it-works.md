@@ -26,6 +26,7 @@ mode) and your MQTT broker.
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
 - [The web companion](#the-web-companion)
 - [Update check](#update-check)
+- [Updating itself](#updating-itself)
 - [Log](#log)
 - [Taskbar placement](#taskbar-placement)
 - [Source code map](#source-code-map)
@@ -1658,8 +1659,8 @@ api.github.com/repos/TheDelta/Trayward/releases/latest`, without a login. A newe
 (`v1.2.3`; drafts and pre-releases don't count) shows in Settings → About (with a dot after About
 in the sidebar), at the bottom of the flyout, as a dot on the widget (and a line in its tooltip) and
 in the right-click menu, and a bubble tells about it once per version; the flyout's × skips a version
-(kept in `state.json`: then only About and the menu show it, until a newer one is out); a click opens its release page (only pages of the project on GitHub). Nothing is
-downloaded or installed. No release yet (404) counts as up to date. When it last asked, the newer
+(kept in `state.json`: then only About and the menu show it, until a newer one is out); a click opens its release page (only pages of the project on GitHub). The check
+itself downloads nothing (see [Updating itself](#updating-itself)). No release yet (404) counts as up to date. When it last asked, the newer
 release it found and which version a bubble already told about are kept in `state.json`; after a
 restart the release shows again only while it's newer than the running version, and with the check
 switched off it doesn't show at all. The bubble waits for the first seconds after a start. The demo
@@ -1668,6 +1669,33 @@ never asks: it makes up a newer release, to show where one appears.
 On Linux it's the same check (`core/src/update.rs`: when it's due, what it says), switched off on
 the General page. There the release shows as the flyout's last lines, in the tooltip and in the menu,
 and a notification tells about it once per version.
+
+## Updating itself
+
+Windows only, and only after **Update** or with **Install** chosen in Settings → About
+(`core/src/self_update.rs`: what's checked; `src/updater.rs`: the files; `src/app/updates.rs`: when).
+
+- **Which copies:** the plain exe in a folder that can be written to. Not one a package manager put
+  there (seen by its folder: winget, Scoop, Chocolatey, the Store), which would lose track of it,
+  and not one in cargo's `target` folder.
+- **The download** comes from the release on github.com, over HTTPS and without a login: first
+  `trayward-update.txt` and its signature, then `trayward.exe`. GitHub sends each on to where it
+  keeps its files; Trayward follows only to `github.com` and `*.githubusercontent.com`.
+- **What's checked,** before a byte is written: one of the public keys built in signed the text, the
+  text is for the version that was offered (an older release can't pass for a new one), and the exe
+  has the size and SHA-256 sum it names. How releases are signed:
+  [Signed updates](maintenance.md#signed-updates). While no key is built in, updating isn't offered.
+- **The swap:** Windows lets a running exe be renamed, not replaced. The new one is written as
+  `trayward.update-new.exe`, the running one becomes `trayward.update-old.exe`, and the new one
+  takes its name, so the hooks and "Start with Windows" stay right.
+- **The way back:** Trayward starts the old exe once more as a helper (`trayward-update`) and ends as
+  with Exit. The helper starts the new version and watches it for some seconds. If it can't be started (Smart
+  App Control may block it), crashes, or shows no window within 30 seconds, the helper puts the old
+  exe back and starts it; that one says so in Settings → About and keeps the version in `state.json`
+  (`update_failed`), so it isn't installed by itself again. A minute after a start that went well,
+  the old exe is deleted.
+- **By itself,** a version is installed when no window of Trayward is open and no keys are being
+  typed for a phone. A download that failed is tried again a day later.
 
 ## Log
 
@@ -1859,6 +1887,7 @@ The core, in `core/src/`:
 | `away.rs`               | Away mode's rules: who counts as away, what goes to the phone, waiting for a reply                                                                    |
 | `markdown.rs`           | Gotify's Markdown: images as links, HTML as text, code blocks whole when cut                                                                          |
 | `update.rs`             | The update check: GitHub's latest release, compared with this version                                                                                 |
+| `self_update.rs`        | What a release has to show before it's installed: its signature, version and sum; which copies of Trayward may install it                             |
 | `mqtt.rs`               | MQTT: the client, Home Assistant discovery, reconnecting                                                                                              |
 | `web/`                  | The web companion: certificates, HTTP, checks, pairing, routes, events, lifecycle                                                                     |
 | `web/data.rs`           | The page's status and live views as JSON                                                                                                              |

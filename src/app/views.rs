@@ -125,16 +125,6 @@ impl App {
         crate::update::to_tell(self.shown_update(), self.update_skipped.as_deref())
     }
 
-    /// What Settings → About says about updates.
-    fn update_status(&self) -> settings_window::Status {
-        crate::update::status(
-            self.update_checking,
-            self.shown_update(),
-            self.update_error.as_deref(),
-            self.update_checked,
-        )
-    }
-
     /// The widget's tooltip: limits with reset times, plan and sessions.
     pub(super) fn show_tip(&mut self) {
         let Some(hwnd) = self.widgets.hovered() else { return };
@@ -775,6 +765,8 @@ impl App {
             update: self.shown_update().cloned(),
             update_new: self.new_update().is_some(),
             update_status: self.update_status(),
+            update_offered: crate::updater::offered(),
+            update_why_not: crate::updater::why_not(),
             mailbox_folder,
             mailbox_spin,
             mailbox_note: self.mailbox_note.clone(),

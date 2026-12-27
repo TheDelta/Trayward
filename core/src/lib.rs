@@ -39,6 +39,7 @@ pub mod refresh;
 pub mod registry;
 pub mod resume;
 pub mod rich;
+pub mod self_update;
 pub mod sessions;
 pub mod setup;
 pub mod snooze;

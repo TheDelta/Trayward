@@ -3,12 +3,12 @@
 use super::actions::{message, set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
-    APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA, POSTED_EXTENSIONS,
-    POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_MAILBOX,
-    POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED,
-    POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB, POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_SENT,
-    POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING,
-    T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA, POSTED_DOWNLOADED,
+    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG,
+    POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS,
+    POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB, POSTED_WEB_DIALOG, POSTED_WEB_FEED,
+    POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH,
+    T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -42,14 +42,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_PRIOR, VK_RETURN, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HTCLIENT, IDC_ARROW, IDC_HAND,
-    KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetCursor, SetTimer, TranslateMessage,
-    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW,
+    GetWindowThreadProcessId, HTCLIENT, IDC_ARROW, IDC_HAND, KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE,
+    MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetCursor, SetTimer, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -62,6 +62,23 @@ pub fn single_instance(demo: bool) -> bool {
         let mutex = CreateMutexW(None, false, name);
         mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
     }
+}
+
+/// The processes with the control window of a running Trayward (or of a demo).
+pub fn control_windows(demo: bool) -> Vec<u32> {
+    let class = if demo { super::DEMO_CONTROL_CLASS } else { super::CONTROL_CLASS };
+    let (mut found, mut last) = (Vec::new(), None);
+    // SAFETY: plain queries: the class is a constant string, the out-pointer valid; a window gone
+    // meanwhile ends the search.
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, last, class, PCWSTR::null()) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            found.push(pid);
+            last = Some(window);
+        }
+    }
+    found
 }
 
 /// Message id Explorer broadcasts when the taskbar is (re)created.
@@ -131,6 +148,10 @@ pub fn run() {
             settings::set_settings_version();
         }
         let saved = store::load();
+        let came_back = crate::updater::failed(std::env::args());
+        if came_back.is_some() {
+            log::error("updating", "the new version didn't start: this one was put back");
+        }
         let mailbox_found = saved.mailbox_found.clone();
         let mut flyout = Flyout::new();
         flyout.create();
@@ -233,6 +254,11 @@ pub fn run() {
             update_skipped: saved.update_skipped,
             update_checking: false,
             update_error: None,
+            updater: crate::updater::State {
+                error: came_back.as_deref().map(crate::updater::came_back),
+                ..Default::default()
+            },
+            update_failed: came_back.or(saved.update_failed),
             free_held: Default::default(),
             codex: codex::Snapshot::default(),
             codex_on: codex_on.clone(),
@@ -526,6 +552,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_WEB_DIALOG => boxed(value).map(Event::WebDialog),
         POSTED_MQTT => boxed(value).map(Event::MqttStatus),
         POSTED_UPDATE => boxed(value).map(Event::Update),
+        POSTED_DOWNLOADED => boxed(value).map(Event::Downloaded),
         POSTED_SYSMON => boxed(value).map(|s| Event::Monitor(*s)),
         POSTED_PUSH => boxed(value).map(Event::Pushed),
         POSTED_WEEK => boxed(value).map(Event::Week),

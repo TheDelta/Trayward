@@ -264,6 +264,18 @@ pub const DE: Table = &[
     ("Until tomorrow morning", "Bis morgen früh"),
     // From update.rs:
     ("Trayward {0} is out", "Trayward {0} ist da"),
+    ("Update to version {0}", "Auf Version {0} aktualisieren"),
+    // From self_update.rs:
+    ("{0} updates it", "{0} aktualisiert es"),
+    ("Built on this PC: it isn't replaced", "Auf diesem PC gebaut: es wird nicht ersetzt"),
+    ("Its folder can't be written to", "In seinen Ordner kann nicht geschrieben werden"),
+    ("GitHub sent the download somewhere else", "GitHub leitete den Download woandershin"),
+    ("The release has no {0}", "Die Version hat kein {0}"),
+    ("Not a version Trayward knows", "Keine Version, die Trayward kennt"),
+    ("The release's signature isn't Trayward's: nothing was installed", "Die Signatur der Version ist nicht die von Trayward: Es wurde nichts installiert"),
+    ("The release's signature isn't for this version", "Die Signatur gehört nicht zu dieser Version"),
+    ("The download isn't the file that was signed: nothing was installed", "Der Download ist nicht die signierte Datei: Es wurde nichts installiert"),
+    // From update.rs:
     ("Click for what's new and the download", "Klick für Neuigkeiten und den Download"),
     ("The demo doesn't check", "Die Demo prüft nicht"),
     ("Couldn't check: {0}", "Prüfen ging nicht: {0}"),

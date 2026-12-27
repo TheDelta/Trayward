@@ -93,7 +93,7 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, &HSTRING::from(t("Settings…")));
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, &HSTRING::from(t("About Trayward")));
         if let Some(u) = update {
-            let text = u.menu_line();
+            let text = if crate::updater::offered() { u.update_line() } else { u.menu_line() };
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, &HSTRING::from(text));
         }
         // The demo can show every plan, to see how each looks.
@@ -136,7 +136,12 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
             app::dispatch(Event::SettingsPage(crate::settings_window::page::ABOUT));
         }
         ID_UPDATE => {
-            if let Some(u) = update {
+            if crate::updater::offered() {
+                // With the page that shows how it goes.
+                app::dispatch(Event::OpenSettings);
+                app::dispatch(Event::SettingsPage(crate::settings_window::page::ABOUT));
+                app::dispatch(Event::UpdateNow);
+            } else if let Some(u) = update {
                 app::open_url(&u.url);
             }
         }

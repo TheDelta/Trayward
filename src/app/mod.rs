@@ -45,12 +45,13 @@ use windows::core::{PCWSTR, w};
 mod actions;
 mod notify;
 mod procs;
+mod updates;
 mod views;
 mod web;
 
 pub use actions::open_url;
 use procs::needs_uia;
-pub use procs::{run, single_instance};
+pub use procs::{control_windows, run, single_instance};
 use views::StatsJob;
 
 /// Class of the hidden control window; hook processes find the app by it.
@@ -105,6 +106,7 @@ const POSTED_WEB_TYPED: u32 = 24;
 const POSTED_LIVE_DIALOG: u32 = 25;
 const POSTED_LIVE_ANSWERED: u32 = 26;
 const POSTED_WEB_DIALOG: u32 = 27;
+const POSTED_DOWNLOADED: u32 = 28;
 /// Kept statistics are saved this long after start, then this often.
 const KEEP_AFTER: Duration = Duration::from_secs(60);
 const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -233,6 +235,10 @@ pub enum Event {
     MqttTest,
     /// GitHub's answer: a newer release, or none.
     Update(Box<Result<Option<crate::update::Release>, String>>),
+    /// Install the newer release and restart as it ("Update").
+    UpdateNow,
+    /// The newer version, checked and next to the exe, or why not.
+    Downloaded(Box<Result<crate::updater::Ready, String>>),
     /// Snooze notifications until then (unix seconds), or resume them.
     Snooze(Option<i64>),
     /// Demo mode: show this plan (an index into `demo::PLANS`).
@@ -413,6 +419,9 @@ struct App {
     /// The update check is asking right now; or why it couldn't.
     update_checking: bool,
     update_error: Option<String>,
+    /// Updating itself; and the version that was installed but didn't start.
+    updater: crate::updater::State,
+    update_failed: Option<String>,
     /// Limits free again while it was quiet, told afterwards.
     free_held: crate::alerts::Held,
     /// Codex's limits and sessions, while Codex is on.
@@ -580,6 +589,7 @@ impl App {
                 self.check_update(false);
                 self.send_away(None);
                 self.announce_update();
+                self.update_by_itself();
                 self.warn_copilot();
                 self.keep_stats();
                 self.forget_forge_note();
@@ -713,6 +723,8 @@ impl App {
                 self.announce_update();
                 self.refresh_views();
             }
+            Event::UpdateNow => self.update_now(),
+            Event::Downloaded(r) => self.on_downloaded(*r),
             Event::Week(week) => {
                 // Summing the week up read its transcripts into the statistics' cache:
                 // unless the statistics are open, it's released like after they close.
@@ -1778,6 +1790,7 @@ impl App {
             update_announced: self.update_announced.clone(),
             update: self.update.clone(),
             update_skipped: self.update_skipped.clone(),
+            update_failed: self.update_failed.clone(),
             gpg_unlocked: self.gpg.saved(),
             mailbox_found: self.mailbox_found.clone(),
             web_devices: self.web_devices.clone(),
