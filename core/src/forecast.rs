@@ -492,7 +492,7 @@ fn pace<S: std::borrow::Borrow<Sample>>(history: &[S]) -> Option<f64> {
         span += at(j).at - at(i).at;
         i = j + 1;
     }
-    (span >= MIN_SPAN).then(|| rise / (span as f64 / DAY as f64))
+    (span >= MIN_SPAN).then_some(rise / (span as f64 / DAY as f64))
 }
 
 /// The window's seven days, as (begin, end): from local midnight to midnight,

@@ -158,7 +158,7 @@ impl Tokens {
     /// Share of input tokens served from the prompt cache.
     pub fn cache_hit(&self) -> Option<f64> {
         let all = self.context();
-        (all > 0).then(|| self.cache_read as f64 / all as f64)
+        (all > 0).then_some(self.cache_read as f64 / all as f64)
     }
 }
 
