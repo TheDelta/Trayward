@@ -1882,15 +1882,16 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             .spawn()
             .unwrap();
         let ready = dir.join("got.txt.ready");
+        // A minute: on a busy CI machine the first Node took more than 15 seconds to start.
         let start = Instant::now();
-        while !ready.exists() && start.elapsed() < Duration::from_secs(15) && child.try_wait().unwrap().is_none() {
+        while !ready.exists() && start.elapsed() < Duration::from_secs(60) && child.try_wait().unwrap().is_none() {
             std::thread::sleep(Duration::from_millis(50));
         }
         if !ready.exists() {
             let _ = child.kill();
             let mut why = String::new();
             let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut why);
-            panic!("Node didn't start: {why}");
+            panic!("Node didn't start in {} s: {why}", start.elapsed().as_secs());
         }
         // SAFETY: attaching to the child's console and back, as the helper does.
         let said = unsafe {
