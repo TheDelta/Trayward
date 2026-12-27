@@ -58,9 +58,9 @@ class Signature(unittest.TestCase):
 
     def sign(self, key="current", version="1.2.0"):
         secret = self.private.get(key, key)
-        with mock.patch.dict(os.environ, {us.SECRET: secret}):
+        with mock.patch.dict(os.environ, {us.KEY_VARIABLE: secret}):
             by = us.sign(version, [self.exe], self.dir, self.keys)
-            self.assertNotIn(us.SECRET, os.environ)
+            self.assertNotIn(us.KEY_VARIABLE, os.environ)
         return by
 
     def verify(self, version="1.2.0"):
@@ -118,7 +118,7 @@ class Signature(unittest.TestCase):
         with (
             mock.patch.object(us.sign, "__defaults__", (self.keys,)),
             mock.patch.object(us.verify, "__defaults__", (self.keys,)),
-            mock.patch.dict(os.environ, {us.SECRET: self.private["current"]}),
+            mock.patch.dict(os.environ, {us.KEY_VARIABLE: self.private["current"]}),
             contextlib.redirect_stdout(out),
         ):
             us.main(["sign", "1.2.0", str(self.exe), "--out", str(self.dir)])
@@ -142,7 +142,7 @@ class Workflow(unittest.TestCase):
     def test_only_the_signing_job_gets_the_key(self):
         text = release.read(str(ROOT), ".github/workflows/release.yaml")
         jobs = re.split(r"^  (?=[a-z]+:$)", text.split("\njobs:\n")[1], flags=re.M)
-        with_key = [job.split(":")[0] for job in jobs if f"secrets.{us.SECRET}" in job]
+        with_key = [job.split(":")[0] for job in jobs if f"secrets.{us.KEY_VARIABLE}" in job]
         self.assertEqual(with_key, ["sign"])
         sign = next(job for job in jobs if job.startswith("sign:"))
         self.assertIn("environment: release-signing", sign)

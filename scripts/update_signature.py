@@ -29,7 +29,7 @@ import release  # scripts/release.py, next to this script
 KEYS = Path(__file__).resolve().parent.parent / "assets" / "update-keys"
 MANIFEST = "trayward-update.txt"
 FORMAT = "trayward-update 1"
-SECRET = "UPDATE_SIGNING_KEY"  # noqa: S105  # the variable's name
+KEY_VARIABLE = "UPDATE_SIGNING_KEY"
 FILE_LINE = re.compile(r"file ([0-9a-f]{64}) (\d+) ([A-Za-z0-9._-]+)")
 
 
@@ -72,9 +72,9 @@ def signed_by(path, signature, keys):
 
 def sign(version, files, out, keys=KEYS):
     # Taken out of the environment: no program started from here gets it that way
-    secret = os.environ.pop(SECRET, "").strip()
+    secret = os.environ.pop(KEY_VARIABLE, "").strip()
     if not secret:
-        sys.exit(f"{SECRET} is empty: the environment `release-signing` needs it as a secret")
+        sys.exit(f"{KEY_VARIABLE} is empty: the environment `release-signing` needs it as a secret")
     path = Path(out) / MANIFEST
     signature = Path(f"{path}.sig")
     path.write_text(manifest(version, files), encoding="utf-8", newline="\n")
@@ -85,10 +85,12 @@ def sign(version, files, out, keys=KEYS):
         stdin=secret + "\n",
     )
     if made.returncode != 0:
-        sys.exit(f"openssl couldn't sign with {SECRET}: is it a private key in PEM, no passphrase?")
+        sys.exit(
+            f"openssl couldn't sign with {KEY_VARIABLE}: is it a private key in PEM, no passphrase?"
+        )
     by = signed_by(path, signature, keys)
     if by is None:
-        sys.exit(f"{SECRET} belongs to none of the public keys in {keys}")
+        sys.exit(f"{KEY_VARIABLE} belongs to none of the public keys in {keys}")
     return by
 
 
