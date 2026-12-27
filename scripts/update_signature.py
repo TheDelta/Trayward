@@ -13,7 +13,7 @@ there, since nothing would accept the signature otherwise.
 
 The format is a contract with every published version that updates itself: the first line names it,
 and lines a version doesn't know are left alone. Keys and why: docs/maintenance.md, "Signed updates".
-Needs the `openssl` program.
+Needs the `openssl` program; `sign` runs on Linux (or WSL) only, where openssl takes a key from a pipe.
 """
 
 import argparse
@@ -22,7 +22,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import release  # scripts/release.py, next to this script
@@ -34,11 +33,12 @@ SECRET = "UPDATE_SIGNING_KEY"  # noqa: S105  # the variable's name
 FILE_LINE = re.compile(r"file ([0-9a-f]{64}) (\d+) ([A-Za-z0-9._-]+)")
 
 
-def openssl(*args):
+def openssl(*args, stdin=""):
     """Runs openssl. What it prints is shown only by the caller, and never holds a key."""
     try:
         return subprocess.run(  # noqa: S603  # no shell; files and versions the caller names
             ["openssl", *map(str, args)],  # noqa: S607  # openssl from PATH
+            input=stdin.encode(),
             capture_output=True,
             check=False,
         )
@@ -78,13 +78,12 @@ def sign(version, files, out, keys=KEYS):
     path = Path(out) / MANIFEST
     signature = Path(f"{path}.sig")
     path.write_text(manifest(version, files), encoding="utf-8", newline="\n")
-    # openssl reads a key from a file only: in a folder nobody else can read, gone right after
-    with tempfile.TemporaryDirectory() as folder:
-        key = Path(folder) / "key.pem"
-        key.touch(mode=0o600)
-        key.write_text(secret + "\n", encoding="utf-8", newline="\n")
-        # -passin: a key with a passphrase fails here instead of waiting for someone to type it
-        made = openssl("dgst", "-sha256", "-sign", key, "-passin", "pass:", "-out", signature, path)
+    # The key goes through a pipe, never into a file or an argument. -passin: one with a
+    # passphrase fails here instead of waiting for someone to type it
+    made = openssl(
+        *("dgst", "-sha256", "-sign", "/dev/stdin", "-passin", "pass:", "-out", signature, path),
+        stdin=secret + "\n",
+    )
     if made.returncode != 0:
         sys.exit(f"openssl couldn't sign with {SECRET}: is it a private key in PEM, no passphrase?")
     by = signed_by(path, signature, keys)

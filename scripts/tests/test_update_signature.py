@@ -33,7 +33,9 @@ def new_key():
     return openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256").decode()
 
 
-# CI has openssl on every system, so there a missing one fails instead
+# Signing reads the key from /dev/stdin, which Windows' openssl can't. CI's Linux has openssl: a
+# missing one fails there instead
+@unittest.skipIf(sys.platform == "win32", "SKIPPED: signing runs on Linux")
 @unittest.skipUnless(shutil.which("openssl") or os.environ.get("CI"), "SKIPPED: no openssl")
 class Signature(unittest.TestCase):
     @classmethod
