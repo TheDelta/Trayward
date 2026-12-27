@@ -240,6 +240,11 @@ function setProp(el, key, value) {
   }
 }
 
+/** Whether `x` (a property's value, a child) stands for nothing there. */
+function absent(x) {
+  return x === undefined || x === null || x === false;
+}
+
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
  * the attributes in `ATTRIBUTES`) and `children` (nodes or text). Never event handlers,
  * styles or addresses: those can't be set here. */
@@ -247,12 +252,12 @@ export function h(d, tag, props = {}, children = []) {
   const el = d.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (!PROPS.has(key) && !ATTRIBUTES.has(key)) throw new Error(`not allowed: ${key}`);
-    if (value === undefined || value === null || value === false) continue;
+    if (absent(value)) continue;
     if (PROPS.has(key)) setProp(el, key, value);
     else el.setAttribute(key, value === true ? "" : String(value));
   }
   for (const child of [children].flat(Infinity)) {
-    if (child === null || child === undefined || child === false) continue;
+    if (absent(child)) continue;
     el.append(typeof child === "string" ? d.createTextNode(child) : child);
   }
   return el;
@@ -297,6 +302,12 @@ export function renderSpans(d, spans, texts) {
     if (shown !== link) out.push(h(d, "span", { class: "url", text: ` (${link})` }));
   }
   return out;
+}
+
+/** What the call `last` runs, or nothing when it's done (or there's none). */
+function runningCall(last) {
+  if (!last || last.result === "ok" || last.result === "error") return "";
+  return [last.tool, last.summary].filter(Boolean).join(" ");
 }
 
 /** A list item's marker: a bullet, its number, a box. */
@@ -1607,8 +1618,7 @@ export class Page {
     this.dialog = null;
     // Read again by itself: what the last try said stays until this one says otherwise; so
     // does an answer just given, until there's another dialog.
-    const answered = () => this.sendNote?.[0] === "answer_given";
-    if (!this.lookTries && !answered()) this.dialogNote = this.sendNote = ["answer_looking"];
+    if (!this.lookTries && !this.answered()) this.dialogNote = this.sendNote = ["answer_looking"];
     this.compose();
     const [r, said] = await this.askChoices(id);
     // Another view, or the session waits on something else or no more: not this reading's.
@@ -1618,14 +1628,24 @@ export class Page {
       this.lookTries = 0;
       this.dialogNote = this.sendNote = said.options.length ? null : ["answer_none"];
     } else {
-      const note = this.answerRefused(r, said);
-      const again = this.lookAgain(key, r, said);
-      // Too soon after the last reading (one a second): it reads again by itself.
-      const soon = again && said?.error === "soon";
-      const quiet = answered() && (soon || said?.error === "none");
-      if (!quiet) this.dialogNote = this.sendNote = soon ? ["answer_looking"] : note;
+      this.choicesRefused(key, r, said);
     }
     this.compose();
+  }
+
+  /** Whether an answer was just given, and what's said is still that. */
+  answered() {
+    return this.sendNote?.[0] === "answer_given";
+  }
+
+  /** No dialog came of a reading: says why, and reads again when that can help. */
+  choicesRefused(key, r, said) {
+    const note = this.answerRefused(r, said);
+    const again = this.lookAgain(key, r, said);
+    // Too soon after the last reading (one a second): it reads again by itself.
+    const soon = again && said?.error === "soon";
+    const quiet = this.answered() && (soon || said?.error === "none");
+    if (!quiet) this.dialogNote = this.sendNote = soon ? ["answer_looking"] : note;
   }
 
   /** A dialog that couldn't be read is read again a while later, unless why won't change by
@@ -1964,9 +1984,7 @@ export class Page {
     const d = this.d;
     const { calls, working, key } = item;
     const failed = calls.filter((c) => c.result === "error").length;
-    const last = calls.at(-1);
-    const running = working && last && last.result !== "ok" && last.result !== "error";
-    const doing = running ? [last.tool, last.summary].filter(Boolean).join(" ") : "";
+    const doing = working ? runningCall(calls.at(-1)) : "";
     const count = calls.length === 1 ? this.t("call_one") : this.t("calls", calls.length);
     const sig = JSON.stringify([calls.length, failed, doing, working, open, this.texts.lang]);
     const was = this.steps.get(key);

@@ -822,7 +822,7 @@ pub struct Fill {
 pub fn context_fill(model: &str, tokens: u64) -> Option<Fill> {
     let window = context_window(model)?;
     let way = tokens as f32 / window.saturating_sub(COMPACT_MARGIN).max(1) as f32;
-    (way >= 0.75).then(|| Fill { share: tokens as f32 / window as f32, soon: way >= 0.9 })
+    (way >= 0.75).then_some(Fill { share: tokens as f32 / window as f32, soon: way >= 0.9 })
 }
 
 /// Compact token count: `950`, `12k`, `1.2M`.
