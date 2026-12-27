@@ -16,7 +16,7 @@
 # (Or `spectool -g -R packaging/rpm/trayward.spec` for a release's tarball from GitHub.)
 
 Name:           trayward
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Your AI coding agents' usage limits and sessions in the tray
 License:        MIT AND Apache-2.0
