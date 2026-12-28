@@ -12,7 +12,8 @@ use crate::web::{cert, pairing};
 
 /// The public keys whose signature counts (PEM): the ones in `assets/update-keys/`, the one in use
 /// and the spare. While there's none, Trayward offers no updating.
-pub static KEYS: &[&str] = &[];
+pub static KEYS: &[&str] =
+    &[include_str!("../../assets/update-keys/current.pem"), include_str!("../../assets/update-keys/spare.pem")];
 
 /// The first line of a text this version understands. A release that needs another way of
 /// updating changes it: older versions then leave it to the user.
