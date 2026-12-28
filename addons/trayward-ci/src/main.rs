@@ -41,6 +41,12 @@ const LOOK: Duration = Duration::from_secs(2);
 const FIND: Duration = Duration::from_secs(30);
 const FIND_TOOLS: Duration = Duration::from_secs(30 * 60);
 
+/// Held in Trayward's folder for extensions while it runs: two copies would ask the servers twice
+/// as often, and write over each other.
+const LOCK: &str = "trayward-ci.lock";
+/// The exit code of a copy that ends because another one runs already (a contract: README.md).
+const RUNS_ALREADY: u8 = 3;
+
 #[derive(Debug, Default, PartialEq)]
 struct Args {
     once: bool,
@@ -273,10 +279,23 @@ impl Setup {
 const NO_SERVER: &str = "no server found. Give Trayward a token for one (Settings → GitLab and GitHub), log glab \
 or gh in to one (glab auth login, gh auth login), or list it in a settings file (the README says how)";
 
-fn run(args: Args) -> Result<bool, String> {
+/// The sign that this copy is the one that writes into `dir`; None while another one is.
+fn only_one(dir: &Path) -> Result<Option<std::fs::File>, String> {
+    let path = dir.join(LOCK);
+    trayward_core::os::create_private_dir(dir)
+        .and_then(|()| trayward_core::os::lock_file(&path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn run(args: Args) -> Result<ExitCode, String> {
     let config = settings(args.config)?;
     let every = Interval { secs: args.every.unwrap_or(config.every), fixed: args.every.is_some() };
     let dir = trayward_core::extensions::dir().ok_or("Trayward's folder for extensions wasn't found")?;
+    let Some(_lock) = only_one(&dir)? else {
+        println!("{} trayward-ci runs already and keeps the rows up to date", paint(DIM, "○"));
+        // A scheduler's update isn't needed then: nothing went wrong.
+        return Ok(if args.once { ExitCode::SUCCESS } else { ExitCode::from(RUNS_ALREADY) });
+    };
     let setup = Setup { config, every, dir };
     let read = || [Forge::GitLab, Forge::GitHub].map(|forge| ToolDefault::read(forge, &setup.config));
     let mut tools = read();
@@ -285,7 +304,8 @@ fn run(args: Args) -> Result<bool, String> {
         if known.is_empty() {
             return Err(NO_SERVER.into());
         }
-        return Ok(setup.round(&known, &mut HashMap::new()));
+        let ok = setup.round(&known, &mut HashMap::new());
+        return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     println!("Writing into {}. Ctrl+C ends it.", setup.dir.display());
     let mut turns = HashMap::new();
@@ -333,8 +353,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match run(args) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("{} {e}", paint(RED, "✗"));
             ExitCode::from(2)
@@ -362,6 +381,19 @@ mod tests {
     fn settings_asked_for_must_be_there() {
         let gone = std::env::temp_dir().join("trayward-ci-no-such-file.json");
         assert!(settings(Some(gone)).unwrap_err().contains("trayward-ci-no-such-file.json"));
+    }
+
+    #[test]
+    fn only_one_copy_runs() {
+        let dir = std::env::temp_dir().join(format!("trayward-ci-one-{}", std::process::id()));
+        let first = only_one(&dir).unwrap();
+        assert!(first.is_some());
+        assert!(only_one(&dir).unwrap().is_none());
+        drop(first);
+        assert!(only_one(&dir).unwrap().is_some());
+        // It's no server's file: Trayward shows no card for it.
+        assert!(find::kept(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Switched off in Trayward, a server isn't asked: its card stays, with its options. Switched

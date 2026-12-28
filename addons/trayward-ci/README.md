@@ -160,6 +160,9 @@ Each server:
 - **A scheduler of your own:** `trayward-ci --once`. Give it how often that is in seconds
   (`--every 300`): when three updates are missing, the flyout shows the rows as out of date.
 
+Only one copy runs at a time. A second one says so and ends: with exit code 3, or 0 with `--once`, as
+there's nothing left to do then.
+
 ## When something fails
 
 The last rows stay, with when they were right and the reason in red above them.
@@ -184,6 +187,6 @@ Trayward does (Settings → About), and the two are released together.
 
 ## Removing it
 
-Stop the program, then delete it, its settings and the files `trayward-ci-….json`, `gitlab-….options`
-and `github-….options` in
+Stop the program, then delete it, its settings and the files `trayward-ci-….json`, `trayward-ci.lock`,
+`gitlab-….options` and `github-….options` in
 Trayward's extensions folder (Settings → **Custom extensions** → **Open**).
