@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Signs what an update installs, and checks it (the Release workflow, and by hand).
 
-    python scripts/update_signature.py sign 1.2.0 trayward.exe --out dist
+    python scripts/update_signature.py sign 1.2.0 trayward.exe trayward-ci.exe --out dist
     python scripts/update_signature.py verify 1.2.0 trayward.exe --manifest dist/trayward-update.txt
 
 `sign` writes `trayward-update.txt`, which names the version and each file with its SHA-256 sum and

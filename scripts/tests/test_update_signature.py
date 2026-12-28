@@ -147,6 +147,15 @@ class Workflow(unittest.TestCase):
         sign = next(job for job in jobs if job.startswith("sign:"))
         self.assertIn("environment: release-signing", sign)
 
+    def test_the_add_on_is_signed_and_checked_with_the_exe(self):
+        # Trayward starts trayward-ci.exe only when the signed text names it (core/src/addon.rs)
+        text = release.read(str(ROOT), ".github/workflows/release.yaml")
+        self.assertIn('files+=("$RUNNER_TEMP/exe/trayward-ci.exe")', text)
+        self.assertIn('files+=("$RUNNER_TEMP/dist/addon/trayward-ci.exe")', text)
+        addon = release.read(str(ROOT), ".github/workflows/trayward-ci.yaml")
+        self.assertIn("name: trayward-ci-${{ matrix.system }}", addon)
+        self.assertIn("- system: windows", addon)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -443,6 +443,8 @@ starts a program that contacts GitLab and GitHub.
 - **Only the released file is started.** Before each start Trayward checks that the file is the one
   its own version's release signed. For that it downloads the release's signed list of files from GitHub, once for each
   version. A copy you built yourself, or another version's, isn't started; you can still start one yourself.
+- **Updates go together.** After Trayward was updated, it also replaces the add-on it started before with its new
+  version's, downloaded from the release on GitHub.
 - **Your custom extensions** is switched on with it, as its rows are shown the same way. Each server it finds
   gets a card on the [Custom extensions](#custom-extensions-page) page, switched on once; one you
   switch off stays off. **Options** there say what it shows and how often it asks.

@@ -3,7 +3,7 @@
 //!
 //! It's the one program beside its own that Trayward starts and keeps running, so it's strict about
 //! which: the file of this name next to Trayward's own, and only while it's the one the release of
-//! this version signed ([`crate::self_update::release_file`]). How it's started is the app's
+//! this version signed ([`crate::self_update::Release`]). How it's started is the app's
 //! ([`Host`]; Windows' `ci_addon.rs`).
 
 use crate::extensions::Snapshot;

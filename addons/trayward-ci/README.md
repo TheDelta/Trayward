@@ -191,7 +191,8 @@ every request counts.
 
 ## Updating it
 
-Stop the program, replace it with the new release's and start it again. It doesn't look for updates itself;
+When Trayward starts it, Trayward also updates it: after its own update, it downloads the add-on of its new version.
+Running it yourself: stop the program, replace it with the new release's and start it again. It doesn't look for updates itself;
 Trayward does (Settings → About), and the two are released together.
 
 ## Removing it

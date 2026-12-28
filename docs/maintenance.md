@@ -135,7 +135,8 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
 ### Signed updates
 
 For Trayward updating itself ([how](how-it-works.md#updating-itself)): a release's
-`trayward-update.txt` names the version and `trayward.exe`'s SHA-256 sum and size, and
+`trayward-update.txt` names the version and the SHA-256 sums and sizes of `trayward.exe` and
+`trayward-ci.exe` (which Trayward [starts](how-it-works.md#ci-runners-and-pipelines) only if it's named there), and
 `trayward-update.txt.sig` is its signature (`scripts/update_signature.py`; ECDSA P-256 over
 SHA-256, which Windows and OpenSSL both check without a new crate).
 
@@ -152,7 +153,8 @@ SHA-256, which Windows and OpenSSL both check without a new crate).
   environment `release-signing`, with a copy kept offline; the spare's is only offline, with a
   passphrase.
 - **In the release:** the job "Sign the update" waits for the maintainer's approval, then signs;
-  the publishing job checks the signature against the exe it publishes. While `assets/update-keys/`
+  the publishing job checks the signature against the exe and the add-on it publishes. When the add-on's build
+  failed, the exe is signed and released without it. While `assets/update-keys/`
   has no key, the job is skipped and releases go out unsigned. From the first key on, none goes out
   without a signature: a rejected or failed signing publishes nothing.
 
