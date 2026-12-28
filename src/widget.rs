@@ -164,6 +164,8 @@ pub struct Cell {
     pub level: Option<f32>,
     /// The last values scaled to 0..1, oldest first; empty without graphs.
     pub history: Vec<f32>,
+    /// No current reading: the last one, drawn grey.
+    pub old: bool,
 }
 
 /// How many seconds a graph shows.
@@ -785,19 +787,22 @@ fn monitor_block(
                             (px, y0 + MON_ROW - 1.0 - v.clamp(0.0, 1.0) * (MON_ROW - 2.0))
                         })
                         .collect();
+                    let graph = if cell.old { pal.text_dim } else { pal.accent };
                     c.area(
                         &pts,
                         y0 + MON_ROW - 1.0,
                         y0 + 1.0,
-                        pal.accent.with_alpha(0.32),
-                        pal.accent.with_alpha(0.08),
+                        graph.with_alpha(if cell.old { 0.16 } else { 0.32 }),
+                        graph.with_alpha(0.08),
                     );
                 }
                 let label = g.text(cell.label, MON_FONT, NORMAL, None)?;
-                let value = g.text(&cell.value, MON_FONT, SEMIBOLD, None)?;
+                let value = g.text(&cell.value, MON_FONT, if cell.old { NORMAL } else { SEMIBOLD }, None)?;
                 let mid = y0 + MON_ROW / 2.0;
                 c.text(&label, cx, mid - label.height / 2.0, pal.text_dim);
                 let color = match cell.level {
+                    // Grey, also one that was near its end: that may be over.
+                    _ if cell.old => pal.text_dim,
                     Some(l) if l >= 90.0 => pal.level(f64::from(l)),
                     _ => pal.text,
                 };
@@ -1569,8 +1574,14 @@ mod tests {
 
     #[test]
     fn a_wide_side_taskbar_takes_two_lines() {
-        let cell =
-            |label, value: &str| Cell { label, value: value.into(), widest: &["100%"], level: None, history: vec![] };
+        let cell = |label, value: &str| Cell {
+            label,
+            value: value.into(),
+            widest: &["100%"],
+            level: None,
+            history: vec![],
+            old: false,
+        };
         let m = Model {
             monitor: Some(Monitor { columns: vec![vec![cell("CPU", "23%"), cell("RAM", "77.7 GB")]] }),
             sessions: [0, 4, 1],
@@ -1587,8 +1598,14 @@ mod tests {
 
     #[test]
     fn a_wide_side_taskbar_puts_the_dots_next_to_the_limits() {
-        let cell =
-            |label, value: &str| Cell { label, value: value.into(), widest: &["100%"], level: None, history: vec![] };
+        let cell = |label, value: &str| Cell {
+            label,
+            value: value.into(),
+            widest: &["100%"],
+            level: None,
+            history: vec![],
+            old: false,
+        };
         let net = vec![cell("↑", "31 KB/s"), cell("↓", "5 KB/s"), cell("R", "0 KB/s"), cell("W", "28 KB/s")];
         let cpu = vec![cell("CPU", "16%"), cell("RAM", "76.2 GB"), cell("GPU", "6.9 GB")];
         let all = Model {
@@ -1615,7 +1632,14 @@ mod tests {
 
     #[test]
     fn stacks_a_whole_part_when_one_line_does_not_fit() {
-        let cell = |label, value: &str| Cell { label, value: value.into(), widest: &[], level: None, history: vec![] };
+        let cell = |label, value: &str| Cell {
+            label,
+            value: value.into(),
+            widest: &[],
+            level: None,
+            history: vec![],
+            old: false,
+        };
         let mon = |cells: Vec<Cell>| Model { monitor: Some(Monitor { columns: vec![cells] }), ..model() };
         // A width where "CPU 9%" fits side by side but "RAM 71.6 GB" doesn't.
         let g = gfx::get().unwrap();
@@ -1657,7 +1681,8 @@ mod tests {
 
     #[test]
     fn makes_room_on_the_widgets_button_one_column_at_a_time() {
-        let cell = |label| Cell { label, value: "1%".into(), widest: &["100%"], level: None, history: vec![] };
+        let cell =
+            |label| Cell { label, value: "1%".into(), widest: &["100%"], level: None, history: vec![], old: false };
         let columns = vec![vec![cell("↑"), cell("↓")], vec![cell("R"), cell("W")], vec![cell("CPU"), cell("GPU")]];
         let m = Model { monitor: Some(Monitor { columns }), bars: false, ..model() };
         let need = |m: &Model| render(None, m, 48.0).map_or(0, |w| w.ceil() as i32);
@@ -1736,7 +1761,8 @@ mod tests {
         // Narrower than the usual widget, and without the system monitor or a pinned session.
         let full = render(None, &max, 40.0).unwrap();
         assert!(a < full, "{a} vs {full}");
-        let cell = Cell { label: "CPU", value: "3%".into(), widest: &["100%"], level: None, history: vec![] };
+        let cell =
+            Cell { label: "CPU", value: "3%".into(), widest: &["100%"], level: None, history: vec![], old: false };
         let busy = Model { slim: Some(0), monitor: Some(Monitor { columns: vec![vec![cell]] }), ..max };
         assert_eq!(render(None, &busy, 40.0).unwrap(), a);
         // Codex too: its limits join the turns.
@@ -1790,6 +1816,7 @@ mod tests {
             widest: &["100%"],
             level: Some(5.0),
             history,
+            old: false,
         };
         let mon = |cpu: &str| Monitor {
             columns: vec![vec![], vec![cell("CPU", cpu, vec![0.1, 0.5]), cell("RAM", "61%", vec![])]],
@@ -1850,7 +1877,7 @@ mod tests {
     }
 
     fn cell(label: &'static str, value: &str, level: Option<f32>, history: Vec<f32>) -> Cell {
-        Cell { label, value: value.into(), widest: &["100%", "999 MB/s"], level, history }
+        Cell { label, value: value.into(), widest: &["100%", "999 MB/s"], level, history, old: false }
     }
 
     /// The system monitor with graphs, a value near its end and an empty column.
@@ -1863,7 +1890,7 @@ mod tests {
                 vec![
                     cell("CPU", "96%", Some(96.0), graph.clone()),
                     cell("RAM", "81%", Some(81.0), graph.iter().take(3).copied().collect()),
-                    cell("GPU", "4%", Some(4.0), vec![]),
+                    Cell { old: true, ..cell("GPU", "94%", Some(94.0), graph.clone()) },
                 ],
             ],
         }

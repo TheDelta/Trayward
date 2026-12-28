@@ -16,7 +16,36 @@ pub const GPU: u8 = 4;
 pub const NET: u8 = 8;
 pub const DISK: u8 = 16;
 
-/// One second's numbers; `None` where a value is off or couldn't be read.
+/// What is read on its own: a value, or half of one that can be missing while the other half is
+/// there (the GPU's counters give no load, but its memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Cpu,
+    Ram,
+    Gpu,
+    Vram,
+    Net,
+    Disk,
+    DiskRates,
+}
+
+impl Part {
+    const ALL: [Part; 7] = [Part::Cpu, Part::Ram, Part::Gpu, Part::Vram, Part::Net, Part::Disk, Part::DiskRates];
+
+    /// The switch it belongs to.
+    fn bit(self) -> u8 {
+        match self {
+            Part::Cpu => CPU,
+            Part::Ram => RAM,
+            Part::Gpu | Part::Vram => GPU,
+            Part::Net => NET,
+            Part::Disk | Part::DiskRates => DISK,
+        }
+    }
+}
+
+/// One second's numbers; `None` where a value is off or was never read. One that couldn't be read
+/// this time is the last one that could, and says how old it is ([`Sample::old`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sample {
     /// Percent, 0 to 100.
@@ -33,25 +62,67 @@ pub struct Sample {
     pub down: Option<f64>,
     pub disk_read: Option<f64>,
     pub disk_write: Option<f64>,
+    /// When each part was read, in the order of [`Part`]; the loop sets it.
+    pub read_at: [Option<Instant>; Part::ALL.len()],
 }
 
 impl Sample {
-    /// Takes the values in `bits` from `other`.
-    fn take(&mut self, other: &Sample, bits: u8) {
-        if bits & CPU != 0 {
-            self.cpu = other.cpu;
+    /// Whether `part` was read.
+    fn has(&self, part: Part) -> bool {
+        match part {
+            Part::Cpu => self.cpu.is_some(),
+            Part::Ram => self.ram.is_some(),
+            Part::Gpu => self.gpu.is_some(),
+            Part::Vram => self.vram.is_some(),
+            Part::Net => self.up.is_some() && self.down.is_some(),
+            Part::Disk => self.disk.is_some(),
+            Part::DiskRates => self.disk_read.is_some() && self.disk_write.is_some(),
         }
-        if bits & RAM != 0 {
-            (self.ram, self.ram_bytes) = (other.ram, other.ram_bytes);
+    }
+
+    /// Takes `part` from `other`, with when it was read.
+    fn take(&mut self, other: &Sample, part: Part) {
+        match part {
+            Part::Cpu => self.cpu = other.cpu,
+            Part::Ram => (self.ram, self.ram_bytes) = (other.ram, other.ram_bytes),
+            Part::Gpu => self.gpu = other.gpu,
+            Part::Vram => self.vram = other.vram,
+            Part::Net => (self.up, self.down) = (other.up, other.down),
+            Part::Disk => self.disk = other.disk,
+            Part::DiskRates => (self.disk_read, self.disk_write) = (other.disk_read, other.disk_write),
         }
-        if bits & GPU != 0 {
-            (self.gpu, self.vram) = (other.gpu, other.vram);
+        if let (Some(mine), Some(theirs)) = (self.read_at.get_mut(part as usize), other.read_at.get(part as usize)) {
+            *mine = *theirs;
         }
-        if bits & NET != 0 {
-            (self.up, self.down) = (other.up, other.down);
-        }
-        if bits & DISK != 0 {
-            (self.disk, self.disk_read, self.disk_write) = (other.disk, other.disk_read, other.disk_write);
+    }
+
+    /// When `part` was read.
+    fn at(&self, part: Part) -> Option<Instant> {
+        self.read_at.get(part as usize).copied().flatten()
+    }
+
+    /// How old `part` is, once that's worth saying: its readings fail or take long, or none comes at
+    /// all any more. `None` for a current one.
+    pub fn old(&self, part: Part) -> Option<Duration> {
+        self.old_at(part, Instant::now())
+    }
+
+    fn old_at(&self, part: Part, now: Instant) -> Option<Duration> {
+        self.at(part).map(|at| now.saturating_duration_since(at)).filter(|age| *age >= OLD_FROM)
+    }
+
+    /// The values in `bits` as they stand after `new` was read: a part it has replaces the one here,
+    /// one it couldn't read stays, for a while.
+    fn update(&mut self, new: &Sample, bits: u8, now: Instant) {
+        for part in Part::ALL {
+            if bits & part.bit() == 0 {
+                self.take(&Sample::default(), part);
+            } else if new.has(part) {
+                self.take(new, part);
+            }
+            if self.at(part).is_some_and(|at| now.saturating_duration_since(at) >= KEPT) {
+                self.take(&Sample::default(), part);
+            }
         }
     }
 }
@@ -148,7 +219,7 @@ pub fn busy_percent(before: (u64, u64), after: (u64, u64)) -> Option<f32> {
 }
 
 /// The last second in detail, for a tooltip: each value chosen, with its amount and its share,
-/// as (name, what it says).
+/// as (name, what it says). An old one says how long ago it was read.
 pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
     let pct = |v: f32| format!("{v:.0} %");
     // A size of nothing (a GPU without memory of its own) has no share: what's used alone.
@@ -156,25 +227,29 @@ pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
         true => f("{0} of {1} · {2}", &[&gb(used), &gb(size), &pct((used / size * 100.0) as f32)]),
         false => gb(used),
     };
+    let aged = |said: String, part: Part| match s.old(part) {
+        Some(age) => format!("{said} · {}", f("{0} ago", &[&crate::timefmt::elapsed(age.as_secs() as i64)])),
+        None => said,
+    };
     let mut rows = Vec::new();
     if let Some(cpu) = s.cpu.filter(|_| v.cpu) {
-        rows.push(("CPU".to_string(), pct(cpu)));
+        rows.push(("CPU".to_string(), aged(pct(cpu), Part::Cpu)));
     }
     if let Some((used, size)) = s.ram_bytes.filter(|_| v.ram) {
-        rows.push(("RAM".to_string(), of(used, size)));
+        rows.push(("RAM".to_string(), aged(of(used, size), Part::Ram)));
     }
     if v.gpu {
         if let Some(gpu) = s.gpu {
-            rows.push(("GPU".to_string(), f("{0} (busiest engine)", &[&pct(gpu)])));
+            rows.push(("GPU".to_string(), aged(f("{0} (busiest engine)", &[&pct(gpu)]), Part::Gpu)));
         }
-        match s.vram {
-            Some((used, Some(size))) => rows.push((t("Video memory").to_string(), of(used, size))),
-            Some((used, None)) => rows.push((t("Video memory").to_string(), gb(used))),
-            None => {}
+        if let Some((used, size)) = s.vram {
+            let said = size.map_or_else(|| gb(used), |size| of(used, size));
+            rows.push((t("Video memory").to_string(), aged(said, Part::Vram)));
         }
     }
     if let (true, Some(up), Some(down)) = (v.net, s.up, s.down) {
-        rows.push((t("Network").to_string(), f("↑ {0} sent · ↓ {1} received", &[&rate(up), &rate(down)])));
+        let said = f("↑ {0} sent · ↓ {1} received", &[&rate(up), &rate(down)]);
+        rows.push((t("Network").to_string(), aged(said, Part::Net)));
     }
     if v.disk {
         let mut parts = Vec::new();
@@ -188,7 +263,8 @@ pub fn rows(v: Values, s: &Sample) -> Vec<(String, String)> {
             parts.push(f("write {0}", &[&rate(w)]));
         }
         if !parts.is_empty() {
-            rows.push((t("Disk").to_string(), parts.join(" · ")));
+            let older = if s.at(Part::DiskRates) < s.at(Part::Disk) { Part::DiskRates } else { Part::Disk };
+            rows.push((t("Disk").to_string(), aged(parts.join(" · "), older)));
         }
     }
     rows
@@ -204,9 +280,12 @@ pub trait Sampler: Default {
     fn sample(&mut self, bits: u8) -> Sample;
 }
 
-/// How long a slow value still shows when no newer one comes: longer than a busy PC takes for one
-/// reading, but a reading that hangs doesn't leave an old number standing.
-const SLOW_KEPT: Duration = Duration::from_secs(60);
+/// From this age a value shows as an old one: a second or two late is nothing on a busy PC.
+const OLD_FROM: Duration = Duration::from_secs(5);
+
+/// How long an old value still shows when no newer one comes. After that it says nothing any more
+/// about how the PC is doing.
+const KEPT: Duration = Duration::from_secs(600);
 
 /// A slow value whose reading takes longer than this is worth a line in the log.
 const SLOW_FROM: Duration = Duration::from_secs(3);
@@ -214,8 +293,7 @@ const SLOW_FROM: Duration = Duration::from_secs(3);
 /// How the reading of a slow value stands.
 #[derive(Default)]
 struct Reading {
-    /// The last one, and when it was made.
-    last: Option<(Instant, Sample)>,
+    last: Option<Sample>,
     /// When the one under way began.
     began: Option<Instant>,
 }
@@ -226,7 +304,8 @@ type Slow = Arc<Mutex<Reading>>;
 /// sampled once a second and handed to `report`; nothing is read while they're all off. The
 /// demo's values are made up.
 ///
-/// The slow values (`S::SLOW`) join the others once they're read. None of the threads runs in the
+/// The slow values (`S::SLOW`) join the others once they're read. A value that can't be read, or not
+/// in time, stays as it was, with its age ([`Sample::old`]). None of the threads runs in the
 /// background: with every core busy it would hardly get to run, just when the numbers matter,
 /// and a reading takes little.
 pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> Arc<AtomicU8> {
@@ -252,7 +331,7 @@ pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> 
             every_second(&on, mask, |bits| {
                 let began = Instant::now();
                 lock(&reading).began = (bits != 0).then_some(began);
-                let last = sample_or_reset(&mut s, bits).map(|sample| (Instant::now(), sample));
+                let last = sample_or_reset(&mut s, bits);
                 *lock(&reading) = Reading { last, began: None };
                 if bits == 0 {
                     crate::log::forget(slow_area(mask));
@@ -265,21 +344,23 @@ pub fn spawn<S: Sampler + 'static>(report: impl Fn(Sample) + Send + 'static) -> 
     std::thread::spawn(move || {
         let quick = !slow.iter().fold(0, |all, (mask, _)| all | mask);
         let mut s = S::default();
+        let mut shown = Sample::default();
         every_second(&shared, u8::MAX, |bits| {
             // With only slow values on, this still reports them (or that there are none yet).
             let mut sample = sample_or_reset(&mut s, bits & quick).unwrap_or_default();
             for (mask, reading) in &slow {
                 let reading = lock(reading);
-                if let Some((_, read)) = reading.last.filter(|(at, _)| at.elapsed() < SLOW_KEPT) {
-                    sample.take(&read, bits & mask);
+                if let Some(read) = &reading.last {
+                    Part::ALL.iter().filter(|p| p.bit() & mask != 0).for_each(|p| sample.take(read, *p));
                 }
                 // Said from here, while it's still being read: one that hangs is said too.
                 if reading.began.is_some_and(|at| at.elapsed() >= SLOW_FROM) {
                     crate::log::state(slow_area(*mask), Some("reading it takes over 3 s"));
                 }
             }
+            shown.update(&sample, bits, Instant::now());
             if bits != 0 {
-                report(sample);
+                report(shown);
             }
         });
     });
@@ -302,7 +383,7 @@ fn sample_or_reset<S: Sampler>(s: &mut S, bits: u8) -> Option<Sample> {
         *s = S::default();
         return None;
     }
-    Some(s.sample(bits))
+    Some(Sample { read_at: [Some(Instant::now()); Part::ALL.len()], ..s.sample(bits) })
 }
 
 /// What the log calls a slow value's readings.
@@ -335,6 +416,7 @@ pub fn made_up(tick: u32, bits: u8) -> Sample {
         disk_write: on(DISK).then(|| f64::from(wave(20.0, 18.0, 1.1)) * 25_000.0),
         up: on(NET).then(|| f64::from(wave(40.0, 35.0, 0.9)) * 30_000.0),
         down: on(NET).then(|| f64::from(wave(50.0, 45.0, 0.5)) * 400_000.0),
+        read_at: Default::default(),
     }
 }
 
@@ -499,19 +581,96 @@ mod tests {
         on.store(0, Ordering::Relaxed);
     }
 
+    /// `sample` as read at `at`.
+    fn read(at: Instant, sample: Sample) -> Sample {
+        Sample { read_at: [Some(at); Part::ALL.len()], ..sample }
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_read_stays_and_gets_old() {
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let mut shown = Sample::default();
+        let all = Sample { cpu: Some(5.0), gpu: Some(40.0), vram: Some((GIB, None)), ..Sample::default() };
+        shown.update(&read(start, all), CPU | GPU, start);
+        assert_eq!((shown.cpu, shown.gpu, shown.disk), (Some(5.0), Some(40.0), None));
+        // The GPU's load fails; its memory and the CPU are read.
+        let some = Sample { cpu: Some(100.0), vram: Some((2.0 * GIB, None)), ..Sample::default() };
+        for secs in 1..=6 {
+            shown.update(&read(after(secs), some), CPU | GPU, after(secs));
+        }
+        assert_eq!((shown.cpu, shown.gpu, shown.vram), (Some(100.0), Some(40.0), Some((2.0 * GIB, None))));
+        assert_eq!(shown.old_at(Part::Gpu, after(4)), None, "a few seconds late is nothing");
+        assert_eq!(shown.old_at(Part::Gpu, after(6)), Some(Duration::from_secs(6)));
+        assert_eq!((shown.old_at(Part::Cpu, after(6)), shown.old_at(Part::Vram, after(6))), (None, None));
+        // Nothing comes at all any more: everything gets old.
+        assert_eq!(shown.old_at(Part::Cpu, after(20)), Some(Duration::from_secs(14)));
+        // It's read again: current. Much too old: gone. Switched off: gone at once.
+        shown.update(&read(after(7), Sample { gpu: Some(9.0), ..some }), CPU | GPU, after(7));
+        assert_eq!((shown.gpu, shown.old_at(Part::Gpu, after(8))), (Some(9.0), None));
+        shown.update(&read(after(700), some), CPU | GPU, after(700));
+        assert_eq!((shown.cpu, shown.gpu), (Some(100.0), None));
+        shown.update(&Sample::default(), GPU, after(701));
+        assert_eq!((shown.cpu, shown.vram), (None, Some((2.0 * GIB, None))));
+        // A value nobody read has no age.
+        assert_eq!(Sample::default().old(Part::Cpu), None);
+    }
+
+    #[test]
+    fn says_how_old_a_value_is() {
+        i18n::set(Choice::English);
+        let Some(then) = Instant::now().checked_sub(Duration::from_secs(42)) else { return };
+        let mut s = Sample { cpu: Some(96.0), gpu: Some(31.0), disk: Some(6.0), ..Sample::default() };
+        s = read(Instant::now(), Sample { disk_read: Some(0.0), disk_write: Some(0.0), ..s });
+        s.take(&read(then, s), Part::Gpu);
+        s.take(&read(then, s), Part::DiskRates);
+        let said = rows(Values { cpu: true, gpu: true, disk: true, ..Values::default() }, &s);
+        let said: Vec<&str> = said.iter().map(|(_, said)| said.as_str()).collect();
+        assert_eq!(said.first(), Some(&"96 %"));
+        assert!(said.get(1).is_some_and(|s| s.starts_with("31 % (busiest engine) · 4") && s.ends_with("s ago")));
+        assert!(said.get(2).is_some_and(|s| s.starts_with("6 % busy") && s.ends_with("s ago")), "{said:?}");
+    }
+
+    /// A reading that fails now and then leaves the last value standing, from the loop on.
+    #[test]
+    fn a_failed_reading_leaves_no_gap() {
+        #[derive(Default)]
+        struct Flaky(u32);
+        impl Sampler for Flaky {
+            const SLOW: &[u8] = &[GPU];
+            fn sample(&mut self, bits: u8) -> Sample {
+                self.0 += 1;
+                let first = self.0 == 1;
+                Sample {
+                    cpu: (bits & CPU != 0 && first).then_some(50.0),
+                    gpu: (bits & GPU != 0 && first).then_some(40.0),
+                    ..Sample::default()
+                }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let on = spawn::<Flaky>(move |sample| {
+            let _ = tx.send(sample);
+        });
+        on.store(CPU | GPU, Ordering::Relaxed);
+        let got: Vec<Sample> = (0..4).map_while(|_| rx.recv_timeout(Duration::from_secs(10)).ok()).collect();
+        assert!(got.iter().all(|s| s.cpu == Some(50.0)), "{got:?}");
+        let last = got.last().unwrap();
+        assert!(last.at(Part::Cpu) < Some(Instant::now()) && last.at(Part::Cpu) == got[0].at(Part::Cpu));
+        on.store(0, Ordering::Relaxed);
+    }
+
     #[test]
     fn a_sample_takes_only_the_values_asked_for() {
         let slow = Sample { gpu: Some(40.0), vram: Some((GIB, None)), disk: Some(9.0), ..Sample::default() };
         let mut s = Sample { cpu: Some(5.0), ..Sample::default() };
-        s.take(&slow, 0);
-        assert_eq!(s, Sample { cpu: Some(5.0), ..Sample::default() });
-        s.take(&slow, GPU);
-        assert_eq!((s.cpu, s.gpu, s.vram, s.disk), (Some(5.0), Some(40.0), Some((GIB, None)), None));
-        s.take(&slow, DISK);
-        assert_eq!(s.disk, Some(9.0));
-        // Any value may be a slow one on some system.
-        let all = Sample { cpu: Some(1.0), ram: Some(2.0), up: Some(3.0), ..Sample::default() };
-        s.take(&all, CPU | RAM | NET);
-        assert_eq!((s.cpu, s.ram, s.up, s.gpu), (Some(1.0), Some(2.0), Some(3.0), Some(40.0)));
+        s.take(&slow, Part::Gpu);
+        assert_eq!((s.cpu, s.gpu, s.vram, s.disk), (Some(5.0), Some(40.0), None, None));
+        s.take(&slow, Part::Vram);
+        s.take(&slow, Part::Disk);
+        assert_eq!((s.vram, s.disk), (Some((GIB, None)), Some(9.0)));
+        // Every part has its switch and its place.
+        assert_eq!(Part::ALL.iter().fold(0, |bits, p| bits | p.bit()), CPU | RAM | GPU | NET | DISK);
+        assert!(Part::ALL.iter().enumerate().all(|(i, p)| *p as usize == i));
     }
 }

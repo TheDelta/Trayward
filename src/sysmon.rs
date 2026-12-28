@@ -24,7 +24,7 @@ use std::sync::atomic::AtomicU8;
 use std::time::Instant;
 
 use trayward_core::sysmon::busy_percent;
-pub use trayward_core::sysmon::{Amount, CPU, DISK, GPU, NET, RAM, Sample, gb, rate};
+pub use trayward_core::sysmon::{Amount, CPU, DISK, GPU, NET, Part, RAM, Sample, gb, rate};
 
 /// The LUID in a GPU counter's instance name (`luid_0x00000000_0x0000D2E1_…`),
 /// as (high, low).

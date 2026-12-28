@@ -21,13 +21,14 @@ use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 impl App {
     /// The system monitor's cells for the widget, from the last samples.
     fn monitor_view(&self) -> Option<widget::Monitor> {
-        use crate::sysmon::{self, Sample};
+        use crate::sysmon::{self, Part, Sample};
         let m = self.prefs.monitor;
         if m.bits() == 0 {
             return None;
         }
         let last = self.monitor.back().copied().unwrap_or_default();
         let dash = || "–".to_string();
+        let old = |part| last.old(part).is_some();
         // The graph of a value, as shares of 0..1.
         let history = |f: &dyn Fn(&Sample) -> Option<f64>| -> Vec<f32> {
             if !m.graphs {
@@ -35,16 +36,17 @@ impl App {
             }
             self.monitor.iter().map(|s| f(s).unwrap_or(0.0).clamp(0.0, 1.0) as f32).collect()
         };
-        let percent = |label, f: &dyn Fn(&Sample) -> Option<f32>| widget::Cell {
+        let percent = |label, part, f: &dyn Fn(&Sample) -> Option<f32>| widget::Cell {
             label,
             value: f(&last).map_or_else(dash, |v| format!("{v:.0}%")),
             widest: &["100%"],
             level: f(&last),
             history: history(&|s| f(s).map(|v| f64::from(v) / 100.0)),
+            old: old(part),
         };
         // An amount of memory (in use, size if known), drawn against its size
         // or else the most shown; red near full, like a percentage.
-        let amount = |label, f: &dyn Fn(&Sample) -> Option<sysmon::Amount>| {
+        let amount = |label, part, f: &dyn Fn(&Sample) -> Option<sysmon::Amount>| {
             let most = self.monitor.iter().filter_map(f).map(|(used, size)| size.unwrap_or(used)).fold(1.0, f64::max);
             widget::Cell {
                 label,
@@ -52,10 +54,11 @@ impl App {
                 widest: &["88.8 GB", "888 GB"],
                 level: f(&last).and_then(|(used, size)| size.map(|s| (used / s * 100.0) as f32)),
                 history: history(&|s| f(s).map(|(used, size)| used / size.unwrap_or(most))),
+                old: old(part),
             }
         };
         // Rates are drawn against the busiest second shown (at least 100 KB/s).
-        let rate = |label, f: &dyn Fn(&Sample) -> Option<f64>| {
+        let rate = |label, part, f: &dyn Fn(&Sample) -> Option<f64>| {
             let max = self.monitor.iter().filter_map(f).fold(100_000.0, f64::max);
             widget::Cell {
                 label,
@@ -63,35 +66,43 @@ impl App {
                 widest: &["888 KB/s", "88 MB/s", "8.8 GB/s"],
                 level: None,
                 history: history(&|s| f(s).map(|v| v / max)),
+                old: old(part),
             }
         };
         // Network (and disk use) left, disk rates next, CPU, memory and GPU right.
         let mut columns = Vec::new();
         let mut left = Vec::new();
         if m.net {
-            left.push(rate("↑", &|s| s.up));
-            left.push(rate("↓", &|s| s.down));
+            left.push(rate("↑", Part::Net, &|s| s.up));
+            left.push(rate("↓", Part::Net, &|s| s.down));
         }
         if m.disk && !m.disk_rates {
-            left.push(percent("Disk", &|s| s.disk));
+            left.push(percent("Disk", Part::Disk, &|s| s.disk));
         }
         columns.push(left);
         if m.disk && m.disk_rates {
-            columns.push(vec![rate("R", &|s| s.disk_read), rate("W", &|s| s.disk_write)]);
+            columns.push(vec![
+                rate("R", Part::DiskRates, &|s| s.disk_read),
+                rate("W", Part::DiskRates, &|s| s.disk_write),
+            ]);
         }
         let mut right = Vec::new();
         if m.cpu {
-            right.push(percent("CPU", &|s| s.cpu));
+            right.push(percent("CPU", Part::Cpu, &|s| s.cpu));
         }
         if m.ram {
             right.push(if m.ram_gb {
-                amount("RAM", &|s| s.ram_bytes.map(|(used, size)| (used, Some(size))))
+                amount("RAM", Part::Ram, &|s| s.ram_bytes.map(|(used, size)| (used, Some(size))))
             } else {
-                percent("RAM", &|s| s.ram)
+                percent("RAM", Part::Ram, &|s| s.ram)
             });
         }
         if m.gpu {
-            right.push(if m.gpu_memory { amount("GPU", &|s| s.vram) } else { percent("GPU", &|s| s.gpu) });
+            right.push(if m.gpu_memory {
+                amount("GPU", Part::Vram, &|s| s.vram)
+            } else {
+                percent("GPU", Part::Gpu, &|s| s.gpu)
+            });
         }
         columns.push(right);
         columns.retain(|c| !c.is_empty());

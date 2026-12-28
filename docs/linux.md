@@ -259,7 +259,8 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **The system monitor** (off until you switch it on, in the settings): your PC's load next to the
   limits, `42% 60% │ CPU 24%  RAM 58%  ↑820 KB/s ↓1.2 MB/s`, where the top bar or tray shows text
   (GNOME, with Trayward's extension or AppIndicator; KDE Plasma shows no text by its icon), and in
-  detail in the tooltip, once a second: CPU, memory, the GPU, the network and the disks, each off
+  detail in the tooltip, once a second (`~24%` is an old value, when the PC is too busy to read a
+  newer one): CPU, memory, the GPU, the network and the disks, each off
   or one of two ways, as on Windows. It reads `/proc` and `/sys` (the hardware network adapters and
   whole disks only); the GPU's numbers come from AMD's driver or NVIDIA's (NVML), and Intel's
   graphics show none. Nothing is read while it's off.
