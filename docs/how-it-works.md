@@ -528,7 +528,9 @@ right one, with a faint graph of the last 30 seconds behind each value. Read onc
 second while anything is on, and nothing at all while everything is off. The performance counters
 of the GPU and of the disk are each read on a thread of their own and join the other values once
 they're there: on a busy PC with many processes, collecting the GPU's can take many seconds, and no
-other value waits for it (one older than a minute shows as "–"). The threads run at normal priority,
+other value waits for it. A value that can't be read stays as it was, on Windows and on Linux: from 5
+seconds on it's shown as an old one (grey in the widget, with a `~` on Linux, and the tooltip says how
+long ago it was read), after 10 minutes, or if it was never read, as "–". The threads run at normal priority,
 or they'd hardly get to run while every core is busy, just when the numbers matter:
 
 - **CPU:** `GetSystemTimes`, busy time against all time since the last second.

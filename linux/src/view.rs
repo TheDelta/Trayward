@@ -10,7 +10,7 @@ use trayward_core::gpg::Countdown;
 use trayward_core::mailbox;
 use trayward_core::sessions::Status;
 use trayward_core::snooze;
-use trayward_core::sysmon::{self, Sample};
+use trayward_core::sysmon::{self, Part, Sample};
 use trayward_core::timefmt;
 use trayward_core::update::{self, Release};
 use trayward_core::usage::{Limit, Usage};
@@ -354,31 +354,40 @@ fn limit_line(name: &str, l: Limit, now: i64) -> String {
 
 /// The system monitor next to the limits, short: `CPU 24% RAM 58% ↑820 KB/s ↓1.2 MB/s`, each
 /// value as chosen (memory in GB, the GPU's video memory, the disks' rates); `–` for one that
-/// couldn't be read. Each value keeps its width as it changes ([`pad`]), so the top bar doesn't
+/// was never read, `~` before one whose newer readings fail or are late. Each value keeps its width as it changes ([`pad`]), so the top bar doesn't
 /// shift every second.
 fn monitor_label(m: &Monitor, s: &Sample) -> String {
-    let dash = || "–".to_string();
-    let pct = |v: Option<f32>| pad(&v.map_or_else(dash, |v| format!("{v:.0}%")), 4);
-    let gb = |v: Option<f64>| pad(&v.map_or_else(dash, sysmon::gb), 7);
-    let rate = |v: Option<f64>| pad(&v.map_or_else(dash, sysmon::rate), 8);
+    let said = |v: Option<String>, part: Part, width: usize| {
+        let mark = if s.old(part).is_some() { "~" } else { "" };
+        pad(&v.map_or_else(|| "–".to_string(), |v| format!("{mark}{v}")), width)
+    };
+    let pct = |v: Option<f32>, part| said(v.map(|v| format!("{v:.0}%")), part, 4);
+    let gb = |v: Option<f64>, part| said(v.map(sysmon::gb), part, 7);
+    let rate = |v: Option<f64>, part| said(v.map(sysmon::rate), part, 8);
     let mut parts = Vec::new();
     if m.cpu {
-        parts.push(format!("CPU {}", pct(s.cpu)));
+        parts.push(format!("CPU {}", pct(s.cpu, Part::Cpu)));
     }
     if m.ram {
-        parts.push(format!("RAM {}", if m.ram_gb { gb(s.ram_bytes.map(|(used, _)| used)) } else { pct(s.ram) }));
+        parts.push(format!(
+            "RAM {}",
+            if m.ram_gb { gb(s.ram_bytes.map(|(used, _)| used), Part::Ram) } else { pct(s.ram, Part::Ram) }
+        ));
     }
     if m.gpu {
-        parts.push(format!("GPU {}", if m.gpu_memory { gb(s.vram.map(|(used, _)| used)) } else { pct(s.gpu) }));
+        parts.push(format!(
+            "GPU {}",
+            if m.gpu_memory { gb(s.vram.map(|(used, _)| used), Part::Vram) } else { pct(s.gpu, Part::Gpu) }
+        ));
     }
     if m.net {
-        parts.push(format!("↑{} ↓{}", rate(s.up), rate(s.down)));
+        parts.push(format!("↑{} ↓{}", rate(s.up, Part::Net), rate(s.down, Part::Net)));
     }
     if m.disk {
         parts.push(if m.disk_rates {
-            format!("R {} W {}", rate(s.disk_read), rate(s.disk_write))
+            format!("R {} W {}", rate(s.disk_read, Part::DiskRates), rate(s.disk_write, Part::DiskRates))
         } else {
-            format!("{} {}", t("Disk"), pct(s.disk))
+            format!("{} {}", t("Disk"), pct(s.disk, Part::Disk))
         });
     }
     parts.join("  ")
@@ -874,6 +883,18 @@ mod tests {
         let other = Monitor { ram_gb: true, disk_rates: true, cpu: false, gpu: false, net: false, ..all };
         let v = build(&State { monitor: Some((other, sample)), ..empty() });
         assert_eq!(v.label, format!("RAM 18.6 GB  R 2.0 MB/s W {f}{f}{f}{f}{f}{f}{f}–"));
+        // A value whose newer readings fail: marked, and how old it is in the tooltip.
+        if let Some(then) = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(42)) {
+            let old = Sample { cpu: sample.cpu, read_at: [Some(then); 7], ..Sample::default() };
+            let cpu = Monitor { on: true, cpu: true, ..Monitor::default() };
+            let v = build(&State { monitor: Some((cpu, old)), ..empty() });
+            assert_eq!(v.label, "CPU ~24%");
+            assert!(
+                v.tooltip.iter().any(|l| l.starts_with("CPU: 24 % · 4") && l.ends_with("s ago")),
+                "{:?}",
+                v.tooltip
+            );
+        }
         // Nothing chosen: the label is the limits'.
         let none = Monitor { on: true, ..Monitor::default() };
         assert_eq!(build(&State { usage: Some(&u), monitor: Some((none, sample)), ..empty() }).label, "42% 60%");

@@ -561,7 +561,8 @@ values below. Switching it off keeps which values you picked.
 
 It's read once a second while it's on, and not at all while it's off; nothing leaves the PC. The
 widget's tooltip shows each value in detail. From 90 % a percentage (or memory in GB that full)
-turns amber, from 95 % red. The slim display leaves the monitor out. On the Widgets button
+turns amber, from 95 % red. A grey value is an old one: the PC is so busy that no newer one came for
+5 seconds or longer; the tooltip says how old it is. The slim display leaves the monitor out. On the Widgets button
 ([Position](#position)), values that don't fit are left out a column at a time, and this card
 says which. Details:
 [System monitor](how-it-works.md#system-monitor).
