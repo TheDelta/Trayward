@@ -750,9 +750,40 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 503"), "{out}");
     }
 
+    /// A phone that follows a stream: once that started, something is published, and at the first
+    /// heartbeat the server stops. Nothing here waits, so a busy PC changes nothing.
+    struct Phone<'a> {
+        server: &'a Shared,
+        output: Vec<u8>,
+    }
+
+    impl Read for Phone<'_> {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for Phone<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.output.is_empty() {
+                self.server.hub.publish(&Topic::Status, b"{\"n\":1}");
+            } else if buf == http::HEARTBEAT {
+                self.server.stop();
+            }
+            self.output.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ReadWrite for Phone<'_> {}
+
     #[test]
     fn a_stream_ends_when_the_server_stops() {
-        let s = Arc::new(shared(Limits { heartbeat: Duration::from_millis(20), ..Limits::default() }));
+        let s = shared(Limits { heartbeat: Duration::from_millis(20), ..Limits::default() });
         // A device removed after its key was checked gets no stream.
         let mut duplex = Duplex { input: Cursor::new(Vec::new()), output: Vec::new() };
         s.stream(&mut duplex, Topic::Status, "removed");
@@ -764,22 +795,9 @@ mod tests {
         let mut duplex = Duplex { input: Cursor::new(Vec::new()), output: Vec::new() };
         s.stream(&mut duplex, Topic::Live("gone".into()), &device.id);
         assert!(duplex.output.starts_with(b"HTTP/1.1 404") && s.hub.open() == 0);
-        let mut duplex = Duplex { input: Cursor::new(Vec::new()), output: Vec::new() };
-        let stopper = {
-            let s = Arc::clone(&s);
-            std::thread::spawn(move || {
-                let until = Instant::now() + Duration::from_secs(5);
-                while s.hub.open() == 0 && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                s.hub.publish(&Topic::Status, b"{\"n\":1}");
-                std::thread::sleep(Duration::from_millis(60));
-                s.stop();
-            })
-        };
-        s.stream(&mut duplex, Topic::Status, &device.id);
-        stopper.join().unwrap();
-        let out = String::from_utf8(duplex.output).unwrap();
+        let mut phone = Phone { server: &s, output: Vec::new() };
+        s.stream(&mut phone, Topic::Status, &device.id);
+        let out = String::from_utf8(phone.output).unwrap();
         assert!(
             out.contains("text/event-stream") && out.contains("data: {\"n\":1}\n\n") && out.contains(": heartbeat"),
             "{out}"
