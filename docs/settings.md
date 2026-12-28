@@ -1175,14 +1175,27 @@ flyout, as a small dot at the widget's top right (its tooltip says which version
 right-click menu, and a bubble tells you about it once. It keeps showing, also after a restart,
 until you run that version or a check finds nothing newer; switched off, none of it shows. The ×
 next to it in the flyout skips that version: only here and in the menu still have it, and the next
-newer one shows everywhere again. Nothing is downloaded
-or installed: **Download** opens the release page. On by default. **Check now** asks
-right away. Details: [Update check](how-it-works.md#update-check).
+newer one shows everywhere again. **Check now** asks right away.
+
+- **Off:** GitHub isn't asked.
+- **Tell me** (the default): it only tells you. **Update** installs the new version and restarts
+  Trayward as it; **What's new** opens its release page.
+- **Install:** Trayward does that by itself, once none of its windows is open. A bubble says which
+  version runs now. A version you skipped isn't installed.
+
+Before anything is installed, Trayward checks the release's signature with a key built into it. If
+the new version doesn't start, the old one comes back within a minute and says so here; it doesn't
+install that version by itself again. Your settings and statistics stay.
+
+Only the plain `trayward.exe` in a folder you can write to updates itself. Installed with winget,
+Scoop or another package manager, that one updates it, and here is only a switch and **Download**,
+which opens the release page. Details: [Update check](how-it-works.md#update-check) and
+[Updating itself](how-it-works.md#updating-itself).
 
 ### Location
 
-The folder `trayward.exe` is in. **Open** shows it there in Explorer, for replacing it with a newer
-version (exit Trayward first: right-click → Exit) or for moving it. Moved, it only needs to be
+The folder `trayward.exe` is in. **Open** shows it there in Explorer, for moving it or for replacing
+it by hand (exit Trayward first: right-click → Exit). Moved, it only needs to be
 started once from its new place: "Start with Windows" and the hooks then point there by themselves.
 
 ### Log

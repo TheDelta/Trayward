@@ -418,7 +418,7 @@ fn read_whole(data: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// The next value of `data` if it has the tag `want`: its content, and what follows.
-fn expect(data: &[u8], want: u8) -> Option<(&[u8], &[u8])> {
+pub(crate) fn expect(data: &[u8], want: u8) -> Option<(&[u8], &[u8])> {
     let (tag, content, after) = read(data)?;
     (tag == want).then_some((content, after))
 }

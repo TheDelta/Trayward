@@ -7,7 +7,8 @@
 //! `--demo` it shows made-up sessions and usage instead (see `demo.rs`); `--welcome`
 //! (also after `--demo`) opens the Welcome page on start.
 //! Trayward starts itself with `trayward-terminal` for the moment it looks at a
-//! session's terminal (see `terminal.rs`).
+//! session's terminal (see `terminal.rs`), and with `trayward-update` while it updates itself
+//! (see `updater.rs`).
 
 #![windows_subsystem = "windows"]
 
@@ -15,8 +16,8 @@
 // work in this crate as if they were its own modules.
 use trayward_core::{
     alerts, away, codex, collector, copilot, demo, extensions, flyout_text, forecast, forge, gpg, hook, keep, live,
-    log, mailbox, mqtt, push, refresh, registry, rich, sessions, setup, snooze, sounds, stats, store, timefmt,
-    tracking, transcripts, update, usage, vscode, vscode_state, web, welcome,
+    log, mailbox, mqtt, push, refresh, registry, rich, self_update, sessions, setup, snooze, sounds, stats, store,
+    timefmt, tracking, transcripts, update, usage, vscode, vscode_state, web, welcome,
 };
 
 mod a11y;
@@ -46,6 +47,7 @@ mod terminal;
 mod theme;
 mod tip;
 mod uia;
+mod updater;
 mod vscode_switch;
 mod web_companion;
 mod web_page;
@@ -59,6 +61,10 @@ fn main() {
     if std::env::args().nth(1).is_some_and(|a| a == terminal::ARG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(terminal::helper(&args));
+    }
+    if std::env::args().nth(1).is_some_and(|a| a == updater::ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(updater::helper(&args));
     }
     let demo = std::env::args().nth(1).as_deref() == Some("--demo");
     // Before the demo makes its files: a second demo would replace those of the running one.

@@ -211,7 +211,7 @@ impl App {
 
     /// Sounds and bubbles wait: Windows says the user is busy (presenting, Do
     /// not disturb), or the user snoozed them.
-    fn quiet(&self) -> bool {
+    pub(super) fn quiet(&self) -> bool {
         self.snoozed_until.is_some_and(|u| u > now()) || sound::quiet()
     }
 

@@ -168,6 +168,8 @@ pub fn tools(data: &[u8]) {
     let _ = (gpg::agent_option(&text, "default-cache-ttl"), gpg::signing_grip(&text));
     let _ = (gpg::agent_in(&text), gpg::last_signed_in(&text));
     let _ = crate::update::newer(&text, "0.3.0");
+    let _ = (crate::self_update::named(&text, "9.1.0"), crate::self_update::next_hop(&text));
+    let _ = (crate::self_update::raw_signature(data), crate::self_update::public_key(&text));
     let from = mailbox::header(&text, "From");
     let _ = (mailbox::name_parts(&text, from), mailbox::name_parts(&text, None));
     let Ok(v) = serde_json::from_slice::<Value>(data) else { return };
@@ -476,6 +478,12 @@ mod tests {
                     assert!(branches[0].is_some() && mine.len() == 1);
                 }
                 ("tools", "release.json") => assert!(crate::update::newer(&text, "0.1.0").is_some()),
+                ("tools", "trayward-update.txt") => {
+                    assert!(crate::self_update::named(&text, "9.1.0").is_some());
+                }
+                ("tools", "trayward-update.txt.sig") => {
+                    assert!(crate::self_update::raw_signature(&data).is_some());
+                }
                 ("tools", "gpg-keys.txt") => assert!(crate::gpg::signing_grip(&text).is_some()),
                 ("tools", "gpg-options.txt") => assert!(crate::gpg::agent_option(&text, "default-cache-ttl").is_some()),
                 ("tools", "gpg-agent.txt") => assert!(crate::gpg::agent_in(&text).is_some_and(|a| a.cached)),

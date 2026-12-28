@@ -1,8 +1,10 @@
 //! Randomness and hashing from Windows' own CNG (BCrypt): random bytes from the
-//! system's generator, SHA-256.
+//! system's generator, SHA-256, and whether an ECDSA signature is right.
 
 use windows::Win32::Security::Cryptography::{
-    BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
+    BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS,
+    BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptDestroyKey, BCryptGenRandom,
+    BCryptHash, BCryptImportKeyPair, BCryptVerifySignature,
 };
 
 /// Fills `out` with random bytes from the system's generator (fit for keys).
@@ -19,6 +21,32 @@ pub fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
     // handle of SHA-256 needs no opening or closing.
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) };
     if status.is_ok() { Ok(out) } else { Err(format!("no hash ({:#x})", status.0)) }
+}
+
+/// Whether `signature` (ECDSA P-256, `r` and `s`) of `data`'s SHA-256 hash was made with the
+/// private half of `key` (an uncompressed point).
+pub fn verify(key: &[u8; 65], data: &[u8], signature: &[u8; 64]) -> Result<bool, String> {
+    let hash = sha256(data)?;
+    // A BCRYPT_ECCKEY_BLOB (what it is, the size of a coordinate), then x and y.
+    let mut blob = BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes().to_vec();
+    blob.extend(32u32.to_le_bytes());
+    blob.extend(key.iter().skip(1));
+    let mut handle = BCRYPT_KEY_HANDLE::default();
+    // SAFETY: the blob is laid out as its type says and passed with its length; the pseudo handle
+    // of ECDSA P-256 needs no opening or closing.
+    let status = unsafe {
+        BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPUBLIC_BLOB, &mut handle, &blob, 0)
+    };
+    if status.is_err() {
+        return Err(format!("not a public key ({:#x})", status.0));
+    }
+    // SAFETY: the key just imported, live slices with their lengths; destroyed once, right after.
+    let status = unsafe {
+        let status = BCryptVerifySignature(handle, None, &hash, signature, BCRYPT_FLAGS(0));
+        let _ = BCryptDestroyKey(handle);
+        status
+    };
+    Ok(status.is_ok())
 }
 
 #[cfg(test)]

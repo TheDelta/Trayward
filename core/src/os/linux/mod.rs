@@ -72,6 +72,22 @@ pub mod crypto {
         Ok(openssl::sha::sha256(data))
     }
 
+    /// Whether `signature` (ECDSA P-256, `r` and `s`) of `data`'s SHA-256 hash was made with the
+    /// private half of `key` (an uncompressed point).
+    pub fn verify(key: &[u8; 65], data: &[u8], signature: &[u8; 64]) -> Result<bool, String> {
+        use openssl::{bn, ec, ecdsa::EcdsaSig, nid::Nid};
+        let check = || {
+            let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
+            let mut ctx = bn::BigNumContext::new()?;
+            let point = ec::EcPoint::from_bytes(&group, key, &mut ctx)?;
+            let key = ec::EcKey::from_public_key(&group, &point)?;
+            let (r, s) = signature.split_at(32);
+            let (r, s) = (bn::BigNum::from_slice(r)?, bn::BigNum::from_slice(s)?);
+            EcdsaSig::from_private_components(r, s)?.verify(&openssl::sha::sha256(data), &key)
+        };
+        check().map_err(|e: openssl::error::ErrorStack| e.to_string())
+    }
+
     #[cfg(test)]
     mod tests {
         #[test]

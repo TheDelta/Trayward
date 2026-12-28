@@ -575,6 +575,8 @@ pub struct Prefs {
     pub push: Option<crate::push::Config>,
     /// Once a day, ask GitHub for a newer release.
     pub update_check: bool,
+    /// Install that release by itself (only where Trayward can: `updater::offered`).
+    pub update_install: bool,
     /// How much goes into the log file (`trayward.log`).
     pub log: crate::log::Level,
     /// The flyout's "Turn on hooks for instant feedback" while they're off; its × puts it
@@ -773,6 +775,7 @@ impl Prefs {
             priorities: crate::away::Priorities::default(),
             push: None,
             update_check: true,
+            update_install: false,
             log: crate::log::Level::default(),
             hooks_tip: true,
             keep_stats: true,
@@ -868,6 +871,8 @@ pub fn prefs() -> Prefs {
         },
         push: push_config(),
         update_check: on("UpdateCheck"),
+        // Off unless switched on: it replaces the exe.
+        update_install: read_dword("UpdateInstall") == Some(1),
         log: read_dword("LogLevel").map(crate::log::Level::from_number).unwrap_or_default(),
         hooks_tip: on("HooksTip"),
         keep_stats: on("KeepStats"),
@@ -976,6 +981,7 @@ pub fn set_prefs(p: &Prefs) {
     }
     set_push_config(p.push.as_ref());
     write_dword("UpdateCheck", u32::from(p.update_check));
+    write_dword("UpdateInstall", u32::from(p.update_install));
     write_dword("LogLevel", u32::from(p.log.number()));
     write_dword("HooksTip", u32::from(p.hooks_tip));
     write_dword("KeepStats", u32::from(p.keep_stats));

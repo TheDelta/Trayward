@@ -47,7 +47,7 @@ pub mod sqlite;
 mod tls_server;
 
 pub use paths::PathRules;
-pub use platform::crypto::{random, sha256};
+pub use platform::crypto::{random, sha256, verify};
 use platform::current_path;
 /// A system library loaded at run time (the Linux app's X11, from libX11 where it's there).
 #[cfg(target_os = "linux")]

@@ -40,6 +40,9 @@ pub struct Saved {
     /// The newer version the user skipped (the flyout's ×): it then shows only in
     /// Settings → About and the menu; a newer one shows everywhere again.
     pub update_skipped: Option<String>,
+    /// The version that was installed here and didn't start, so this one came back: it isn't
+    /// installed by itself again.
+    pub update_failed: Option<String>,
     /// The GPG agent's process id and when it unlocked the signing key.
     pub gpg_unlocked: Option<(u32, i64)>,
     /// The session mailbox's folder last found (not one set in the settings).
@@ -143,6 +146,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         update_announced: field(&v, "update_announced"),
         update: field(&v, "update"),
         update_skipped: field(&v, "update_skipped"),
+        update_failed: field(&v, "update_failed"),
         gpg_unlocked: field(&v, "gpg_unlocked"),
         mailbox_found: field(&v, "mailbox_found"),
         web_devices: items(&v["web_devices"]),

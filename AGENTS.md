@@ -19,8 +19,8 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 
 - **One native exe.** On Windows 11, the main platform: the `windows` crate,
   its companions `windows-core` and `windows-numerics`, serde and serde_json, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
-  moment where a second process is the only safe way: the hook mode, and looking at a terminal,
-  `terminal.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
+  moment where a second process is the only safe way: the hook mode, looking at a terminal,
+  `terminal.rs`, and swapping itself for an update, `updater.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
   core takes `dbus` (the system's libdbus) for the Secret Service, and the Linux app (`linux/`) for
   its tray icon, its menu and notifications; its windows are a second program, `trayward-gtk`, with
@@ -39,8 +39,11 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **The network connections** are `api.anthropic.com` (usage and profile; only when
   Claude Code is used on the PC, `~/.claude` exists) and, once a
   day, `api.github.com` for the newest release (the update check, `update.rs`; it can
-  be switched off and never downloads anything). No telemetry, nothing else. The
+  be switched off and only tells). No telemetry, nothing else. The
   exceptions the user switches on:
+  updating itself (Windows, `self_update.rs`, `src/updater.rs`: "Update" or "Install", off by
+  default), which downloads the release from GitHub and installs it only with a signature by a key
+  built in, for exactly that version and exe;
   merge and pull requests and Copilot's monthly limit, which run `glab` and `gh` (they
   talk to GitLab and GitHub: merge and pull requests with the token the user pasted for
   Trayward or else the tool's own login, Copilot's limit always with gh's own login), and
@@ -117,6 +120,7 @@ src/                 the Windows app
   app/procs.rs       start-up, the message loop, the window procedures
   app/actions.rs     what the settings and statistics windows' actions do; message boxes, links, Claude Code hooks
   app/notify.rs      notifications: bubbles, sounds, limit warnings, the week summary, away mode, MQTT
+  app/updates.rs     updating itself: when a new version is downloaded, and when it takes over
   app/views.rs       the models the windows draw: widget, tooltip, flyout, statistics, settings
   app/web.rs         the web companion's thread, its reports, the pairing window's code; its page's
                      status (throttled) and the live views phones follow
@@ -150,6 +154,8 @@ src/                 the Windows app
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
+  updater.rs         updating itself: the exe swapped, and the helper that starts the new one or puts
+                     the old one back
   vscode_switch.rs   switching to a session's VS Code window (which window, and its name: the core's)
   web_companion.rs   the web companion on the app's side: what the settings and the pairing window
                      show, the demo's made-up companion
@@ -219,6 +225,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   away.rs            away mode's rules: who counts as away, what goes to the phone, waiting for a reply
   markdown.rs        Gotify's pushes as Markdown that loads nothing: images as links, HTML as text, code kept whole
   update.rs          the update check: GitHub's latest release, once a day
+  self_update.rs     updating itself: a release's signature, version and sum, checked before it's
+                     installed; which copies of Trayward may (not a package manager's)
   mqtt.rs            MQTT 3.1.1 client, Home Assistant discovery (off by default)
   welcome.rs         the Welcome page as both apps have it: when it shows, the agents found
   web/               the web companion's server (off by default): mod.rs (what it is), activity.rs (what
@@ -494,8 +502,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
 - **SemVer:** settings, command-line flags (`--demo`, `--welcome`, `trayward-hook`), the hook
   entries, where Trayward keeps its data and the names of its tokens in the credential store
   (`forge::token_target`, which `trayward-ci` reads) are contracts, and so are the options and settings
-  file of `trayward-ci`, which has the app's version (`trayward-terminal` is not: only
-  Trayward starts itself with it). The version in
+  file of `trayward-ci`, which has the app's version (`trayward-terminal` and `trayward-update` are not: only
+  Trayward starts itself with them). The version in
   `Cargo.toml` is the only one; nobody tags by hand (Prepare release, then the merge
   publishes).
 - **`CHANGELOG.md` is generated** from pull request titles (Conventional Commits), so

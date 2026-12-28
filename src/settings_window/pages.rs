@@ -526,18 +526,33 @@ pub(super) fn render<'a>(
             // "Version … is out" (blue), or how the check went.
             l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
             let desc = m.update_status.text.clone();
-            let mut options: Vec<_> =
-                m.update.iter().map(|u| ("Download".to_string(), Action::Open(u.url.clone()), true)).collect();
+            let mut options = Vec::new();
+            if let Some(u) = &m.update {
+                let page = Action::Open(u.url.clone());
+                if m.update_offered {
+                    options.push(("Update".to_string(), Action::UpdateNow, true));
+                    options.push(("What's new".to_string(), page, false));
+                } else {
+                    options.push(("Download".to_string(), page, true));
+                }
+            }
             options.push(("Check now".to_string(), Action::CheckNow, false));
             y += l.buttons_card_h(y, H, &format!("Trayward {version}"), &desc, &options)?;
-            y += l.toggle_card_h(
-                y,
-                H,
-                "Check for updates",
-                "Once a day, asks GitHub for the newest release",
-                p.update_check,
-                Action::UpdateCheck,
-            )?;
+            let title = "Check for updates";
+            y += if m.update_offered {
+                let choice = |label: &str, check: bool, install: bool| {
+                    let chosen = p.update_check == check && (p.update_install == install || !check);
+                    (label.to_string(), Action::Updates { check, install }, chosen)
+                };
+                let options =
+                    [choice("Off", false, false), choice("Tell me", true, false), choice("Install", true, true)];
+                l.choice_card_h(y, H, title, "Once a day, on GitHub", &options)?
+            } else {
+                // Installed by something else, say: why it only tells.
+                let desc = "Once a day, asks GitHub for the newest release";
+                let desc = m.update_why_not.as_ref().map_or(t(desc).to_string(), |why| format!("{} · {why}", t(desc)));
+                l.toggle_card_h(y, H, title, &desc, p.update_check, Action::UpdateCheck)?
+            };
             // The exe's folder (a long one shows in full on hover); Open selects the exe in it.
             let options = [("Open".to_string(), Action::ShowExe, false)];
             y += l.buttons_card_h(y, H, "Location", &m.exe_dir, &options)?;
@@ -1380,6 +1395,28 @@ mod tests {
         // A short one isn't.
         let m = Model { mqtt_line: Some(Status::new(Tone::Good, "Connected")), ..model() };
         assert!(render(None, &m, page, None, None, None, None).unwrap().tips.is_empty());
+    }
+
+    #[test]
+    fn updates_are_installed_only_where_that_works() {
+        i18n::set(Choice::English);
+        let actions = |m: &Model| -> Vec<Action> {
+            let hits = render(None, m, page::ABOUT, None, None, None, None).unwrap().hits;
+            hits.into_iter().map(|h| h.action).collect()
+        };
+        let install = Action::Updates { check: true, install: true };
+        let offered = actions(&model());
+        assert!(offered.contains(&Action::UpdateNow) && offered.contains(&install));
+        assert!(!offered.contains(&Action::UpdateCheck));
+        // Nothing newer: nothing to install now.
+        assert!(!actions(&Model { update: None, ..model() }).contains(&Action::UpdateNow));
+        // Installed by a package manager: only a switch, and the release's page.
+        let why = Some("winget updates it".to_string());
+        let managed = actions(&Model { update_offered: false, update_why_not: why, ..model() });
+        assert!(
+            managed.contains(&Action::UpdateCheck) && managed.contains(&Action::Open("https://example.com".into()))
+        );
+        assert!(!managed.contains(&Action::UpdateNow) && !managed.contains(&install));
     }
 
     #[test]

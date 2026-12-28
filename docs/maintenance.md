@@ -134,7 +134,7 @@ settings. How to use them: [CONTRIBUTING.md](../CONTRIBUTING.md) and
 
 ### Signed updates
 
-For Trayward updating itself (planned, see the [roadmap](../ROADMAP.md)): a release's
+For Trayward updating itself ([how](how-it-works.md#updating-itself)): a release's
 `trayward-update.txt` names the version and `trayward.exe`'s SHA-256 sum and size, and
 `trayward-update.txt.sig` is its signature (`scripts/update_signature.py`; ECDSA P-256 over
 SHA-256, which Windows and OpenSSL both check without a new crate).
@@ -174,7 +174,9 @@ SHA-256, which Windows and OpenSSL both check without a new crate).
 
 3. `current.key`'s text goes into the environment's secret `UPDATE_SIGNING_KEY`. Both `.key` files
    go into an offline backup (a password manager, a USB stick), then off the PC.
-4. `current.pem` and `spare.pem` go into `assets/update-keys/` by pull request.
+4. `current.pem` and `spare.pem` go into `assets/update-keys/`, and into `KEYS` in
+   `core/src/self_update.rs` (a test holds both the same), by pull request. From the release after that
+   on, Trayward offers to update itself.
 
 **When the current key is lost or stolen:** put the spare's private key into the secret (without
 its passphrase: `openssl pkey -in spare.key`) and release: versions out there accept it. In that
