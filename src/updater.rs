@@ -13,7 +13,8 @@ use crate::i18n::f;
 use crate::self_update::{self, Named, Place};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The argument Trayward starts the helper with: then the version, then what the app itself was
@@ -22,6 +23,10 @@ pub const ARG: &str = "trayward-update";
 /// The argument the old version is started with again when the new one didn't come up: then the
 /// new one's version.
 const FAILED: &str = "trayward-update-failed";
+
+/// This process's end of the pipe to the helper. A static is never dropped, so the pipe closes when
+/// the process ends and not before: that's what the helper waits for.
+static HELPERS: Mutex<Vec<ChildStdin>> = Mutex::new(Vec::new());
 
 /// The exe, and the names of the new and the old one next to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,8 +140,7 @@ impl Ready {
         let started = start(&self.files.old, [ARG.to_string(), self.version.clone()].into_iter().chain(args), true);
         match started {
             Ok(mut helper) => {
-                // Its end of this pipe closes when this process ends: that's what it waits for.
-                std::mem::forget(helper.stdin.take());
+                HELPERS.lock().unwrap_or_else(PoisonError::into_inner).extend(helper.stdin.take());
                 Ok(())
             }
             Err(e) => {
