@@ -189,10 +189,15 @@ trait Watched {
     /// Whether it ended, and if so, whether in good order (closed by the user, say).
     fn ended(&mut self) -> Option<bool>;
     fn stop(&mut self);
+    /// How long ago it was started.
+    fn age(&self) -> Duration;
+    /// Waits a moment before the next look.
+    fn pause(&mut self);
 }
 
 struct App {
     child: Child,
+    started: Instant,
     demo: bool,
 }
 
@@ -209,27 +214,34 @@ impl Watched for App {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn pause(&mut self) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Whether `app` comes up: its window shows in time, and it stays. One that never shows is
 /// stopped.
 fn comes_up(app: &mut impl Watched, limits: &Limits) -> bool {
-    let begun = Instant::now();
-    let mut shown: Option<Instant> = None;
+    let mut shown: Option<Duration> = None;
     loop {
         if shown.is_none() && app.shows() {
-            shown = Some(Instant::now());
+            shown = Some(app.age());
         }
         if let Some(in_order) = app.ended() {
             return in_order && shown.is_some();
         }
         match shown {
-            Some(at) if at.elapsed() >= limits.settle => return true,
-            None if begun.elapsed() >= limits.start => {
+            Some(at) if app.age().saturating_sub(at) >= limits.settle => return true,
+            None if app.age() >= limits.start => {
                 app.stop();
                 return false;
             }
-            _ => std::thread::sleep(Duration::from_millis(50).min(limits.settle)),
+            _ => app.pause(),
         }
     }
 }
@@ -251,7 +263,7 @@ pub fn helper(args: &[String]) -> i32 {
     }
     let demo = app_args.first().is_some_and(|a| a == "--demo");
     let new = start(&files.exe, app_args.iter().cloned(), false);
-    if new.is_ok_and(|child| comes_up(&mut App { child, demo }, &LIMITS)) {
+    if new.is_ok_and(|child| comes_up(&mut App { child, started: Instant::now(), demo }, &LIMITS)) {
         return 0;
     }
     if !put_back(&files) {
@@ -381,9 +393,10 @@ mod tests {
         assert_eq!((read(&files.exe), files.old.exists()), ("no program".into(), false));
     }
 
-    /// A program that shows its window after so many looks and ends after so many more.
+    /// A program that shows its window and ends after so many seconds. Its time is made up: a busy
+    /// PC changes nothing.
     struct Fake {
-        looks: std::cell::Cell<u32>,
+        age: u32,
         shows_at: u32,
         ends: Option<(u32, bool)>,
         stopped: bool,
@@ -391,34 +404,38 @@ mod tests {
 
     impl Watched for Fake {
         fn shows(&self) -> bool {
-            self.looks.get() >= self.shows_at
+            self.age >= self.shows_at
         }
         fn ended(&mut self) -> Option<bool> {
-            self.looks.set(self.looks.get() + 1);
-            self.ends.filter(|(at, _)| self.looks.get() >= *at).map(|(_, in_order)| in_order)
+            self.ends.filter(|(at, _)| self.age >= *at).map(|(_, in_order)| in_order)
         }
         fn stop(&mut self) {
             self.stopped = true;
+        }
+        fn age(&self) -> Duration {
+            Duration::from_secs(self.age.into())
+        }
+        fn pause(&mut self) {
+            self.age += 1;
         }
     }
 
     #[test]
     fn knows_whether_the_new_version_came_up() {
-        let limits =
-            Limits { end: Duration::ZERO, start: Duration::from_millis(60), settle: Duration::from_millis(20) };
         let never = u32::MAX;
-        for (shows_at, ends, up, stopped) in [
-            (0, None, true, false),
-            (2, None, true, false),
+        for (shows_at, ends, up, stopped, after) in [
+            (0, None, true, false, 10),
+            (29, None, true, false, 39),
             // It never shows: stopped.
-            (never, None, false, true),
+            (never, None, false, true, 30),
             // It ends before it shows, whatever it says; it crashes after; the user closes it.
-            (never, Some((1, true)), false, false),
-            (0, Some((1, false)), false, false),
-            (0, Some((1, true)), true, false),
+            (never, Some((1, true)), false, false, 1),
+            (0, Some((9, false)), false, false, 9),
+            (0, Some((9, true)), true, false, 9),
         ] {
-            let mut fake = Fake { looks: 0.into(), shows_at, ends, stopped: false };
-            assert_eq!((comes_up(&mut fake, &limits), fake.stopped), (up, stopped), "{shows_at} {ends:?}");
+            let mut fake = Fake { age: 0, shows_at, ends, stopped: false };
+            let came_up = comes_up(&mut fake, &LIMITS);
+            assert_eq!((came_up, fake.stopped, fake.age), (up, stopped, after), "{shows_at} {ends:?}");
         }
     }
 
