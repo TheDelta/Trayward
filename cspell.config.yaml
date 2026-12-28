@@ -98,6 +98,7 @@ words:
   - dejavu
   - Deque
   - destdir
+  - dgst
   - Diller
   - discordapp
   - diskstats
@@ -131,6 +132,7 @@ words:
   - freebsd
   - freeifaddrs
   - gemergt
+  - genpkey
   - getcwd
   - getenv
   - getifaddrs
@@ -254,6 +256,7 @@ words:
   - nologo
   - nonblocking
   - nonoverlapping
+  - noout
   - nopidfile
   - nordlynx
   - nosniff
@@ -273,11 +276,15 @@ words:
   - ossf
   - pacman
   - pango
+  - paramgen
+  - passin
+  - passout
   - pathlib
   - PBGRA
   - peekable
   - pkcs
   - pkey
+  - pkeyopt
   - pkgbase
   - pkgdesc
   - pkgdir
@@ -295,7 +302,9 @@ words:
   - preminor
   - prepatch
   - procs
+  - pubin
   - publickey
+  - pubout
   - pullrequest
   - pushd
   - pycache

@@ -317,8 +317,9 @@ assets/web/          the web companion's page (built into the exe): index.html, 
                      page.js (everything else, testable in Node), icon.svg; installable as an app:
                      manifest.webmanifest, sw.js (a service worker that keeps nothing: notifications only),
                      its icons as PNG (drawn from icon.svg); no third-party code
+assets/update-keys/  the public keys a release's update is signed for (docs/maintenance.md)
 .cargo/config.toml   the C runtime linked into the exe (no Visual C++ runtime to install)
-scripts/             release.py, changelog.py, pr_title.py, licenses.py (Python, stdlib), check.mjs, tools.mjs, run.mjs
+scripts/             release.py, changelog.py, pr_title.py, licenses.py, update_signature.py (Python, stdlib), check.mjs, tools.mjs, run.mjs
                      (npm start, stop, demo), extension-example.mjs (a sample extension file),
                      web-preview.mjs (npm run web-preview: the page with made-up data, 127.0.0.1 only)
 scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
@@ -503,7 +504,9 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   Python tools by hash, actions by commit SHA); `--locked` and
   `npm ci --ignore-scripts` in CI; minimal `permissions` per job;
   `pull_request_target` and `workflow_run` workflows never run a pull request's code.
-  zizmor checks the workflows. New releases of dependencies wait 3 days (Dependabot
+  The key that signs updates is only in the environment `release-signing`, for one job that
+  waits for an approval; its public half is in `assets/update-keys/`, and the signed text's
+  format is a contract (`scripts/update_signature.py`). zizmor checks the workflows. New releases of dependencies wait 3 days (Dependabot
   cooldown, `.npmrc`).
 - **`npm run check`** runs every check CI runs; `npm run format` runs only what
   fixes files (formatting, simple lint).
