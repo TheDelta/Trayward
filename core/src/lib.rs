@@ -6,6 +6,7 @@
 //! logic can serve an app on another system. The Windows app (the root crate)
 //! adds the taskbar widget, the windows and the settings.
 
+pub mod addon;
 pub mod alerts;
 pub mod away;
 pub mod chimes;

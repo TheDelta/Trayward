@@ -784,6 +784,7 @@ impl App {
             forge_note: self.forge_note.as_ref().map(|(host, status, ..)| (host.clone(), status.clone())),
             mailbox_inboxes: self.inbox_rows(),
             extensions: self.extensions.clone(),
+            ci_addon: self.ci_addon.clone(),
             // Without a snooze that's over: the window shows the change at the next tick.
             snoozed_until: self.snoozed_until.filter(|u| *u > now()),
             week_plan: self.week_plan(),

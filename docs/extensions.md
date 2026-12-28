@@ -7,10 +7,11 @@ tooltip and in the flyout (on Linux, in the tray's menu and tooltip).
 Trayward only **reads** these files (and keeps your picks for the options they offer beside them). Nothing in them is run, opened, clicked or sent anywhere: a file
 can't start a program, open a link, show a notification or reach your network. It can only say
 which rows are shown, within the limits below. Your program runs on its own (from Task Scheduler,
-as a service, by hand); Trayward never starts it.
+as a service, by hand); Trayward never starts it. The one exception is Trayward's own add-on, below.
 
 One such program comes with each release of Trayward: [trayward-ci](../addons/trayward-ci/README.md) shows your
-CI runners and pipelines on GitLab and GitHub.
+CI runners and pipelines on GitLab and GitHub. On Windows Trayward can start that one, and only the signed file of
+its own release ([CI runners and pipelines](settings.md#ci-runners-and-pipelines)).
 
 ## Switching it on
 

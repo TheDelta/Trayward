@@ -20,7 +20,10 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **One native exe.** On Windows 11, the main platform: the `windows` crate,
   its companions `windows-core` and `windows-numerics`, serde and serde_json, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, looking at a terminal,
-  `terminal.rs`, and swapping itself for an update, `updater.rs`). On Linux the core uses the system's own TLS the same way: `openssl` (the
+  `terminal.rs`, and swapping itself for an update, `updater.rs`). The one other program it
+  starts and keeps running is its own add-on `trayward-ci`, once the user switches that on
+  (`ci_addon.rs`): only the file of that name next to the exe, only as its own version's release signed
+  it, and it ends with Trayward. On Linux the core uses the system's own TLS the same way: `openssl` (the
   system's OpenSSL), and `libc` for the calls `std` doesn't have (`core/src/os/linux/`); the
   core takes `dbus` (the system's libdbus) for the Secret Service, and the Linux app (`linux/`) for
   its tray icon, its menu and notifications; its windows are a second program, `trayward-gtk`, with
@@ -154,6 +157,7 @@ src/                 the Windows app
   edit.rs            its text fields: Windows' own edit controls over the drawn boxes
   help.rs            the settings' "?": short help on hover, docs/settings.md on click
   i18n.rs, i18n/de.rs  the app's translations: all its German in de.rs, on top of the core's
+  ci_addon.rs        runs the add-on trayward-ci (off by default): only the signed file next to the exe, ended with Trayward
   updater.rs         updating itself: the exe swapped, and the helper that starts the new one or puts
                      the old one back
   vscode_switch.rs   switching to a session's VS Code window (which window, and its name: the core's)
@@ -218,6 +222,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
   mailbox.rs         the session mailbox (opt-in, off by default): unread and handled messages
+  addon.rs           the add-on trayward-ci as the app runs it: when it's started and again, its status line
   extensions.rs      the user's own extensions (off by default): JSON files read, never run (docs/extensions.md);
                      extensions/options.rs: the options they offer, and the file with the user's picks
   forge.rs           merge/pull requests and pipelines via glab and gh (off by default)
@@ -333,7 +338,7 @@ scripts/             release.py, changelog.py, pr_title.py, licenses.py, update_
 scripts/tests/       tests of the release scripts; web/: the page's tests (node --test, a fake document)
 addons/trayward-ci/  an add-on, a program of its own (its own workspace and README, released with the app under
                      its version): CI runners and pipelines of GitLab and GitHub, written as extension files;
-                     Trayward doesn't start or know it
+                     on Windows Trayward can run it (src/ci_addon.rs)
 fuzz/                the fuzzer's targets (cargo-fuzz, its own workspace) and their seeds
 packaging/           the Linux packages' recipes: linux/ (install.sh, the launcher, AppStream), rpm/ (the
                      spec), arch/ (PKGBUILD), deb/ (build-deb.sh); release.py keeps their versions
@@ -570,8 +575,10 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   links, commands, notifications, MQTT or push), and keep the format (`docs/extensions.md`,
   version 1) readable by every later version: new fields and row types are optional, and a row
   type a version doesn't know is skipped. What needs a login or the network for such rows is an
-  add-on's (`addons/`), a program the user starts: it may use the core (`trayward-ci` does), the app
-  never needs it.
+  add-on's (`addons/`), a program of its own: it may use the core (`trayward-ci` does), and the app
+  works without it. Trayward starts no such program but `trayward-ci`, which the user switches on and
+  whose file is checked against the release's signature before every start (`core/src/addon.rs`,
+  `src/ci_addon.rs`); never a program, path or argument that an extension's file or a setting names.
 - **Status in the settings:** a card's description that says how something stands is a
   `settings_window::Status` with its tone: green works, blue under way (or worth knowing,
   nothing wrong: what a choice leaves out), yellow needs a look, red failed. A description too

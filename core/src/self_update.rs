@@ -9,6 +9,7 @@ use crate::i18n::{f, t};
 use crate::os;
 use crate::update::{REPO_URL, version as numbers};
 use crate::web::{cert, pairing};
+use std::path::Path;
 
 /// The public keys whose signature counts (PEM): the ones in `assets/update-keys/`, the one in use
 /// and the spare. While there's none, Trayward offers no updating.
@@ -133,17 +134,17 @@ fn signed(text: &[u8], signature: &[u8], keys: &[&str]) -> bool {
     keys.iter().filter_map(|pem| public_key(pem)).any(|key| os::verify(&key, text, &raw) == Ok(true))
 }
 
-/// The exe that `text` names, if it's for `version`.
-pub fn named(text: &str, version: &str) -> Option<Named> {
+/// The file `name` as `text` names it, if that's for `version`.
+pub fn named(text: &str, version: &str, name: &str) -> Option<Named> {
     let mut lines = text.lines();
     if lines.next()? != FORMAT || lines.next()?.strip_prefix("version ")? != version {
         return None;
     }
     lines.find_map(|line| {
         let mut parts = line.strip_prefix("file ")?.split(' ');
-        let (sha256, size, name) = (parts.next()?, parts.next()?, parts.next()?);
+        let (sha256, size, its) = (parts.next()?, parts.next()?, parts.next()?);
         let size = size.parse().ok().filter(|size| (1..=MAX_EXE).contains(size))?;
-        (name == EXE && sha256.len() == 64 && parts.next().is_none())
+        (its == name && sha256.len() == 64 && parts.next().is_none())
             .then(|| Named { sha256: sha256.to_string(), size })
     })
 }
@@ -190,13 +191,12 @@ fn file(
     Err(t("GitHub sent the download somewhere else").into())
 }
 
-/// Downloads the exe of the release `version` and checks it with `keys` (blocking: on a background
-/// thread). What comes back is signed, for this version, and whole.
-pub fn download(
+/// The text of the release `version` and its signature, made with one of `keys` (blocking).
+fn signed_text(
     version: &str,
     keys: &[&str],
     get: &dyn Fn(&str, &str, usize) -> Result<Reply, String>,
-) -> Result<(Named, Vec<u8>), String> {
+) -> Result<(String, Vec<u8>), String> {
     // It's part of an address: only a plain version, nothing else that came from outside.
     if numbers(version).is_none() || version.starts_with('v') {
         return Err(t("Not a version Trayward knows").into());
@@ -206,7 +206,46 @@ pub fn download(
     if !signed(&text, &signature, keys) {
         return Err(t("The release's signature isn't Trayward's: nothing was installed").into());
     }
-    let named = std::str::from_utf8(&text).ok().and_then(|text| named(text, version));
+    let text = String::from_utf8(text).map_err(|_| t("The release's signature isn't for this version").to_string())?;
+    Ok((text, signature))
+}
+
+/// The file `name` as the release `version` signed it. The signed text is kept in the folder `kept`,
+/// so it's downloaded once for each version; its signature is checked every time.
+pub fn release_file(
+    version: &str,
+    name: &str,
+    keys: &[&str],
+    kept: &Path,
+    get: &dyn Fn(&str, &str, usize) -> Result<Reply, String>,
+) -> Result<Named, String> {
+    let (path, signature_path) = (kept.join(MANIFEST), kept.join(format!("{MANIFEST}.sig")));
+    let read = || {
+        let (text, signature) = (std::fs::read(&path).ok()?, std::fs::read(&signature_path).ok()?);
+        let text = signed(&text, &signature, keys).then(|| String::from_utf8(text).ok())??;
+        named(&text, version, name)
+    };
+    if let Some(named) = read() {
+        return Ok(named);
+    }
+    let (text, signature) = signed_text(version, keys, get)?;
+    let found = named(&text, version, name).ok_or_else(|| f("The release has no {0}", &[&name]))?;
+    // Not kept, it's downloaded again the next time: nothing more is lost.
+    let _ = os::create_private_dir(kept)
+        .and_then(|()| os::replace_file(&path, &path.with_extension("part"), text.as_bytes()))
+        .and_then(|()| os::replace_file(&signature_path, &signature_path.with_extension("part"), &signature));
+    Ok(found)
+}
+
+/// Downloads the exe of the release `version` and checks it with `keys` (blocking: on a background
+/// thread). What comes back is signed, for this version, and whole.
+pub fn download(
+    version: &str,
+    keys: &[&str],
+    get: &dyn Fn(&str, &str, usize) -> Result<Reply, String>,
+) -> Result<(Named, Vec<u8>), String> {
+    let (text, _) = signed_text(version, keys, get)?;
+    let named = named(&text, version, EXE);
     let named = named.ok_or_else(|| t("The release's signature isn't for this version").to_string())?;
     let exe = file(version, EXE, named.size, get)?;
     if !named.is(&exe) {
@@ -293,6 +332,36 @@ mod tests {
         assert!(download("9.2.0", &[KEY], &old).unwrap_err().contains("isn't for this version"));
     }
 
+    /// The add-on's file, as the same text names it: downloaded once, then read from the disk and
+    /// checked again.
+    #[test]
+    fn knows_another_file_of_the_release() {
+        const BOTH: &str = include_str!("testdata/update/addon/key.pem");
+        const NAMES: &[u8] = include_bytes!("testdata/update/addon/trayward-update.txt");
+        const SIGNED: &[u8] = include_bytes!("testdata/update/addon/trayward-update.txt.sig");
+        crate::i18n::set(crate::i18n::Choice::English);
+        let kept = std::env::temp_dir().join(format!("trayward-release-file-{}", std::process::id()));
+        let asked = std::cell::Cell::new(0);
+        let get = |_: &str, path: &str, _: usize| {
+            asked.set(asked.get() + 1);
+            reply(if path.ends_with(".sig") { SIGNED } else { NAMES })
+        };
+        let file = |version: &str, name: &str, keys: &[&str]| release_file(version, name, keys, &kept, &get);
+        let addon = file("9.1.0", "trayward-ci.exe", &[BOTH]).unwrap();
+        assert!(addon.is(b"MZ the add-on") && !addon.is(NEW_EXE));
+        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon.clone()));
+        assert_eq!(asked.get(), 2, "the text and its signature, once");
+        // Changed on the disk: not believed, downloaded again.
+        std::fs::write(kept.join(MANIFEST), "trayward-update 1\nversion 9.1.0\n").unwrap();
+        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon));
+        assert_eq!(asked.get(), 4);
+        // Another version's, another key's, a file it doesn't name.
+        assert_eq!(file("9.2.0", "trayward-ci.exe", &[BOTH]).unwrap_err(), "The release has no trayward-ci.exe");
+        assert!(file("9.1.0", "trayward-ci.exe", &[KEY]).unwrap_err().contains("isn't Trayward's"));
+        assert!(file("9.1.0", "other.exe", &[BOTH]).unwrap_err().contains("has no other.exe"));
+        std::fs::remove_dir_all(&kept).unwrap();
+    }
+
     #[test]
     fn says_what_github_answered() {
         crate::i18n::set(crate::i18n::Choice::English);
@@ -333,15 +402,15 @@ mod tests {
         let text = |rest: &str| format!("trayward-update 1\nversion 1.2.0\n{rest}");
         // Lines it doesn't know are left alone, other files too.
         let whole = text(&format!("note x\nfile {sum} 5 trayward-ci.exe\nfile {sum} 7 trayward.exe\n"));
-        assert_eq!(named(&whole, "1.2.0"), Some(Named { sha256: sum.clone(), size: 7 }));
-        assert_eq!(named(&whole, "1.2.1"), None);
-        assert_eq!(named(&whole.replace("update 1", "update 2"), "1.2.0"), None);
+        assert_eq!(named(&whole, "1.2.0", EXE), Some(Named { sha256: sum.clone(), size: 7 }));
+        assert_eq!(named(&whole, "1.2.1", EXE), None);
+        assert_eq!(named(&whole.replace("update 1", "update 2"), "1.2.0", EXE), None);
         for bad in ["0", "99999999999", "x", "-1"] {
-            assert_eq!(named(&text(&format!("file {sum} {bad} trayward.exe")), "1.2.0"), None, "{bad}");
+            assert_eq!(named(&text(&format!("file {sum} {bad} trayward.exe")), "1.2.0", EXE), None, "{bad}");
         }
-        assert_eq!(named(&text("file abc 7 trayward.exe"), "1.2.0"), None);
-        assert_eq!(named(&text(&format!("file {sum} 7 trayward.exe more")), "1.2.0"), None);
-        assert_eq!(named("", "1.2.0"), None);
+        assert_eq!(named(&text("file abc 7 trayward.exe"), "1.2.0", EXE), None);
+        assert_eq!(named(&text(&format!("file {sum} 7 trayward.exe more")), "1.2.0", EXE), None);
+        assert_eq!(named("", "1.2.0", EXE), None);
     }
 
     #[test]

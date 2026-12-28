@@ -1,7 +1,8 @@
 //! trayward-ci: CI runners and pipelines of GitLab and GitHub in Trayward's flyout. It asks each
 //! server the user has a login for with `glab` or `gh` and writes one extension file per server,
 //! which Trayward reads (docs/extensions.md); what the user picks in Trayward's settings it reads
-//! from a file as well. Trayward neither starts it nor knows of it.
+//! from a file as well. On Windows Trayward starts it when the user switches that on (the core's
+//! `addon.rs`); it runs the same by itself.
 
 mod config;
 mod find;

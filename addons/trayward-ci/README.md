@@ -1,6 +1,6 @@
 # trayward-ci: CI runners and pipelines in Trayward's flyout
 
-A small program of its own, not part of Trayward: it asks GitLab and GitHub for your CI runners and
+A small program of its own beside Trayward: it asks GitLab and GitHub for your CI runners and
 pipelines and writes them into [extension files](../../docs/extensions.md), one for each server, which
 Trayward shows right after your merge and pull requests:
 
@@ -28,6 +28,13 @@ Point at a runner to see what it works on: each job with its project, pipeline a
 queued and started, how long it waited, and how long it has been running.
 
 ## Setting it up
+
+**On Windows**, put `trayward-ci.exe` next to `trayward.exe`, both from the same release (newer than 0.5.0), and switch on
+Settings → **Extensions** → **CI runners and pipelines**. Trayward checks that the file is the released one, starts it
+without a window, switches your servers' cards on and ends it when Trayward ends. You still need `glab` or `gh` with a
+login (steps 2 and below); step 4 and "Keeping it running" are done for you then.
+
+**On Linux, or to run it yourself:**
 
 It needs Trayward 0.5.0 or newer (0.4.0 shows an error instead of so many rows) and has the version of
 the Trayward it was released with: take both from the same release.
@@ -138,6 +145,8 @@ Each server:
 | `pipelines` | `auto`                    | `auto`, `all`, `member` or `none`, as the option, or a list of projects. For GitHub the workflow runs: `auto`, `mine`, `none` or a list of up to 20 repositories. |
 
 ## Keeping it running
+
+Not needed on Windows when Trayward starts it.
 
 - **Windows**, from Task Scheduler at log-on, without a window: program `conhost.exe`, arguments
   `--headless "C:\path\to\trayward-ci.exe"`.

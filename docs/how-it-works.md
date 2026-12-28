@@ -21,6 +21,7 @@ mode) and your MQTT broker.
 - [Copilot](#copilot)
 - [Session mailbox](#session-mailbox)
 - [Your own extensions](#your-own-extensions)
+- [CI runners and pipelines](#ci-runners-and-pipelines)
 - [Merge requests and pipelines](#merge-requests-and-pipelines)
 - [Away mode](#away-mode)
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
@@ -796,6 +797,27 @@ Besides, it looks once a minute, as a change can go untold. A time row is counte
 every second, so a program only writes when something changed. Switched off, nothing is read and
 the folder isn't watched. The reading is in `core/src/extensions.rs`; the folder watch in
 `core/src/os/` (inotify on Linux; other systems look every few seconds instead).
+
+## CI runners and pipelines
+
+Off by default (Settings → Extensions → CI runners and pipelines). The one program beside its own that
+Trayward starts and keeps running: the add-on [trayward-ci](../addons/trayward-ci/README.md), whose rows come as
+[extensions](#your-own-extensions). When it's started and what the settings say is in
+`core/src/addon.rs`; how, in `src/ci_addon.rs`.
+
+- **Which file.** Only `trayward-ci.exe` in the folder of Trayward's exe. No name, path or command comes from
+  a setting or an extension's file.
+- **Only the released one.** Each release has a signed text with the SHA-256 sums of its files
+  ([Updating itself](#updating-itself)). Trayward downloads the one of its own version once, keeps it in its folder
+  (`trayward-update.txt` and `.sig`) and checks the signature and the file before every start. Meanwhile the file is held
+  open so that nobody can change or replace it between the check and the start.
+- **Ends with Trayward.** It runs without a window in a job object that Windows ends, with the `glab` or
+  `gh` it started, as soon as Trayward is gone, also after a crash.
+- **When it fails**, it's started again after 10 seconds, then after 1, 5, 15 and 60 minutes; after ten good minutes that
+  starts over. A replaced file is tried at once. If another copy runs already (exit code 3), Trayward leaves that one alone and looks
+  again every minute.
+- **Its servers' cards** are switched on once, when they first show up. Trayward remembers which it has seen, so one
+  that's switched off stays off.
 
 ## Merge requests and pipelines
 
@@ -1883,6 +1905,7 @@ The core, in `core/src/`:
 | `copilot.rs`            | Copilot: sessions from its files, the monthly limit through gh                                                                                        |
 | `mailbox.rs`            | The session mailbox (opt-in): finding and reading its folder                                                                                          |
 | `extensions.rs`         | The user's own extensions (opt-in): their JSON files, read when they change                                                                           |
+| `addon.rs`              | The add-on trayward-ci: when it's started and again, what the settings say of it                                                                      |
 | `extensions/options.rs` | The options an extension offers, and the file with the user's picks                                                                                   |
 | `forge.rs`              | Merge and pull requests and pipelines, via glab and gh                                                                                                |
 | `push.rs`               | Away mode's pushes: the services, their setup, the request per service                                                                                |

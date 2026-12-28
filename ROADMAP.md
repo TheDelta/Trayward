@@ -20,6 +20,8 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Later
 
+- **CI runners and pipelines on Linux:** the Linux app starts the add-on `trayward-ci` as on Windows
+  (`core/src/addon.rs` has the logic), and the packages bring it along.
 - **The log on Linux:** the core's (`log.rs`) is there; the Linux app would start it and get the
   setting on its General page.
 - **Code signing:** a signed exe, so SmartScreen doesn't warn and Smart App Control doesn't block

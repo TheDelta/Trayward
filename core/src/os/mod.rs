@@ -55,13 +55,13 @@ pub use platform::library;
 /// The proxy the environment names (Linux only: WinHTTP finds the system's itself).
 #[cfg(target_os = "linux")]
 pub use platform::proxy;
-#[cfg(windows)]
-pub use platform::windows_of;
 pub use platform::{
     DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_ancestors,
     process_environ, process_image, process_start_time, process_started, process_table, secret, system,
     system_language_is_german, tls, trim_heap, utc_offset, window_titles,
 };
+#[cfg(windows)]
+pub use platform::{ProcessTree, windows_of};
 
 /// A process in [`process_table`].
 pub struct ProcEntry {

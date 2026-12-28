@@ -1,0 +1,4 @@
+trayward-update 1
+version 9.1.0
+file 2556fd0ee8598824efd875fa2957284827512386eef55a1ea5dc53d9ebe71f4a 14 trayward.exe
+file cf7f94cd99a09838302e927ccd2733718226ea57ebc9c3bdc6e56a8b87e6db96 13 trayward-ci.exe
