@@ -11,6 +11,7 @@ ignorePaths:
   - node_modules
   - .venv
   - package.json
+  - .bestpractices.json # the badge's names for its criteria
   - package-lock.json
   - Cargo.lock
   - requirements-dev.txt
@@ -52,6 +53,7 @@ words:
   - Ayatana
   - badssl
   - bdemo
+  - bestpractices
   - Bezier
   - bidi
   - bindir

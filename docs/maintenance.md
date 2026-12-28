@@ -227,6 +227,12 @@ once people have it. Versions that haven't updated yet still accept the stolen k
   - Weekly, public repository only: `scorecard.yaml` (OpenSSF Scorecard, badge),
     `links.yaml` (lychee, `lychee.toml`). They test `github.repository_visibility`,
     which every event has (a `schedule` payload may lack `repository`).
+  - Scorecard's "CII-Best-Practices" check asks for the
+    [OpenSSF Best Practices badge](https://www.bestpractices.dev). Trayward isn't registered
+    there yet, so that check stays at 0. `.bestpractices.json` holds the answers ready, each with
+    where to see it (the site reads the file as proposals once the project is registered): keep
+    them true when what they name changes. The ones only a person can vouch for (what they know,
+    how fast they answer) are left out.
   - `fuzz.yaml`: cargo-fuzz (libFuzzer) on the core's parsers, through the core's
     `fuzzing` feature (entry points that take raw bytes; never in the app's build).
     The targets are a workspace of their own (`fuzz/`, its own `Cargo.lock`, kept by
