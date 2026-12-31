@@ -28,7 +28,7 @@ pub fn set_on(on: bool) {
 pub const ID_PREFIX: &str = "codex:";
 
 /// The tool names Codex's steps are counted under.
-const SHELL: &str = "shell";
+pub(crate) const SHELL: &str = "shell";
 pub(crate) const PATCH: &str = "apply_patch";
 pub(crate) const WEB_SEARCH: &str = "web_search";
 /// The error of a call the user declined.
@@ -245,9 +245,14 @@ fn counts(line: &str) -> bool {
         "\"function_call_output\"",
         "\"agent_message\"",
     ];
+    has_kind(line, &KINDS)
+}
+
+/// Whether the start of a line, where its kind is, has one of `kinds`.
+pub(crate) fn has_kind(line: &str, kinds: &[&str]) -> bool {
     let end = line.char_indices().nth(KIND_CHARS).map_or(line.len(), |(i, _)| i);
     let start = line.get(..end).unwrap_or(line);
-    KINDS.iter().any(|k| start.contains(k))
+    kinds.iter().any(|k| start.contains(k))
 }
 
 impl Stats {
@@ -480,7 +485,7 @@ impl Stats {
 }
 
 /// A command as it was meant: what a shell was given to run, without the shell.
-fn script(command: &Value) -> String {
+pub(crate) fn script(command: &Value) -> String {
     let Some(parts) = command.as_array() else { return command.as_str().unwrap_or_default().to_string() };
     let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
     let flag = |p: &&str| matches!(p.to_ascii_lowercase().as_str(), "-c" | "-lc" | "-command" | "/c");
@@ -491,24 +496,24 @@ fn script(command: &Value) -> String {
 }
 
 /// An MCP tool's name as Claude Code writes it, so both agents' calls of it count together.
-fn mcp_name(server: &Value, tool: &Value) -> String {
+pub(crate) fn mcp_name(server: &Value, tool: &Value) -> String {
     format!("mcp__{}__{}", server.as_str().unwrap_or("?"), tool.as_str().unwrap_or("?"))
 }
 
 /// The first text among a tool's arguments.
-fn first_text(arguments: &Value) -> String {
+pub(crate) fn first_text(arguments: &Value) -> String {
     let first = arguments.as_object().and_then(|o| o.values().find_map(Value::as_str));
     first.unwrap_or_default().to_string()
 }
 
 /// The start of an output that can be long: enough for the text of an error.
-fn start_of(text: &str) -> &str {
+pub(crate) fn start_of(text: &str) -> &str {
     let end = text.char_indices().nth(4000).map_or(text.len(), |(i, _)| i);
     text.get(..end).unwrap_or(text)
 }
 
 /// A file's path as the system writes it: some come as addresses (`file:///C:/dev/a%20b.rs`).
-fn local(path: &str) -> String {
+pub(crate) fn local(path: &str) -> String {
     let Some(rest) = path.strip_prefix("file://") else { return path.to_string() };
     let rest = String::from_utf8_lossy(&crate::percent::decoded(rest)).into_owned();
     match rest.strip_prefix('/').filter(|r| r.chars().nth(1) == Some(':')) {
@@ -523,13 +528,18 @@ fn changed(diff: &str) -> (usize, usize) {
     (count('+', "+++ "), count('-', "--- "))
 }
 
+/// What a call gave back, as the model read it.
+pub(crate) fn output_text(output: &Value) -> Option<&str> {
+    match output {
+        Value::Array(parts) => parts.iter().find_map(|p| p["text"].as_str()),
+        other => other.as_str(),
+    }
+}
+
 /// How an older file's command ended, and what it wrote: `{"output": …, "metadata":
 /// {"exit_code": 1}}`, `Exit code: 1` or `Process exited with code 1` at the start of its output.
-fn exit_code(output: &Value) -> Option<(i64, String)> {
-    let text = match output {
-        Value::Array(parts) => parts.iter().find_map(|p| p["text"].as_str())?,
-        other => other.as_str()?,
-    };
+pub(crate) fn exit_code(output: &Value) -> Option<(i64, String)> {
+    let text = output_text(output)?;
     if let Ok(v) = serde_json::from_str::<Value>(text) {
         if let Some(code) = v["metadata"]["exit_code"].as_i64() {
             return Some((code, v["output"].as_str().unwrap_or_default().to_string()));

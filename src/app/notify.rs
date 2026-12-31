@@ -10,6 +10,7 @@ use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, taskbars, timefmt};
 use std::collections::HashMap;
 use std::time::Duration;
+use trayward_core::away::Words;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 impl App {
@@ -47,7 +48,7 @@ impl App {
         let done = models.iter().any(|m| m.status == Status::Done);
         // Each change goes to the phone and to MQTT; the bubble shows the most urgent.
         for m in &models {
-            self.push_away(&m.headline, Away::of(m.status), Some(&m.session_id));
+            self.push_away(&m.headline, Away::of(m.status), Words::Of(&m.session_id));
             let kind = if m.status == Status::NeedsInput { "needs_you" } else { "done" };
             let name = self.sessions.get(&m.session_id).map(crate::sessions::Session::display_name);
             self.mqtt_event(kind, name, &m.headline);
@@ -68,9 +69,9 @@ impl App {
     /// Away mode: while nobody has touched mouse or keyboard for the chosen
     /// time, a session that needs the user goes to the phone too, and one that's
     /// done or whose cache runs out when the settings say so. Snoozing stops it;
-    /// presenting and Do not disturb don't (that's this PC). `session`: a Claude
-    /// Code session's id, whose last reply goes along when the settings say so.
-    fn push_away(&mut self, text: &str, event: Away, session: Option<&str>) {
+    /// presenting and Do not disturb don't (that's this PC). `words`: the
+    /// session's last reply, which goes along when the settings say so.
+    fn push_away(&mut self, text: &str, event: Away, words: Words) {
         let p = &self.prefs;
         let snoozed = self.snoozed_until.is_some_and(|u| u > now());
         if !crate::away::wanted(&p.away_settings(), event, snoozed, Some(win::idle_secs())) {
@@ -81,9 +82,11 @@ impl App {
         let priority = p.push_priority(event);
         // The reply is read from the transcript, which may lag behind a hook's event:
         // the push waits until the transcript has been read past it (see `send_away`).
-        match session.filter(|_| event.sends_reply(p.away_reply, p.transcripts)) {
-            None => self.send_push(config, line, None, priority, false),
-            Some(id) => {
+        let words = if event.sends_reply(p.away_reply, p.transcripts) { words } else { Words::None };
+        match words {
+            Words::None => self.send_push(config, line, None, priority, false),
+            Words::Read(reply) => self.send_push(config, line, Some(reply.to_string()), priority, false),
+            Words::Of(id) => {
                 let after_ms = self.read_at.unwrap_or_else(now_ms);
                 self.away_pending.add(crate::away::Push { config, line, priority, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
@@ -227,8 +230,7 @@ impl App {
         // Each change goes to the phone and to MQTT; the bubble shows the most urgent.
         for (s, status) in changed {
             let headline = crate::sessions::agent_headline(name, s.project(), status);
-            // Codex's and Copilot's readers don't keep what their agent wrote: no reply.
-            self.push_away(&headline, Away::of(status), None);
+            self.push_away(&headline, Away::of(status), s.reply.as_deref().map_or(Words::None, Words::Read));
             let kind = if status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt_event(kind, Some(format!("{name} · {}", s.project())), &headline);
             bubble.get_or_insert(bubble::Model {
@@ -481,7 +483,7 @@ impl App {
             return;
         };
         self.cache_warned.insert(id.clone(), expires);
-        // Whose it is; only a Claude Code session's last reply is known to the phone's push.
+        // Whose it is.
         let other = self.other_sessions().find(|(s, _)| s.id == id);
         let (name, status, detail) = match (self.sessions.get(&id), &other) {
             (Some(s), _) => (s.display_name(), s.status, s.description().unwrap_or_default().to_string()),
@@ -490,7 +492,6 @@ impl App {
             }
             (None, None) => return,
         };
-        let replies = other.is_none().then_some(id.as_str());
         let model = bubble::Model {
             dark: self.dark,
             session_id: id.clone(),
@@ -500,7 +501,7 @@ impl App {
             detail,
             badge: None,
         };
-        self.push_away(&model.headline, Away::Cache, replies);
+        self.push_away(&model.headline, Away::Cache, Words::None);
         self.play(sound::Kind::Cache);
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);

@@ -167,7 +167,7 @@ impl App {
     /// Opens session `id`'s live view (`trayward-gtk live <id>`), or brings it to the front.
     pub(super) fn open_live(&self, id: &str) {
         // An id names a file: only one that is one.
-        if trayward_core::hook::valid_session_id(id) {
+        if trayward_core::live::valid_id(id) {
             self.run_windows(vec!["live".to_string(), id.to_string()]);
         }
     }

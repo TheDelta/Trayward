@@ -17,6 +17,17 @@ pub enum Kind {
     Cache,
 }
 
+/// The agent's last words that may go along with a push.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Words<'a> {
+    /// None are known, or none belong to it.
+    None,
+    /// Those of the Claude Code session with this id: once its transcript is read past the change.
+    Of(&'a str),
+    /// Read with the change itself (Codex).
+    Read(&'a str),
+}
+
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::NeedsYou, Kind::Done, Kind::Cache];
 

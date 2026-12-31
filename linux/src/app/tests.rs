@@ -128,6 +128,7 @@ fn other(id: &str, status: Status) -> codex::Session {
         model: Some("gpt".into()),
         context_tokens: 0,
         cache_until: None,
+        reply: None,
     }
 }
 
@@ -315,10 +316,10 @@ fn a_push_waits_for_the_last_reply() {
     t.app.idle = idle::Watch::spawn();
     assert!(t.app.push.is_some());
     t.app.idle.set_secs(Some(5));
-    t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
     assert!(t.app.away.is_empty(), "the user is here");
     t.app.idle.set_secs(Some(3600));
-    t.app.push_away("shop is done", away::Kind::Done, Some("a"));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
     assert!(!t.app.away.is_empty());
 }
 
@@ -802,7 +803,7 @@ fn the_readers_answers_are_kept() {
     assert!(t.collector.try_recv().is_ok_and(|r| !r.force && !r.gpg));
     // Away mode with a push service, but nobody counts as away here: nothing goes.
     t.app.prefs.away = true;
-    t.app.push_away("x needs you", away::Kind::NeedsYou, Some("a"));
+    t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::Of("a"));
     t.app.send_away(None);
     assert!(t.app.away.is_empty());
     assert_eq!(t.app.sound(Kind::Done), Sound::Play(Kind::Done));
@@ -1022,6 +1023,7 @@ fn several_sessions_at_once_are_one_bubble() {
         status,
         name: None,
         reply_of: Some(id.into()),
+        reply: None,
     };
     t.app.tell(&t.conn, vec![news("needs", Status::NeedsInput), news("done", Status::Done)]);
     assert_eq!(t.app.popup, (1, Some(Action::Open("needs".into()))));

@@ -72,6 +72,8 @@ test("reads the fragment: pairing, a live view, the status", () => {
     assert.deepEqual(page.route(bad), { view: "pair-bad" }, bad);
   }
   assert.deepEqual(page.route("#live/demo-1"), { view: "live", id: "demo-1" });
+  assert.deepEqual(page.route("#live/codex:0199-a"), { view: "live", id: "codex:0199-a" });
+  assert.deepEqual(page.route("#live/copilot:a"), { view: "status" });
   assert.deepEqual(page.route("#live/../x"), { view: "status" });
   assert.deepEqual(page.route(`#live/${"a".repeat(65)}`), { view: "status" });
   for (const status of ["", "#", "#anything", undefined]) {
@@ -288,11 +290,11 @@ test("the status shows limits and sessions as the flyout does", () => {
   assert.match(text, /Resets in 2d 2h · /);
   assert.match(text, /No data yet/);
   assert.match(text, /Premium requests · 225 of 300 left/);
-  // Sessions: Claude Code's open their live view, the others don't.
+  // Sessions: Claude Code's and Codex's open their live view, Copilot's don't.
   const buttons = tags(node, "button");
   assert.deepEqual(
     buttons.map((b) => b.dataset.session),
-    ["demo-1", "demo-2", "demo-3"],
+    ["demo-1", "demo-2", "demo-3", "demo-4"],
   );
   assert.equal(buttons[0].getAttribute("aria-label"), "Live view of Checkout flow redesign");
   const parts = (row, cls) => findAll(row, (n) => n.className === cls).map((n) => n.textContent);

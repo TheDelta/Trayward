@@ -12,7 +12,7 @@ fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
 }
 
 /// Claude Code's transcript lines: the session tracker's parser, the statistics (also
-/// as Copilot's events), the live view's feed and what a session loads before its first reply; a subagent's
+/// as Copilot's events), the live view's feed (also as Codex's file) and what a session loads before its first reply; a subagent's
 /// `meta.json` and gh's answer for Copilot's limit. Cut into lines as the reader cuts a
 /// growing file (`jsonl`): in parts of a size the first byte says, so lines and
 /// characters are cut where a read ends.
@@ -22,10 +22,12 @@ pub fn transcript(data: &[u8]) {
     let mut copilot = crate::stats::Stats::default();
     let mut setup = crate::setup::Setup::default();
     let mut feed = crate::live::Feed::default();
+    let mut codex = crate::live::Feed::default();
     let mut i = 0;
     let mut each = |line: &str| {
         parser.line(line);
         feed.line(line);
+        codex.codex_line(line);
         stats.line(line);
         copilot.copilot_line(line);
         setup.line(line, i < 8);
@@ -45,7 +47,8 @@ pub fn transcript(data: &[u8]) {
     let _ = crate::codex_ask::parse(data);
     let _ = (parser.stats(), stats.turns(), copilot.turns());
     let _ = (stats.summary(i64::MIN, i64::MAX), copilot.summary(i64::MIN, i64::MAX));
-    let entries = feed.snapshot(crate::live::Found::Read).entries;
+    let mut entries = feed.snapshot(crate::live::Found::Read).entries;
+    entries.extend(codex.snapshot(crate::live::Found::Read).entries);
     let _ = crate::live::waiting_call(&entries).map(crate::live::Entry::full_text);
     // The live view shows prompts and replies as Markdown.
     for e in &entries {

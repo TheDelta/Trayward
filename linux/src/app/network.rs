@@ -1,8 +1,8 @@
 //! What the app serves and sends: the web companion with what its phones ask for, and MQTT.
 
 use super::{
-    Action, App, Dot, Event, FetchError, Instant, Item, Kind, LocalConnection, Popup, Sound, VERSION, demo, f, jobs,
-    mqtt, now, os, sessions, t, web,
+    Action, App, Dot, Event, FetchError, Instant, Item, Kind, LocalConnection, Popup, Provider, Sound, VERSION, demo,
+    f, jobs, mqtt, now, os, sessions, t, web,
 };
 
 impl App {
@@ -163,8 +163,12 @@ impl App {
         item.set_web(conn, json);
     }
 
-    /// Where a Claude Code session's transcript is, for its live view.
+    /// Where a Claude Code or Codex session's transcript is, for its live view.
     pub(super) fn transcript_finder(&self, id: &str) -> Option<crate::web::Finder> {
+        if self.other_sessions().any(|(s, provider)| provider == Provider::Codex && s.id == id) {
+            let session = id.to_string();
+            return Some(Box::new(move || trayward_core::codex_stats::file_of(&session)));
+        }
         let s = self.saved.sessions.get(id)?;
         let (config_dir, session, cwd) = (self.config_dir.clone(), id.to_string(), s.cwd.clone());
         Some(Box::new(move || trayward_core::transcripts::find(&config_dir, &session, &cwd)))
@@ -189,7 +193,9 @@ impl App {
             |s: &sessions::Session| sending && crate::send::place(s).is_some_and(|p| self.sending.reach.reachable(p));
         let mut placed: Vec<_> =
             self.shown().map(|s| (s.list_place(at), rows::claude_session(s, at, true, terminal(s)))).collect();
-        placed.extend(self.other_sessions().map(|(s, provider)| (s.list_place(), rows::other_session(s, provider))));
+        placed.extend(
+            self.other_sessions().map(|(s, provider)| (s.list_place(), rows::other_session(s, provider, true))),
+        );
         web::data::Status {
             updated_at: self.saved.fetched_at,
             error: self.problem.as_ref().map(ToString::to_string),

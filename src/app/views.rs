@@ -610,6 +610,7 @@ impl App {
             .collect();
         for (s, provider) in self.other_sessions() {
             let mut row = other_row(s, provider, at);
+            row.live = provider == Provider::Codex && self.live_on();
             row.change = self.change_line(&s.cwd, &row.title);
             self.mark_mail(&mut row, &s.cwd);
             list.push((s.list_place(), row));
@@ -675,17 +676,23 @@ impl App {
     /// The live view of session `id`: its name, project and state as the flyout shows
     /// them, and what it waits for.
     pub(super) fn live_model_of(&self, id: &str) -> Option<live_window::Model> {
-        let s = self.sessions.get(id)?;
-        let row = session_row(s, now_ms());
+        let own = self.sessions.get(id);
+        let row = match own {
+            Some(s) => session_row(s, now_ms()),
+            None => {
+                let (s, provider) = self.other_sessions().find(|(s, p)| *p == Provider::Codex && s.id == id)?;
+                other_row(s, provider, now_ms())
+            }
+        };
         let (asks, choices) = self.live_choices(id);
         Some(live_window::Model {
             dark: self.apps_dark,
-            id: s.id.clone(),
+            id: row.id,
             title: row.title,
             project: row.workspace,
             status: row.status,
             status_text: row.status_text,
-            notice: s.waiting_for().map(str::to_string),
+            notice: own.and_then(Session::waiting_for).map(str::to_string),
             asks,
             choices,
         })
@@ -696,7 +703,6 @@ impl App {
         let sessions = self
             .session_rows(at)
             .into_iter()
-            .filter(|r| r.other != Some(Provider::Codex))
             .map(|r| stats_window::Entry { id: r.id, title: r.title, workspace: r.workspace, status: r.status })
             .collect();
         stats_window::Model {

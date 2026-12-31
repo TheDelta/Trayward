@@ -539,7 +539,7 @@ for all of it, up to 20 lines), and the window keeps the last 300 entries, read 
 of the transcript; a subagent's work shows as its call, not its steps. Keyboard: Tab goes through the
 buttons, Page Up, Page Down, Home and End scroll, Escape closes. Screen readers read each entry: its
 kind, then its text. Needs [Session details](#session-details) on (the card says so in yellow
-otherwise). Codex and Copilot sessions have no live view. Details:
+otherwise). Codex's sessions have one too (without answering from the window); Copilot's have none. Details:
 [Live view](how-it-works.md#live-view).
 
 ### Web companion (experimental)
@@ -822,7 +822,7 @@ or between words, never inside a word. It goes as plain text, but to Gotify as M
 formatting shows there; nothing in it loads anything (an image becomes a link to it, HTML stays
 text), a `<br>` breaks the line (in a table's cell it becomes `·`, so the table stays whole), and
 a code block the cut falls into is opened again. The JSON webhook gets the whole kept reply in a
-field of its own, `reply`; `message` stays as it was. Codex and Copilot sessions are pushed without a reply. Needs
+field of its own, `reply`; `message` stays as it was. Copilot's sessions are pushed without a reply. Needs
 [Session details](#session-details) on (it reads the transcripts). With it on, **Test** sends a sample reply too.
 
 ## MQTT page
@@ -886,7 +886,7 @@ certificate. It's in the list while the web companion is on.
   it resets, Codex's and Copilot's when they're on.
 - **Your sessions** with their state (a dot and its name), how long, what a session waits for
   ("Claude needs your permission to use Bash"), its agents and background work.
-- **A Claude Code session's live view**, when you tap it: your prompts and the agent's replies,
+- **A Claude Code or Codex session's live view**, when you tap it: your prompts and the agent's replies,
   formatted (headings, lists, code that scrolls sideways, tables), its tool calls with ✓, ✗ or
   waiting, and a banner while it waits for you. **Chat** (where it starts) shows only your
   prompts and the agent's replies: the tool calls between two of them are one line ("3 tool

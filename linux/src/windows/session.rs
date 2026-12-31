@@ -7,6 +7,7 @@ use super::statistics::{self, TOP};
 use crate::i18n::{f, t};
 use adw::prelude::*;
 use gtk::{gdk, gio};
+use trayward_core::codex;
 use trayward_core::stats::{self, SessionData};
 use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
@@ -16,8 +17,9 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
     let id = id.to_string();
     // Whether it runs now: only then does it have a live view.
     let work = move || {
-        let running =
-            trayward_core::registry::list(&statistics::roots()[0]).is_some_and(|l| l.iter().any(|l| l.id == id));
+        let running = trayward_core::registry::list(&statistics::roots()[0])
+            .is_some_and(|l| l.iter().any(|l| l.id == id))
+            || codex::home().is_some_and(|home| codex::process_of(&home, &id).is_some());
         (stats::session(&statistics::roots(), &id), running)
     };
     statistics::push(nav, title, work, |(d, running), nav| match d {
@@ -32,7 +34,7 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
 
 /// One session's page: its numbers, when it ran, what it started with, its tools and lists, its
 /// models and subagents, the space its files take, the command that resumes it in its folder (not
-/// once its transcript is gone), and its live view while it runs (`running`; other agents' have none).
+/// once its transcript is gone), and its live view while it runs (`running`; Copilot's have none).
 fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gtk::Widget {
     let content = statistics::content();
     let s = &d.summary;
@@ -131,7 +133,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
 
     let more = statistics::group(t("More"));
     let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
-    let live = running && !d.kept && stats::Agent::of(&d.id) == stats::Agent::Claude;
+    let live = running && !d.kept && stats::Agent::of(&d.id) != stats::Agent::Copilot;
     if let Some(cwd) = resume {
         more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
     }

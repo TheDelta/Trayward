@@ -72,6 +72,8 @@ struct News {
     status: Status,
     name: Option<String>,
     reply_of: Option<String>,
+    /// Its last reply, when that was read with the change (Codex).
+    reply: Option<String>,
 }
 
 /// What the readers send the loop.

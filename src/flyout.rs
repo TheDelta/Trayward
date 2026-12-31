@@ -150,7 +150,7 @@ pub struct SessionRow {
     pub agents: usize,
     /// The context is getting full (see `transcripts::context_fill`).
     pub context: Option<crate::transcripts::Fill>,
-    /// It has a live view (the extension is on, and it's Claude Code's): a button opens it.
+    /// It has a live view (the extension is on, and it's Claude Code's or Codex's): a button opens it.
     pub live: bool,
     /// Since when it's in its state (unix milliseconds): what `status_text` counts from.
     pub since: i64,
@@ -1281,7 +1281,8 @@ fn session_row(
     let close_w = TOOL_W;
     let (tools_y, close_x) = (y + 3.0, x0 + w - close_w - 3.0);
     let row_hovered = hits.group_hovered(group);
-    // Other providers' sessions can't be hidden or pinned: they have their statistics' button only.
+    // Other providers' sessions can't be hidden or pinned: they have their statistics' and
+    // Codex's live view's button only.
     let buttons = row.other.is_none();
     let stats_only = row.other.is_some();
     let close_hovered = buttons && hits.next_hovered();
@@ -1311,9 +1312,9 @@ fn session_row(
         }
     }
     // Its live view, while that extension is on.
-    let live = row.live && buttons;
+    let live = row.live;
     let eye = g.glyph('\u{E890}', 12.0)?;
-    let live_x = pin_x - close_w;
+    let live_x = if stats_only { stats_x } else { pin_x } - close_w;
     let live_hovered = live && hits.next_hovered();
     if live {
         let name = f("Live view of {0}", &[whose]);
@@ -2727,7 +2728,7 @@ mod tests {
             watching: (i == 2).then(|| "Wait for the CI pipeline".into()),
             agents: if codex { 0 } else { [0, 1, 3, 2, 0][i % 5] },
             context: (i == 3).then_some(crate::transcripts::Fill { share: 0.91, soon: true }),
-            live: !codex && i != 2,
+            live: i != 2,
             since: NOW * 1000,
             pinned: i == 1,
             change: (i < 3).then(|| ChangeLine {
@@ -3970,10 +3971,10 @@ mod tests {
         // Pinned or not: a switch.
         assert_eq!(said(&Action::Pin("s1".into())).1, Kind::Switch);
         assert_eq!((said(&Action::Pin("s1".into())).2, said(&Action::Pin("s0".into())).2), (Some(true), Some(false)));
-        // Its live view, with the extension on; none on rows without it, nor on Codex's.
+        // Its live view, with the extension on; none on rows without it.
         assert_eq!(said(&Action::Live("s1".into())), (format!("Live view of {title}"), Kind::Button, None));
         let live = |id: &str| f.hits.iter().any(|h| h.action == Action::Live(id.into()));
-        assert!(live("s0") && !live("s2") && !live("s5"));
+        assert!(live("s0") && !live("s2") && live("s5"));
         // The archived one says so; the days of the weekly bar only tell (no click).
         assert!(said(&Action::Session("s4".into())).0.ends_with(", archived"));
         assert_eq!(said(&Action::Day(0)).1, Kind::Info);

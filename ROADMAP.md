@@ -64,10 +64,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   ("2× resets") after Weekly in the flyout, opening the usage page. Waits for the usage endpoint
   to report them: today it doesn't. Only when resets are there, never as a button that's always
   shown.
-- **Codex and Copilot sessions:** a live view of them, and jumping to Copilot's like to Claude Code's.
+- **Copilot sessions:** a live view of them, and jumping to them like to Claude Code's.
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
-- **Sending and answering from the phone for Codex and Copilot sessions**, once they have a live
-  view.
+- **Sending and answering from the phone for Codex and Copilot sessions** (Copilot's need a live
+  view first).
 - **A passkey in place of the PIN** (the phone's fingerprint or face, WebAuthn): browsers allow one
   only on a domain name, never on an address, so it needs a host name for the PC first (a DNS name
   the user sets, and the certificate for it; Chrome refuses `.local` names).
@@ -77,7 +77,7 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   as answering has), with what it allows and its limits said there (types, size, where the file
   goes and when it's deleted), and the PIN, like a text.
 - **The web companion, more:** notifications on the phone while the page is closed (Web Push needs a service worker and a push
-  service: against "nothing else on the network"); live views of Codex and Copilot sessions; sending
+  service: against "nothing else on the network"); live views of Copilot's sessions; sending
   only what changed in a live view instead of the whole feed.
 - **Clippy's `indexing_slicing`:** text is no longer cut by position (`string_slice` is on) and no
   list is cut by a range. About 100 places still take a list's item by its number (the week's seven

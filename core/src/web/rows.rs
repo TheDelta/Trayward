@@ -76,8 +76,8 @@ pub fn claude_session(s: &sessions::Session, at_ms: i64, live: bool, terminal: b
     }
 }
 
-/// A session of another agent: no live view, nothing sent to it.
-pub fn other_session(s: &codex::Session, provider: Provider) -> Session {
+/// A session of another agent: nothing sent to it. `live`: live views are on; Codex's have one.
+pub fn other_session(s: &codex::Session, provider: Provider, live: bool) -> Session {
     Session {
         id: s.id.clone(),
         provider,
@@ -90,7 +90,7 @@ pub fn other_session(s: &codex::Session, provider: Provider) -> Session {
         urgent: false,
         agents: 0,
         watching: None,
-        live: false,
+        live: live && provider == Provider::Codex,
         terminal: false,
     }
 }
@@ -183,9 +183,12 @@ mod tests {
             model: Some("GPT-5".into()),
             context_tokens: 1_000,
             cache_until: None,
+            reply: None,
         };
-        let row = other_session(&other, Provider::Codex);
+        let row = other_session(&other, Provider::Codex, true);
         assert_eq!((row.title.as_str(), row.project.as_str()), ("/home/me/api", "api"));
-        assert!(row.details.starts_with("GPT-5 · ") && !row.live && !row.terminal, "{}", row.details);
+        assert!(row.details.starts_with("GPT-5 · ") && row.live && !row.terminal, "{}", row.details);
+        assert!(!other_session(&other, Provider::Codex, false).live);
+        assert!(!other_session(&other, Provider::Copilot, true).live, "none of Copilot's");
     }
 }

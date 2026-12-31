@@ -149,7 +149,7 @@ export function shortName(name, max = 60) {
 
 /** A session id as the server takes it: letters, digits, `-` and `_`, at most 64. */
 export function sessionIdOk(id) {
-  return typeof id === "string" && /^[\w-]{1,64}$/.test(id);
+  return typeof id === "string" && /^(codex:)?[\w-]{1,64}$/.test(id);
 }
 
 /** What the address's fragment asks for: pairing (`#pair=<code>`, from the QR code), a
