@@ -185,6 +185,8 @@ pub enum Event {
     ToggleDisplay(String),
     SetPrefs(Box<settings::Prefs>),
     BubbleClick,
+    /// Why the session that was clicked couldn't be switched to.
+    NotSwitched(String),
     /// A right-click on the bubble: noted, without switching to anything.
     BubbleDismiss,
     BubbleMouse,
@@ -989,6 +991,8 @@ impl App {
                         open_url(url);
                     } else if id == "stats:weeks" {
                         self.open_stats(stats_window::Page::Weeks);
+                    } else if id == bubble::NOTE {
+                        // It only told something: closed.
                     } else if id.is_empty() {
                         // A limit warning: show the limits.
                         self.show_flyout(true);
@@ -997,6 +1001,15 @@ impl App {
                     }
                 }
             }
+            Event::NotSwitched(why) => self.show_bubble(bubble::Model {
+                dark: self.dark,
+                session_id: bubble::NOTE.into(),
+                status: Status::NeedsInput,
+                urgent: false,
+                headline: i18n::t("Couldn't switch to the session").into(),
+                detail: why,
+                badge: None,
+            }),
             Event::BubbleDismiss => {
                 // A finished session counts as seen, as if switched to; one that needs you
                 // keeps that until you answer it. Other bubbles just close.

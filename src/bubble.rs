@@ -17,6 +17,9 @@ use windows::core::{PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Bubble");
 
+/// The `session_id` of a bubble that only tells something, in full: a click closes it.
+pub const NOTE: &str = "note:";
+
 const PAD: f32 = 12.0;
 const MAX_TEXT_W: f32 = 300.0;
 const MARGIN: f32 = 12.0;
@@ -64,7 +67,12 @@ fn render(c: Option<&Canvas>, m: &Model) -> Result<(f32, f32)> {
         return render_badge(c, m, b, pal);
     }
     let head = g.text(&m.headline, 13.0, SEMIBOLD, Some(MAX_TEXT_W))?;
-    let detail = (!m.detail.is_empty()).then(|| g.text(&m.detail, 12.0, NORMAL, Some(MAX_TEXT_W))).transpose()?;
+    let detail = (!m.detail.is_empty())
+        .then(|| match m.session_id.as_str() {
+            NOTE => g.wrapped(&m.detail, 12.0, NORMAL, MAX_TEXT_W),
+            _ => g.text(&m.detail, 12.0, NORMAL, Some(MAX_TEXT_W)),
+        })
+        .transpose()?;
     let text_x = PAD + 16.0;
     let text_w = head.width.max(detail.as_ref().map_or(0.0, |d| d.width));
     let h = PAD + head.height + detail.as_ref().map_or(0.0, |d| d.height + 2.0) + PAD;
@@ -259,6 +267,12 @@ mod tests {
         let full = drawn(&model(Status::Done, None));
         let headline = drawn(&Model { detail: String::new(), ..model(Status::Done, None) });
         assert!(headline.1 < full.1);
+        // A note says all of it, over several lines.
+        let why = "This session runs in a terminal Trayward can't find. ".repeat(3);
+        let note = Model { session_id: NOTE.into(), detail: why, ..model(Status::NeedsInput, None) };
+        let (w, h) = drawn(&note);
+        assert!(h > full.1 + 20.0 && w <= PAD + 16.0 + MAX_TEXT_W + PAD + 0.5, "{w} × {h}");
+        assert!(gfx::take_cut().is_empty());
         // Long text is cut at the bubble's width.
         let long = Model { headline: "a very long headline ".repeat(20), ..model(Status::Done, None) };
         assert!(drawn(&long).0 <= PAD + 16.0 + MAX_TEXT_W + PAD + 0.5);

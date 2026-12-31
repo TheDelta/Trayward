@@ -81,11 +81,7 @@ Vom Handy antworten einschalten?"),
         "Trayward adds hooks to Claude Code's settings file:\n{0}\n\nThey report when a session starts working, needs you or is done, and never change what Claude does. Nothing else in the file is touched, and turning them off removes them again.\n\nNew sessions report from their first prompt. Sessions that are already open may need to be restarted first.\n\nTurn on Claude Code hooks?",
         "Trayward trägt Hooks in die Einstellungsdatei von Claude Code ein:\n{0}\n\nSie melden, wenn eine Sitzung arbeitet, dich braucht oder fertig ist, und ändern nie, was Claude tut. Sonst wird in der Datei nichts angefasst, und beim Ausschalten werden sie wieder entfernt.\n\nNeue Sitzungen melden sich ab ihrem ersten Prompt. Schon geöffnete Sitzungen müssen dafür vielleicht neu gestartet werden.\n\nClaude-Code-Hooks einschalten?",
     ),
-    ("Couldn't switch to the session.
-
-{0}", "Wechsel zur Sitzung nicht möglich.
-
-{0}"),
+    ("Couldn't switch to the session", "Wechsel zur Sitzung nicht möglich"),
     ("Couldn't change \"Start with Windows\":
 
 {0}", "„Mit Windows starten“ ließ sich nicht ändern:
@@ -110,9 +106,9 @@ Vom Handy antworten einschalten?"),
         "Hides it until a newer one is out; Settings → About still has it",
         "Blendet sie aus, bis eine neuere da ist; Einstellungen → Über zeigt sie weiter",
     ),
-    ("Updating…", "Wird aktualisiert…"),
-    ("Just updated", "Gerade aktualisiert"),
-    ("Update now", "Jetzt aktualisieren"),
+    ("Updating…", "Aktualisiere…"),
+    ("Just updated", "Eben erneuert"),
+    ("Update now", "Aktualisieren"),
     ("Branch {0}", "Branch {0}"),
     ("{0} for {1} · since {2}", "{0} seit {1} · ab {2}"),
     ("Updated {0} · {1}", "Aktualisiert {0} · {1}"),
