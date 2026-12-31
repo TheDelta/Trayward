@@ -245,17 +245,21 @@ function absent(x) {
   return x === undefined || x === null || x === false;
 }
 
+/** Sets `key` of an element to `value`: only what `h` allows. */
+function setAllowed(el, key, value) {
+  const prop = PROPS.has(key);
+  if (!prop && !ATTRIBUTES.has(key)) throw new Error(`not allowed: ${key}`);
+  if (absent(value)) return;
+  if (prop) setProp(el, key, value);
+  else el.setAttribute(key, value === true ? "" : String(value));
+}
+
 /** An element `tag` with `props` (`text`, `class`, `hidden`, `disabled`, `value`, `data`,
  * the attributes in `ATTRIBUTES`) and `children` (nodes or text). Never event handlers,
  * styles or addresses: those can't be set here. */
 export function h(d, tag, props = {}, children = []) {
   const el = d.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (!PROPS.has(key) && !ATTRIBUTES.has(key)) throw new Error(`not allowed: ${key}`);
-    if (absent(value)) continue;
-    if (PROPS.has(key)) setProp(el, key, value);
-    else el.setAttribute(key, value === true ? "" : String(value));
-  }
+  for (const [key, value] of Object.entries(props)) setAllowed(el, key, value);
   for (const child of [children].flat(Infinity)) {
     if (absent(child)) continue;
     el.append(typeof child === "string" ? d.createTextNode(child) : child);
