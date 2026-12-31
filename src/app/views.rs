@@ -459,7 +459,8 @@ impl App {
         let t = now();
         let used = |l: Option<usage::Limit>| l.map(|l| l.used_at(t).round() as u8);
         let countdown = crate::alerts::countdowns([l.weekly, l.five_hour], self.prefs.countdown_at, t);
-        Some(widget::Limits { weekly: used(l.weekly), five_hour: used(l.five_hour), countdown })
+        let plan = self.codex.plan.clone();
+        Some(widget::Limits { weekly: used(l.weekly), five_hour: used(l.five_hour), countdown, plan })
     }
 
     // ---------- views ----------

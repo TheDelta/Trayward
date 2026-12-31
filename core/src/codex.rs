@@ -480,8 +480,11 @@ fn rate_limits(v: &Value, at: i64) -> Option<Limits> {
     (limits.weekly.is_some() || limits.five_hour.is_some()).then_some(limits)
 }
 
-/// "plus" → "Plus".
+/// "plus" → "Plus"; "prolite" is the smaller of the plans sold as Pro.
 pub(crate) fn plan_name(t: &str) -> String {
+    if t == "prolite" {
+        return "Pro".to_string();
+    }
     let mut c = t.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
@@ -601,6 +604,19 @@ mod tests {
             parse_line(&mut p, l, true);
         }
         p
+    }
+
+    /// Pro has no 5-hour limit: its weekly one comes as `primary`, and nothing as `secondary`.
+    #[test]
+    fn reads_a_plan_with_only_a_weekly_limit() {
+        let p = parse(&[line(
+            "10:05:00",
+            "event_msg",
+            r#"{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0,"window_minutes":10080,"resets_at":1799346008},"secondary":null,"plan_type":"prolite"}}"#,
+        )]);
+        let (_, l, plan) = p.limits.unwrap();
+        assert_eq!((l.weekly.unwrap().used, l.five_hour), (2.0, None));
+        assert_eq!(plan.as_deref(), Some("Pro"));
     }
 
     #[test]

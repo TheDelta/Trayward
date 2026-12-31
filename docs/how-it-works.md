@@ -723,7 +723,8 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   guess it: a command that takes long looks the same.
 - **Codex's helpers** (its automatic reviewer, subagents) have files of their own that name the
   session they work for (`parent_thread_id`). They aren't listed as sessions; their limits count.
-- **In the taskbar:** a second block with Codex's limits, each block with a small mark (✻ Claude,
+- **In the taskbar:** a second block with Codex's limits (on a plan without a 5-hour limit, such as
+  Pro, the plan's name is in its place), each block with a small mark (✻ Claude,
   ⬡ Codex; plain symbols, not logos). Settings → Providers picks All, Claude or Codex.
 
 **Switching to a session:** its files don't say which terminal runs it, but Codex keeps the session's
