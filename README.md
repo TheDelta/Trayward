@@ -97,7 +97,8 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
 - **Sessions at a glance:** which session waits for you, which is done and which still
   works, as coloured dots with counts. A click takes you to the session.
 - **The flyout:** one click on the widget shows the week's budget day by day, the reset
-  times, and every session with its model, context size and prompt cache timer.
+  times, and every session with its model, context size and prompt cache timer. Sections collapse to one
+  line, and a wide view gives the sessions a column of their own.
 - **Notifications:** a bubble and a soft sound when a session needs you or is done, and a
   warning before a limit runs out.
 - **Statistics:** prompts, tokens, what they'd cost at API prices and the time worked, per

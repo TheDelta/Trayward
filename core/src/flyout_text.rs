@@ -2,7 +2,9 @@
 //! `src/flyout.rs`, and GNOME's, `linux/src/flyout.rs`): the week's forecast, what a day of the
 //! weekly bar used of its budget, how many sessions stand how, a prompt cache's time left.
 
+use crate::extensions::{Extension, State, Value};
 use crate::forecast;
+use crate::forge::{Change, Checks};
 use crate::i18n::{f, t};
 use crate::sessions::Status;
 use crate::timefmt;
@@ -214,6 +216,48 @@ fn one_or_many(one: &'static str, many: &'static str, n: usize) -> String {
     f(if n == 1 { one } else { many }, &[&n]).trim_end().to_string()
 }
 
+/// A provider's limits in one line, for its collapsed section: `Weekly 41% · 5-hour 18%`, a single
+/// one without its name; and the highest of them, which colours the line.
+pub fn limits_line(limits: &[(&str, f64)]) -> (String, f64) {
+    let line = match limits {
+        [(_, used)] => format!("{}%", used.round()),
+        _ => limits.iter().map(|(name, used)| format!("{name} {}%", used.round())).collect::<Vec<_>>().join(" · "),
+    };
+    (line, limits.iter().map(|(_, used)| *used).fold(0.0, f64::max))
+}
+
+/// The user's own requests in one line, for their collapsed section: `4 open · 1 failed`.
+pub fn changes_line(list: &[Change]) -> (String, Tone) {
+    let open = f("{0} open", &[&list.len()]);
+    match list.iter().filter(|c| c.checks == Some(Checks::Failed)).count() {
+        0 => (open, Tone::Dim),
+        n => (format!("{open} · {}", f("{0} failed", &[&n])), Tone::Bad),
+    }
+}
+
+/// What a collapsed extension still says: that it's out of date, else how many of its rows (or of
+/// what its rows count) failed, else how many need a look. Nothing when all is well.
+pub fn extension_line(e: &Extension, now: i64) -> Option<(String, Tone)> {
+    if let Some(stale) = e.stale_note(now) {
+        return Some((stale, Tone::Warn));
+    }
+    let of = |state: State| -> u64 {
+        let rows = e.flyout.iter().map(|r| match &r.value {
+            Value::Counts(counts) => counts.iter().filter(|c| c.shown_state() == state).map(|c| c.value).sum(),
+            // A heading sums up its rows, which are counted themselves.
+            Value::Group(_) => 0,
+            _ => u64::from(r.state == state),
+        });
+        rows.fold(0, u64::saturating_add)
+    };
+    match (of(State::Bad), of(State::Warn)) {
+        (0, 0) => None,
+        (0, 1) => Some((t("1 needs a look").to_string(), Tone::Warn)),
+        (0, n) => Some((f("{0} need a look", &[&n]), Tone::Warn)),
+        (n, _) => Some((f("{0} failed", &[&n]), Tone::Bad)),
+    }
+}
+
 /// The tooltip's "Sessions" row: how those that aren't idle stand, in the states the flyout shows.
 pub fn active(sessions: impl IntoIterator<Item = (Status, usize)>) -> String {
     let said = counts(sessions.into_iter().filter(|(s, _)| *s != Status::Idle));
@@ -364,6 +408,49 @@ mod tests {
         assert_eq!(counts(all.map(|s| (s, 0))), "1 needs you · 2 working · 2 done · 1 idle");
         assert_eq!(counts([(Status::NeedsInput, 0); 2]), "2 need you");
         assert_eq!(counts([]), "");
+    }
+
+    #[test]
+    fn collapsed_sections_say_what_matters_most() {
+        i18n::set(Choice::English);
+        assert_eq!(limits_line(&[("Weekly", 41.2), ("5-hour", 87.6)]), ("Weekly 41% · 5-hour 88%".into(), 87.6));
+        assert_eq!(limits_line(&[("Premium requests", 25.0)]), ("25%".into(), 25.0));
+        let change = |checks| Change {
+            forge: crate::forge::Forge::GitHub,
+            number: 1,
+            title: "Fix the login".into(),
+            url: "https://example.com/1".into(),
+            project: "acme/shop".into(),
+            state: crate::forge::State::Open,
+            draft: false,
+            checks,
+            checks_at: 0,
+            updated: 0,
+            branch: String::new(),
+        };
+        let (passed, failed) = (change(Some(Checks::Passed)), change(Some(Checks::Failed)));
+        assert_eq!(changes_line(&[passed.clone(), change(None)]), ("2 open".into(), Tone::Dim));
+        assert_eq!(changes_line(&[passed, failed]), ("2 open · 1 failed".into(), Tone::Bad));
+
+        let extension = |rows: &str| {
+            let file = format!(r#"{{"version":1,"id":"a","label":"CI","stale_after":60,"flyout":[{rows}]}}"#);
+            crate::extensions::parse(&file, NOW).unwrap()
+        };
+        let line = |rows: &str| extension_line(&extension(rows), NOW);
+        let (ok, warn) = (
+            r#"{"label":"a","type":"text","value":"x","state":"ok"}"#,
+            r#"{"label":"b","type":"text","value":"x","state":"warn"}"#,
+        );
+        assert_eq!(line(ok), None);
+        assert_eq!(line(&format!("{ok},{warn}")), Some(("1 needs a look".into(), Tone::Warn)));
+        assert_eq!(line(&format!("{warn},{warn}")), Some(("2 need a look".into(), Tone::Warn)));
+        // What failed comes first; a count counts as many as it says, a heading not at all.
+        let counts = r#"{"label":"c","type":"counts","value":[{"label":"failed","value":3,"state":"bad"},
+            {"label":"waiting","value":0,"state":"warn"}]}"#;
+        let group = r#"{"label":"g","type":"group","value":"x","state":"bad"}"#;
+        assert_eq!(line(&format!("{group},{counts},{warn}")), Some(("3 failed".into(), Tone::Bad)));
+        let old = extension_line(&extension(ok), NOW + 7200).unwrap();
+        assert_eq!(old, ("Not updated for 2h".into(), Tone::Warn));
     }
 
     #[test]

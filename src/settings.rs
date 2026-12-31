@@ -57,6 +57,12 @@ fn private_string(name: &str) -> Option<String> {
     read_string(name)
 }
 
+/// Ids kept with commas between them; the user's own, as [`private_string`]'s.
+fn private_list(name: &str) -> Vec<String> {
+    let kept = private_string(name).unwrap_or_default();
+    kept.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect()
+}
+
 fn read_dword(name: &str) -> Option<u32> {
     if let Some(v) = demo_value(name, |s| if let Stored::Dword(v) = s { Some(*v) } else { None }) {
         return v;
@@ -582,6 +588,10 @@ pub struct Prefs {
     /// The flyout's "Turn on hooks for instant feedback" while they're off; its × puts it
     /// away for good (the switch stays in Settings → Sessions).
     pub hooks_tip: bool,
+    /// The flyout is wide: the sessions in a column of their own (its header's button).
+    pub flyout_wide: bool,
+    /// The flyout's sections collapsed to one line, by id (`flyout::section`).
+    pub flyout_collapsed: Vec<String>,
     /// Keep sessions' statistics after Claude Code deletes their transcripts (`keep`).
     pub keep_stats: bool,
     /// Publish to an MQTT broker (`mqtt`).
@@ -783,6 +793,8 @@ impl Prefs {
             update_install: false,
             log: crate::log::Level::default(),
             hooks_tip: true,
+            flyout_wide: false,
+            flyout_collapsed: Vec::new(),
             keep_stats: true,
             mqtt: false,
             mqtt_broker: None,
@@ -888,6 +900,8 @@ pub fn prefs() -> Prefs {
         update_install: read_dword("UpdateInstall") == Some(1),
         log: read_dword("LogLevel").map(crate::log::Level::from_number).unwrap_or_default(),
         hooks_tip: on("HooksTip"),
+        flyout_wide: read_dword("FlyoutWide") == Some(1),
+        flyout_collapsed: private_list("FlyoutCollapsed"),
         keep_stats: on("KeepStats"),
         // Off unless switched on: it connects to the broker.
         mqtt: read_dword("Mqtt") == Some(1),
@@ -998,6 +1012,9 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("UpdateInstall", u32::from(p.update_install));
     write_dword("LogLevel", u32::from(p.log.number()));
     write_dword("HooksTip", u32::from(p.hooks_tip));
+    write_dword("FlyoutWide", u32::from(p.flyout_wide));
+    // Extensions' ids are in it: they have no commas (`extensions::parse`).
+    write_string("FlyoutCollapsed", &p.flyout_collapsed.join(","));
     write_dword("KeepStats", u32::from(p.keep_stats));
     write_dword("Mqtt", u32::from(p.mqtt));
     let m = &p.monitor;
@@ -1087,6 +1104,7 @@ mod tests {
         assert_eq!(read_dword(NOT_STORED), None);
         assert_eq!(read_string(NOT_STORED), None);
         assert_eq!(private_string(NOT_STORED), None);
+        assert!(private_list(NOT_STORED).is_empty());
         assert_eq!(read_secret(NOT_STORED), None);
         assert_eq!(reg_string(KEY, &HSTRING::from(NOT_STORED)), None);
         assert_eq!(warn_level(NOT_STORED, &WARN_WEEKLY, 80), 80);
