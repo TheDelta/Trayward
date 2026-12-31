@@ -1,6 +1,6 @@
 //! Start-up, the message loop and the window procedures: they turn messages into events.
 
-use super::actions::{message, set_tracking, settings_click};
+use super::actions::{set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
     APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CI_ADDON, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
@@ -24,8 +24,7 @@ use crate::stats_window::{self, StatsWindow};
 use crate::widget::{self, Widgets};
 use crate::win::{self, SendHwnd, post_boxed};
 use crate::{
-    codex, collector, copilot, extensions, forge, i18n, log, mailbox, menu, settings, store, theme, tip, tracking, uia,
-    usage,
+    codex, collector, copilot, extensions, forge, log, mailbox, menu, settings, store, theme, tip, tracking, uia, usage,
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -44,13 +43,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW,
-    GetWindowThreadProcessId, HTCLIENT, IDC_ARROW, IDC_HAND, KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE,
-    MB_ICONINFORMATION, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetCursor, SetTimer, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
-    WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetWindowThreadProcessId, HTCLIENT, IDC_ARROW, IDC_HAND, KillTimer, LoadCursorW, LoadIconW, MA_NOACTIVATE, MSG,
+    PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetCursor, SetTimer,
+    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONUP, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -579,12 +578,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_BUTTONS => boxed(value).map(|e| Event::Edges(*e)),
         POSTED_PROVIDERS => boxed::<crate::settings_window::Agents>(value).map(|a| Event::ProvidersFound(*a)),
         POSTED_TRACKING => boxed(value).map(|s| Event::TrackingChanged(*s)),
-        POSTED_SWITCHED => {
-            if let Some(Err(e)) = boxed::<Result<(), String>>(value).map(|r| *r) {
-                message(&i18n::f("Couldn't switch to the session.\n\n{0}", &[&e]), MB_OK | MB_ICONINFORMATION);
-            }
-            None
-        }
+        POSTED_SWITCHED => boxed::<Result<(), String>>(value).and_then(|r| r.err()).map(Event::NotSwitched),
         _ => None,
     };
     if let Some(event) = event {

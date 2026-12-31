@@ -37,10 +37,22 @@ const SESSIONS_W: f32 = 500.0;
 /// Claude's usage page, which the flyout's title opens.
 const USAGE_PAGE: &str = "https://claude.ai/settings/usage";
 const PAD: f32 = 16.0;
+/// The marked shape of whatever is pointed at: its distance to the column's edges, and its corners.
+const INSET: f32 = 5.0;
+const ROUND: f32 = 6.0;
+/// The buttons at the top (their area's side, their glyph) and the space between them.
+const TOP_BUTTON: f32 = 28.0;
+const TOP_GLYPH: f32 = 16.0;
+const TOP_GAP: f32 = 3.0;
+/// A session's own buttons, over the end of its first line while it's pointed at.
+const TOOL_W: f32 = 28.0;
+const TOOL_H: f32 = 24.0;
 const ROW_H: f32 = 48.0;
 /// Extra height of a row with background work.
-const WATCH_H: f32 = 26.0;
+const WATCH_H: f32 = 21.0;
 const RECENT_ROW_H: f32 = 30.0;
+/// Between two sessions.
+const ROW_GAP: f32 = 2.0;
 /// Most session rows shown in total, and most of them for active sessions,
 /// until the list is expanded.
 const MAX_ROWS: usize = 12;
@@ -48,7 +60,7 @@ const MAX_ACTIVE_ROWS: usize = 8;
 /// A scrolling list shows at least this much.
 const MIN_LIST_H: f32 = 2.0 * ROW_H;
 /// One mouse-wheel notch scrolls a row.
-const WHEEL_STEP: f32 = ROW_H;
+const WHEEL_STEP: f32 = ROW_H + ROW_GAP;
 /// Archived sessions are drawn faded.
 const ARCHIVED_OPACITY: f32 = 0.55;
 /// Gap between the flyout and the taskbar / screen edge.
@@ -522,14 +534,14 @@ impl Hits<'_> {
         let hovered = self.next_hovered();
         if let Some(c) = self.canvas {
             if hovered {
-                c.fill_round_rect(2.0, y - 3.0, WIDTH - 4.0, h + 6.0, 6.0, pal.row_hover);
+                c.fill_round_rect(INSET, y - 4.0, WIDTH - 2.0 * INSET, h + 8.0, ROUND, pal.row_hover);
             }
             let arrow = g.glyph(if collapsed { EXPAND } else { COLLAPSE }, 8.0)?;
             c.text(&arrow, (PAD - arrow.width) / 2.0, y + (h - arrow.height) / 2.0, pal.text_dim);
         }
         let group = 6000 + self.list.len();
         // Down to the text's end only: the weekly bar's days start right below.
-        self.push(2.0, y - 3.0, WIDTH - 4.0, h + 3.0, group, Action::Section(id), name);
+        self.push(INSET, y - 3.0, WIDTH - 2.0 * INSET, h + 3.0, group, Action::Section(id), name);
         self.help(if collapsed { t("Expand") } else { t("Collapse to one line") });
         Ok(())
     }
@@ -589,6 +601,10 @@ const CLOSE: char = '\u{E711}';
 /// Its arrows of a collapsed section and of one shown in full.
 const EXPAND: char = '\u{E76C}';
 const COLLAPSE: char = '\u{E70D}';
+/// The buttons at the top, in Windows' icon font.
+const REFRESH: char = '\u{E72C}';
+const STATISTICS: char = '\u{E9D2}';
+const SETTINGS: char = '\u{E713}';
 /// Its panes, opened and closed: the button for two columns, and back to one.
 const TWO_COLUMNS: char = '\u{E8A0}';
 const ONE_COLUMN: char = '\u{E89F}';
@@ -644,19 +660,34 @@ pub fn render<'a>(
         },
     };
     let note_text = note;
-    let glyph = g.text("↻", 15.0, NORMAL, None)?;
-    let gear = g.glyph('\u{E713}', 14.0)?;
-    let (rw, rh) = (glyph.width + 12.0, title.height + 6.0);
-    let gear_w = gear.width + 12.0;
-    let gx = width - PAD - gear_w + 6.0;
-    let chart = g.glyph('\u{E9D2}', 14.0)?;
-    let chart_w = chart.width + 12.0;
-    let sx = gx - chart_w;
-    // One column or two, where the screen has room for two.
-    let pane = g.glyph(if v.wide { ONE_COLUMN } else { TWO_COLUMNS }, 14.0)?;
-    let pane_w = if v.no_room { 0.0 } else { pane.width + 12.0 };
-    let wx = sx - pane_w;
-    let rx = wx - rw;
+    let rh = title.height + 6.0;
+    // The buttons, from the right: settings, statistics, one column or two (where the screen has
+    // room for two), refresh. Squares around the title's middle.
+    let top_y = y + (title.height - TOP_BUTTON) / 2.0;
+    let gx = width - PAD + 4.0 - TOP_BUTTON;
+    let sx = gx - TOP_GAP - TOP_BUTTON;
+    let wx = if v.no_room { sx } else { sx - TOP_GAP - TOP_BUTTON };
+    let rx = wx - TOP_GAP - TOP_BUTTON;
+    let top_tip = |x: f32, title: &str, line: Option<&str>| Tip {
+        x: x + TOP_BUTTON / 2.0,
+        y: top_y + TOP_BUTTON + 2.0,
+        above: top_y,
+        title: title.to_string(),
+        lines: line.map(|l| (l.to_string(), Ink::Dim)).into_iter().collect(),
+        ..Tip::default()
+    };
+    let top_button = |x: f32, glyph: &gfx::Text, hovered: bool, ink: crate::theme::Color, angle: f32| {
+        if let Some(c) = c {
+            // Pointed at, a wash of its own colour; a contrast theme has no washes.
+            let face = if hovered && pal.contrast { pal.button_hover } else { pal.button };
+            c.fill_round_rect(x, top_y, TOP_BUTTON, TOP_BUTTON, ROUND, face);
+            if hovered {
+                c.fill_round_rect(x, top_y, TOP_BUTTON, TOP_BUTTON, ROUND, pal.wash(ink, 0.22));
+            }
+            let (gx, gy) = (x + (TOP_BUTTON - glyph.width) / 2.0, top_y + (TOP_BUTTON - glyph.height) / 2.0);
+            if angle == 0.0 { c.text(glyph, gx, gy, ink) } else { c.text_rotated(glyph, gx, gy, ink, angle) }
+        }
+    };
     // Muted or snoozed: its sign after the plan, where the note, which changes as the refresh
     // button is pointed at, doesn't move it. The note has what's left up to the button.
     let plan_end = PAD
@@ -665,20 +696,20 @@ pub fn render<'a>(
         + 6.0;
     let sign = m.hush.glyph().map(|glyph| g.glyph(glyph, 13.0)).transpose()?;
     let sign_w = sign.as_ref().map_or(0.0, |s| s.width + 12.0);
-    let note = g.text(&note_text, 12.0, NORMAL, Some((rx - 4.0 - plan_end - sign_w - 4.0).max(20.0)))?;
+    let note = g.text(&note_text, 12.0, NORMAL, Some((rx - 8.0 - plan_end - sign_w - 4.0).max(20.0)))?;
     if let Some(c) = c {
-        c.text(&note, rx - 4.0 - note.width, y + (title.height - note.height) / 2.0, pal.text_dim);
-        if refresh_hovered && m.refresh == Refresh::Ready {
-            c.fill_round_rect(rx, y - 3.0, rw, rh, 4.0, pal.row_hover);
-        }
-        let gy = y + (title.height - glyph.height) / 2.0;
-        match m.refresh {
-            Refresh::Busy(angle) => c.text_rotated(&glyph, rx + 6.0, gy, pal.accent, f32::from(angle)),
-            Refresh::Resting => c.text(&glyph, rx + 6.0, gy, pal.faint(pal.text_dim, 0.45)),
-            Refresh::Ready => c.text(&glyph, rx + 6.0, gy, pal.text_dim),
-        }
+        c.text(&note, rx - 8.0 - note.width, y + (title.height - note.height) / 2.0, pal.text_dim);
     }
-    hits.push(rx, y - 3.0, rw, rh, 0, Action::Refresh, t("Update usage and sessions now"));
+    let glyph = g.glyph(REFRESH, TOP_GLYPH)?;
+    match m.refresh {
+        Refresh::Busy(angle) => top_button(rx, &glyph, false, pal.accent, f32::from(angle)),
+        Refresh::Resting => top_button(rx, &glyph, false, pal.faint(pal.text_dim, 0.45), 0.0),
+        Refresh::Ready => top_button(rx, &glyph, refresh_hovered, pal.button_text, 0.0),
+    }
+    if refresh_hovered {
+        hits.tip = Some(top_tip(rx, t("Update usage and sessions now"), None));
+    }
+    hits.push(rx, top_y, TOP_BUTTON, TOP_BUTTON, 0, Action::Refresh, t("Update usage and sessions now"));
     hits.help(note_text);
     if !v.no_room {
         let hovered = hits.next_hovered();
@@ -688,38 +719,25 @@ pub fn render<'a>(
             (t("Sessions beside the limits"), Some(t("Wider, with room for more of them")))
         };
         if hovered {
-            hits.tip = Some(Tip {
-                x: wx + pane_w / 2.0,
-                y: y + rh,
-                above: y - 3.0,
-                title: name.to_string(),
-                lines: line.map(|l| (l.to_string(), Ink::Dim)).into_iter().collect(),
-                ..Tip::default()
-            });
+            hits.tip = Some(top_tip(wx, name, line));
         }
-        if let Some(c) = c {
-            if hovered {
-                c.fill_round_rect(wx, y - 3.0, pane_w, rh, 4.0, pal.row_hover);
-            }
-            c.text(&pane, wx + 6.0, y + (title.height - pane.height) / 2.0, pal.text_dim);
-        }
-        hits.push(wx, y - 3.0, pane_w, rh, 2002, Action::Wide, name);
+        let pane = g.glyph(if v.wide { ONE_COLUMN } else { TWO_COLUMNS }, TOP_GLYPH)?;
+        top_button(wx, &pane, hovered, pal.button_text, 0.0);
+        hits.push(wx, top_y, TOP_BUTTON, TOP_BUTTON, 2002, Action::Wide, name);
         hits.help(line.unwrap_or_default());
     }
-    if let Some(c) = c {
-        if hits.next_hovered() {
-            c.fill_round_rect(sx, y - 3.0, chart_w, rh, 4.0, pal.row_hover);
+    // The two that open a window have a colour: statistics that of a session's own statistics button.
+    for (x, glyph, ink, group, action, name) in [
+        (sx, STATISTICS, pal.plan_to, 2001, Action::Stats(None), t("Statistics")),
+        (gx, SETTINGS, pal.accent, 2000, Action::Settings, t("Settings")),
+    ] {
+        let hovered = hits.next_hovered();
+        if hovered {
+            hits.tip = Some(top_tip(x, name, None));
         }
-        c.text(&chart, sx + 6.0, y + (title.height - chart.height) / 2.0, pal.text_dim);
+        top_button(x, &g.glyph(glyph, TOP_GLYPH)?, hovered, ink, 0.0);
+        hits.push(x, top_y, TOP_BUTTON, TOP_BUTTON, group, action, name);
     }
-    hits.push(sx, y - 3.0, chart_w, rh, 2001, Action::Stats(None), t("Statistics"));
-    if let Some(c) = c {
-        if hits.next_hovered() {
-            c.fill_round_rect(gx, y - 3.0, gear_w, rh, 4.0, pal.row_hover);
-        }
-        c.text(&gear, gx + 6.0, y + (title.height - gear.height) / 2.0, pal.text_dim);
-    }
-    hits.push(gx, y - 3.0, gear_w, rh, 2000, Action::Settings, t("Settings"));
     // The title opens the usage page on claude.ai (it also has what Trayward
     // can't read, such as limit resets).
     let (tx, tw) = (PAD - 6.0, title.width + 12.0);
@@ -786,7 +804,7 @@ pub fn render<'a>(
         hits.push(hx, y - 3.0, hw, rh, 1998, Action::EndHush, name);
         hits.help(line);
     }
-    y += title.height + 10.0;
+    y += title.height + 14.0;
 
     // Everything below scrolls when even the shortest list leaves no room for it.
     let (body_top, body_first) = (y, hits.list.len());
@@ -1171,6 +1189,7 @@ fn sessions(
     }
     y -= scroll;
     for (i, row) in active.iter().take(active_shown).enumerate() {
+        y += if i > 0 { ROW_GAP } else { 0.0 };
         y += session_row(g, hits, pal, row, icon, m.pulse, m.now, y, i + 1, false)?;
     }
     if idle_shown > 0 {
@@ -1181,6 +1200,7 @@ fn sessions(
         }
         y += t.height + 2.0;
         for (i, row) in idle.iter().take(idle_shown).enumerate() {
+            y += if i > 0 { ROW_GAP } else { 0.0 };
             y += session_row(g, hits, pal, row, icon, m.pulse, m.now, y, 100 + i, true)?;
         }
     }
@@ -1256,10 +1276,10 @@ fn session_row(
         ROW_H
     };
     let col = hits.col;
-    let (x0, w) = (col.x + PAD / 2.0, col.w - PAD);
+    let (x0, w) = (col.x + INSET, col.w - 2.0 * INSET);
     let close = g.text("✕", 11.0, NORMAL, None)?;
-    let close_w = 26.0;
-    let close_x = x0 + w - close_w - 2.0;
+    let close_w = TOOL_W;
+    let (tools_y, close_x) = (y + 3.0, x0 + w - close_w - 3.0);
     let row_hovered = hits.group_hovered(group);
     // Other providers' sessions can't be hidden or pinned: no buttons, but
     // Copilot's have statistics, so they get that one button.
@@ -1271,14 +1291,14 @@ fn session_row(
     // The buttons come first so they win over the row underneath.
     if buttons {
         let name = f("Hide {0}", &[whose]);
-        hits.push(close_x, y + 2.0, close_w, h - 4.0, group, Action::Hide(row.id.clone()), name);
+        hits.push(close_x, tools_y, close_w, TOOL_H, group, Action::Hide(row.id.clone()), name);
     }
     let stats = g.glyph('\u{E9D2}', 12.0)?;
     let stats_x = if stats_only { close_x } else { close_x - close_w };
     let stats_hovered = (buttons || stats_only) && hits.next_hovered();
     if buttons || stats_only {
         let name = f("Statistics of {0}", &[whose]);
-        hits.push(stats_x, y + 2.0, close_w, h - 4.0, group, Action::Stats(Some(row.id.clone())), name);
+        hits.push(stats_x, tools_y, close_w, TOOL_H, group, Action::Stats(Some(row.id.clone())), name);
     }
     // Pin (or unpin) to the taskbar.
     let pin = g.glyph(if row.pinned { '\u{E77A}' } else { '\u{E718}' }, 12.0)?;
@@ -1286,7 +1306,7 @@ fn session_row(
     let pin_hovered = buttons && hits.next_hovered();
     if buttons {
         let name = f("Pin {0} to the taskbar", &[whose]);
-        hits.push(pin_x, y + 2.0, close_w, h - 4.0, group, Action::Pin(row.id.clone()), name);
+        hits.push(pin_x, tools_y, close_w, TOOL_H, group, Action::Pin(row.id.clone()), name);
         if let Some(pin) = hits.list.last_mut() {
             pin.desc.state = Some(row.pinned);
         }
@@ -1298,7 +1318,7 @@ fn session_row(
     let live_hovered = live && hits.next_hovered();
     if live {
         let name = f("Live view of {0}", &[whose]);
-        hits.push(live_x, y + 2.0, close_w, h - 4.0, group, Action::Live(row.id.clone()), name);
+        hits.push(live_x, tools_y, close_w, TOOL_H, group, Action::Live(row.id.clone()), name);
         hits.help(t("What its agent writes, as it writes it"));
         if live_hovered {
             hits.tip = Some(Tip {
@@ -1318,7 +1338,7 @@ fn session_row(
     if let Some(c) = hits.canvas {
         // Under everything else of the row: it's solid with a contrast theme.
         if row_hovered {
-            c.fill_round_rect(x0, y, w, h, 6.0, pal.row_hover);
+            c.fill_round_rect(x0, y, w, h, ROUND, pal.row_hover);
         }
         c.set_opacity(fade);
         // What the user missed, at a glance: a faint red behind a waiting session
@@ -1329,7 +1349,7 @@ fn session_row(
                 Missed::Cache => pal.crit,
                 Missed::Done => pal.done,
             };
-            c.fill_round_rect(x0, y, w, h, 6.0, pal.wash(color, 0.10));
+            c.fill_round_rect(x0, y, w, h, ROUND, pal.wash(color, 0.10));
         }
     }
 
@@ -1379,8 +1399,7 @@ fn session_row(
         }
         pill_x += w + 6.0;
     }
-    let shown_buttons = if buttons { 3.0 + f32::from(u8::from(live)) } else { f32::from(u8::from(stats_only)) };
-    let right = col.right() - if row_hovered { shown_buttons * close_w } else { 0.0 };
+    let right = col.right();
     let icon = icon.filter(|_| row.vscode);
     // Sessions in a terminal: a prompt symbol where VS Code's icon would be.
     let term = (!row.vscode).then(|| g.glyph('\u{E756}', 12.0)).transpose()?;
@@ -1456,7 +1475,15 @@ fn session_row(
     };
 
     // "archived" tag after the window name for sessions archived in the extension.
-    let tag = row.other.map(Provider::name).or_else(|| row.archived.then_some(t("archived")));
+    let tag = row.archived.then_some(t("archived"));
+    // Another agent's session: its mark, under the status dot; in a row of one line before the name.
+    let mark = row.other.map(|p| crate::widget::mark(p, pal));
+    let mark = mark.map(|(sign, color)| g.text(sign, 12.0, NORMAL, None).map(|t| (t, color))).transpose()?;
+    let draw_mark = |c: &Canvas, x: f32, mid: f32| {
+        if let Some((t, color)) = &mark {
+            c.text(t, x, mid - t.height / 2.0, *color);
+        }
+    };
     let tag = tag.map(|t| g.text(t, 11.0, NORMAL, None)).transpose()?;
     let tag_w = tag.as_ref().map_or(0.0, |t| t.width + 14.0);
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
@@ -1468,6 +1495,8 @@ fn session_row(
     };
 
     if compact {
+        let mark_x = text_x + icon_w;
+        let icon_w = icon_w + mark.as_ref().map_or(0.0, |(t, _)| t.width + 5.0);
         let name = g.text(
             &row.workspace,
             13.0,
@@ -1487,6 +1516,7 @@ fn session_row(
                 c.text(t, text_x + (ICON - t.width) / 2.0, line_y + (name.height - t.height) / 2.0, pal.text_dim);
             }
             c.text(&name, text_x + icon_w, line_y, pal.text);
+            draw_mark(c, mark_x, line_y + name.height / 2.0);
             draw_tag(c, text_x + icon_w + name.width + 6.0, line_y + name.height / 2.0);
             if let Some(t) = &title {
                 c.text(t, title_x, line_y + (name.height - t.height) / 2.0, pal.text_dim);
@@ -1517,6 +1547,8 @@ fn session_row(
                 c.text(t, text_x + (ICON - t.width) / 2.0, second_y + (name.height - t.height) / 2.0, pal.text_dim);
             }
             c.text(&name, text_x + icon_w, second_y, pal.text_dim);
+            let under_dot = col.left() + 4.0 - mark.as_ref().map_or(0.0, |(t, _)| t.width / 2.0);
+            draw_mark(c, under_dot, second_y + name.height / 2.0);
             draw_tag(c, text_x + icon_w + name.width + 6.0, second_y + name.height / 2.0);
             if let Some(d) = &details {
                 c.text(d, right - cache_w - d.width, second_y, pal.text_dim);
@@ -1529,12 +1561,24 @@ fn session_row(
         if row_hovered && (buttons || stats_only) {
             // Each button shows its own colour when pointed at: hide red,
             // statistics purple, pin blue (a pinned session's pin stays blue).
+            // They lie on a solid plate over the line's end: nothing in the row moves for them.
+            let from = if live {
+                live_x
+            } else if buttons {
+                pin_x
+            } else {
+                stats_x
+            };
+            let plate = close_x + close_w - from;
+            c.fill_round_rect(from, tools_y, plate, TOOL_H, ROUND, pal.surface);
+            c.fill_round_rect(from, tools_y, plate, TOOL_H, ROUND, pal.button);
+            c.stroke_round_rect(from + 0.5, tools_y + 0.5, plate - 1.0, TOOL_H - 1.0, ROUND, 1.0, pal.divider);
             let button = |t: &gfx::Text, x: f32, hovered: bool, color: crate::theme::Color, on: bool| {
                 if hovered {
-                    c.fill_round_rect(x, y + 4.0, close_w, h - 8.0, 4.0, pal.wash(color, 0.16));
+                    c.fill_round_rect(x, tools_y, close_w, TOOL_H, ROUND, pal.wash(color, 0.22));
                 }
-                let ink = if hovered || on { color } else { pal.text_dim };
-                c.text(t, x + (close_w - t.width) / 2.0, y + (h - t.height) / 2.0, ink);
+                let ink = if hovered || on { color } else { pal.button_text };
+                c.text(t, x + (close_w - t.width) / 2.0, tools_y + (TOOL_H - t.height) / 2.0, ink);
             };
             if buttons {
                 button(&close, close_x, close_hovered, pal.crit, false);
@@ -1851,7 +1895,7 @@ fn mine(
         let h = reference.height + 8.0;
         let hovered = hits.next_hovered();
         let name = format!("{} {project} · {}, {state_text}", ch.reference(), ch.title);
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 3000 + i, Action::Open(ch.url.clone()), name);
+        hits.push(INSET, y, WIDTH - 2.0 * INSET, h, 3000 + i, Action::Open(ch.url.clone()), name);
         if hovered {
             let tip = ChangeTip::of(ch, state_text);
             hits.tip = Some(Tip {
@@ -1866,7 +1910,7 @@ fn mine(
         }
         if let Some(c) = hits.canvas {
             if hovered {
-                c.fill_round_rect(PAD / 2.0, y, WIDTH - PAD, h, 6.0, pal.row_hover);
+                c.fill_round_rect(INSET, y, WIDTH - 2.0 * INSET, h, ROUND, pal.row_hover);
             }
             let mid = y + h / 2.0;
             c.text(&reference, PAD, mid - reference.height / 2.0, pal.text);
@@ -1980,14 +2024,22 @@ fn details_of(hits: &mut Hits, pal: &Palette, row: &crate::extensions::Row, now:
     let hovered = hits.next_hovered();
     // A group of its own: nothing else shows with it.
     let group = 5000 + hits.list.len();
-    hits.push(PAD / 2.0, top, WIDTH - PAD, end - top, group, Action::Note, format!("{}: {}", row.label, row.text(now)));
+    hits.push(
+        INSET,
+        top,
+        WIDTH - 2.0 * INSET,
+        end - top,
+        group,
+        Action::Note,
+        format!("{}: {}", row.label, row.text(now)),
+    );
     let said: Vec<String> = row.details.iter().map(|d| format!("{}: {}", d.label, d.text(now))).collect();
     hits.help(said.join(", "));
     if !hovered {
         return;
     }
     if let Some(c) = hits.canvas {
-        c.fill_round_rect(PAD / 2.0, top, WIDTH - PAD, end - top, 6.0, pal.row_hover);
+        c.fill_round_rect(INSET, top, WIDTH - 2.0 * INSET, end - top, ROUND, pal.row_hover);
     }
     let rows = row.details.iter().map(|d| TipRow {
         label: d.label.clone(),
@@ -2142,7 +2194,7 @@ fn mailbox(
         let h = name.height + line.as_ref().map_or(0.0, |l| l.height + 1.0) + 8.0;
         let hovered = hits.next_hovered();
         let said = f("{0} · {1} unread", &[&inbox.name, &inbox.unread_count]);
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4000 + i, Action::Folder(inbox.path.clone()), said);
+        hits.push(INSET, y, WIDTH - 2.0 * INSET, h, 4000 + i, Action::Folder(inbox.path.clone()), said);
         hits.help(newest_text.clone().unwrap_or_default());
         if hovered {
             hits.tip = Some(Tip {
@@ -2157,7 +2209,7 @@ fn mailbox(
         }
         if let Some(c) = hits.canvas {
             if hovered {
-                c.fill_round_rect(PAD / 2.0, y, WIDTH - PAD, h, 6.0, pal.row_hover);
+                c.fill_round_rect(INSET, y, WIDTH - 2.0 * INSET, h, ROUND, pal.row_hover);
             }
             let top = y + 4.0;
             c.fill_circle(PAD + 4.0, top + name.height / 2.0, 4.0, pal.warn);
@@ -2174,10 +2226,10 @@ fn mailbox(
         let line = g.text(&text, 12.0, NORMAL, Some(inner - 14.0))?;
         let h = line.height + 8.0;
         let hovered = hits.next_hovered();
-        hits.push(PAD / 2.0, y, WIDTH - PAD, h, 4999, Action::Folder(root.clone()), text.clone());
+        hits.push(INSET, y, WIDTH - 2.0 * INSET, h, 4999, Action::Folder(root.clone()), text.clone());
         if let Some(c) = hits.canvas {
             if hovered {
-                c.fill_round_rect(PAD / 2.0, y, WIDTH - PAD, h, 6.0, pal.row_hover);
+                c.fill_round_rect(INSET, y, WIDTH - 2.0 * INSET, h, ROUND, pal.row_hover);
             }
             c.fill_circle(PAD + 4.0, y + 4.0 + line.height / 2.0, 4.0, pal.done);
             c.text(&line, PAD + 14.0, y + 4.0, pal.text_dim);
@@ -3144,6 +3196,39 @@ mod tests {
             change(forge::Forge::GitLab, 12, false, None),
         ]);
         m
+    }
+
+    /// The buttons at the top are squares side by side, and stay clear of the note, also in German.
+    #[test]
+    fn the_buttons_at_the_top_are_easy_to_hit() {
+        let m = full();
+        let l = drawn(&m, None, &View::default());
+        let of = |a: Action| l.hits.iter().find(|h| h.action == a).unwrap();
+        let row = [of(Action::Refresh), of(Action::Wide), of(Action::Stats(None)), of(Action::Settings)];
+        for b in row {
+            assert!(b.w >= 28.0 && b.h >= 28.0 && b.y >= 0.0 && b.x + b.w <= WIDTH, "{:?}", b.action);
+        }
+        for pair in row.windows(2) {
+            assert!(pair[1].x - (pair[0].x + pair[0].w) >= 2.0);
+        }
+    }
+
+    /// Two sessions never touch, and a session's buttons lie inside its row.
+    #[test]
+    fn sessions_have_space_between_them() {
+        let l = drawn(&full(), None, &View::default());
+        let rows: Vec<&Hit> = l.hits.iter().filter(|h| matches!(h.action, Action::Session(_))).collect();
+        assert!(rows.len() > 3);
+        for pair in rows.windows(2) {
+            assert!(pair[1].y - (pair[0].y + pair[0].h) >= ROW_GAP - 0.01);
+        }
+        for row in rows {
+            for tool in
+                l.hits.iter().filter(|h| h.tag == row.tag && matches!(h.action, Action::Hide(_) | Action::Pin(_)))
+            {
+                assert!(tool.y >= row.y && tool.y + tool.h <= row.y + row.h && tool.x + tool.w <= row.x + row.w);
+            }
+        }
     }
 
     #[test]

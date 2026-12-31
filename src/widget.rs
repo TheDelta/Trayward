@@ -206,13 +206,8 @@ pub struct Monthly {
     pub note: String,
 }
 
-/// Whose limits a block of the widget shows; with several blocks, each gets a mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider {
-    Claude,
-    Codex,
-    Copilot,
-}
+/// Whose limits a block shows.
+pub use crate::web::data::Provider;
 
 /// The small mark in front of a provider's block: a symbol and its colour.
 /// (Plain symbols, not the companies' logos.)
