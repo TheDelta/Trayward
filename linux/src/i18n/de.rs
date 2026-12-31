@@ -287,7 +287,7 @@ pub const DE: Table = &[
     // From windows/welcome.rs:
     ("Trayward keeps watch over your AI coding agents from the top bar or the tray: your usage limits at a glance, your sessions one click away, and a notification or a sound when a session needs you or is done. Click it for the details and the settings.", "Trayward behält deine KI-Coding-Agenten von der oberen Leiste oder dem Infobereich aus im Blick: deine Nutzungslimits auf einen Blick, deine Sitzungen einen Klick entfernt, und eine Benachrichtigung oder ein Ton, wenn eine Sitzung dich braucht oder fertig ist. Klick darauf für die Details und die Einstellungen."),
     // From windows/weeks.rs:
-    ("{0} working", "{0} gearbeitet"),
+    ("{0} working time", "{0} Arbeitszeit"),
     ("No weeks yet", "Noch keine Wochen"),
     ("From reset to reset: the weekly limit's use, day by day", "Von Reset zu Reset: der Verbrauch des Wochenlimits, Tag für Tag"),
     ("busiest day {0} · days over {1}", "stärkster Tag {0} · Tage drüber {1}"),

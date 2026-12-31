@@ -108,7 +108,7 @@ fn calendar_weeks(weeks: &[Week]) -> gtk::Widget {
     let list = super::lists::page(shown, offers, |w| {
         let title = format!("{} – {}", os::local_date(w.start), os::local_date(w.start + 6 * 86_400));
         let (prompts, sessions) = (format::prompts(w.prompts), format::sessions(w.sessions));
-        let worked = f("{0} working", &[&duration(w.working)]);
+        let worked = f("{0} working time", &[&duration(w.working)]);
         let about = [prompts, sessions, worked, stats::dollars(w.cost)].join(" · ");
         statistics::row(&title, Some(&about), &tokens(w.tokens))
     });
