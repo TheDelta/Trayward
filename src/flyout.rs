@@ -704,7 +704,7 @@ pub fn render<'a>(
     match m.refresh {
         Refresh::Busy(angle) => top_button(rx, &glyph, false, pal.accent, f32::from(angle)),
         Refresh::Resting => top_button(rx, &glyph, false, pal.faint(pal.text_dim, 0.45), 0.0),
-        Refresh::Ready => top_button(rx, &glyph, refresh_hovered, pal.accent, 0.0),
+        Refresh::Ready => top_button(rx, &glyph, refresh_hovered, pal.button_text, 0.0),
     }
     if refresh_hovered {
         hits.tip = Some(top_tip(rx, t("Update usage and sessions now"), None));
@@ -722,14 +722,14 @@ pub fn render<'a>(
             hits.tip = Some(top_tip(wx, name, line));
         }
         let pane = g.glyph(if v.wide { ONE_COLUMN } else { TWO_COLUMNS }, TOP_GLYPH)?;
-        top_button(wx, &pane, hovered, pal.done, 0.0);
+        top_button(wx, &pane, hovered, pal.button_text, 0.0);
         hits.push(wx, top_y, TOP_BUTTON, TOP_BUTTON, 2002, Action::Wide, name);
         hits.help(line.unwrap_or_default());
     }
-    // Statistics in the colour of a session's own statistics button.
+    // The two that open a window have a colour: statistics that of a session's own statistics button.
     for (x, glyph, ink, group, action, name) in [
         (sx, STATISTICS, pal.plan_to, 2001, Action::Stats(None), t("Statistics")),
-        (gx, SETTINGS, pal.button_text, 2000, Action::Settings, t("Settings")),
+        (gx, SETTINGS, pal.accent, 2000, Action::Settings, t("Settings")),
     ] {
         let hovered = hits.next_hovered();
         if hovered {
