@@ -51,6 +51,11 @@ pub mod system {
     }
 }
 
+/// Takes an open file for this program alone: not known here how, so everyone gets it.
+pub fn lock(_file: &std::fs::File) -> std::io::Result<bool> {
+    Ok(true)
+}
+
 /// A process's environment: not read here.
 pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
     None

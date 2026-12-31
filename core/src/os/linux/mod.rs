@@ -60,6 +60,17 @@ mod fallback;
 
 pub use fallback::window_titles;
 
+/// Takes an open file for this program alone (`os::lock_file`); false while another one has it.
+pub fn lock(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is an open file's, which `file` keeps open during the call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock { Ok(false) } else { Err(error) }
+}
+
 /// Randomness and SHA-256 from the system's OpenSSL, which TLS links anyway.
 pub mod crypto {
     /// Fills `out` with random bytes from OpenSSL's generator (seeded by the kernel).

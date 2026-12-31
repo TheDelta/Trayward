@@ -441,6 +441,30 @@ pub fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     options.open(path)
 }
 
+/// Opens the file `path` (made if it isn't there) for this program alone, as a sign that it runs:
+/// None while another one has it. It's free again when the file is dropped or the program ends,
+/// however it ends; the file itself stays.
+pub fn lock_file(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        match options.open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(e) if e.raw_os_error() == i32::try_from(ERROR_SHARING_VIOLATION.0).ok() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(path)?;
+        Ok(platform::lock(&file)?.then_some(file))
+    }
+}
+
 /// Creates a folder and those above it that aren't there: on Unix, only the user's.
 pub fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
     let mut dir = std::fs::DirBuilder::new();
@@ -645,6 +669,19 @@ mod tests {
         let relative = env(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "config")]);
         assert_eq!(config_home_in(false, relative), Some(PathBuf::from("/home/u/.config")));
         assert_eq!(config_home_in(false, env(&[])), None);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_locked_file_is_one_programs_alone() {
+        let path = std::env::temp_dir().join(format!("trayward-lock-{}", std::process::id()));
+        let held = lock_file(&path).unwrap();
+        assert!(held.is_some());
+        assert!(lock_file(&path).unwrap().is_none(), "taken");
+        drop(held);
+        assert!(lock_file(&path).unwrap().is_some(), "free again");
+        std::fs::remove_file(&path).unwrap();
+        assert!(lock_file(&path.join("no-such-folder").join("lock")).is_err(), "not the same as taken");
     }
 
     #[test]
