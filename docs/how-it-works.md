@@ -729,7 +729,9 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
 **Switching to a session:** its files don't say which terminal runs it, but Codex keeps the session's
 file and its lock (`thread-writer-locks/<id>.lock`) open while it does. Windows names the process that
 has them open (the Restart Manager, only asked), and from there it's the same as for a Claude Code
-session in a terminal. A session no Codex has open can't be switched to.
+session in a terminal. Codex keeps
+writing its terminal's title (a spinner), over the one Trayward marks a terminal with for a moment: such a
+terminal is found by its own title without the spinner, when it's the only one with it. A session no Codex has open can't be switched to.
 
 ## Copilot
 

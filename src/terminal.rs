@@ -15,6 +15,9 @@
 //! window it's in and the terminal itself: the text area of the terminal
 //! shown (`Terminal 3, <title>`), or, for one that isn't shown, its entry in
 //! the panel's list of terminals (`Terminal 3 <title>`), which is opened.
+//! An agent that keeps writing its title (Codex, whose title has a spinner) takes the
+//! marker away before the terminal shows it. Its terminal is found by that title then,
+//! without the spinner ([`stem`]), if it's the only one with it.
 //! What was found is remembered (window and terminal number) for when the
 //! title doesn't show next time; failing all that, the window named after the
 //! session's folder comes to the front.
@@ -298,13 +301,13 @@ pub fn helper(args: &[String]) -> i32 {
             let _ = SetConsoleCtrlHandler(Some(console_event), true);
             let found = match code {
                 // In VS Code: its window that shows this terminal.
-                Some(code) => with_marker(|marker| find_in_vscode(code, folder, marker))
+                Some(code) => with_marker(|marker, title| find_in_vscode(code, folder, marker, title))
                     .flatten()
                     .map_or(Looked::Nothing, |(window, number)| Looked::Terminal(window.0 as isize, number)),
                 None => match console_window() {
                     Some((window, tabs)) => {
                         if tabs {
-                            with_marker(|marker| find_and_select(window, marker));
+                            with_marker(|marker, title| find_and_select(window, marker, title));
                         }
                         Looked::Window(window.0 as isize)
                     }
@@ -845,12 +848,12 @@ fn class_name(hwnd: HWND) -> String {
 }
 
 /// Gives the attached console a unique title for as long as `find` runs
-/// (the terminal shows it as its name), then puts the old one back. `None`
+/// (the terminal shows it as its name; it gets the old one too), then puts the old one back. `None`
 /// if the title couldn't be set.
 ///
 /// # Safety
 /// The process must be attached to the console.
-unsafe fn with_marker<T>(find: impl FnOnce(&str) -> windows::core::Result<T>) -> Option<T> {
+unsafe fn with_marker<T>(find: impl FnOnce(&str, &str) -> windows::core::Result<T>) -> Option<T> {
     // SAFETY: the caller attached the console.
     let mut old = unsafe { console_title() };
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
@@ -859,7 +862,7 @@ unsafe fn with_marker<T>(find: impl FnOnce(&str) -> windows::core::Result<T>) ->
     if unsafe { SetConsoleTitleW(&HSTRING::from(marker.as_str())) }.is_err() {
         return None;
     }
-    let found = find(&marker).ok();
+    let found = find(&marker, &String::from_utf16_lossy(&old)).ok();
     // Put back, unless the session has set a title of its own meanwhile (newer than the old one).
     // SAFETY: as above.
     if is_marker(&unsafe { console_title() }, &marker) {
@@ -898,10 +901,31 @@ fn is_marker(title: &[u16], marker: &str) -> bool {
     title.iter().copied().eq(marker.encode_utf16())
 }
 
+/// A terminal's title without what moves at its start (a spinner, a state's sign).
+fn stem(title: &str) -> &str {
+    title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end()
+}
+
+/// Whether `shown`, what a terminal is named and what may follow it, is the title `stem`.
+fn shows(shown: &str, stem: &str) -> bool {
+    // Too short to tell one terminal from another.
+    if stem.chars().count() < 3 {
+        return false;
+    }
+    let rest = self::stem(shown).strip_prefix(stem);
+    rest.is_some_and(|r| r.chars().next().is_none_or(|c| c == ' ' || c == ','))
+}
+
 /// Waits for VS Code (process `code`) to name a terminal after `marker`: in
 /// one of its windows, the terminal's text area is named
-/// `Terminal 3, <title> …`. Focuses that terminal and returns its window.
-fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::core::Result<Option<(HWND, u32)>> {
+/// `Terminal 3, <title> …`. Else the only one that has the session's own `title`.
+/// Focuses that terminal and returns its window.
+fn find_in_vscode(
+    code: u32,
+    folder: Option<&str>,
+    marker: &str,
+    title: &str,
+) -> windows::core::Result<Option<(HWND, u32)>> {
     // SAFETY: COM on this thread (the caller's own thread), and UI Automation
     // calls on valid interfaces.
     unsafe {
@@ -911,6 +935,7 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
         // The window named after the session's folder most likely has the
         // terminal: only it at first (VS Code takes a moment to show the new
         // name), then all of them once (going through all takes seconds).
+        // Without such a window (a session in a worktree's folder): all of them, as long.
         let all = crate::win::windows_of(code);
         let likely: Vec<_> = all
             .iter()
@@ -918,14 +943,14 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
             .cloned()
             .collect();
         let start = Instant::now();
-        let mut looked_at_all = false;
-        while !looked_at_all {
-            let windows = if start.elapsed() < LIKELY_FIRST && !likely.is_empty() {
-                &likely
-            } else {
-                looked_at_all = true;
-                &all
-            };
+        let own = stem(title);
+        let mut last = false;
+        while !last {
+            last = start.elapsed() >= LIKELY_FIRST;
+            let every = last || likely.is_empty();
+            let windows = if every { &all } else { &likely };
+            // Those with the session's own title, one entry for each terminal.
+            let mut same: Vec<(HWND, IUIAutomationElement, IUIAutomationElement, u32)> = Vec::new();
             for (window, _) in windows.iter().cloned() {
                 if past_deadline(HELPER_START.get()) {
                     return Ok(None);
@@ -935,9 +960,18 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
                 let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &terminals, &cache) else { continue };
                 for i in 0..found.Length().unwrap_or(0) {
                     let Ok(e) = found.GetElement(i) else { continue };
-                    let Some(number) =
-                        e.CachedName().ok().and_then(|n| terminal_number(&n.display().to_string(), Some(marker)))
-                    else {
+                    let Ok(name) = e.CachedName().map(|n| n.display().to_string()) else { continue };
+                    let Some(number) = terminal_number(&name, Some(marker)) else {
+                        if let Some((number, _)) = terminal_name(&name).filter(|(_, t)| shows(t, own)) {
+                            // Its text area and its entry in the list are one: the text area, if it has one.
+                            let known = same.iter().position(|(w, _, _, n)| *w == window && *n == number);
+                            let area = e.CachedControlType().is_ok_and(|t| t == UIA_EditControlTypeId);
+                            match known.and_then(|i| same.get_mut(i)) {
+                                Some(entry) if area => entry.2 = e,
+                                Some(_) => {}
+                                None => same.push((window, root.clone(), e, number)),
+                            }
+                        }
                         continue;
                     };
                     bring_to_front(window);
@@ -945,7 +979,15 @@ fn find_in_vscode(code: u32, folder: Option<&str>, marker: &str) -> windows::cor
                     return Ok(Some((window, number)));
                 }
             }
-            if !looked_at_all {
+            // The marker had its time to show.
+            if every && start.elapsed() >= MARKER_SHOWS {
+                if let [(window, root, e, number)] = same.as_slice() {
+                    bring_to_front(*window);
+                    show_terminal(&automation, root, e, *number);
+                    return Ok(Some((*window, *number)));
+                }
+            }
+            if !last {
                 std::thread::sleep(Duration::from_millis(60));
             }
         }
@@ -1097,16 +1139,25 @@ fn folder_window(code: u32, folder: Option<&str>) -> Option<HWND> {
 /// How long only the window named after the session's folder is looked at
 /// (VS Code takes a moment to show the new name), before all are, once.
 const LIKELY_FIRST: Duration = Duration::from_millis(1500);
+/// How long the marker has to show before a terminal counts by the session's own title.
+const MARKER_SHOWS: Duration = Duration::from_millis(500);
 
 /// The number of the terminal VS Code names `name`: its text area
 /// (`Terminal 3, <title> Run the command: …`) or its entry in the list of
 /// terminals (`Terminal 3 <title>`). With `marker`, only if the title starts with it.
 fn terminal_number(name: &str, marker: Option<&str>) -> Option<u32> {
+    let (number, title) = terminal_name(name)?;
+    marker.is_none_or(|m| title.starts_with(m)).then_some(number)
+}
+
+/// The number and the title in what VS Code names a terminal ([`terminal_number`]), with what
+/// follows the title.
+fn terminal_name(name: &str) -> Option<(u32, &str)> {
     let rest = name.strip_prefix("Terminal ")?;
     let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
     let number = rest.strip_suffix(after)?.parse().ok()?;
     let title = after.strip_prefix(", ").or_else(|| after.strip_prefix(' '))?;
-    marker.is_none_or(|m| title.starts_with(m)).then_some(number)
+    Some((number, title))
 }
 
 /// Brings `window` to the front, restored if it was minimised.
@@ -1120,8 +1171,9 @@ fn bring_to_front(window: HWND) {
     }
 }
 
-/// Waits for the tab named `name` in `window` and selects it.
-fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
+/// Waits for the tab named `name` in `window` and selects it; else the only one that has the
+/// session's own `title`.
+fn find_and_select(window: HWND, name: &str, title: &str) -> windows::core::Result<bool> {
     // SAFETY: COM on this thread (the caller's own thread), and UI Automation
     // calls on valid interfaces.
     unsafe {
@@ -1139,14 +1191,26 @@ fn find_and_select(window: HWND, name: &str) -> windows::core::Result<bool> {
         let start = Instant::now();
         while start.elapsed() < TAB_WAIT && !past_deadline(HELPER_START.get()) {
             let found = root.FindAllBuildCache(TreeScope_Descendants, &tabs, &cache)?;
+            let select = |e: &IUIAutomationElement| {
+                let item: IUIAutomationSelectionItemPattern =
+                    e.GetCurrentPattern(UIA_SelectionItemPatternId)?.cast()?;
+                item.Select()
+            };
+            let mut same = Vec::new();
             for i in 0..found.Length()? {
                 let e = found.GetElement(i)?;
-                if e.CachedControlType()? == UIA_TabItemControlTypeId && e.CachedName()? == name {
-                    let item: IUIAutomationSelectionItemPattern =
-                        e.GetCurrentPattern(UIA_SelectionItemPatternId)?.cast()?;
-                    item.Select()?;
+                let shown = e.CachedName()?;
+                if shown == name {
+                    select(&e)?;
                     return Ok(true);
                 }
+                if shows(&shown.display().to_string(), stem(title)) {
+                    same.push(e);
+                }
+            }
+            if let ([e], true) = (same.as_slice(), start.elapsed() >= MARKER_SHOWS) {
+                select(e)?;
+                return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -1669,6 +1733,21 @@ mod tests {
     }
 
     /// The text as key presses, each pressed and released; Enter on its own.
+    /// A title that moves (a spinner) is the same terminal's all along; another's isn't.
+    #[test]
+    fn knows_a_terminal_by_its_own_title() {
+        let own = stem("\u{2827} Fix the login | web-shop");
+        assert_eq!(own, "Fix the login | web-shop");
+        let shown = |name: &str| terminal_name(name).filter(|(_, t)| shows(t, own)).map(|(n, _)| n);
+        assert_eq!(shown("Terminal 5, \u{2826} Fix the login | web-shop Run the command: Toggle"), Some(5));
+        assert_eq!(shown("Terminal 5 \u{2819} Fix the login | web-shop, split 2 of 3"), Some(5));
+        assert_eq!(shown("Terminal 5 Fix the login | web-shop"), Some(5));
+        assert_eq!(shown("Terminal 6, Fix the login | web-shop-2 Run the command: Toggle"), None);
+        assert_eq!(shown("Terminal 6, pwsh"), None);
+        // Nothing to go by.
+        assert!(!shows("", stem("")) && !shows("\u{2827} ", stem("\u{2826} ")) && !shows("ab", "ab"));
+    }
+
     #[test]
     fn types_text_as_key_presses() {
         let units = |records: &[INPUT_RECORD]| -> Vec<(u16, u16, bool)> {
@@ -2093,7 +2172,7 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         assert_eq!(class_name(HWND::default()), "");
         assert_eq!(folder_window(NO_PROCESS, None), None);
         assert_eq!(folder_window(NO_PROCESS, Some("my-app")), None);
-        assert_eq!(find_in_vscode(NO_PROCESS, Some("my-app"), "Trayward 0").ok(), Some(None));
+        assert_eq!(find_in_vscode(NO_PROCESS, Some("my-app"), "Trayward 0", "✳ Fix the cart").ok(), Some(None));
     }
 
     /// The old title comes back only while the marker is still there: a title the
@@ -2129,11 +2208,11 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         }
         let before = title();
         // SAFETY: the console attached above.
-        let (marker, seen) = unsafe { with_marker(|marker| Ok((marker.to_owned(), title()))) }.unwrap();
+        let (marker, seen) = unsafe { with_marker(|marker, _| Ok((marker.to_owned(), title()))) }.unwrap();
         assert_eq!(seen, marker);
         assert_eq!(title(), before);
         // SAFETY: as above.
-        assert_eq!(unsafe { with_marker(|_| set("✳ Fix the cart")) }, Some(()));
+        assert_eq!(unsafe { with_marker(|_, _| set("✳ Fix the cart")) }, Some(()));
         assert_eq!(title(), "✳ Fix the cart");
         // A title longer than the first buffer: read whole, and put back whole.
         let long = format!("✳ {}", "a long title ".repeat(200));
@@ -2141,7 +2220,7 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
         // SAFETY: the console attached above.
         assert_eq!(String::from_utf16_lossy(&unsafe { console_title() }), long);
         // SAFETY: as above.
-        let _ = unsafe { with_marker(|_| Ok(())) };
+        let _ = unsafe { with_marker(|_, _| Ok(())) };
         // SAFETY: as above.
         assert_eq!(String::from_utf16_lossy(&unsafe { console_title() }), long);
         let _ = set(&before);
@@ -2191,7 +2270,7 @@ setTimeout(() => fs.writeFileSync(process.argv[1] + ".ready", ""), 300);"#;
             }
         });
         let (window, thread) = made.recv().unwrap();
-        assert_ne!(find_and_select(HWND(window as *mut _), "✳ Fix the cart").ok(), Some(true));
+        assert_ne!(find_and_select(HWND(window as *mut _), "✳ Fix the cart", "").ok(), Some(true));
         // SAFETY: ending the thread's loop; the window goes with its thread.
         unsafe { PostThreadMessageW(thread, WM_QUIT, Default::default(), Default::default()) }.unwrap();
         pump.join().unwrap();
