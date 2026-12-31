@@ -480,11 +480,18 @@ fn rate_limits(v: &Value, at: i64) -> Option<Limits> {
     (limits.weekly.is_some() || limits.five_hour.is_some()).then_some(limits)
 }
 
-/// "plus" → "Plus"; "prolite" is the smaller of the plans sold as Pro.
-pub(crate) fn plan_name(t: &str) -> String {
-    if t == "prolite" {
-        return "Pro".to_string();
+/// "plus" → "Plus"; the three Pro plans as OpenAI sells them: Pro 100, 200 and 500.
+fn plan_name(t: &str) -> String {
+    match t {
+        "prolite" => "Pro 100".to_string(),
+        "pro" => "Pro 200".to_string(),
+        "promax" => "Pro 500".to_string(),
+        _ => capitalized(t),
     }
+}
+
+/// "business" → "Business".
+pub(crate) fn capitalized(t: &str) -> String {
     let mut c = t.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
@@ -616,7 +623,9 @@ mod tests {
         )]);
         let (_, l, plan) = p.limits.unwrap();
         assert_eq!((l.weekly.unwrap().used, l.five_hour), (2.0, None));
-        assert_eq!(plan.as_deref(), Some("Pro"));
+        assert_eq!(plan.as_deref(), Some("Pro 100"));
+        let names = ["pro", "promax", "plus", "go"].map(plan_name);
+        assert_eq!(names, ["Pro 200", "Pro 500", "Plus", "Go"]);
     }
 
     #[test]
@@ -849,7 +858,7 @@ mod tests {
         let limits = snap.limits.unwrap();
         assert_eq!(limits.five_hour.unwrap().used, 22.0);
         assert_eq!(limits.weekly.unwrap().used, 55.0);
-        assert_eq!(snap.plan.as_deref(), Some("Pro"));
+        assert_eq!(snap.plan.as_deref(), Some("Pro 200"));
         assert_eq!(snap.sessions.len(), 1);
         let s = &snap.sessions[0];
         assert_eq!((s.status, s.title.as_str(), s.project()), (Status::Done, "Refactor the API", "shop"));
