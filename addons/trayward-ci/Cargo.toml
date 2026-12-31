@@ -4,7 +4,7 @@
 # the app, under its version (scripts/release.py sets it here too).
 [package]
 name = "trayward-ci"
-version = "0.5.0"
+version = "0.6.0"
 authors = ["Alex 'Delta' Diller"]
 edition = "2024"
 rust-version = "1.85"
