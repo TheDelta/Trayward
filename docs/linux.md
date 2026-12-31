@@ -447,6 +447,7 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
   WezTerm (GNOME Terminal, Konsole, Alacritty, zellij…): they take no keys from outside, or not
   into one pane Trayward can name.
 - **The log file** (Settings → About → Log on Windows), and an About page.
+- **In GNOME's flyout:** collapsing sections to one line, and the wide one with two columns.
 - **In the list:** hiding a session, pinning one, and marking one as seen without switching to it.
 - **Settings** Windows has and Linux doesn't: switching **Session details** off, the weekly bar's
   **Budgets** style, the system monitor's graphs, merge requests in bubbles only.

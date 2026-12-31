@@ -117,6 +117,9 @@ pub const DE: Table = &[
     ("{0} idle", "{0} inaktiv"),
     ("{0} idle ", "{0} inaktiv"),
     ("{0} done", "{0} fertig"),
+    ("{0} open", "{0} offen"),
+    ("1 needs a look", "1 auffällig"),
+    ("{0} need a look", "{0} auffällig"),
     // From forge.rs:
     ("Pipeline running", "Pipeline läuft"),
     ("Pipeline passed", "Pipeline erfolgreich"),

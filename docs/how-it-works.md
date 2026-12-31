@@ -146,6 +146,19 @@ turns red: "compacts soon".
 them and **Show fewer** goes back. When the flyout wouldn't fit on the screen, the list scrolls with
 the mouse wheel; when the rest alone is too high for it, everything under the header scrolls.
 
+**Two columns.** The pane button in the flyout's header makes it wide: the sessions get a column of
+their own beside everything else, with room for longer titles and twice as many rows (24, 16 of them
+active) before **+N more**. Each column scrolls by itself, the one under the mouse. The same button
+goes back to one column; on a screen too narrow for two it isn't there, and one column shows.
+
+**Collapsed sections.** A click on a heading in the flyout (each of Claude's limits, Codex, Copilot,
+your MRs and PRs, the mailbox, each of your own extensions) collapses that section to one line, and
+another one expands it. The line keeps what matters most: a limit's percentage and when it resets,
+how many requests are open and how many failed, how many messages are unread, an
+extension's own numbers when its first row has them (`2 pending · 6 running` of a CI server), else how
+many of its rows failed or need a look (nothing when all is well). Trayward remembers which are
+collapsed, and whether the flyout is wide (`FlyoutCollapsed` and `FlyoutWide` in its settings).
+
 All of these files are internal to Claude Code and undocumented, so Trayward reads them defensively
 and skips anything unexpected. Sessions whose process has exited disappear. Without hooks, a
 session that goes from busy to idle counts as done.

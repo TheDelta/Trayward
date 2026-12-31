@@ -1240,6 +1240,16 @@ impl App {
                 self.save();
                 self.refresh_views();
             }
+            Some(flyout::Action::Wide) => {
+                self.set_prefs(settings::Prefs { flyout_wide: !self.prefs.flyout_wide, ..self.prefs.clone() });
+                self.show_flyout(false);
+            }
+            Some(flyout::Action::Section(id)) => {
+                let mut flyout_collapsed = self.prefs.flyout_collapsed.clone();
+                flyout::toggle_section(&mut flyout_collapsed, id);
+                self.set_prefs(settings::Prefs { flyout_collapsed, ..self.prefs.clone() });
+                self.show_flyout(false);
+            }
             Some(flyout::Action::HideHooksTip) => {
                 self.set_prefs(settings::Prefs { hooks_tip: false, ..self.prefs.clone() });
                 self.refresh_views();

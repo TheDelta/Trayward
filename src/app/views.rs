@@ -551,6 +551,8 @@ impl App {
             error: self.error.as_ref().map(ToString::to_string),
             tracking: self.tracking,
             hooks_tip: self.prefs.hooks_tip,
+            wide: self.prefs.flyout_wide,
+            collapsed: self.prefs.flyout_collapsed.clone(),
             sessions: self.session_rows(at),
             hidden: self.sessions.hidden_count(),
             refresh: self.refresh_state(),
