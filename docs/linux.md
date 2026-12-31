@@ -192,7 +192,7 @@ Turn on **Start at login** in its menu to keep it: that writes
   session's cache that runs out goes too if you switch that on, and for ntfy and Gotify each kind
   of push can have its priority.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
-  10 minutes, a notification with its own sound, once, as on Windows.
+  10 minutes, a notification with its own sound, once, as on Windows; Codex's sessions too.
 - **Codex and Copilot**: Codex CLI's limits (as of its last use, or as they are now if you
   switch that on: Codex asks OpenAI with its own login) and sessions, and the sessions of
   GitHub Copilot's agent, read from their own files (`~/.codex`, `~/.copilot`) without signing in,

@@ -815,17 +815,17 @@ pub fn status_line(status: Status, detail: &str) -> String {
 /// doesn't move what just finished down among the idle ones.
 pub const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
 
-/// The cache warning that's due at `now` (unix seconds): of `waiting` (the sessions that wait
-/// for the user, as each app shows them), the one whose prompt cache runs out first within
+/// The cache warning that's due at `now` (unix seconds): of `waiting` (the ids of the sessions that
+/// wait for the user, as each app shows them, and when their caches run out), the one whose prompt cache runs out first within
 /// [`CACHE_WARN_SECS`], with when; none for one already warned about for that time (`warned`).
 pub fn cache_due<'a>(
-    waiting: impl Iterator<Item = &'a Session>,
+    waiting: impl Iterator<Item = (&'a str, Option<i64>)>,
     warned: &HashMap<String, i64>,
     now: i64,
-) -> Option<(&'a Session, i64)> {
+) -> Option<(&'a str, i64)> {
     waiting
-        .filter_map(|s| s.stats.cache_expires_at.map(|e| (s, e)))
-        .filter(|(s, e)| *e > now && e - now <= CACHE_WARN_SECS && warned.get(&s.id) != Some(e))
+        .filter_map(|(id, expires)| expires.map(|e| (id, e)))
+        .filter(|(id, e)| *e > now && e - now <= CACHE_WARN_SECS && warned.get(*id) != Some(e))
         .min_by_key(|(_, e)| *e)
 }
 
@@ -846,9 +846,9 @@ pub fn agent_headline(agent: &str, project: &str, status: Status) -> String {
     }
 }
 
-/// The warning's headline for a session whose prompt cache runs out at `expires`.
-pub fn cache_headline(s: &Session, expires: i64, now: i64) -> String {
-    crate::i18n::f("{0}: cache expires in {1}m", &[&s.display_name(), &((expires - now + 59) / 60)])
+/// The warning's headline for a session (`name`) whose prompt cache runs out at `expires`.
+pub fn cache_headline(name: &str, expires: i64, now: i64) -> String {
+    crate::i18n::f("{0}: cache expires in {1}m", &[&name, &((expires - now + 59) / 60)])
 }
 
 /// The sessions that just started to need the user or just finished, from each one's
@@ -875,11 +875,7 @@ mod tests {
     #[test]
     fn warns_of_the_cache_that_runs_out_first_once() {
         let now = 1_800_000_000;
-        let with = |id: &str, expires: Option<i64>| {
-            let mut s = Session::new(id, Status::NeedsInput, 0);
-            s.stats.cache_expires_at = expires;
-            s
-        };
+        let with = |id: &'static str, expires: Option<i64>| (id, expires);
         let list = [
             with("later", Some(now + 9 * 60)),
             with("first", Some(now + 3 * 60)),
@@ -888,13 +884,13 @@ mod tests {
             with("none", None),
         ];
         let mut warned = HashMap::new();
-        let due = cache_due(list.iter(), &warned, now).map(|(s, e)| (s.id.clone(), e));
-        assert_eq!(due, Some(("first".to_string(), now + 3 * 60)));
+        assert_eq!(cache_due(list.into_iter(), &warned, now), Some(("first", now + 3 * 60)));
+        assert!(cache_headline("Codex · shop", now + 200, now).starts_with("Codex · shop: "));
         // Warned about: the next one, and the first again only for a new expiry.
         warned.insert("first".to_string(), now + 3 * 60);
-        assert_eq!(cache_due(list.iter(), &warned, now).map(|(s, _)| s.id.as_str()), Some("later"));
+        assert_eq!(cache_due(list.into_iter(), &warned, now).map(|(id, _)| id), Some("later"));
         warned.insert("later".to_string(), now + 9 * 60);
-        assert!(cache_due(list.iter(), &warned, now).is_none());
+        assert!(cache_due(list.into_iter(), &warned, now).is_none());
     }
 
     #[test]

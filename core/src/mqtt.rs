@@ -418,6 +418,8 @@ pub struct Listed {
     pub status: State,
     /// Whose it is, as the state names it: `claude`, `codex`, `copilot`.
     pub provider: &'static str,
+    /// When its prompt cache runs out, while it waits for the user (unix seconds).
+    pub cache_until: Option<i64>,
 }
 
 /// What the state tells: the limits shown, the sessions, how many are in each state. Only
@@ -472,7 +474,15 @@ impl Report {
             .filter(|s| (s.status == State::NeedsInput || s.finished(at_ms)) && expiring(s))
             .filter_map(|s| s.stats.cache_expires_at.map(|e| (s.display_name(), e)))
             .collect();
-        let claude = claude.iter().map(|s| Listed { name: s.display_name(), status: s.status, provider: "claude" });
+        let now = at_ms / 1000;
+        let soon = |e: &i64| *e > now && e - now <= crate::sessions::CACHE_WARN_SECS;
+        self.caches.extend(others.iter().filter_map(|o| Some((o.name.clone(), o.cache_until.filter(soon)?))));
+        let claude = claude.iter().map(|s| Listed {
+            name: s.display_name(),
+            status: s.status,
+            provider: "claude",
+            cache_until: None,
+        });
         self.sessions = claude.chain(others).collect();
         self
     }
@@ -898,7 +908,12 @@ mod tests {
             copilot: Some((Some("Pro".into()), Limit { used: 12.0, resets_at: None })),
             counts: [1, 2, 0],
             caches: vec![("shop".into(), t + 240)],
-            sessions: vec![Listed { name: "shop".into(), status: State::NeedsInput, provider: "claude" }],
+            sessions: vec![Listed {
+                name: "shop".into(),
+                status: State::NeedsInput,
+                provider: "claude",
+                cache_until: None,
+            }],
             ..Report::default()
         };
         let s = state(&report, t);
@@ -1318,15 +1333,22 @@ mod tests {
         let working = session("working", State::Working, None);
         let claude = [&needs, &seen, &working];
         let others = vec![
-            Listed { name: "api".into(), status: State::Done, provider: "codex" },
-            Listed { name: "web".into(), status: State::NeedsInput, provider: "copilot" },
+            Listed { name: "api".into(), status: State::Done, provider: "codex", cache_until: Some(at / 1000 + 90) },
+            Listed { name: "web".into(), status: State::NeedsInput, provider: "copilot", cache_until: None },
         ];
         let expiring = |s: &Session| s.cache_expiring(at / 1000);
         let r = Report::default().with_sessions(&claude, others, expiring, at);
         // Needs you: one of Claude Code's and Copilot's; done: the seen one, while its cache runs
         // out (Codex's done one isn't counted); working: one.
         assert_eq!(r.counts, [2, 1, 1]);
-        assert_eq!(r.caches, [("needs".to_string(), at / 1000 + 60), ("seen".to_string(), at / 1000 + 120)]);
+        assert_eq!(
+            r.caches,
+            [
+                ("needs".to_string(), at / 1000 + 60),
+                ("seen".to_string(), at / 1000 + 120),
+                ("api".to_string(), at / 1000 + 90)
+            ]
+        );
         let names: Vec<(&str, &str)> = r.sessions.iter().map(|l| (l.name.as_str(), l.provider)).collect();
         assert_eq!(
             names,

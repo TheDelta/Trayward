@@ -81,19 +81,23 @@ impl App {
         let live = self.windows.is_some();
         // The same sessions in the same order, each with what only the flyout shows.
         let mut found: HashMap<&str, &sessions::Session> = self.shown().map(|s| (s.id.as_str(), s)).collect();
-        let folders: HashMap<&str, &str> =
-            self.other_sessions().map(|(s, _)| (s.id.as_str(), s.cwd.as_str())).collect();
+        let others: HashMap<&str, &trayward_core::codex::Session> =
+            self.other_sessions().map(|(s, _)| (s.id.as_str(), s)).collect();
         let rows: Vec<flyout::Session> = status
             .sessions
             .into_iter()
             .map(|row| {
                 let own = found.remove(row.id.as_str());
-                let folder = own.map(|s| s.cwd.as_str()).or_else(|| folders.get(row.id.as_str()).copied());
+                let other = others.get(row.id.as_str());
+                let folder = own.map(|s| s.cwd.as_str()).or_else(|| other.map(|s| s.cwd.as_str()));
                 let folder = folder.unwrap_or_default();
                 let branch = self.forges.last.sessions.get(folder).filter(|_| self.prefs.forge);
                 flyout::Session {
                     seen: own.is_some_and(|s| s.status == Status::Idle && row.state == Status::Done),
-                    cache_left: own.and_then(|s| s.stats.cache_expires_at).map(|e| e - at / 1000),
+                    cache_left: own
+                        .and_then(|s| s.stats.cache_expires_at)
+                        .map(|e| e - at / 1000)
+                        .or_else(|| other.and_then(|s| s.cache_left(at / 1000))),
                     context: own.and_then(|s| {
                         trayward_core::transcripts::context_fill(s.stats.model.as_deref()?, s.stats.context_tokens)
                     }),

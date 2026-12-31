@@ -1616,7 +1616,9 @@ impl App {
             let t = now();
             self.sessions.iter().any(|s| {
                 self.listed(s) && s.stats.cache_expires_at.is_some_and(|e| e > t && e - t <= flyout::CACHE_WARN_SECS)
-            })
+            }) || self
+                .other_sessions()
+                .any(|(s, _)| s.cache_left(t).is_some_and(|left| left <= flyout::CACHE_WARN_SECS))
         };
         let at = now_ms();
         let done_expiring = || self.sessions.iter().any(|s| self.finished(s, at) && self.cache_expiring(s));

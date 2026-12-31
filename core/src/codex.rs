@@ -51,6 +51,9 @@ const WORKING_SECS: i64 = 15;
 const LOOK_EVERY_SECS: i64 = 30;
 /// Done this long ago: idle.
 const IDLE_AFTER_SECS: i64 = 3600;
+/// How long OpenAI keeps a prompt cache after the last request that used it, at least: its
+/// default, as Codex asks for no other (older models: typically).
+const CACHE_SECS: i64 = 30 * 60;
 
 /// Codex's limits, as of its last use.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,9 +77,23 @@ pub struct Session {
     pub model: Option<String>,
     /// Tokens in the context window after the last step.
     pub context_tokens: u64,
+    /// Until when its prompt cache lasts at least (unix seconds; none known: Copilot's).
+    pub cache_until: Option<i64>,
 }
 
 impl Session {
+    /// The seconds its prompt cache still lasts at `now` (unix seconds). None once they're over:
+    /// OpenAI may keep it longer and doesn't say, so it isn't shown as expired.
+    pub fn cache_left(&self, now: i64) -> Option<i64> {
+        self.cache_until.map(|until| until - now).filter(|left| *left > 0)
+    }
+
+    /// When its cache runs out, while it waits for the user (needing them, or done): what the
+    /// cache warning looks at.
+    pub fn waiting_cache(&self) -> Option<i64> {
+        self.cache_until.filter(|_| matches!(self.status, Status::NeedsInput | Status::Done))
+    }
+
     /// Folder name of the working directory.
     pub fn project(&self) -> &str {
         let trimmed = self.cwd.trim_end_matches(['\\', '/']);
@@ -158,6 +175,10 @@ pub(crate) struct Parsed {
     /// One of Codex's own helpers, not a session of the user's.
     helper: bool,
     context_tokens: u64,
+    /// The last request that said its tokens (unix seconds).
+    last_request: Option<i64>,
+    /// Requests go to another provider than OpenAI, whose caches nothing is known of.
+    foreign: bool,
 }
 
 impl Parsed {
@@ -168,6 +189,7 @@ impl Parsed {
         self.limits = self.limits.or_else(|| before.limits.clone());
         self.last_prompt = self.last_prompt.or(before.last_prompt);
         self.turn = self.turn.or(before.turn);
+        self.last_request = self.last_request.or(before.last_request);
         if before.turn == Some(true) {
             self.turn_started = self.turn_started.or(before.turn_started);
         }
@@ -402,6 +424,7 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         (Some("session_meta"), _) => {
             p.id = p.id.take().or_else(|| text("id"));
             p.cwd = p.cwd.take().or_else(|| text("cwd"));
+            p.foreign |= payload["model_provider"].as_str().is_some_and(|m| m != "openai");
             p.helper |= payload["parent_thread_id"].is_string() || payload["source"]["subagent"].is_object();
         }
         (Some("event_msg"), Some("task_started")) => {
@@ -451,6 +474,7 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         (Some("event_msg"), Some("token_count")) => {
             if let Some(t) = payload["info"]["last_token_usage"]["input_tokens"].as_u64() {
                 p.context_tokens = t;
+                p.last_request = Some(at);
             }
             if let Some(l) = rate_limits(&payload["rate_limits"], at) {
                 let plan = payload["rate_limits"]["plan_type"].as_str().filter(|s| !s.is_empty()).map(plan_name);
@@ -563,6 +587,7 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
         since,
         model: p.model.clone(),
         context_tokens: p.context_tokens,
+        cache_until: p.last_request.filter(|_| !p.foreign).map(|at| at + CACHE_SECS),
     })
 }
 
@@ -690,13 +715,28 @@ mod tests {
             "event_msg",
             r#"{"type":"token_count","info":{"last_token_usage":{"input_tokens":51234}},"rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"resets_at":1794500000},"secondary":{"used_percent":30.0,"window_minutes":10080,"resets_in_seconds":3600},"plan_type":"plus"}}"#,
         )]);
-        let (at, l, plan) = p.limits.unwrap();
+        let (at, l, plan) = p.limits.clone().unwrap();
         assert_eq!(l.five_hour.unwrap().used, 12.5);
         assert_eq!(l.five_hour.unwrap().resets_at, Some(1_794_500_000));
         // Older versions: seconds from the record's time.
         assert_eq!(l.weekly.unwrap().resets_at, Some(at + 3600));
         assert_eq!(plan.as_deref(), Some("Plus"));
         assert_eq!(p.context_tokens, 51_234);
+        // Its cache lasts half an hour from its last request; with another provider's model
+        // nothing is known of it.
+        let asked = p.last_request.unwrap();
+        let mut s = session(Path::new("a.jsonl"), &p, asked, asked).unwrap();
+        assert_eq!((s.cache_left(asked + 60), s.cache_left(asked + 1800)), (Some(1740), None));
+        for (status, waits) in
+            [(Status::NeedsInput, true), (Status::Done, true), (Status::Working, false), (Status::Idle, false)]
+        {
+            s.status = status;
+            assert_eq!(s.waiting_cache().is_some(), waits, "{status:?}");
+        }
+        let foreign = r#"{"type":"session_meta","payload":{"id":"x","model_provider":"azure"}}"#;
+        let mut other = Parsed { last_request: Some(asked), ..Parsed::default() };
+        parse_line(&mut other, foreign, true);
+        assert_eq!(session(Path::new("a.jsonl"), &other, asked, asked).unwrap().cache_until, None);
         assert_eq!(p.cwd.as_deref(), Some("C:\\work\\shop"));
     }
 

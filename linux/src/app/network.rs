@@ -223,6 +223,7 @@ impl App {
                 name: s.project().to_string(),
                 status: s.status,
                 provider: provider.key(),
+                cache_until: s.waiting_cache(),
             })
             .collect();
         let report = mqtt::Report {

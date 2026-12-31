@@ -182,6 +182,7 @@ mod tests {
             since: NOW,
             model: Some("GPT-5".into()),
             context_tokens: 1_000,
+            cache_until: None,
         };
         let row = other_session(&other, Provider::Codex);
         assert_eq!((row.title.as_str(), row.project.as_str()), ("/home/me/api", "api"));

@@ -394,7 +394,9 @@ list and the statistics. On by default; it shows nothing until Codex is used on 
 Codex's own files: no sign-in, no network. Codex's limits are as of its last use
 (or as they are now: [Current Codex limits](#current-codex-limits)); a plan
 without a 5-hour limit shows only the weekly one. A click on
-a session switches to its terminal while Codex has it open. Details: [Codex](how-it-works.md#codex).
+a session switches to its terminal while Codex has it open. Its prompt cache is counted down as
+Claude Code's is, from OpenAI's 30 minutes after the last request (the least it keeps one; the timer
+goes away at its end), and you're warned before it runs out. Details: [Codex](how-it-works.md#codex).
 
 ### Current Codex limits
 
@@ -796,7 +798,7 @@ session that needs you; that one is always pushed.
 ### Notify when a cache runs out
 
 Off by default. On: the warning that the prompt cache of a session waiting for you runs out in a few
-minutes ("shop: cache expires in 4m") is sent too, the same one the bubble shows. It comes once per
+minutes ("shop: cache expires in 4m"; Codex's sessions too) is sent too, the same one the bubble shows. It comes once per
 cache.
 
 ### Include the last reply

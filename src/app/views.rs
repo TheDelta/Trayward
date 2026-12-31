@@ -848,7 +848,7 @@ fn other_row(s: &codex::Session, provider: Provider, at_ms: i64) -> flyout::Sess
         other: Some(provider),
         change: None,
         pinned: false,
-        cache_left: None,
+        cache_left: s.cache_left(at_ms / 1000),
         urgent: false,
         watching: None,
         agents: 0,

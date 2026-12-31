@@ -413,6 +413,7 @@ impl App {
                 name: s.project().to_string(),
                 status: s.status,
                 provider: provider.key(),
+                cache_until: s.waiting_cache(),
             })
             .collect();
         let report = crate::mqtt::Report {
@@ -463,29 +464,43 @@ impl App {
     /// its last minutes: a bubble and the "needs you" sound.
     pub(super) fn warn_expiring_caches(&mut self) {
         // A bubble that's showing (e.g. "… is done") goes first; the warning comes after it.
-        if self.started.elapsed() < STARTUP_QUIET || !self.prefs.transcripts || self.bubble.visible() {
+        if self.started.elapsed() < STARTUP_QUIET || self.bubble.visible() {
             return;
         }
         let at = now_ms();
-        let waiting =
-            self.sessions.iter().filter(|s| (s.status == Status::NeedsInput || self.finished(s, at)) && self.listed(s));
-        let Some((id, expires)) =
-            crate::sessions::cache_due(waiting, &self.cache_warned, now()).map(|(s, e)| (s.id.clone(), e))
+        let waiting = self
+            .sessions
+            .iter()
+            .filter(|s| self.prefs.transcripts && (s.status == Status::NeedsInput || self.finished(s, at)))
+            .filter(|s| self.listed(s))
+            .map(|s| (s.id.as_str(), s.stats.cache_expires_at));
+        let others = self.other_sessions().map(|(s, _)| (s.id.as_str(), s.waiting_cache()));
+        let Some((id, expires)) = crate::sessions::cache_due(waiting.chain(others), &self.cache_warned, now())
+            .map(|(id, e)| (id.to_string(), e))
         else {
             return;
         };
         self.cache_warned.insert(id.clone(), expires);
-        let Some(s) = self.sessions.get(&id) else { return };
+        // Whose it is; only a Claude Code session's last reply is known to the phone's push.
+        let other = self.other_sessions().find(|(s, _)| s.id == id);
+        let (name, status, detail) = match (self.sessions.get(&id), &other) {
+            (Some(s), _) => (s.display_name(), s.status, s.description().unwrap_or_default().to_string()),
+            (None, Some((s, provider))) => {
+                (format!("{} · {}", provider.name(), s.project()), s.status, s.title.clone())
+            }
+            (None, None) => return,
+        };
+        let replies = other.is_none().then_some(id.as_str());
         let model = bubble::Model {
             dark: self.dark,
             session_id: id.clone(),
-            status: s.status,
+            status,
             urgent: true,
-            headline: crate::sessions::cache_headline(s, expires, now()),
-            detail: s.description().unwrap_or_default().to_string(),
+            headline: crate::sessions::cache_headline(&name, expires, now()),
+            detail,
             badge: None,
         };
-        self.push_away(&model.headline, Away::Cache, Some(&id));
+        self.push_away(&model.headline, Away::Cache, replies);
         self.play(sound::Kind::Cache);
         if self.prefs.bubbles && !self.flyout.visible() && !self.quiet() {
             self.show_bubble(model);
