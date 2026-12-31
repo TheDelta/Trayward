@@ -598,7 +598,7 @@ function sessionNode(d, s, now, texts) {
 
 /** The status as nodes: the limits of each provider, then the sessions (`list`: which states
  * of them, none for all, and their order). */
-export function renderStatus(d, status, now, texts, list = { states: new Set(), sort: "list" }) {
+export function renderStatus(d, status, now, texts, list = readPicks(null).list) {
   const groups = (Array.isArray(status?.limits) ? status.limits : []).map((g) =>
     groupNode(d, status, g, now, texts),
   );
