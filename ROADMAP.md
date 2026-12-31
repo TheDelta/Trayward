@@ -119,8 +119,8 @@ Parts that are tested in code but haven't been seen working for real yet.
   Start at login stay on), and KDE Plasma on Wayland, whose idle time Trayward can't read.
 - **The live view with a real session:** how fast entries come (Windows' folder notifications for a
   file that's appended to), a session in WSL, and the notification texts Claude Code sends.
-- **Codex CLI, Copilot and other agents:** Trayward has only been used with Claude Code so far;
-  Codex's and Copilot's limits, sessions and statistics are only tested in code. Among them:
+- **Copilot and other agents:** Trayward has only been used with Claude Code and Codex CLI so far;
+  Copilot's limit, sessions and statistics are only tested in code. Among them:
   Copilot's 2-second pause that ends a turn (on an answer with several turns) and its tool names
   other than `powershell` and `ask_user` in the statistics.
 - **Other Claude plans:** only tried with Pro and Ultra so far. Max, Team and Enterprise may show

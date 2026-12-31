@@ -193,7 +193,8 @@ Turn on **Start at login** in its menu to keep it: that writes
   of push can have its priority.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
   10 minutes, a notification with its own sound, once, as on Windows.
-- **Codex and Copilot**: Codex CLI's limits (as of its last use) and sessions, and the sessions of
+- **Codex and Copilot**: Codex CLI's limits (as of its last use, or as they are now if you
+  switch that on: Codex asks OpenAI with its own login) and sessions, and the sessions of
   GitHub Copilot's agent, read from their own files (`~/.codex`, `~/.copilot`) without signing in,
   in the menu with Claude Code's, with their notifications. Copilot's monthly limit, if you switch it
   on, is asked through `gh` with its own login and warns as the weekly limit does. Each has a switch

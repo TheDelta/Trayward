@@ -466,7 +466,7 @@ fn fetch(now: i64) -> QuotaResult {
 }
 
 /// How long to wait before asking again, after `failures` failures in a row.
-fn retry_after(failures: u32) -> Duration {
+pub(crate) fn retry_after(failures: u32) -> Duration {
     match failures {
         0 => QUOTA_EVERY,
         n => QUOTA_RETRY.saturating_mul(1 << (n - 1).min(10)).min(QUOTA_RETRY_MAX),

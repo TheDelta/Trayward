@@ -11,6 +11,7 @@ pub mod alerts;
 pub mod away;
 pub mod chimes;
 pub mod codex;
+pub mod codex_ask;
 pub mod collector;
 pub mod copilot;
 pub mod demo;

@@ -259,14 +259,75 @@ pub fn run_started(
     timeout: std::time::Duration,
     started: impl FnOnce(u32),
 ) -> Result<Output, String> {
-    use std::io::Read;
+    run_watched(program, args, env, timeout, started, None)
+}
+
+/// [`run`] for a program that's asked over its input: it's sent `questions`, and its input stays
+/// open until `answered` says of its output so far that the answer is there. Then it's closed,
+/// at which such a program ends by itself.
+pub fn run_talk(
+    program: &std::ffi::OsStr,
+    args: &[&str],
+    timeout: std::time::Duration,
+    questions: &str,
+    answered: impl Fn(&[u8]) -> bool,
+) -> Result<Output, String> {
+    run_watched(program, args, &[], timeout, |_| {}, Some((questions, &answered)))
+}
+
+/// What a pipe gave so far, and a signal once it's closed.
+type Pipe = (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+
+/// Reads a program's output on a thread of its own. `too_much`: it gave more than it may.
+fn read_pipe(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    too_much: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Pipe {
+    let (got, (tx, rx)) = (std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default(), std::sync::mpsc::channel());
+    let Some(mut pipe) = pipe else {
+        let _ = tx.send(());
+        return (got, rx);
+    };
+    let (shared, too_much) = (got.clone(), too_much.clone());
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let read = chunk.get(..n).unwrap_or_default();
+            let mut got = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if got.len() + read.len() > MAX_OUTPUT {
+                too_much.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            got.extend_from_slice(read);
+        }
+        let _ = tx.send(());
+    });
+    (got, rx)
+}
+
+/// What a program is sent, and whether its output has the answer.
+type Talk<'a> = (&'a str, &'a dyn Fn(&[u8]) -> bool);
+
+fn run_watched(
+    program: &std::ffi::OsStr,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: std::time::Duration,
+    started: impl FnOnce(u32),
+    talk: Option<Talk>,
+) -> Result<Output, String> {
+    use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     let name = std::path::Path::new(program).file_stem().unwrap_or(program).to_string_lossy().into_owned();
     let mut command = Command::new(program);
-    command.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
+    command.args(args).envs(env.iter().copied()).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -297,37 +358,20 @@ pub fn run_started(
         let _ = child.kill();
         let _ = child.wait();
     };
-    type Pipe = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
-    // What a pipe gave so far, and a signal once it's closed. `too_much`: it gave more than it may.
-    fn reader(pipe: Option<impl Read + Send + 'static>, too_much: &Arc<AtomicBool>) -> Pipe {
-        let (got, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), std::sync::mpsc::channel());
-        if let Some(mut pipe) = pipe {
-            let (got, too_much) = (got.clone(), too_much.clone());
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    let read = chunk.get(..n).unwrap_or_default();
-                    let mut got = got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if got.len() + read.len() > MAX_OUTPUT {
-                        too_much.store(true, Relaxed);
-                        return;
-                    }
-                    got.extend_from_slice(read);
-                }
-                let _ = tx.send(());
-            });
-        } else {
-            let _ = tx.send(());
-        }
-        (got, rx)
-    }
     let too_much = Arc::new(AtomicBool::new(false));
-    let (stdout, stderr) = (reader(child.stdout.take(), &too_much), reader(child.stderr.take(), &too_much));
+    let (stdout, stderr) = (read_pipe(child.stdout.take(), &too_much), read_pipe(child.stderr.take(), &too_much));
+    // A few lines, which the pipe holds: this doesn't wait for the program to read them.
+    let mut input = child.stdin.take();
+    if let (Some(pipe), Some((questions, _))) = (&mut input, talk) {
+        // It ended already: its output says why.
+        let _ = pipe.write_all(questions.as_bytes()).and_then(|()| pipe.flush());
+    }
     let start = Instant::now();
     let status = loop {
+        let so_far = || stdout.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if input.is_some() && talk.is_some_and(|(_, answered)| answered(&so_far())) {
+            input = None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if start.elapsed() < timeout && !too_much.load(Relaxed) => {
@@ -517,6 +561,22 @@ mod tests {
     /// The Cargo that builds the tests: a harmless program that is surely there.
     fn cargo() -> &'static OsStr {
         OsStr::new(env!("CARGO"))
+    }
+
+    /// A program that answers on its input: closed once the answer is there, it ends by itself;
+    /// without an answer it's stopped when its time is up.
+    #[test]
+    fn talks_to_a_program() {
+        // Both write what they read, and end with their input.
+        let program = if cfg!(windows) { system_program("sort.exe") } else { find_program("cat") }.unwrap();
+        let talk = |secs: u64, done: bool| {
+            run_talk(program.as_os_str(), &[], std::time::Duration::from_secs(secs), "one\ntwo\n", |_| done).unwrap()
+        };
+        let out = talk(20, true);
+        assert!(out.success && out.complete);
+        assert_eq!(out.stdout_text().lines().collect::<Vec<_>>(), ["one", "two"]);
+        let out = talk(1, false);
+        assert!(!out.success && !out.complete);
     }
 
     #[test]

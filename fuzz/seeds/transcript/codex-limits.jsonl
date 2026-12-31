@@ -1,0 +1,2 @@
+{"id":1,"result":{"userAgent":"trayward/0.180.0"}}
+{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1794500000},"secondary":{"usedPercent":30,"windowDurationMins":10080,"resetsAt":1794900000},"planType":"plus"}}}

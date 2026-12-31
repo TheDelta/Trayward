@@ -601,6 +601,10 @@ pub const DE: Table = &[
     ("The dialog on the PC changed: here's the one it shows now.", "Der Dialog auf dem PC hat sich geändert: Hier ist der, den er jetzt zeigt."),
     ("Permission: the session wants to do this", "Berechtigung: Die Sitzung möchte das tun"),
     ("The session asks you (a question, not a permission)", "Die Sitzung fragt dich (eine Frage, keine Berechtigung)"),
+    // From codex_ask.rs: why Codex gave no limits:
+    ("codex wasn't found in the folders of PATH", "codex wurde in den Ordnern von PATH nicht gefunden"),
+    ("no limits in the answer", "keine Limits in der Antwort"),
+    ("no answer", "keine Antwort"),
     // From sessions.rs, transcripts.rs, copilot.rs and web/rows.rs: what a row says:
     ("Premium requests", "Premium-Anfragen"),
     ("Chat messages", "Chat-Nachrichten"),

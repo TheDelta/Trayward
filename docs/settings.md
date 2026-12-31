@@ -391,9 +391,22 @@ when it resets, as Claude Desktop shows it. The tooltip has a "Fable" row, and M
 
 OpenAI's Codex CLI: its 5-hour and weekly limits next to Claude's, and its sessions in the same
 list. On by default; it shows nothing until Codex is used on this PC (`~/.codex`). Trayward reads
-Codex's own files: no sign-in, no network. Codex's limits are as of its last use; a plan
+Codex's own files: no sign-in, no network. Codex's limits are as of its last use
+(or as they are now: [Current Codex limits](#current-codex-limits)); a plan
 without a 5-hour limit shows only the weekly one. A click on
 a session switches to its terminal while Codex has it open. Details: [Codex](how-it-works.md#codex).
+
+### Current Codex limits
+
+Shown while [Codex](#codex) is on. Codex's files have its limits only as of its last use on this PC:
+what you used on another one, or a limit that was reset, isn't in them. Switched on, Trayward has
+Codex ask OpenAI for the limits every 5 minutes, and when you refresh by hand.
+
+- Codex asks with its own login; Trayward never reads it. No session is started, and asking uses
+  nothing of your plan.
+- `codex` must be installed on this PC (in PATH) and signed in with ChatGPT. When asking fails, the
+  card says why, and the last numbers stay.
+- Off by default, because it contacts OpenAI.
 
 ### In the taskbar
 

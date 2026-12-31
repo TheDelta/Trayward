@@ -44,7 +44,13 @@ impl Test {
             ask_update: |_| Ok(None),
             keyring: false,
             mqtt: mqtt::Publisher::new(mqtt),
-            readers: Readers { codex: flag(), copilot: flag(), quota: flag(), poke: flag() },
+            readers: Readers {
+                codex: flag(),
+                codex_ask: Default::default(),
+                copilot: flag(),
+                quota: flag(),
+                poke: flag(),
+            },
             web: None,
             forges: Forges {
                 on: flag(),

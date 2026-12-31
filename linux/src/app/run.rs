@@ -78,6 +78,7 @@ impl Readers {
     fn spawn(prefs: &Prefs, events: &Sender<Event>) -> Readers {
         let r = Readers {
             codex: Arc::new(AtomicBool::new(false)),
+            codex_ask: trayward_core::codex_ask::Ask::default(),
             copilot: Arc::new(AtomicBool::new(false)),
             quota: Arc::new(AtomicBool::new(false)),
             poke: Arc::new(AtomicBool::new(false)),
@@ -89,6 +90,7 @@ impl Readers {
                 let _ = to.send(Event::Codex(Box::new(snap)));
             },
             r.codex.clone(),
+            r.codex_ask.clone(),
         );
         let to = events.clone();
         copilot::spawn(

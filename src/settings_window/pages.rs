@@ -756,6 +756,14 @@ pub(super) fn render<'a>(
             };
             y += l.toggle_card_h(y, H, "Codex", desc, p.codex, Action::Codex)?;
             if p.codex {
+                let desc = match &m.codex_error {
+                    Some(why) if p.codex_ask => {
+                        l.desc_style = Some(DescStyle { color: pal.crit, spin: None });
+                        why.as_str()
+                    }
+                    _ => "Asks OpenAI through Codex, with its login",
+                };
+                y += l.toggle_card_h(y, H, "Current Codex limits", desc, p.codex_ask, Action::CodexAsk)?;
                 use settings::Shown;
                 let options = [
                     ("All".to_string(), Action::Shows(Shown::Both), p.taskbar_shows == Shown::Both),
@@ -780,7 +788,7 @@ pub(super) fn render<'a>(
             };
             y += l.choice_card_h(y, H, "Copilot", desc, &options)?;
             let note = l.g.wrapped(
-                t("Codex and Copilot are read from their own files, without signing in. Codex's limits are as of its last use. Copilot's limit and merge requests are asked through gh and glab."),
+                t("Codex and Copilot are read from their own files, without signing in. Copilot's limit and merge requests are asked through gh and glab."),
                 12.0,
                 NORMAL,
                 WIDTH - x - PAD - 8.0,
@@ -1834,7 +1842,7 @@ mod tests {
                     ..base.prefs.clone()
                 }),
             ),
-            // Providers: nothing found, Codex on with its choice, Copilot's limit failing.
+            // Providers: nothing found, Codex on with its choice, its limits and Copilot's failing.
             (
                 page::PROVIDERS,
                 Model {
@@ -1850,8 +1858,10 @@ mod tests {
             (
                 page::PROVIDERS,
                 Model {
+                    codex_error: Some("codex: login required".into()),
                     prefs: Prefs {
                         codex: true,
+                        codex_ask: true,
                         copilot: true,
                         copilot_limit: true,
                         taskbar_shows: settings::Shown::Codex,

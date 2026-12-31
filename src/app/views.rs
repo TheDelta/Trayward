@@ -769,6 +769,7 @@ impl App {
             codex_found: self.providers_found.is_some_and(|a| a.codex),
             copilot_found: self.providers_found.is_some_and(|a| a.copilot),
             agents: self.providers_found,
+            codex_error: self.codex.ask_error.clone(),
             copilot_error: self.copilot_error.clone(),
             forge_tools: self.forge.tools.clone(),
             gpg_check: self.gpg_check,

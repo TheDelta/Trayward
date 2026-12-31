@@ -13,7 +13,7 @@
 <p align="center">
   <strong>Your coding agents' limits and sessions, right in the taskbar.</strong>
   <br>
-  Made for Claude Code on Windows 11; on Linux, experimental. Codex CLI and GitHub Copilot are supported too, untested so far.
+  Made for Claude Code on Windows 11; on Linux, experimental. Codex CLI is supported too, and GitHub Copilot, untested so far.
 </p>
 
 <p align="center">
@@ -48,13 +48,12 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
 > **Where Trayward stands**
 >
 > - **Tested:** Windows 11 with [Claude Code](https://code.claude.com) and a Claude
->   subscription (the Pro and Ultra plans). That is the one setup it has been used on so
->   far, every day.
-> - **Untested, your feedback is needed:** OpenAI's
->   [Codex CLI](https://github.com/openai/codex) and
->   [GitHub Copilot](https://github.com/features/copilot)'s agent. Their support is written
->   from their file formats and checked by tests in code, but nobody has used it for real
->   yet. If you use one of them, please say how it goes: an
+>   subscription (the Pro and Ultra plans), used every day, and OpenAI's
+>   [Codex CLI](https://github.com/openai/codex) with a ChatGPT subscription (Plus and Pro).
+> - **Untested, your feedback is needed:**
+>   [GitHub Copilot](https://github.com/features/copilot)'s agent. Its support is written
+>   from its file formats and checked by tests in code, but nobody has used it for real
+>   yet. If you use it, please say how it goes: an
 >   [issue](https://github.com/TheDelta/Trayward/issues/new?template=bug_report.yaml) when
 >   something is wrong, a note in
 >   [Discussions](https://github.com/TheDelta/Trayward/discussions) when it works. Other
@@ -109,19 +108,19 @@ long its prompt cache lasts. One click takes you to the session in VS Code.
 **Optional**, each off until you switch it on in Settings → **Extensions** (the last two
 rows say where theirs is):
 
-| Feature                                                            | What it adds                                                                     |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| [System monitor](#system-monitor)                                  | CPU, memory, GPU, network and disk use next to the limits                        |
-| [Merge requests and pipelines](#merge-requests-and-pipelines)      | Each session's merge or pull request and its pipeline, from GitLab and GitHub    |
-| [Away mode](#away-mode)                                            | A session that needs you goes to your phone while you're away from the PC        |
-| [Home Assistant and MQTT](#home-assistant-and-mqtt)                | Limits and sessions as sensors and events in your smart home                     |
-| [GPG key timer](#gpg-key-timer)                                    | How long git can still sign commits without asking for the key                   |
-| [Live view](#live-view)                                            | What a session's agent writes and what it waits for, as it happens               |
-| [Web companion](#web-companion-experimental) (experimental)        | Limits, sessions and live views on your own phone, paired by QR code, HTTPS only |
-| [Session mailbox](#session-mailbox)                                | Unread messages between sessions that leave each other notes in a shared folder  |
-| [Your own extensions](#your-own-extensions)                        | What your own programs report (a backup, a job, a build), from JSON files        |
-| [Claude Code hooks](docs/how-it-works.md#claude-code-hooks)        | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
-| [Codex CLI and Copilot](#-other-agents-codex-and-copilot-untested) | Their limits and sessions next to Claude's (Settings → Providers; on when found) |
+| Feature                                                       | What it adds                                                                     |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [System monitor](#system-monitor)                             | CPU, memory, GPU, network and disk use next to the limits                        |
+| [Merge requests and pipelines](#merge-requests-and-pipelines) | Each session's merge or pull request and its pipeline, from GitLab and GitHub    |
+| [Away mode](#away-mode)                                       | A session that needs you goes to your phone while you're away from the PC        |
+| [Home Assistant and MQTT](#home-assistant-and-mqtt)           | Limits and sessions as sensors and events in your smart home                     |
+| [GPG key timer](#gpg-key-timer)                               | How long git can still sign commits without asking for the key                   |
+| [Live view](#live-view)                                       | What a session's agent writes and what it waits for, as it happens               |
+| [Web companion](#web-companion-experimental) (experimental)   | Limits, sessions and live views on your own phone, paired by QR code, HTTPS only |
+| [Session mailbox](#session-mailbox)                           | Unread messages between sessions that leave each other notes in a shared folder  |
+| [Your own extensions](#your-own-extensions)                   | What your own programs report (a backup, a job, a build), from JSON files        |
+| [Claude Code hooks](docs/how-it-works.md#claude-code-hooks)   | Status changes at once, through hooks in Claude Code (Settings → Sessions)       |
+| [Codex CLI and Copilot](#-other-agents-codex-and-copilot)     | Their limits and sessions next to Claude's (Settings → Providers; on when found) |
 
 All of it in detail below.
 
@@ -404,10 +403,7 @@ automation:
   [trayward-ci](addons/trayward-ci/README.md) shows your CI runners and pipelines on GitLab and
   GitHub.
 
-## 🤝 Other agents: Codex and Copilot (untested)
-
-Neither has been used for real yet (see "Where Trayward stands" above): expect rough
-edges, and please report them.
+## 🤝 Other agents: Codex and Copilot
 
 ### Codex CLI
 
@@ -416,8 +412,14 @@ edges, and please report them.
   when one is done. It reads Codex's own files: no sign-in, no
   network. Settings → **Providers** switches it off or picks whose limits the taskbar
   shows. A click on a session switches to its terminal; Codex's sessions can't be hidden or pinned yet.
+- **Current limits (optional):** Codex's files have its limits only as of its last use on this PC.
+  Settings → **Providers** → **Current Codex limits** has Codex ask OpenAI for them every 5
+  minutes, with its own login, which Trayward never reads.
 
 ### GitHub Copilot
+
+Nobody has used this for real yet (see "Where Trayward stands" above): expect rough edges, and
+please report them.
 
 - If you also use **GitHub Copilot**'s agent (the Copilot CLI, or the agent in VS
   Code), Trayward shows its sessions in the same list and says when one is done, asks
@@ -513,7 +515,7 @@ cargo build --release
 | Sessions          | Claude Code hooks · session details · sessions in WSL · keep statistics · hide archived sessions · how often to check                                                                                                                                                                        |
 | Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume and mute · snooze                                                                                                                              |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even, your own percentage for any weekday · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary |
-| Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                                                 |
+| Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off, its current limits · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                             |
 | Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · web companion · your own extensions                                                                      |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                                            |
 | GitLab and GitHub | With merge and pull requests on: how `glab` and `gh` stand on each host · a read-only token per host (paste, remove) · where they show (flyout, bubbles or both)                                                                                                                             |
@@ -586,7 +588,7 @@ of its own.
   drive or in WSL), your browser (for a link you click), your text editor (for the log), `wsl.exe` (to list running
   distributions and, for a session in WSL you switch to, send text or answer from your phone, to
   find its terminal), `glab` and `gh` (if you switch merge requests on; `gh` also for
-  Copilot's monthly limit) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
+  Copilot's monthly limit), `codex` (if you switch its current limits on) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
   `gpg-connect-agent`.
 
 **On Linux** (experimental) the same goes, but for:
