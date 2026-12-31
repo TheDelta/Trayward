@@ -678,8 +678,12 @@ pub fn render<'a>(
     };
     let top_button = |x: f32, glyph: &gfx::Text, hovered: bool, ink: crate::theme::Color, angle: f32| {
         if let Some(c) = c {
-            let face = if hovered { pal.button_hover } else { pal.button };
+            // Pointed at, a wash of its own colour; a contrast theme has no washes.
+            let face = if hovered && pal.contrast { pal.button_hover } else { pal.button };
             c.fill_round_rect(x, top_y, TOP_BUTTON, TOP_BUTTON, ROUND, face);
+            if hovered {
+                c.fill_round_rect(x, top_y, TOP_BUTTON, TOP_BUTTON, ROUND, pal.wash(ink, 0.22));
+            }
             let (gx, gy) = (x + (TOP_BUTTON - glyph.width) / 2.0, top_y + (TOP_BUTTON - glyph.height) / 2.0);
             if angle == 0.0 { c.text(glyph, gx, gy, ink) } else { c.text_rotated(glyph, gx, gy, ink, angle) }
         }
@@ -700,7 +704,7 @@ pub fn render<'a>(
     match m.refresh {
         Refresh::Busy(angle) => top_button(rx, &glyph, false, pal.accent, f32::from(angle)),
         Refresh::Resting => top_button(rx, &glyph, false, pal.faint(pal.text_dim, 0.45), 0.0),
-        Refresh::Ready => top_button(rx, &glyph, refresh_hovered, pal.button_text, 0.0),
+        Refresh::Ready => top_button(rx, &glyph, refresh_hovered, pal.accent, 0.0),
     }
     if refresh_hovered {
         hits.tip = Some(top_tip(rx, t("Update usage and sessions now"), None));
@@ -718,19 +722,20 @@ pub fn render<'a>(
             hits.tip = Some(top_tip(wx, name, line));
         }
         let pane = g.glyph(if v.wide { ONE_COLUMN } else { TWO_COLUMNS }, TOP_GLYPH)?;
-        top_button(wx, &pane, hovered, pal.button_text, 0.0);
+        top_button(wx, &pane, hovered, pal.done, 0.0);
         hits.push(wx, top_y, TOP_BUTTON, TOP_BUTTON, 2002, Action::Wide, name);
         hits.help(line.unwrap_or_default());
     }
-    for (x, glyph, group, action, name) in [
-        (sx, STATISTICS, 2001, Action::Stats(None), t("Statistics")),
-        (gx, SETTINGS, 2000, Action::Settings, t("Settings")),
+    // Statistics in the colour of a session's own statistics button.
+    for (x, glyph, ink, group, action, name) in [
+        (sx, STATISTICS, pal.plan_to, 2001, Action::Stats(None), t("Statistics")),
+        (gx, SETTINGS, pal.button_text, 2000, Action::Settings, t("Settings")),
     ] {
         let hovered = hits.next_hovered();
         if hovered {
             hits.tip = Some(top_tip(x, name, None));
         }
-        top_button(x, &g.glyph(glyph, TOP_GLYPH)?, hovered, pal.button_text, 0.0);
+        top_button(x, &g.glyph(glyph, TOP_GLYPH)?, hovered, ink, 0.0);
         hits.push(x, top_y, TOP_BUTTON, TOP_BUTTON, group, action, name);
     }
     // The title opens the usage page on claude.ai (it also has what Trayward
