@@ -1928,20 +1928,36 @@ fn extension(
     y += 1.0 + 12.0;
     let stale = e.stale_note(now);
     // At the end of the heading's line: that it's out of date, or, collapsed, what matters most.
-    let said = if short { extension_line(e, now) } else { stale.clone().map(|n| (n, Ink::Warn)) };
-    let note = said.as_ref().map(|(n, _)| g.text(n, 12.0, NORMAL, None)).transpose()?;
+    let said = if short {
+        extension_line(e, now)
+    } else {
+        stale.iter().map(|n| (n.clone(), crate::extensions::State::Warn)).collect()
+    };
+    // Between its parts a dot; all of them leave the label some room.
+    const DOT: f32 = 14.0;
+    let most = inner * 0.65 / said.len().max(1) as f32 - DOT;
+    let notes = said.iter().map(|(n, _)| g.text(n, 12.0, NORMAL, Some(most))).collect::<Result<Vec<_>>>()?;
+    let notes_w = notes.iter().map(|n| n.width + DOT).sum::<f32>();
     let indent = if e.icon.is_some() { LOGO + 7.0 } else { 0.0 };
-    let room = inner - indent - note.as_ref().map_or(0.0, |n| n.width + 12.0);
+    let room = inner - indent - notes_w;
     let head = g.text(&e.label, 14.0, SEMIBOLD, Some(room))?;
-    let name = said.as_ref().map_or_else(|| e.label.clone(), |(n, _)| format!("{} · {n}", e.label));
+    let name =
+        [e.label.as_str()].into_iter().chain(said.iter().map(|(n, _)| n.as_str())).collect::<Vec<_>>().join(" · ");
     hits.section(g, pal, section::extension(&e.id), &name, short, (y, head.height))?;
     if let Some(c) = c {
         if let Some(forge) = e.icon {
             crate::logo::draw(c, forge, PAD, y + (head.height - LOGO) / 2.0, LOGO, pal);
         }
         c.text(&head, PAD + indent, y, pal.text);
-        if let (Some(note), Some((_, tone))) = (&note, &said) {
-            c.text(note, WIDTH - PAD - note.width, y + (head.height - note.height) / 2.0, ink(pal, *tone));
+        let dot = g.text("·", 12.0, NORMAL, None)?;
+        let mut x = WIDTH - PAD - notes_w + DOT;
+        for (i, (note, (_, state))) in notes.iter().zip(&said).enumerate() {
+            let note_y = y + (head.height - note.height) / 2.0;
+            if i > 0 {
+                c.text(&dot, x - (DOT + dot.width) / 2.0, note_y, pal.text_dim);
+            }
+            c.text(note, x, note_y, state_ink(pal, *state, pal.text_dim));
+            x += note.width + DOT;
         }
     }
     y += head.height + 6.0;
@@ -3997,6 +4013,11 @@ mod tests {
         assert_eq!(said(section::FABLE), ("Fable 4%".into(), "Expand".into()));
         assert_eq!(said(section::CODEX).0, "Codex · Weekly 41% · 5-hour 18%");
         assert_eq!(said(section::CHANGES).0, "Your MRs and PRs · 7 open · 1 failed");
+        // A CI server: its own numbers, those of all its projects together.
+        let server = Model { extensions: vec![ci(NOW)], collapsed: vec![section::extension("ci")], ..full() };
+        let hits = drawn(&server, None, &View::default()).hits;
+        let name = hits.iter().find(|h| h.action == Action::Section("ext:ci".into())).map(|h| h.desc.name.clone());
+        assert_eq!(name.as_deref(), Some("GitLab · gitlab.example.com · 3 pending · 5 running"));
         assert_eq!(said(section::MAILBOX).0, format!("Mailbox · {}", mail().heading()));
         // Collapsed and expanded again.
         let mut kept = vec!["fable".to_string()];

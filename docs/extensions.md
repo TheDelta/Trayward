@@ -82,6 +82,10 @@ Each row has a `label` (up to 40 characters), a `type`, mostly a `value`, and op
 (under way), `off` grey (paused, switched off). Without it, the value has the usual colour and the bar
 the accent colour.
 
+In Trayward's flyout on Windows a click on the label collapses the extension to one line. When the first
+row of `flyout` is of the type `counts`, its numbers stay on that line, so put the ones that sum it up
+first; otherwise it says how many rows are `bad` or `warn`.
+
 A row of the flyout can have `details`: up to 16 more rows, of the same types, that show in a tooltip
 while the row is pointed at (in the flyout on Windows and GNOME). Write them with the rest: nothing is
 asked for at that moment. While the file is [out of date](#out-of-date) they don't show. Details have no details of their own.

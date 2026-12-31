@@ -235,11 +235,15 @@ pub fn changes_line(list: &[Change]) -> (String, Tone) {
     }
 }
 
-/// What a collapsed extension still says: that it's out of date, else how many of its rows (or of
-/// what its rows count) failed, else how many need a look. Nothing when all is well.
-pub fn extension_line(e: &Extension, now: i64) -> Option<(String, Tone)> {
+/// What a collapsed extension still says, each part with its state: that it's out of date; else, when
+/// its first row is of numbers, those, as they sum it up (a CI server's `2 pending`, `6 running`); else
+/// how many of its rows failed, or need a look. Nothing when all is well.
+pub fn extension_line(e: &Extension, now: i64) -> Vec<(String, State)> {
     if let Some(stale) = e.stale_note(now) {
-        return Some((stale, Tone::Warn));
+        return vec![(stale, State::Warn)];
+    }
+    if let Some(Value::Counts(counts)) = e.flyout.first().map(|r| &r.value) {
+        return counts.iter().map(|c| (c.text(), c.shown_state())).collect();
     }
     let of = |state: State| -> u64 {
         let rows = e.flyout.iter().map(|r| match &r.value {
@@ -251,10 +255,10 @@ pub fn extension_line(e: &Extension, now: i64) -> Option<(String, Tone)> {
         rows.fold(0, u64::saturating_add)
     };
     match (of(State::Bad), of(State::Warn)) {
-        (0, 0) => None,
-        (0, 1) => Some((t("1 needs a look").to_string(), Tone::Warn)),
-        (0, n) => Some((f("{0} need a look", &[&n]), Tone::Warn)),
-        (n, _) => Some((f("{0} failed", &[&n]), Tone::Bad)),
+        (0, 0) => Vec::new(),
+        (0, 1) => vec![(t("1 needs a look").to_string(), State::Warn)],
+        (0, n) => vec![(f("{0} need a look", &[&n]), State::Warn)],
+        (n, _) => vec![(f("{0} failed", &[&n]), State::Bad)],
     }
 }
 
@@ -437,20 +441,24 @@ mod tests {
             crate::extensions::parse(&file, NOW).unwrap()
         };
         let line = |rows: &str| extension_line(&extension(rows), NOW);
+        let said = |parts: &[(&str, State)]| parts.iter().map(|(t, s)| (t.to_string(), *s)).collect::<Vec<_>>();
         let (ok, warn) = (
             r#"{"label":"a","type":"text","value":"x","state":"ok"}"#,
             r#"{"label":"b","type":"text","value":"x","state":"warn"}"#,
         );
-        assert_eq!(line(ok), None);
-        assert_eq!(line(&format!("{ok},{warn}")), Some(("1 needs a look".into(), Tone::Warn)));
-        assert_eq!(line(&format!("{warn},{warn}")), Some(("2 need a look".into(), Tone::Warn)));
+        assert_eq!(line(ok), said(&[]));
+        assert_eq!(line(&format!("{ok},{warn}")), said(&[("1 needs a look", State::Warn)]));
+        assert_eq!(line(&format!("{warn},{warn}")), said(&[("2 need a look", State::Warn)]));
         // What failed comes first; a count counts as many as it says, a heading not at all.
         let counts = r#"{"label":"c","type":"counts","value":[{"label":"failed","value":3,"state":"bad"},
             {"label":"waiting","value":0,"state":"warn"}]}"#;
         let group = r#"{"label":"g","type":"group","value":"x","state":"bad"}"#;
-        assert_eq!(line(&format!("{group},{counts},{warn}")), Some(("3 failed".into(), Tone::Bad)));
-        let old = extension_line(&extension(ok), NOW + 7200).unwrap();
-        assert_eq!(old, ("Not updated for 2h".into(), Tone::Warn));
+        assert_eq!(line(&format!("{group},{counts},{warn}")), said(&[("3 failed", State::Bad)]));
+        // First of all, the numbers are its own summary: as they are, a 0 grey.
+        let summary = said(&[("3 failed", State::Bad), ("0 waiting", State::Off)]);
+        assert_eq!(line(&format!("{counts},{warn}")), summary);
+        let old = extension_line(&extension(ok), NOW + 7200);
+        assert_eq!(old, said(&[("Not updated for 2h", State::Warn)]));
     }
 
     #[test]
