@@ -740,6 +740,12 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   counts once). Steps that name another thread were copied from the session a fork came from and
   count there. Helpers count as their session's agents, a session's name comes from
   `session_index.jsonl`. Nothing of it is kept: Codex doesn't delete its files.
+- **Prompt cache:** Codex's files don't say when it runs out. Codex asks OpenAI for no lifetime of its
+  own, so OpenAI's default holds: at least 30 minutes after the last request that used it
+  ("typically" with models before GPT-5.6). The timer counts that down from the session's last request
+  (the last `token_count` with tokens) and warns as for Claude Code. At its end it disappears instead
+  of saying "expired", since OpenAI may keep a cache longer. A session with another provider's model
+  (`model_provider`) has no timer.
 - **In the taskbar:** a second block with Codex's limits (on a plan without a 5-hour limit, such as
   Pro, the plan's name is in its place), each block with a small mark (✻ Claude,
   ⬡ Codex; plain symbols, not logos). Settings → Providers picks All, Claude or Codex.
@@ -930,7 +936,7 @@ monitor or the desktop's screensaver interface and the push service in the Secre
 - **Away** means no mouse or keyboard input for the chosen time (5 to 30 minutes, or any
   time up to 10 hours; 0: always; `GetLastInputInfo`). A locked PC gets there the same way.
 - **What goes out:** when a session (Claude Code, Codex or Copilot) starts needing the user, or
-  finishes if "Notify when done" is on, or a waiting Claude Code session's cache runs out soon if
+  finishes if "Notify when done" is on, or a waiting session's cache runs out soon if
   "Notify when a cache runs out" is on, the bubble's headline and an emoji for the state: "shop needs you ✋", "shop is
   done ✅", "shop: cache expires in 4m ⏳". No prompts or paths, and no replies unless "Include the last reply" is on.
   Snoozing stops pushes; presenting and Do not disturb don't (they're about this PC).

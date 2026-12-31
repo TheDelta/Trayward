@@ -380,6 +380,7 @@ pub(crate) fn session(folder: &str, p: &Parsed, workspace: &str, changed: i64, n
         since,
         model: p.model.clone(),
         context_tokens: p.context_tokens,
+        cache_until: None,
     })
 }
 

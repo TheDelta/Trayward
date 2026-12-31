@@ -127,6 +127,7 @@ fn other(id: &str, status: Status) -> codex::Session {
         since: 0,
         model: Some("gpt".into()),
         context_tokens: 0,
+        cache_until: None,
     }
 }
 
@@ -357,6 +358,14 @@ fn a_waiting_sessions_cache_is_warned_about_once() {
     let shown = t.shown(before + 2);
     assert_eq!(shown.len(), before + 1, "{shown:?}");
     assert!(shown[before].contains("cache expires in 5m"), "{}", shown[before]);
+    // Codex's too, by whose it is; not while it works.
+    let cached = |id: &str, status| codex::Session { cache_until: Some(now() + 240), ..other(id, status) };
+    t.app.codex.sessions = vec![cached("busy", Status::Working), cached("shop", Status::Done)];
+    t.app.warn_caches(&t.conn);
+    t.app.warn_caches(&t.conn);
+    let shown = t.shown(before + 3);
+    assert_eq!(shown.len(), before + 2, "{shown:?}");
+    assert!(shown[before + 1].contains("Codex · shop: cache expires in 4m"), "{}", shown[before + 1]);
 }
 
 #[test]

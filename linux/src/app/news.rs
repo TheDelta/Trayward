@@ -90,14 +90,26 @@ impl App {
         }
         // Waiting for the user: needing them, or done (also one seen, for a while), as on Windows.
         let at = os::now_ms();
-        let waiting = self.shown().filter(|s| s.status == Status::NeedsInput || s.finished(at));
-        let Some((s, expires)) = sessions::cache_due(waiting, &self.cache_warned, now()) else { return };
-        let (id, about) = (s.id.clone(), s.description().unwrap_or_default().to_string());
-        let headline = sessions::cache_headline(s, expires, now());
+        let waiting = self
+            .shown()
+            .filter(|s| s.status == Status::NeedsInput || s.finished(at))
+            .map(|s| (s.id.as_str(), s.stats.cache_expires_at));
+        let others = self.other_sessions().map(|(s, _)| (s.id.as_str(), s.waiting_cache()));
+        let Some((id, expires)) = sessions::cache_due(waiting.chain(others), &self.cache_warned, now()) else { return };
+        let own = self.shown().find(|s| s.id == id);
+        let other = self.other_sessions().find(|(s, _)| s.id == id);
+        let (name, about) = match (own, other) {
+            (Some(s), _) => (s.display_name(), s.description().unwrap_or_default().to_string()),
+            (None, Some((s, provider))) => (format!("{} · {}", provider.name(), s.project()), s.title.clone()),
+            (None, None) => return,
+        };
+        // Only a Claude Code session's last reply is known to the phone's push.
+        let (id, replies) = (id.to_string(), own.is_some());
+        let headline = sessions::cache_headline(&name, expires, now());
         self.cache_warned.insert(id.clone(), expires);
         let sound = self.sound(Kind::Cache);
         self.notify(conn, Popup::new(headline.clone(), about, sound).dot(Dot::Urgent).click(Action::Open(id.clone())));
-        self.push_away(&headline, away::Kind::Cache, Some(&id));
+        self.push_away(&headline, away::Kind::Cache, replies.then_some(id.as_str()));
     }
 
     /// Says which sessions came to need the user or got done since `before` ([`App::tell`]);
