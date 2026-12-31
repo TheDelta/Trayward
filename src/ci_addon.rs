@@ -79,7 +79,8 @@ impl Host for Addon {
     fn start(&mut self) -> Result<(), String> {
         let kept = self.kept.as_deref().ok_or_else(|| t("Trayward's folder wasn't found").to_string())?;
         let get = &os::http::download;
-        let named = self_update::release_file(app::VERSION, EXE, self_update::KEYS, kept, get)?;
+        let own = crate::updater::place() == self_update::Place::Own;
+        let named = current(&self.exe, app::VERSION, self_update::KEYS, kept, own, get)?;
         self.running = Some(launch(&self.exe, &named, &[])?);
         Ok(())
     }
@@ -102,6 +103,34 @@ impl Host for Addon {
             running.stop();
         }
     }
+}
+
+type Get<'a> = &'a dyn Fn(&str, &str, usize) -> Result<self_update::Reply, String>;
+
+/// What the file has to be for `version`. After an update of Trayward it's still the release's
+/// before: that one is replaced by this version's (`own`: Trayward may write into its folder). It's
+/// known by the signed text kept from then, so a file from elsewhere is never replaced.
+fn current(
+    exe: &Path,
+    version: &str,
+    keys: &[&str],
+    kept: &Path,
+    own: bool,
+    get: Get,
+) -> Result<self_update::Named, String> {
+    let release = self_update::Release::of(version, EXE, keys, kept, get)?;
+    let named = release.file.clone();
+    let before = self_update::kept_file(EXE, keys, kept).filter(|before| *before != named);
+    if own && before.is_some_and(|before| held(exe, &before).is_ok()) {
+        let new = self_update::download_file(version, EXE, &named, get)?;
+        os::replace_file(exe, &exe.with_extension("update-new"), &new)
+            .map_err(|e| f("Couldn't update {0}: {1}", &[&EXE, &e]))?;
+    }
+    // Only now: until the file is this version's, the text from before still says what it is.
+    if held(exe, &named).is_ok() {
+        let _ = release.keep(kept);
+    }
+    Ok(named)
 }
 
 /// The file, open so that nobody can change, replace or rename it meanwhile, if it's the one that
@@ -211,6 +240,50 @@ mod tests {
         let (code, said) = host.ended().unwrap();
         assert_eq!((code, said.trim()), (Some(3), "why it failed"));
         assert!(host.ended().is_none());
+    }
+
+    /// After an update of Trayward the add-on's file is the release's before: it's replaced, and only
+    /// that one. The two releases differ in their version; the test's key signed both.
+    #[test]
+    fn follows_an_update_of_trayward() {
+        const KEY: &str = include_str!("../core/src/testdata/update/addon/key.pem");
+        const OLD: &[u8] = include_bytes!("../core/src/testdata/update/addon/trayward-update.txt");
+        const OLD_SIG: &[u8] = include_bytes!("../core/src/testdata/update/addon/trayward-update.txt.sig");
+        const NEW: &[u8] = include_bytes!("../core/src/testdata/update/addon/next/trayward-update.txt");
+        const NEW_SIG: &[u8] = include_bytes!("../core/src/testdata/update/addon/next/trayward-update.txt.sig");
+        crate::i18n::set(crate::i18n::Choice::English);
+        let dir = std::env::temp_dir().join(format!("trayward-ci-addon-follows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, kept) = (dir.join(EXE), dir.join("kept"));
+        let online = |_: &str, path: &str, _: usize| {
+            let (text, signature) = if path.contains("/v9.1.0/") { (OLD, OLD_SIG) } else { (NEW, NEW_SIG) };
+            let body = match path.rsplit('/').next() {
+                Some("trayward-update.txt") => text,
+                Some("trayward-update.txt.sig") => signature,
+                _ => b"MZ the next add-on",
+            };
+            Ok(self_update::Reply { status: 200, location: None, body: body.to_vec() })
+        };
+        let no_exe = |host: &str, path: &str, max: usize| {
+            if path.ends_with(".exe") { Err("offline".into()) } else { online(host, path, max) }
+        };
+        let go = |version: &str, own: bool, get: Get| current(&exe, version, &[KEY], &kept, own, get);
+        let is = |bytes: &[u8]| std::fs::read(&exe).unwrap() == bytes;
+        std::fs::write(&exe, "MZ the add-on").unwrap();
+        assert!(go("9.1.0", true, &online).unwrap().is(b"MZ the add-on") && kept.exists());
+        // Trayward is 9.2.0 now. Not its folder to write to, or no download: as before, and tried again.
+        assert!(!go("9.2.0", false, &online).unwrap().is(b"MZ the add-on") && is(b"MZ the add-on"));
+        assert_eq!(go("9.2.0", true, &no_exe), Err("offline".into()));
+        assert!(is(b"MZ the add-on"));
+        assert!(go("9.2.0", true, &online).unwrap().is(b"MZ the next add-on") && is(b"MZ the next add-on"));
+        assert!(go("9.2.0", true, &no_exe).is_ok(), "nothing left to download");
+        // The old version again, as when the new one didn't start: its file comes back. (Here GitHub
+        // has only the next one's: not the one that was signed.)
+        assert!(go("9.1.0", true, &online).unwrap_err().contains("isn't the file that was signed"));
+        // One of the user's own is never replaced.
+        std::fs::write(&exe, "MZ built here").unwrap();
+        assert!(go("9.1.0", true, &online).is_ok() && is(b"MZ built here"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

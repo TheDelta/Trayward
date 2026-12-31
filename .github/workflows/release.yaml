@@ -133,8 +133,11 @@ jobs:
   # Authenticode signature changes the file, so it belongs in the build job
   sign:
     name: Sign the update
-    needs: [version, build]
-    if: needs.version.outputs.release == 'true' && needs.version.outputs.signed == 'true'
+    needs: [version, build, addon]
+    # The add-on is signed with the exe when it was built: its failure doesn't hold back the release
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.version.outputs.signed == 'true'
+      && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release-signing # the key; needs an approval, and only main and v* tags
@@ -148,14 +151,23 @@ jobs:
           name: release-exe
           path: ${{ runner.temp }}/exe
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.addon.result == 'success'
+        with:
+          name: trayward-ci-windows
+          path: ${{ runner.temp }}/exe
+
       - name: Sign
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           VERSION: ${{ needs.version.outputs.version }}
+          ADDON: ${{ needs.addon.result }}
         run: |
           mkdir "$RUNNER_TEMP/signed"
-          python3 scripts/update_signature.py sign "$VERSION" "$RUNNER_TEMP/exe/trayward.exe" \
-            --out "$RUNNER_TEMP/signed"
+          files=("$RUNNER_TEMP/exe/trayward.exe")
+          # Trayward starts the add-on only when it's named here
+          if [ "$ADDON" = success ]; then files+=("$RUNNER_TEMP/exe/trayward-ci.exe"); fi
+          python3 scripts/update_signature.py sign "$VERSION" "${files[@]}" --out "$RUNNER_TEMP/signed"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -217,11 +229,15 @@ jobs:
           name: update-signature
           path: ${{ runner.temp }}/dist/update
 
-      # The exe published here is the one signed, with a key the published versions know
+      # The exe and the add-on published here are the ones signed, with a key the published versions know
       - name: Check the update's signature
         if: needs.version.outputs.signed == 'true'
+        env:
+          ADDON: ${{ needs.addon.result }}
         run: |
-          python3 scripts/update_signature.py verify "$VERSION" "$RUNNER_TEMP/dist/trayward.exe" \
+          files=("$RUNNER_TEMP/dist/trayward.exe")
+          if [ "$ADDON" = success ]; then files+=("$RUNNER_TEMP/dist/addon/trayward-ci.exe"); fi
+          python3 scripts/update_signature.py verify "$VERSION" "${files[@]}" \
             --manifest "$RUNNER_TEMP/dist/update/trayward-update.txt"
 
       # The .rpm's lie in folders by architecture. GitHub serves an asset whose name has a `~`

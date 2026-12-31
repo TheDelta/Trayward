@@ -597,6 +597,7 @@ Vom Handy antworten einschalten?"),
     ("Trayward's folder wasn't found", "Traywards Ordner wurde nicht gefunden"),
     ("Couldn't read {0}: {1}", "{0} ließ sich nicht lesen: {1}"),
     ("Not started: {0} isn't the one released with Trayward {1}", "Nicht gestartet: {0} ist nicht die Datei aus Trayward {1}"),
+    ("Couldn't update {0}: {1}", "{0} ließ sich nicht aktualisieren: {1}"),
     ("Couldn't start {0}: {1}", "{0} ließ sich nicht starten: {1}"),
     ("Windows blocks {0} (Smart App Control or a virus scanner)", "Windows blockiert {0} (Smart App Control oder ein Virenscanner)"),
     // From updater.rs and app/updates.rs:

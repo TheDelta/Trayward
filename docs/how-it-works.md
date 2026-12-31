@@ -811,6 +811,10 @@ Trayward starts and keeps running: the add-on [trayward-ci](../addons/trayward-c
   ([Updating itself](#updating-itself)). Trayward downloads the one of its own version once, keeps it in its folder
   (`trayward-update.txt` and `.sig`) and checks the signature and the file before every start. Meanwhile the file is held
   open so that nobody can change or replace it between the check and the start.
+- **After an update of Trayward** the add-on's file is still the release's before. Trayward knows it by the signed
+  text it kept, downloads its own version's from GitHub, checks it and replaces the file. A file that wasn't
+  started before, or that you built, is never replaced, nor one in a folder Trayward doesn't update itself in (a
+  package manager's): the settings then say it isn't the released one.
 - **Ends with Trayward.** It runs without a window in a job object that Windows ends, with the `glab` or
   `gh` it started, as soon as Trayward is gone, also after a crash.
 - **When it fails**, it's started again after 10 seconds, then after 1, 5, 15 and 60 minutes; after ten good minutes that

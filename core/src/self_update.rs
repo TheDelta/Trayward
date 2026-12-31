@@ -9,7 +9,7 @@ use crate::i18n::{f, t};
 use crate::os;
 use crate::update::{REPO_URL, version as numbers};
 use crate::web::{cert, pairing};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The public keys whose signature counts (PEM): the ones in `assets/update-keys/`, the one in use
 /// and the spare. While there's none, Trayward offers no updating.
@@ -210,31 +210,79 @@ fn signed_text(
     Ok((text, signature))
 }
 
-/// The file `name` as the release `version` signed it. The signed text is kept in the folder `kept`,
-/// so it's downloaded once for each version; its signature is checked every time.
-pub fn release_file(
+/// A file as a release signed it, with the signed text that says so.
+pub struct Release {
+    pub file: Named,
+    text: String,
+    signature: Vec<u8>,
+}
+
+/// Where the signed text and its signature are kept in the folder `kept`.
+fn kept_paths(kept: &Path) -> (PathBuf, PathBuf) {
+    (kept.join(MANIFEST), kept.join(format!("{MANIFEST}.sig")))
+}
+
+/// The signed text kept in the folder `kept`, if one of `keys` made its signature.
+fn kept_text(keys: &[&str], kept: &Path) -> Option<(String, Vec<u8>)> {
+    let (path, signature) = kept_paths(kept);
+    let (text, signature) = (std::fs::read(path).ok()?, std::fs::read(signature).ok()?);
+    let text = signed(&text, &signature, keys).then(|| String::from_utf8(text).ok())??;
+    Some((text, signature))
+}
+
+/// The file `name` of the release whose signed text was kept last, whichever version that was.
+pub fn kept_file(name: &str, keys: &[&str], kept: &Path) -> Option<Named> {
+    let (text, _) = kept_text(keys, kept)?;
+    let version = text.lines().nth(1)?.strip_prefix("version ")?;
+    named(&text, version, name)
+}
+
+impl Release {
+    /// The file `name` as the release `version` signed it (blocking). The signed text is read from the folder
+    /// `kept`, where [`keep`](Self::keep) put it, or downloaded; its signature is checked every time.
+    pub fn of(
+        version: &str,
+        name: &str,
+        keys: &[&str],
+        kept: &Path,
+        get: &dyn Fn(&str, &str, usize) -> Result<Reply, String>,
+    ) -> Result<Release, String> {
+        if let Some((text, signature)) = kept_text(keys, kept) {
+            if let Some(file) = named(&text, version, name) {
+                return Ok(Release { file, text, signature });
+            }
+        }
+        let (text, signature) = signed_text(version, keys, get)?;
+        let file = named(&text, version, name).ok_or_else(|| f("The release has no {0}", &[&name]))?;
+        Ok(Release { file, text, signature })
+    }
+
+    /// Keeps the signed text in the folder `kept`: not downloaded again for this version, and what
+    /// the next version knows this one's file by.
+    pub fn keep(&self, kept: &Path) -> std::io::Result<()> {
+        let (path, signature) = kept_paths(kept);
+        if std::fs::read(&path).is_ok_and(|text| text == self.text.as_bytes()) && signature.exists() {
+            return Ok(());
+        }
+        os::create_private_dir(kept)?;
+        os::replace_file(&path, &path.with_extension("part"), self.text.as_bytes())?;
+        os::replace_file(&signature, &signature.with_extension("part"), &self.signature)
+    }
+}
+
+/// Downloads the file `name` of the release `version` (blocking); it's the one that was signed.
+pub fn download_file(
     version: &str,
     name: &str,
-    keys: &[&str],
-    kept: &Path,
+    named: &Named,
     get: &dyn Fn(&str, &str, usize) -> Result<Reply, String>,
-) -> Result<Named, String> {
-    let (path, signature_path) = (kept.join(MANIFEST), kept.join(format!("{MANIFEST}.sig")));
-    let read = || {
-        let (text, signature) = (std::fs::read(&path).ok()?, std::fs::read(&signature_path).ok()?);
-        let text = signed(&text, &signature, keys).then(|| String::from_utf8(text).ok())??;
-        named(&text, version, name)
-    };
-    if let Some(named) = read() {
-        return Ok(named);
+) -> Result<Vec<u8>, String> {
+    let bytes = file(version, name, named.size, get)?;
+    if named.is(&bytes) {
+        Ok(bytes)
+    } else {
+        Err(t("The download isn't the file that was signed: nothing was installed").into())
     }
-    let (text, signature) = signed_text(version, keys, get)?;
-    let found = named(&text, version, name).ok_or_else(|| f("The release has no {0}", &[&name]))?;
-    // Not kept, it's downloaded again the next time: nothing more is lost.
-    let _ = os::create_private_dir(kept)
-        .and_then(|()| os::replace_file(&path, &path.with_extension("part"), text.as_bytes()))
-        .and_then(|()| os::replace_file(&signature_path, &signature_path.with_extension("part"), &signature));
-    Ok(found)
 }
 
 /// Downloads the exe of the release `version` and checks it with `keys` (blocking: on a background
@@ -247,10 +295,7 @@ pub fn download(
     let (text, _) = signed_text(version, keys, get)?;
     let named = named(&text, version, EXE);
     let named = named.ok_or_else(|| t("The release's signature isn't for this version").to_string())?;
-    let exe = file(version, EXE, named.size, get)?;
-    if !named.is(&exe) {
-        return Err(t("The download isn't the file that was signed: nothing was installed").into());
-    }
+    let exe = download_file(version, EXE, &named, get)?;
     Ok((named, exe))
 }
 
@@ -346,19 +391,33 @@ mod tests {
             asked.set(asked.get() + 1);
             reply(if path.ends_with(".sig") { SIGNED } else { NAMES })
         };
-        let file = |version: &str, name: &str, keys: &[&str]| release_file(version, name, keys, &kept, &get);
-        let addon = file("9.1.0", "trayward-ci.exe", &[BOTH]).unwrap();
-        assert!(addon.is(b"MZ the add-on") && !addon.is(NEW_EXE));
-        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon.clone()));
+        let release = |version: &str, name: &str, keys: &[&str]| Release::of(version, name, keys, &kept, &get);
+        let file = |version: &str, name: &str, keys: &[&str]| release(version, name, keys).map(|r| r.file);
+        assert_eq!(kept_file("trayward-ci.exe", &[BOTH], &kept), None);
+        let addon = release("9.1.0", "trayward-ci.exe", &[BOTH]).unwrap();
+        assert!(addon.file.is(b"MZ the add-on") && !addon.file.is(NEW_EXE));
+        assert!(!kept.exists(), "kept only when asked to");
+        addon.keep(&kept).unwrap();
+        addon.keep(&kept).unwrap();
+        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon.file.clone()));
         assert_eq!(asked.get(), 2, "the text and its signature, once");
+        // What the version after it knows this one's file by.
+        assert_eq!(kept_file("trayward-ci.exe", &[BOTH], &kept), Some(addon.file.clone()));
+        assert_eq!(kept_file("trayward-ci.exe", &[KEY], &kept), None);
         // Changed on the disk: not believed, downloaded again.
         std::fs::write(kept.join(MANIFEST), "trayward-update 1\nversion 9.1.0\n").unwrap();
-        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon));
+        assert_eq!(kept_file("trayward-ci.exe", &[BOTH], &kept), None);
+        assert_eq!(file("9.1.0", "trayward-ci.exe", &[BOTH]), Ok(addon.file.clone()));
         assert_eq!(asked.get(), 4);
         // Another version's, another key's, a file it doesn't name.
         assert_eq!(file("9.2.0", "trayward-ci.exe", &[BOTH]).unwrap_err(), "The release has no trayward-ci.exe");
         assert!(file("9.1.0", "trayward-ci.exe", &[KEY]).unwrap_err().contains("isn't Trayward's"));
         assert!(file("9.1.0", "other.exe", &[BOTH]).unwrap_err().contains("has no other.exe"));
+        // The file itself: only as it was signed.
+        let gets = |body: &'static [u8]| move |_: &str, _: &str, _: usize| reply(body);
+        let load = |body| download_file("9.1.0", "trayward-ci.exe", &addon.file, &gets(body));
+        assert_eq!(load(b"MZ the add-on").unwrap(), b"MZ the add-on");
+        assert!(load(b"MZ the bad-on").unwrap_err().contains("isn't the file that was signed"));
         std::fs::remove_dir_all(&kept).unwrap();
     }
 
