@@ -14,6 +14,26 @@ const worker = window.trustedTypes?.createPolicy("trayward-sw", {
     return url;
   },
 });
+// What was picked on the page (which sessions, their order, alerts on or off), kept in the
+// browser: the only thing the page stores, and nothing the PC sent. A browser may refuse
+// (its storage blocked or full): then the picks last as long as the page is open.
+const PICKS = "trayward.picks";
+const picks = {
+  read: () => {
+    try {
+      return window.localStorage.getItem(PICKS);
+    } catch {
+      return null;
+    }
+  },
+  write: (text) => {
+    try {
+      window.localStorage.setItem(PICKS, text);
+    } catch {
+      // Not kept.
+    }
+  },
+};
 const page = new Page({
   document,
   window,
@@ -23,6 +43,7 @@ const page = new Page({
   setTimeout: (run, ms) => window.setTimeout(run, ms),
   clearTimeout: (id) => window.clearTimeout(id),
   userAgent: navigator.userAgent,
+  picks,
   // A session that starts needing you: a buzz (where the phone has one) and a beep.
   vibrate: (pattern) => navigator.vibrate?.(pattern),
   AudioContext: window.AudioContext,

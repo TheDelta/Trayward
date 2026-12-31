@@ -423,6 +423,20 @@ function stateOf(s) {
   return STATES.has(s?.state) ? s.state : "idle";
 }
 
+/** What was picked the last time, from the `text` the phone kept: what this version knows of it,
+ * and the page's own way for the rest. */
+export function readPicks(text) {
+  let kept = null;
+  try {
+    kept = JSON.parse(text ?? "null");
+  } catch {
+    // Not ours, or damaged: as if nothing was kept.
+  }
+  const states = Array.isArray(kept?.states) ? kept.states.filter((s) => FILTERS.includes(s)) : [];
+  const sort = SORTS.includes(kept?.sort) ? kept.sort : "list";
+  return { list: { states: new Set(states), sort }, alerts: kept?.alerts !== false };
+}
+
 /** How long a session's prompt cache lasts, in seconds (none or expired: 0). */
 function cacheLeft(s, now) {
   return typeof s?.cache_until === "number" ? Math.max(0, s.cache_until - now) : 0;
@@ -818,12 +832,12 @@ export class Page {
   shownKey = null;
   dialogNote = null;
   /** Whether a session that starts needing you makes the phone buzz and beep (while this page
-   * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
+   * is open; kept on the phone, see `keepPicks`). The sessions that
    * needed you at the last status (none yet: the first status alerts nobody). The sound,
    * once a tap on the page allowed it (browsers play none before). */
   alerts = true;
-  /** Which sessions the list shows (their states; none picked: all) and in which order, for as
-   * long as the page is open, too. */
+  /** Which sessions the list shows (their states; none picked: all) and in which order: kept
+   * on the phone, too. */
   list = { states: new Set(), sort: "list" };
   asking = null;
   audio = null;
@@ -831,6 +845,9 @@ export class Page {
   constructor(env) {
     this.env = env;
     this.d = env.document;
+    const kept = readPicks(env.picks?.read());
+    this.alerts = kept.alerts;
+    this.list = kept.list;
   }
 
   el(id) {
@@ -864,6 +881,7 @@ export class Page {
       bell.hidden = false;
       bell.addEventListener("click", () => {
         this.alerts = !this.alerts;
+        this.keepPicks();
         this.showAlerts();
       });
       this.el("notify")?.addEventListener("click", () => this.allowNotifications());
@@ -1372,16 +1390,24 @@ export class Page {
     if (focused) findBy(node, (n) => n.dataset?.[focused] === had[focused])?.focus();
   }
 
+  /** Keeps what was picked here for the next time (`readPicks`). */
+  keepPicks() {
+    const { states, sort } = this.list;
+    this.env.picks?.write(JSON.stringify({ states: [...states], sort, alerts: this.alerts }));
+  }
+
   /** Shows the sessions of `state` too, or no more ("all": of every state). */
   setFilter(state) {
     const { states } = this.list;
     if (state === "all") states.clear();
     else if (!states.delete(state)) states.add(state);
+    this.keepPicks();
     this.showStatus(this.status);
   }
 
   setSort(sort) {
     this.list.sort = sort;
+    this.keepPicks();
     this.showStatus(this.status);
   }
 

@@ -500,7 +500,9 @@ its changes in memory (`settings.rs`), so trying a setting in the demo changes n
   `textContent`, never HTML from data (`innerHTML` and the like fail a test); links in what the
   agents write are text with their address, images their words. One Trusted Types policy only, in
   `app.js`, for the service worker's address (a test holds it to that); the service worker keeps
-  nothing and answers no request. Its texts are the app's language (`t(…)` in the core's
+  nothing and answers no request. The page stores one thing, what was picked on it (the list's states
+  and order, alerts on or off: `readPicks`, in `localStorage` through `app.js` only), never anything the
+  PC sent; a test holds it to that. Its texts are the app's language (`t(…)` in the core's
   `web/site.rs`, German in the core's `de.rs`), sent with the status. What it shows is only what the flyout and
   the live view show; a session's transcript is read for it only while a phone follows its live view
   (`page::Watches`), and the status goes out at most once a second (`page::Throttle`). The data's

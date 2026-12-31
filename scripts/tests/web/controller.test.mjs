@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { root } from "../../tools.mjs";
-import { ASK_AGAIN_MS, Page, STATUS_AGAIN_MS } from "../../../assets/web/page.js";
+import { ASK_AGAIN_MS, Page, STATUS_AGAIN_MS, readPicks } from "../../../assets/web/page.js";
 import { find, findAll, skeleton, tags } from "./fake-dom.mjs";
 
 const fixture = JSON.parse(
@@ -1978,4 +1978,39 @@ test("a dialog that can't be read for a while is read on, every 30 seconds at mo
   h.streams.at(-1).send({ ...h.live, state: "working" });
   assert.ok(last.done);
   assert.equal(h.p.lookTimer, null);
+});
+
+test("what was picked is kept on the phone for the next time", async () => {
+  const kept = { text: null };
+  const open = async () => {
+    const h = harness({ answers: paired() });
+    const picks = { read: () => kept.text, write: (text) => (kept.text = text) };
+    const p = new Page({ ...h.env, picks });
+    await p.start();
+    return p;
+  };
+  const first = await open();
+  assert.deepEqual([first.list.sort, first.list.states.size, first.alerts], ["list", 0, true]);
+  assert.equal(kept.text, null, "nothing picked, nothing kept");
+  first.clicked({ target: { dataset: { filter: "done" } } });
+  first.clicked({ target: { dataset: { filter: "working" } } });
+  first.clicked({ target: { dataset: { sort: "cache" } } });
+  assert.equal(kept.text, '{"states":["done","working"],"sort":"cache","alerts":true}');
+  const again = await open();
+  assert.deepEqual([[...again.list.states], again.list.sort], [["done", "working"], "cache"]);
+  again.clicked({ target: { dataset: { filter: "all" } } });
+  assert.equal((await open()).list.states.size, 0);
+  // Of another version, or damaged: what isn't known is left out.
+  const read = (text) => {
+    const { list, alerts } = readPicks(text);
+    return [[...list.states], list.sort, alerts];
+  };
+  assert.deepEqual(read('{"states":["x","idle",7],"sort":"name","alerts":false}'), [
+    ["idle"],
+    "list",
+    false,
+  ]);
+  for (const text of [undefined, "", "{", "7", "null", '{"states":"done"}']) {
+    assert.deepEqual(read(text), [[], "list", true]);
+  }
 });

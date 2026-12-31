@@ -90,9 +90,9 @@ pub struct Session {
     /// Subagents running, and background work it waits for.
     pub agents: usize,
     pub watching: Option<String>,
-    /// When its prompt cache expires (unix seconds; Claude Code's sessions).
+    /// When its prompt cache expires (unix seconds; Claude Code's and Codex's sessions).
     pub cache_until: Option<i64>,
-    /// It has a live view on the page (a Claude Code session, its transcript read).
+    /// It has a live view on the page (a Claude Code or Codex session, its transcript read).
     pub live: bool,
     /// A phone may send it text: it runs in a terminal on this PC, and sending is on.
     pub terminal: bool,
