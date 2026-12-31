@@ -521,7 +521,8 @@ pub(super) fn render<'a>(
             }
         }
         page::ABOUT => {
-            const H: f32 = ABOUT_CARD_H;
+            // One card more while another copy starts with Windows: lower, so the note still fits.
+            let h = if m.installed_dir.is_some() { ABOUT_CARD_H - 8.0 } else { ABOUT_CARD_H };
             let version = crate::app::VERSION;
             // "Version … is out" (blue), or how the check went.
             l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
@@ -537,7 +538,7 @@ pub(super) fn render<'a>(
                 }
             }
             options.push(("Check now".to_string(), Action::CheckNow, false));
-            y += l.buttons_card_h(y, H, &format!("Trayward {version}"), &desc, &options)?;
+            y += l.buttons_card_h(y, h, &format!("Trayward {version}"), &desc, &options)?;
             let title = "Check for updates";
             y += if m.update_offered {
                 let choice = |label: &str, check: bool, install: bool| {
@@ -546,33 +547,42 @@ pub(super) fn render<'a>(
                 };
                 let options =
                     [choice("Off", false, false), choice("Tell me", true, false), choice("Install", true, true)];
-                l.choice_card_h(y, H, title, "Once a day, on GitHub", &options)?
+                l.choice_card_h(y, h, title, "Once a day, on GitHub", &options)?
             } else {
                 // Installed by something else, say: why it only tells.
                 let desc = "Once a day, asks GitHub for the newest release";
                 let desc = m.update_why_not.as_ref().map_or(t(desc).to_string(), |why| format!("{} · {why}", t(desc)));
-                l.toggle_card_h(y, H, title, &desc, p.update_check, Action::UpdateCheck)?
+                l.toggle_card_h(y, h, title, &desc, p.update_check, Action::UpdateCheck)?
             };
             // The exe's folder (a long one shows in full on hover); Open selects the exe in it.
             let options = [("Open".to_string(), Action::ShowExe, false)];
-            y += l.buttons_card_h(y, H, "Location", &m.exe_dir, &options)?;
-            y += log_card(&mut l, y, H, m)?;
+            y += l.buttons_card_h(y, h, "Location", &m.exe_dir, &options)?;
+            // Another copy starts with Windows: this one is a build or a download that's tried out.
+            if let Some(dir) = &m.installed_dir {
+                let options = [
+                    ("Switch".to_string(), Action::SwitchCopy, true),
+                    ("Open".to_string(), Action::ShowInstalled, false),
+                ];
+                y += l.buttons_card_h(y, h, "Starts with Windows", dir, &options)?;
+            }
+            y += log_card(&mut l, y, h, m)?;
             let repo = crate::update::REPO_URL;
             let options = [("Open".to_string(), Action::Open(AUTHOR_URL.into()), false)];
-            y += l.buttons_card_h(y, H, &crate::i18n::f("Made by {0}", &[&AUTHOR]), "github.com/TheDelta", &options)?;
+            y += l.buttons_card_h(y, h, &crate::i18n::f("Made by {0}", &[&AUTHOR]), "github.com/TheDelta", &options)?;
             let options = [
                 ("Open".to_string(), Action::Open(repo.into()), false),
                 ("Report a problem".to_string(), Action::Open(format!("{repo}/issues/new/choose")), false),
                 // The licenses of the crates this version is built from, with its release.
                 ("Licenses".to_string(), Action::Open(crate::update::licenses_url(crate::app::VERSION)), false),
             ];
-            y += l.buttons_card_h(y, H, "Source code", "On GitHub · MIT license", &options)?;
+            y += l.buttons_card_h(y, h, "Source code", "On GitHub · MIT license", &options)?;
             let note = l.g.wrapped(
                 t("Trayward is an independent project: not made by, affiliated with or endorsed by Anthropic, OpenAI, GitHub, Microsoft, GitLab or anyone else whose products it works with. Claude, Codex, Copilot and all other names and logos are trademarks of their owners."),
                 12.0,
                 NORMAL,
                 WIDTH - x - PAD - 8.0,
             )?;
+            debug_assert!(y + 8.0 + note.height <= HEIGHT, "the note is cut off");
             if let Some(c) = c {
                 c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
             }
@@ -1769,6 +1779,7 @@ mod tests {
         let variants: Vec<(usize, Model)> = vec![
             // General and Taskbar.
             (page::GENERAL, Model { autostart: false, interval: 600, ..model() }),
+            (page::ABOUT, Model { installed_dir: Some(r"C:\Tools\Trayward".into()), ..model() }),
             (page::TASKBAR, Model { place: settings::Place::Widgets, widgets_button: false, ..model() }),
             (page::TASKBAR, Model { place: settings::Place::Widgets, widgets_button: true, ..model() }),
             // Not all of it fits onto the Widgets button: said on both pages.

@@ -51,7 +51,7 @@ mod web;
 
 pub use actions::open_url;
 use procs::needs_uia;
-pub use procs::{control_windows, run, single_instance};
+pub use procs::{control_windows, run, single_instance, start_next, switch_to_installed};
 use views::StatsJob;
 
 /// Class of the hidden control window; hook processes find the app by it.
@@ -477,6 +477,8 @@ struct App {
     claude_absent: bool,
     /// "Start with Windows", as of opening the settings or switching it there.
     autostart: bool,
+    /// The Trayward that starts with Windows, when that's another copy than this one.
+    installed: Option<std::path::PathBuf>,
     /// Writes the state file.
     writer: store::Writer,
     /// Merge and pull requests, while switched on.
@@ -1147,6 +1149,7 @@ impl App {
             }
             Event::AutostartChanged(on) => {
                 self.autostart = on;
+                self.installed = settings::installed_copy();
                 self.refresh_views();
             }
             Event::Web(report) => self.on_web(*report),
