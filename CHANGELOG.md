@@ -32,6 +32,46 @@ release's notes on GitHub are its section here.
     🔒 Security, 📚 Documentation, 📦 Dependencies, 🧰 Maintenance.
 -->
 
+## [0.6.0] - 2026-12-31
+
+### 🚀 Features
+
+- **settings:** Install updates from the settings, signed and checked by [@TheDelta](https://github.com/TheDelta) in [#255](https://github.com/TheDelta/Trayward/pull/255)
+- **release:** The public keys that updates are signed with by [@TheDelta](https://github.com/TheDelta) in [#259](https://github.com/TheDelta/Trayward/pull/259)
+- **settings:** Only one copy of the CI add-on runs at a time by [@TheDelta](https://github.com/TheDelta) in [#260](https://github.com/TheDelta/Trayward/pull/260)
+- **settings:** Run the CI add-on with Trayward, only the signed one by [@TheDelta](https://github.com/TheDelta) in [#261](https://github.com/TheDelta/Trayward/pull/261)
+- **release:** The CI add-on is signed too, and updated with Trayward by [@TheDelta](https://github.com/TheDelta) in [#263](https://github.com/TheDelta/Trayward/pull/263)
+- **flyout:** Sections collapse to one line, and a wide view with the sessions beside the rest by [@TheDelta](https://github.com/TheDelta) in [#265](https://github.com/TheDelta/Trayward/pull/265)
+- **flyout:** Clearer buttons at the top, a calmer hover and space between sessions by [@TheDelta](https://github.com/TheDelta) in [#266](https://github.com/TheDelta/Trayward/pull/266)
+
+### 🐛 Fixes
+
+- **settings:** The empty list of update keys passes the oldest Clippy by [@TheDelta](https://github.com/TheDelta) in [#255](https://github.com/TheDelta/Trayward/pull/255)
+- **widget:** System monitor values stay on a busy PC, grey once they are old by [@TheDelta](https://github.com/TheDelta) in [#257](https://github.com/TheDelta/Trayward/pull/257)
+- **flyout:** A collapsed CI server says how many are pending and running by [@TheDelta](https://github.com/TheDelta) in [#265](https://github.com/TheDelta/Trayward/pull/265)
+- **sessions:** Show how Codex sessions really stand, and switch to them on a click by [@TheDelta](https://github.com/TheDelta) in [#267](https://github.com/TheDelta/Trayward/pull/267)
+
+### 📚 Documentation
+
+- Answers ready for the OpenSSF Best Practices badge by [@TheDelta](https://github.com/TheDelta) in [#254](https://github.com/TheDelta/Trayward/pull/254)
+
+### 📦 Dependencies
+
+- Update field-offset to 0.3.8, which fixes a use after free by [@TheDelta](https://github.com/TheDelta) in [#258](https://github.com/TheDelta/Trayward/pull/258)
+- Bump js-yaml from 4.3.2 to 4.3.3 by [@dependabot](https://github.com/apps/dependabot) in [#264](https://github.com/TheDelta/Trayward/pull/264)
+
+### 🧰 Maintenance
+
+- **release:** Sign each release's update once there's a key by [@TheDelta](https://github.com/TheDelta) in [#253](https://github.com/TheDelta/Trayward/pull/253)
+- **settings:** The update helper's test runs on made-up time by [@TheDelta](https://github.com/TheDelta) in [#255](https://github.com/TheDelta/Trayward/pull/255)
+- **settings:** The pipe to the update helper is kept in a static by [@TheDelta](https://github.com/TheDelta) in [#255](https://github.com/TheDelta/Trayward/pull/255)
+- **web:** The stream's test no longer waits for a heartbeat by [@TheDelta](https://github.com/TheDelta) in [#260](https://github.com/TheDelta/Trayward/pull/260)
+- **sessions:** Split the Codex reader's pass by [@TheDelta](https://github.com/TheDelta) in [#267](https://github.com/TheDelta/Trayward/pull/267)
+- Split two functions SonarQube found too complex by [@TheDelta](https://github.com/TheDelta) in [#269](https://github.com/TheDelta/Trayward/pull/269)
+- **web:** Split how the page sets an element's properties by [@TheDelta](https://github.com/TheDelta) in [#269](https://github.com/TheDelta/Trayward/pull/269)
+- **sessions:** Split how VS Code's terminals are looked through by [@TheDelta](https://github.com/TheDelta) in [#269](https://github.com/TheDelta/Trayward/pull/269)
+- **sessions:** A terminal found twice counts once by [@TheDelta](https://github.com/TheDelta) in [#270](https://github.com/TheDelta/Trayward/pull/270)
+
 ## [0.5.0] - 2026-12-27
 
 ### 🚀 Features
@@ -556,7 +596,8 @@ and OpenSSF Scorecard, and the exe built by GitHub Actions with a provenance att
 - **Demo mode** (`--demo`): made-up sessions, usage and statistics, for screenshots
   and trying it out, as a Max or an Ultra plan.
 
-[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/TheDelta/Trayward/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/TheDelta/Trayward/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/TheDelta/Trayward/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/TheDelta/Trayward/compare/v0.2.1...v0.3.0
