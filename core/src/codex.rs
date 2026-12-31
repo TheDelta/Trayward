@@ -193,23 +193,7 @@ impl Reader {
         self.looked.retain(|p, _| files.iter().any(|(f, _, _)| f == p));
         let mut snap = Snapshot::default();
         for (path, len, mtime) in files {
-            let parsed = match self.cache.get(&path) {
-                Some((l, m, p)) if *l == len && *m == mtime => p.clone(),
-                before => {
-                    let first = before.is_none();
-                    let mut p = parse_file(&path, len);
-                    if let Some((_, _, before)) = before.filter(|(l, _, _)| *l <= len) {
-                        p = p.or(before);
-                    }
-                    // Further back than the end that's read: once, then it's remembered.
-                    if p.turn_started.is_none() && (p.turn == Some(true) || p.turn.is_none() && first) {
-                        let far = last_turn(&path, len);
-                        (p.turn, p.turn_started) = (p.turn.or(far.turn), far.turn_started);
-                    }
-                    self.cache.insert(path.clone(), (len, mtime, p.clone()));
-                    p
-                }
-            };
+            let parsed = self.parsed(&path, len, mtime);
             if let Some((at, limits, plan)) = &parsed.limits {
                 if snap.limits.is_none_or(|l| l.at < *at) {
                     snap.limits = Some(Limits { at: *at, ..*limits });
@@ -232,6 +216,27 @@ impl Reader {
 }
 
 impl Reader {
+    /// What the session file `path` says (`len` long, changed at `mtime`): read again only when
+    /// it changed.
+    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Parsed {
+        let before = self.cache.get(path);
+        if let Some((_, _, p)) = before.filter(|(l, m, _)| *l == len && *m == mtime) {
+            return p.clone();
+        }
+        let first = before.is_none();
+        let mut p = parse_file(path, len);
+        if let Some((_, _, before)) = before.filter(|(l, _, _)| *l <= len) {
+            p = p.or(before);
+        }
+        // Further back than the end that's read: once, then it's remembered.
+        if p.turn_started.is_none() && (p.turn == Some(true) || p.turn.is_none() && first) {
+            let far = last_turn(path, len);
+            (p.turn, p.turn_started) = (p.turn.or(far.turn), far.turn_started);
+        }
+        self.cache.insert(path.to_path_buf(), (len, mtime, p.clone()));
+        p
+    }
+
     /// Whether no process has the session file `path` (changed at `mtime`) open any more.
     fn closed(&mut self, path: &Path, mtime: i64, now: i64, users: impl Fn(&Path) -> Option<Vec<u32>>) -> bool {
         if let Some((m, at, gone)) = self.looked.get(path) {
