@@ -714,13 +714,22 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   5-hour one) and `resets_at` (older versions: `resets_in_seconds` after the record). The plan comes
   from `plan_type`. They're as of the last time Codex was used; once a window's reset time has
   passed, it counts as unused.
-- **Sessions:** files changed within a day. Written to in the last 15 seconds: working. A tool
-  call without a result for 20 seconds: needs you (Codex doesn't record that it waits for an
-  approval, so this is a guess). A reply after the last prompt: done, idle after an hour.
+- **Sessions:** files changed within a day. Codex records when a turn starts and ends
+  (`task_started`, `task_complete`, `turn_aborted`): working in between, however long a command
+  takes, then done, and idle after an hour. A turn that's quiet while no process has the file open
+  any more ended with its Codex. Older versions don't record turns: written to in the last 15
+  seconds or a tool at work counts as working, a reply after the last prompt as done.
+- **Never "needs you":** Codex doesn't record that it waits for an approval, and Trayward doesn't
+  guess it: a command that takes long looks the same.
+- **Codex's helpers** (its automatic reviewer, subagents) have files of their own that name the
+  session they work for (`parent_thread_id`). They aren't listed as sessions; their limits count.
 - **In the taskbar:** a second block with Codex's limits, each block with a small mark (✻ Claude,
   ⬡ Codex; plain symbols, not logos). Settings → Providers picks All, Claude or Codex.
 
-Codex sessions can't be switched to: their files don't say which terminal runs them.
+**Switching to a session:** its files don't say which terminal runs it, but Codex keeps the session's
+file and its lock (`thread-writer-locks/<id>.lock`) open while it does. Windows names the process that
+has them open (the Restart Manager, only asked), and from there it's the same as for a Claude Code
+session in a terminal. A session no Codex has open can't be switched to.
 
 ## Copilot
 

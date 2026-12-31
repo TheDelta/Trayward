@@ -391,8 +391,8 @@ when it resets, as Claude Desktop shows it. The tooltip has a "Fable" row, and M
 
 OpenAI's Codex CLI: its 5-hour and weekly limits next to Claude's, and its sessions in the same
 list. On by default; it shows nothing until Codex is used on this PC (`~/.codex`). Trayward reads
-Codex's own files: no sign-in, no network. Codex's limits are as of its last use, and its sessions
-can't be switched to. Details: [Codex](how-it-works.md#codex).
+Codex's own files: no sign-in, no network. Codex's limits are as of its last use. A click on
+a session switches to its terminal while Codex has it open. Details: [Codex](how-it-works.md#codex).
 
 ### In the taskbar
 

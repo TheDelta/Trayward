@@ -56,7 +56,7 @@ pub use platform::library;
 #[cfg(target_os = "linux")]
 pub use platform::proxy;
 pub use platform::{
-    DirWatch, background_thread, cert, http, local_date, local_time, net, process_alive, process_ancestors,
+    DirWatch, background_thread, cert, file_users, http, local_date, local_time, net, process_alive, process_ancestors,
     process_environ, process_image, process_start_time, process_started, process_table, secret, system,
     system_language_is_german, tls, trim_heap, utc_offset, window_titles,
 };
@@ -719,5 +719,17 @@ mod tests {
         }
         assert_eq!(find_in("tw-tool", &mut [PathBuf::from("relative")].into_iter(), None), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file this process has open is found as its own; one nobody has open has no users.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn finds_who_has_a_file_open() {
+        let path = std::env::temp_dir().join(format!("trayward-users-{}.txt", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(file_users(&path).unwrap().contains(&std::process::id()));
+        drop(file);
+        assert!(!file_users(&path).unwrap().contains(&std::process::id()));
+        let _ = std::fs::remove_file(&path);
     }
 }
