@@ -56,9 +56,9 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         let (glyph, label) = if done { (CHECK, t("Copied")) } else { (COPY, t("Resume command")) };
         right -= ui.button(right, y + 2.0, glyph, label, Action::Copy(resume))? + 8.0;
     }
-    // The live view of a Claude Code session that runs (one the flyout lists), while that's
-    // on; other agents' have none.
-    if v.m.live && entry.is_some() && !d.kept && stats::Agent::of(&d.id) == stats::Agent::Claude {
+    // The live view of a session that runs (one the flyout lists), while that's on; Copilot's
+    // have none.
+    if v.m.live && entry.is_some() && !d.kept && stats::Agent::of(&d.id) != stats::Agent::Copilot {
         right -= ui.button(right, y + 2.0, EYE, t("Live view"), Action::Live(d.id.clone()))? + 8.0;
     }
     if let Some(dir) = d.transcript.parent().filter(|_| !d.kept) {

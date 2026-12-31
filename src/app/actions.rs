@@ -133,8 +133,8 @@ impl App {
         self.prefs.live_view && self.prefs.transcripts
     }
 
-    /// Opens the live view of the Claude Code session `id`, and has its transcript read
-    /// while it's open (Codex's and Copilot's sessions have none).
+    /// Opens the live view of the Claude Code or Codex session `id`, and has its transcript
+    /// read while it's open (Copilot's sessions have none).
     pub(super) fn open_live(&mut self, id: &str) {
         if !self.live_on() {
             return;
@@ -155,18 +155,22 @@ impl App {
         self.live_watch = Some(crate::live::watch(id.to_string(), find, post));
     }
 
-    /// Where the transcript of Claude Code session `id` is, looked for when asked (on a
+    /// Where the transcript of session `id` is, looked for when asked (on a
     /// live view's thread: a WSL distribution's folders take a while); `None` if there's
     /// no such session.
     pub(super) fn transcript_finder(
         &self,
         id: &str,
     ) -> Option<impl Fn() -> Option<std::path::PathBuf> + Send + 'static + use<>> {
-        let s = self.sessions.get(id)?;
-        let (cwd, distro) = (s.cwd.clone(), s.distro.clone());
+        let codex = self.codex.sessions.iter().any(|s| s.id == id);
+        let (cwd, distro) = match self.sessions.get(id) {
+            Some(s) => (s.cwd.clone(), s.distro.clone()),
+            None => codex.then(Default::default)?,
+        };
         let (config_dir, wsl) = (self.config_dir.clone(), self.prefs.wsl && !crate::demo::active());
         let session = id.to_string();
         Some(move || match &distro {
+            _ if codex => trayward_core::codex_stats::file_of(&session),
             None => crate::transcripts::find(&config_dir, &session, &cwd),
             Some(_) if wsl => {
                 crate::stats::locate(&super::stats_roots(config_dir.clone(), true), &session).map(|(_, path)| path)

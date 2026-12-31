@@ -222,6 +222,7 @@ fn posted(request: &Request, cx: &Context<'_>, device: &str) -> Response {
 
 /// A session's id as the agents make them: letters, digits, `-` and `_`, at most 64.
 pub fn session_id_ok(id: &str) -> bool {
+    let id = id.strip_prefix(crate::codex_stats::ID_PREFIX).unwrap_or(id);
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -864,7 +865,7 @@ mod tests {
             assert_eq!(said(&send(text)), (Status::BadRequest, json!({ "error": why })), "{text}");
         }
         assert_eq!(said(&send(&"a".repeat(1001))), (Status::BadRequest, json!({ "error": "long" })));
-        for bad in ["", "{}", r#"{"text":5}"#, "text"] {
+        for bad in ["", "codex:", "codex:codex:a", "copilot:a", "codex:../a", "{}", r#"{"text":5}"#, "text"] {
             assert_eq!(post(&f, "/api/live/s-1/send", &cookie, bad).status, Status::BadRequest, "{bad}");
         }
         // Sessions that can't take it: the next text may go at once.
@@ -1077,6 +1078,7 @@ mod tests {
         assert!(
             session_id_ok("0b5c3f6e-1234-4abc-9def-0123456789ab")
                 && session_id_ok("a_b")
+                && session_id_ok("codex:0199a1b2-c3d4")
                 && session_id_ok(&"a".repeat(64))
         );
         for bad in ["", "a/b", "a.b", "..", "a%2e", "ä", &"a".repeat(65)] {

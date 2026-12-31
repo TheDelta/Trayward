@@ -10,7 +10,7 @@ self.addEventListener("activate", (ev) => ev.waitUntil(self.clients.claim()));
 /** Where a notification about session `id` leads: its live view (an id as the agents make
  * them), else the status. */
 function target(id) {
-  return typeof id === "string" && /^[\w-]{1,64}$/.test(id) ? `/#live/${id}` : "/";
+  return typeof id === "string" && /^(codex:)?[\w-]{1,64}$/.test(id) ? `/#live/${id}` : "/";
 }
 
 /** Shows `url` in the page that's open, brought forward, else in a window of its own. Only a

@@ -79,6 +79,8 @@ pub struct Session {
     pub context_tokens: u64,
     /// Until when its prompt cache lasts at least (unix seconds; none known: Copilot's).
     pub cache_until: Option<i64>,
+    /// What it wrote last in this turn (its end, as long as a push takes; none known: Copilot's).
+    pub reply: Option<String>,
 }
 
 impl Session {
@@ -179,9 +181,18 @@ pub(crate) struct Parsed {
     last_request: Option<i64>,
     /// Requests go to another provider than OpenAI, whose caches nothing is known of.
     foreign: bool,
+    /// Its last words since the last prompt.
+    reply: Option<String>,
 }
 
 impl Parsed {
+    /// Keeps what the agent wrote, its end, cut as Markdown.
+    fn says(&mut self, text: Option<&str>) {
+        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
+            self.reply = Some(crate::markdown::cut(text, crate::push::REPLY_MAX));
+        }
+    }
+
     /// Keeps from `before`, an earlier reading of the same file, what this one didn't reach.
     fn or(mut self, before: &Parsed) -> Parsed {
         self.title = self.title.or_else(|| before.title.clone());
@@ -189,6 +200,9 @@ impl Parsed {
         self.limits = self.limits.or_else(|| before.limits.clone());
         self.last_prompt = self.last_prompt.or(before.last_prompt);
         self.turn = self.turn.or(before.turn);
+        if self.last_prompt.is_none() {
+            self.reply = self.reply.or_else(|| before.reply.clone());
+        }
         self.last_request = self.last_request.or(before.last_request);
         if before.turn == Some(true) {
             self.turn_started = self.turn_started.or(before.turn_started);
@@ -436,6 +450,7 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
             p.turn = Some(false);
             p.last_reply = Some(at);
             p.open_call = None;
+            p.says(payload["last_agent_message"].as_str());
         }
         (Some("event_msg"), Some("item_completed")) => {
             // Only while a turn runs, whose start may be further back than what's read.
@@ -447,6 +462,10 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
                     p.title = said.map(first_line).filter(|l| !l.is_empty());
                 }
                 p.last_prompt = Some(at);
+                p.reply = None;
+            } else if item["type"] == "AgentMessage" {
+                let said = item["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+                p.says(Some(&said.collect::<Vec<_>>().join("\n\n")));
             }
         }
         (Some("turn_context"), _) => {
@@ -461,8 +480,10 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
             }
             p.last_prompt = Some(at);
             p.open_call = None;
+            p.reply = None;
         }
         (Some("event_msg"), Some("agent_message")) => {
+            p.says(payload["message"].as_str());
             p.last_reply = Some(at);
             p.open_call = None;
         }
@@ -588,6 +609,7 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
         model: p.model.clone(),
         context_tokens: p.context_tokens,
         cache_until: p.last_request.filter(|_| !p.foreign).map(|at| at + CACHE_SECS),
+        reply: p.reply.clone(),
     })
 }
 
@@ -653,6 +675,28 @@ mod tests {
 
     /// Without `CODEX_HOME`, Codex's folder is `.codex` in the home folder, and only
     /// when Codex was used there.
+    #[test]
+    fn keeps_the_last_reply_of_the_turn() {
+        let mut p = Parsed::default();
+        let mut event = |payload: &str| {
+            parse_line(&mut p, &format!(r#"{{"type":"event_msg","payload":{payload}}}"#), false);
+            p.reply.clone()
+        };
+        assert_eq!(event(r#"{"type":"agent_message","message":" Older "}"#).as_deref(), Some("Older"));
+        let item = |kind: &str, text: &str| {
+            format!(r#"{{"type":"item_completed","item":{{"type":"{kind}","content":[{{"text":"{text}"}}]}}}}"#)
+        };
+        assert_eq!(event(&item("UserMessage", "Go on")), None, "nothing said in this turn yet");
+        assert_eq!(event(&item("AgentMessage", "Looking.")).as_deref(), Some("Looking."));
+        assert_eq!(event(r#"{"type":"task_complete"}"#).as_deref(), Some("Looking."));
+        assert_eq!(event(r#"{"type":"task_complete","last_agent_message":"Done."}"#).as_deref(), Some("Done."));
+        assert_eq!(event(r#"{"type":"user_message","message":"Next"}"#), None);
+        // Read on from where the part before ended: its words stay until the next prompt.
+        let before = Parsed { reply: Some("Done.".into()), ..Parsed::default() };
+        assert_eq!(Parsed::default().or(&before).reply.as_deref(), Some("Done."));
+        assert_eq!(Parsed { last_prompt: Some(1), ..Parsed::default() }.or(&before).reply, None);
+    }
+
     #[test]
     fn looks_in_the_home_folder() {
         if std::env::var_os("CODEX_HOME").is_none() {

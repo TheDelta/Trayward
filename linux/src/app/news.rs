@@ -29,8 +29,8 @@ impl App {
                 body: s.title.clone(),
                 status,
                 name: Some(format!("{name} · {}", s.project())),
-                // Their readers don't keep what the agent wrote: no reply goes along.
                 reply_of: None,
+                reply: s.reply.clone(),
             })
             .collect();
         self.tell(conn, news);
@@ -56,7 +56,12 @@ impl App {
             told = true;
             let event = if n.status == Status::NeedsInput { "needs_you" } else { "done" };
             self.mqtt.event(event, n.name.as_deref(), &n.headline);
-            self.push_away(&n.headline, away::Kind::of(n.status), n.reply_of.as_deref());
+            let words = match (&n.reply, &n.reply_of) {
+                (Some(reply), _) => away::Words::Read(reply),
+                (None, Some(id)) => away::Words::Of(id),
+                (None, None) => away::Words::None,
+            };
+            self.push_away(&n.headline, away::Kind::of(n.status), words);
         }
     }
 
@@ -103,13 +108,12 @@ impl App {
             (None, Some((s, provider))) => (format!("{} · {}", provider.name(), s.project()), s.title.clone()),
             (None, None) => return,
         };
-        // Only a Claude Code session's last reply is known to the phone's push.
-        let (id, replies) = (id.to_string(), own.is_some());
+        let id = id.to_string();
         let headline = sessions::cache_headline(&name, expires, now());
         self.cache_warned.insert(id.clone(), expires);
         let sound = self.sound(Kind::Cache);
         self.notify(conn, Popup::new(headline.clone(), about, sound).dot(Dot::Urgent).click(Action::Open(id.clone())));
-        self.push_away(&headline, away::Kind::Cache, replies.then_some(id.as_str()));
+        self.push_away(&headline, away::Kind::Cache, away::Words::None);
     }
 
     /// Says which sessions came to need the user or got done since `before` ([`App::tell`]);
@@ -130,6 +134,7 @@ impl App {
                 status,
                 name: Some(s.display_name()),
                 reply_of: Some(s.id.clone()),
+                reply: None,
             })
             .collect();
         self.tell(conn, news);
@@ -137,9 +142,9 @@ impl App {
 
     /// Away mode: while nobody has used the PC for the chosen time, a session that needs
     /// the user goes to their phone too, and one that's done when the settings say so (the
-    /// core's rules). `session`: the session whose last reply goes along when that's on; such
-    /// a push waits until its transcript has been read past the change (`send_away`).
-    pub(super) fn push_away(&mut self, text: &str, kind: away::Kind, session: Option<&str>) {
+    /// core's rules). `words`: the last reply, which goes along when that's on; for Claude Code's
+    /// the push waits until the transcript has been read past the change (`send_away`).
+    pub(super) fn push_away(&mut self, text: &str, kind: away::Kind, words: away::Words) {
         let settings = self.prefs.away();
         // (How long it's been idle comes from the idle watch's thread: nothing waits here.)
         if !settings.on
@@ -151,9 +156,11 @@ impl App {
         let Some(config) = self.push.clone() else { return };
         let line = kind.text(text);
         let priority = self.prefs.priorities.get(config.service(), kind);
-        match session.filter(|_| self.prefs.away_reply && kind.with_reply()) {
-            None => send_push(config, line, None, priority),
-            Some(id) => {
+        let words = if self.prefs.away_reply && kind.with_reply() { words } else { away::Words::None };
+        match words {
+            away::Words::None => send_push(config, line, None, priority),
+            away::Words::Read(reply) => send_push(config, line, Some(reply.to_string()), priority),
+            away::Words::Of(id) => {
                 let after_ms = self.read_at.unwrap_or_else(os::now_ms);
                 self.away.add(away::Push { config, line, priority, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {

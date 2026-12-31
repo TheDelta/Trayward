@@ -211,7 +211,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   vscode.rs, vscode_state.rs  VS Code windows (which one holds a session, its name), archived sessions
   transcripts.rs     incremental transcript reading (title, model, tokens, agents, watchers)
   jsonl.rs           append-only JSON-lines files, read as they grow (transcripts, Copilot's events)
-  live.rs            the live view's feed of one transcript, and the thread that reads it while it's open
+  live.rs            the live view's feed of one transcript, and the thread that reads it while it's open;
+                     live/codex.rs: the same feed from a Codex session's file
   log.rs             the log file (trayward.log): levels, each run's start and end, panics, nothing private in it
   rich.rs            Markdown for the live view: pulldown-cmark's events into blocks and styled spans; images
                      as alt text, HTML as text, links shown and never opened

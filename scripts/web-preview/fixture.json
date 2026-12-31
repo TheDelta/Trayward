@@ -132,7 +132,7 @@
         "urgent": false,
         "agents": 0,
         "watching": null,
-        "live": false,
+        "live": true,
         "terminal": false
       },
       {
@@ -247,7 +247,6 @@
       "send_sent": "Sent: it shows here once the session takes it.",
       "send_in_use": "Someone is using the PC: nothing was typed. Try again in a moment.",
       "send_draft": "The session's input line on the PC holds text already: nothing was typed.",
-      "send_unseen": "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
       "send_unsent": "Typed, but not sent: it waits in the input line on the PC.",
       "send_pin_again": "The PIN again, please: it's asked every 10 minutes.",
       "send_pin_how": "The PIN you set on the PC (Settings → Web companion) lets this phone send and answer.",
@@ -257,7 +256,6 @@
       "send_busy": "It's working: send when it's done.",
       "send_waits": "It waits for you on the PC.",
       "send_elsewhere": "This session doesn't run in a terminal on the PC.",
-      "send_not_here": "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
       "send_gone": "The session has ended.",
       "send_soon": "Wait {0}, then send again.",
       "send_empty": "Nothing to send.",
@@ -265,7 +263,6 @@
       "send_command": "Start with a letter, a digit, a quote or a bracket: other signs are Claude Code's commands.",
       "send_failed": "Couldn't send: try again.",
       "stop_how": "It works on a turn. Stop presses Esc in its terminal on the PC, as you would there.",
-      "send_unreachable": "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can.",
       "notify_allow": "Allow notifications",
       "notify_needs_you": "{0} needs you",
       "alerts_on": "🔔 Alerts on",
@@ -281,7 +278,10 @@
       "answer_type": "Answer",
       "answer_changed": "The dialog on the PC changed: here's the one it shows now.",
       "answer_permission": "Permission: the session wants to do this",
-      "answer_question": "The session asks you (a question, not a permission)"
+      "answer_question": "The session asks you (a question, not a permission)",
+      "send_unseen": "Claude Code's input line isn't showing in the session's terminal (a question or menu in its place?): nothing was typed. Windows in front of the terminal don't matter.",
+      "send_not_here": "Sending and answering from here work only for Claude Code in a terminal: Windows Terminal, a console window or VS Code's, also for WSL; in VS Code's WSL window only inside tmux. Not for VS Code's Claude Code extension, Codex or Copilot.",
+      "send_unreachable": "Its terminal can't be reached from here: it's in VS Code's WSL window, which Windows doesn't show as a terminal. Started in tmux there (see the help), or in Windows Terminal or a console window, it can."
     }
   },
   "live": {

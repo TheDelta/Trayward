@@ -342,7 +342,7 @@ automation:
 - Opened with the eye on a session's row in the flyout, or **Live view** on its page in
   the statistics window. Read from the session's transcript, a second or so behind.
 - Switch it on in Settings → **Extensions** → **Live view** (it needs **Session details**
-  on). Codex and Copilot sessions have none.
+  on). Codex's sessions have one too, Copilot's have none.
 
 ### Web companion (experimental)
 
@@ -364,7 +364,7 @@ automation:
 </p>
 
 - A page on your local network for the phones you pair with it: your limits and sessions as the
-  flyout shows them, what a session waits for, and a Claude Code session's live view (prompts,
+  flyout shows them, what a session waits for, and a Claude Code or Codex session's live view (prompts,
   formatted replies, tool calls), updating by itself. In your phone's browser, light or dark, in
   Trayward's language; nothing to install but Trayward's certificate.
 - Trayward listens only on this PC's addresses on **private** networks (never on a public one, like

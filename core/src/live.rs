@@ -1,4 +1,4 @@
-//! The live view of one Claude Code session: what its agent writes and what it waits
+//! The live view of one session (Claude Code's; Codex's: `live/codex.rs`): what its agent writes and what it waits
 //! for, from its transcript as it grows. A [`Feed`] turns the transcript's lines into a
 //! short list of entries: the user's prompts, the agent's replies, its tool calls (each
 //! with a one-line summary) and their results. [`watch`] reads the one transcript on a
@@ -7,6 +7,8 @@
 //! The transcript's format is internal to Claude Code: what isn't understood is skipped.
 //! Subagents' lines (sidechains) are left out, lines written again count once, and every
 //! text is cut short: the feed is something to look at, not a copy of the transcript.
+
+mod codex;
 
 use crate::jsonl::{Outcome as ReadOutcome, Tail};
 use crate::os::DirWatch;
@@ -369,6 +371,11 @@ impl Feed {
     }
 }
 
+/// Whether `id` can be the id of a session with a live view: it becomes part of a file's name.
+pub fn valid_id(id: &str) -> bool {
+    crate::hook::valid_session_id(id.strip_prefix(crate::codex_stats::ID_PREFIX).unwrap_or(id))
+}
+
 /// How the transcript stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Found {
@@ -480,12 +487,13 @@ impl Reader {
                     self.feed.starts_late();
                 }
             }
+            let codex = self.id.starts_with(crate::codex_stats::ID_PREFIX);
             let Reader { tail, feed, skip_first, .. } = self;
             let outcome = tail.read(path, Some(CHUNK), |line| {
                 if std::mem::take(skip_first) {
                     return;
                 }
-                feed.line(line);
+                if codex { feed.codex_line(line) } else { feed.line(line) }
             });
             match outcome {
                 // Written anew: from its end again.
@@ -875,6 +883,18 @@ mod tests {
     }
 
     /// The thread: posts the feed, then what's added; ends once its Watch is dropped.
+    #[test]
+    fn a_codex_session_is_read_as_one() {
+        assert!(valid_id("codex:0199-a") && valid_id("demo_1") && !valid_id("codex:../a") && !valid_id("copilot:a"));
+        let dir = temp("codex");
+        let path = dir.join("rollout-a.jsonl");
+        std::fs::write(&path, "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Hi\"}}\n")
+            .unwrap();
+        let read = |id: &str| Reader::new(id.into()).pass(&|| Some(path.clone())).unwrap().entries.len();
+        assert_eq!((read("codex:a"), read("a")), (1, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_thread_posts_until_it_is_dropped() {
         use std::sync::mpsc;

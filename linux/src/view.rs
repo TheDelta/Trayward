@@ -911,7 +911,7 @@ mod tests {
             Entry::Submenu(label, entries) if label == "Live view" => Some(entries.clone()),
             _ => None,
         });
-        // Claude Code's sessions only: the others have no live view.
+        // Only those with a live view.
         assert_eq!(live, Some(vec![Entry::Action("shop · Fix the login".into(), Action::Live("id-shop".into()))]));
         // Without the windows' program there's no live view to open.
         let without = build(&State { rows: &rows, windows: false, ..empty() });

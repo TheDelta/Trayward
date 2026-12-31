@@ -43,7 +43,7 @@ pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, te
         urgent: row.urgent,
         agents: row.agents,
         watching: row.watching.clone(),
-        live: live && provider == Provider::Claude,
+        live: live && provider != Provider::Copilot,
         terminal: terminal && live && provider == Provider::Claude,
     }
 }
@@ -121,7 +121,8 @@ mod tests {
         let works = session(&row("b", State::Working, None), Some("old".into()), false, false);
         assert_eq!((works.waiting, works.live), (None, false));
         let codex = session(&row("c", State::Idle, Some(Provider::Codex)), None, true, false);
-        assert_eq!((codex.provider, codex.live), (Provider::Codex, false), "no live view of Codex");
+        assert_eq!((codex.provider, codex.live), (Provider::Codex, true));
+        assert!(!codex.terminal, "nothing is typed into Codex");
         assert_eq!(
             session(&row("d", State::Done, Some(Provider::Copilot)), None, true, false).provider,
             Provider::Copilot

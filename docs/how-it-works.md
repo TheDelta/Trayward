@@ -609,7 +609,7 @@ seconds. While the timer is off, nothing is run: git and GnuPG are only looked f
 
 ## Live view
 
-The live view (an extension, off by default) shows what one Claude Code session's agent writes, as
+The live view (an extension, off by default) shows what one session's agent writes, as
 it writes it. Its entries come from the session's transcript, the same file the session details
 read, by `core/src/live.rs`:
 
@@ -631,6 +631,14 @@ lines of 500 characters each. The feed keeps the last 300 entries, and fewer whe
 together pass 1 MB (the oldest go first): it's sent whole to a phone each time it changes. The PC's
 window shows a call in short (one line of its summary, two of its result; Copy takes it whole), the
 phone folds a long one to three lines with **Show it all**.
+
+**A Codex session's** entries come from its file (`core/src/live/codex.rs`), with the same limits. In
+newer files each step is an `item_completed`: `UserMessage` and `AgentMessage` are prompts and replies,
+`CommandExecution`, `FileChange` (an entry per file), `McpToolCall`, `WebSearch` and the like tool calls
+with their results. Items come only once a step is done, so what runs right now is the model's own call
+(`function_call`, `custom_tool_call`), whose place its first item takes. In older files prompts and
+replies are events, and the calls' own outputs are the results. Codex's dialogs aren't read: they're
+answered in its terminal.
 
 **Answering from the window:** while the session waits for you and runs in a terminal (an
 interactive Claude Code, on Windows or in WSL), the app reads the dialog its terminal shows as the web
@@ -947,7 +955,7 @@ monitor or the desktop's screensaver interface and the push service in the Secre
   thinking, a subagent's lines (`isSidechain`), Claude Code's own `<synthetic>` notes, or an earlier
   message written again. A message with tool calls only keeps the text before it (it says what the
   call is for); the user's next prompt clears it (a new turn). It's kept in memory only
-  (`Stats::last_reply`, never in the state file), its end, about 8,000 characters
+  (`Stats::last_reply`, never in the state file; for a Codex session its last `AgentMessage` of the turn, `codex::Session::reply`), its end, about 8,000 characters
   (`push::REPLY_MAX`, `…` in front: the question or summary is at the end; agents often write more
   than 2,000). It's cut as Markdown (`markdown::cut`): a code block the cut falls into opens again
   after the `…`, so it stays code wherever it goes. A hook's event can come before the

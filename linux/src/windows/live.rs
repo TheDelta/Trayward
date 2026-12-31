@@ -71,7 +71,7 @@ pub fn window(app: &adw::Application, id: &str) -> adw::ApplicationWindow {
     content.append(&scroll);
     let (window, _toasts) = super::frame(app, t("Live view"), (760, 820), &header, &content, true);
     window.set_widget_name(&format!("live:{id}"));
-    if !trayward_core::hook::valid_session_id(id) {
+    if !live::valid_id(id) {
         buffer.set_text(t("That isn't a session's id."));
         return window;
     }
