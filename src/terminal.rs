@@ -916,19 +916,16 @@ fn shows(shown: &str, stem: &str) -> bool {
     rest.is_some_and(|r| r.chars().next().is_none_or(|c| c == ' ' || c == ','))
 }
 
-/// A terminal in VS Code: its window, the window's root, its own element, its number.
-type FoundTerminal = (HWND, IUIAutomationElement, IUIAutomationElement, u32);
+/// A terminal in VS Code: its window, its number, and its element `E` (with the window's root).
+type FoundTerminal<E> = (HWND, u32, E);
 
-/// Adds `new` to the terminals found. A terminal's text area and its entry in the list are one:
-/// the text area, if it has one.
-fn add_terminal(found: &mut Vec<FoundTerminal>, new: FoundTerminal) {
-    let Some(known) = found.iter_mut().find(|t| t.0 == new.0 && t.3 == new.3) else {
-        found.push(new);
-        return;
-    };
-    // SAFETY: a live UI Automation element, whose control type was cached with it.
-    if unsafe { new.2.CachedControlType() }.is_ok_and(|t| t == UIA_EditControlTypeId) {
-        known.2 = new.2;
+/// Adds `new` to the terminals found. A terminal's text area (`area`) and its entry in the list
+/// are one: the text area, if it has one.
+fn add_terminal<E>(found: &mut Vec<FoundTerminal<E>>, new: FoundTerminal<E>, area: bool) {
+    match found.iter_mut().find(|t| t.0 == new.0 && t.1 == new.1) {
+        Some(known) if area => *known = new,
+        Some(_) => {}
+        None => found.push(new),
     }
 }
 
@@ -966,7 +963,7 @@ fn find_in_vscode(
             let every = last || likely.is_empty();
             let windows = if every { &all } else { &likely };
             // Those with the session's own title, one entry for each terminal.
-            let mut same: Vec<FoundTerminal> = Vec::new();
+            let mut same: Vec<FoundTerminal<(IUIAutomationElement, IUIAutomationElement)>> = Vec::new();
             for (window, _) in windows.iter().cloned() {
                 if past_deadline(HELPER_START.get()) {
                     return Ok(None);
@@ -979,7 +976,8 @@ fn find_in_vscode(
                     let Ok(name) = e.CachedName().map(|n| n.display().to_string()) else { continue };
                     let Some(number) = terminal_number(&name, Some(marker)) else {
                         if let Some((number, _)) = terminal_name(&name).filter(|(_, t)| shows(t, own)) {
-                            add_terminal(&mut same, (window, root.clone(), e, number));
+                            let area = e.CachedControlType().is_ok_and(|t| t == UIA_EditControlTypeId);
+                            add_terminal(&mut same, (window, number, (root.clone(), e)), area);
                         }
                         continue;
                     };
@@ -990,7 +988,7 @@ fn find_in_vscode(
             }
             // The marker had its time to show.
             if every && start.elapsed() >= MARKER_SHOWS {
-                if let [(window, root, e, number)] = same.as_slice() {
+                if let [(window, number, (root, e))] = same.as_slice() {
                     bring_to_front(*window);
                     show_terminal(&automation, root, e, *number);
                     return Ok(Some((*window, *number)));
@@ -1742,6 +1740,22 @@ mod tests {
     }
 
     /// The text as key presses, each pressed and released; Enter on its own.
+    /// A terminal's text area and its entry in the list count once, whichever comes first.
+    #[test]
+    fn a_terminal_found_twice_is_one() {
+        let (one, other) = (HWND(0x10 as *mut _), HWND(0x20 as *mut _));
+        let mut found = Vec::new();
+        add_terminal(&mut found, (one, 5, "entry"), false);
+        add_terminal(&mut found, (one, 5, "area"), true);
+        assert_eq!(found, [(one, 5, "area")]);
+        add_terminal(&mut found, (one, 5, "entry"), false);
+        assert_eq!(found, [(one, 5, "area")]);
+        // The same number in another window, another number in the same one: others.
+        add_terminal(&mut found, (other, 5, "area"), true);
+        add_terminal(&mut found, (one, 6, "entry"), false);
+        assert_eq!(found.len(), 3);
+    }
+
     /// A title that moves (a spinner) is the same terminal's all along; another's isn't.
     #[test]
     fn knows_a_terminal_by_its_own_title() {
