@@ -12,6 +12,7 @@ pub mod away;
 pub mod chimes;
 pub mod codex;
 pub mod codex_ask;
+pub mod codex_heard;
 pub mod codex_stats;
 pub mod collector;
 pub mod copilot;

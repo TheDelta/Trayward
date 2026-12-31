@@ -47,6 +47,7 @@ impl Test {
             readers: Readers {
                 codex: flag(),
                 codex_ask: Default::default(),
+                codex_heard: Default::default(),
                 copilot: flag(),
                 quota: flag(),
                 poke: flag(),

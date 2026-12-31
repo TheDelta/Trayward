@@ -156,6 +156,7 @@ pub struct Model {
     /// How the GPG key timer's setup stands (none until it was looked at).
     pub gpg_check: Option<crate::gpg::Check>,
     pub tracking: tracking::State,
+    pub codex_hooks: tracking::codex::Hooks,
     /// Trayward runs as administrator: hooks of sessions that don't can't reach it.
     pub elevated: bool,
     pub autostart: bool,
@@ -383,6 +384,7 @@ pub enum Action {
     Fable,
     Codex,
     CodexAsk,
+    CodexHooks,
     /// Copilot: its sessions, and its monthly limit.
     Copilot(bool, bool),
     Shows(settings::Shown),
@@ -1053,6 +1055,7 @@ mod tests {
             forge_note: None,
             gpg_check: None,
             tracking: tracking::State::Outdated,
+            codex_hooks: tracking::codex::Hooks::default(),
             elevated: false,
             autostart: true,
             push_status: Some(Status::bad("Not sent: The server answered 404")),

@@ -736,8 +736,21 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   takes, then done, and idle after an hour. A turn that's quiet while no process has the file open
   any more ended with its Codex. Older versions don't record turns: written to in the last 15
   seconds or a tool at work counts as working, a reply after the last prompt as done.
-- **Never "needs you":** Codex doesn't record that it waits for an approval, and Trayward doesn't
-  guess it: a command that takes long looks the same.
+- **"Needs you" only with hooks:** Codex doesn't record that it waits for an approval, and Trayward
+  doesn't guess it: a command that takes long looks the same.
+- **Codex hooks** (off by default, `tracking/codex.rs`, `codex_heard.rs`): entries in
+  `~/.codex/hooks.json` that run `trayward.exe trayward-hook codex` for `UserPromptSubmit`,
+  `PermissionRequest`, `PostToolUse`, `Stop` and `Interrupt`. Codex hands the command to the session's
+  shell; a path with spaces goes through `cmd /d /c call "…"`, which cmd and PowerShell read the
+  same. The hook sends the session's id, the event and the time, never a prompt or a command, prints
+  nothing and exits 0. An event has the files read at once, which stay what counts:
+  - `PermissionRequest` shows "needs you" until a tool is through, the turn ends, or the file has a
+    later prompt or request to the model (5 seconds later: the request that asked says its tokens
+    around then). Codex runs this hook also when its own reviewer answers, so it counts only while
+    the session's `approvals_reviewer` isn't one.
+  - The others say a moment sooner what the file says too; after 30 seconds only the file counts.
+  - Codex runs a hook only once its user trusted it, kept with a hash in its `config.toml`
+    (`[hooks.state]`). Trayward only reads whether its hooks have one, to say what's missing.
 - **Codex's helpers** (its automatic reviewer, subagents) have files of their own that name the
   session they work for (`parent_thread_id`). They aren't listed as sessions; their limits count.
 - **Statistics** (`codex_stats.rs`): every session file, in `archived_sessions` too, read whole but
@@ -1962,6 +1975,7 @@ The core, in `core/src/`:
 | `live.rs`               | The live view's feed of one transcript, and the thread that reads it as it grows                                                                      |
 | `rich.rs`               | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)                                                                        |
 | `codex.rs`              | Codex: limits and sessions from its files                                                                                                             |
+| `codex_heard.rs`        | What Codex's hooks told, for the thread that reads its files                                                                                          |
 | `copilot.rs`            | Copilot: sessions from its files, the monthly limit through gh                                                                                        |
 | `mailbox.rs`            | The session mailbox (opt-in): finding and reading its folder                                                                                          |
 | `extensions.rs`         | The user's own extensions (opt-in): their JSON files, read when they change                                                                           |
@@ -1994,7 +2008,7 @@ The core, in `core/src/`:
 | `forecast.rs`           | Weekly budget per day, pace, simulated 5-hour limit                                                                                                   |
 | `refresh.rs`            | When to ask for the usage: back-off, Retry-After, the plan's checks, the rest                                                                         |
 | `hook.rs`               | The hook mode Claude Code runs (the app delivers its message)                                                                                         |
-| `tracking.rs`           | Adding and removing the hooks in Claude Code's settings                                                                                               |
+| `tracking.rs`           | Adding and removing the hooks in Claude Code's settings, and Codex's (`tracking/codex.rs`)                                                            |
 | `store.rs`              | Saved state (and moving it over from the app's earlier name)                                                                                          |
 | `welcome.rs`            | When the Welcome page shows, and the agents it finds                                                                                                  |
 | `timefmt.rs`            | Time formatting                                                                                                                                       |

@@ -15,6 +15,9 @@ use std::io::Read;
 /// settings.json are recognised.
 pub const ARG: &str = "trayward-hook";
 
+/// The word after [`ARG`] in Codex's hooks: whose event it is.
+pub const CODEX: &str = "codex";
+
 /// Largest message the app accepts.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -70,6 +73,9 @@ pub struct HookMessage {
     pub ide_pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
+    /// Another agent's event ([`CODEX`]); none for Claude Code's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// Where the hook runs: the Claude Code process and its environment.
@@ -82,6 +88,24 @@ pub struct Origin {
 }
 
 impl HookMessage {
+    /// Builds a message from a Codex hook's input: which session, what happened and when, and
+    /// nothing of what it's about.
+    pub fn from_codex(input: &Value, at_ms: i64) -> Option<HookMessage> {
+        let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
+        Some(HookMessage {
+            event: text("hook_event_name").filter(|e| !e.is_empty())?,
+            session_id: text("session_id").filter(|s| valid_session_id(s))?,
+            at_ms,
+            agent: Some(CODEX.into()),
+            ..HookMessage::default()
+        })
+    }
+
+    /// Whether it's an event of Codex's.
+    pub fn of_codex(&self) -> bool {
+        self.agent.as_deref() == Some(CODEX)
+    }
+
     /// Builds a message from Claude Code's hook input. `None` if it isn't one, or comes from
     /// a run without a user at it.
     pub fn from_input(input: &Value, origin: Origin, at_ms: i64) -> Option<HookMessage> {
@@ -110,6 +134,7 @@ impl HookMessage {
             claude_started: origin.claude_started,
             ide_pid: origin.ide_pid,
             entrypoint: origin.entrypoint,
+            agent: None,
             event,
             session_id,
             at_ms,
@@ -183,7 +208,12 @@ pub fn run(deliver: impl FnOnce(&[u8])) -> i32 {
     // end of stdin, which Claude Code may leave open.
     let input = std::io::stdin().take(MAX_INPUT);
     let Some(Ok(value)) = serde_json::Deserializer::from_reader(input).into_iter::<Value>().next() else { return 0 };
-    let Some(msg) = HookMessage::from_input(&value, origin(), os::now_ms()) else { return 0 };
+    let codex = std::env::args().nth(2).is_some_and(|a| a == CODEX);
+    let msg = match codex {
+        true => HookMessage::from_codex(&value, os::now_ms()),
+        false => HookMessage::from_input(&value, origin(), os::now_ms()),
+    };
+    let Some(msg) = msg else { return 0 };
     match serde_json::to_vec(&msg) {
         Ok(bytes) if bytes.len() <= MAX_MESSAGE => deliver(&bytes),
         _ => {}
@@ -195,6 +225,21 @@ pub fn run(deliver: impl FnOnce(&[u8])) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Of a Codex event only which session, what and when: no prompt, no command, no folder.
+    #[test]
+    fn takes_no_more_of_codex_than_it_needs() {
+        let input = json!({"hook_event_name": "PermissionRequest", "session_id": "0199-a", "cwd": "/p", "prompt": "x",
+            "tool_input": {"command": "secret"}, "agent_id": "b"});
+        let m = HookMessage::from_codex(&input, 7).unwrap();
+        assert!(m.of_codex());
+        let sent = serde_json::to_string(&m).unwrap();
+        assert_eq!(sent, r#"{"event":"PermissionRequest","session_id":"0199-a","cwd":"","at_ms":7,"agent":"codex"}"#);
+        assert!(HookMessage::from_codex(&json!({"hook_event_name": "Stop", "session_id": "../x"}), 0).is_none());
+        let claude =
+            HookMessage::from_input(&json!({"hook_event_name": "Stop", "session_id": "s"}), Origin::default(), 0);
+        assert!(!claude.unwrap().of_codex());
+    }
 
     #[test]
     fn builds_message_from_hook_input() {

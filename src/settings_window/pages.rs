@@ -14,7 +14,7 @@ use crate::push::Service;
 use crate::settings::{self, Bars, Taskbars};
 use crate::sound::Kind;
 use crate::theme;
-use crate::tracking;
+use crate::tracking::{self, codex::Hooks};
 use windows::core::Result;
 
 /// How many hosts the page of GitLab and GitHub lists: as many as fit on its card.
@@ -764,6 +764,7 @@ pub(super) fn render<'a>(
                     _ => "Asks OpenAI through Codex, with its login",
                 };
                 y += l.toggle_card_h(y, H, "Current Codex limits", desc, p.codex_ask, Action::CodexAsk)?;
+                y += codex_hooks_card(&mut l, y, H, m)?;
                 use settings::Shown;
                 let options = [
                     ("All".to_string(), Action::Shows(Shown::Both), p.taskbar_shows == Shown::Both),
@@ -956,6 +957,21 @@ pub(super) fn hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f3
         _ => "Instant feedback: session changes, agent counts",
     };
     l.toggle_card_h(y, h, "Claude Code hooks", desc, m.tracking == tracking::State::On, Action::Hooks)
+}
+
+/// The Codex hooks card (Providers), `h` high: the hooks, and what they still need.
+fn codex_hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    let desc = match m.codex_hooks {
+        Hooks { state: tracking::State::Outdated, .. } => Err("Needs repair: switch on to fix"),
+        Hooks { state: tracking::State::On, .. } if m.elevated => Err("Can't arrive: Trayward runs as administrator"),
+        Hooks { state: tracking::State::On, trusted: false } => Err("Enter /hooks in Codex and trust them"),
+        _ => Ok("Instant feedback, and when it needs your approval"),
+    };
+    if desc.is_err() {
+        l.desc_style = Some(DescStyle { color: l.pal.warn, spin: None });
+    }
+    let (Ok(desc) | Err(desc)) = desc;
+    l.toggle_card_h(y, h, "Codex hooks", desc, m.codex_hooks.state == tracking::State::On, Action::CodexHooks)
 }
 
 /// The Volume card (Notifications, Welcome), `h` high. Mute is one of the choices: a
@@ -1859,6 +1875,7 @@ mod tests {
                 page::PROVIDERS,
                 Model {
                     codex_error: Some("codex: login required".into()),
+                    codex_hooks: Hooks { state: tracking::State::On, trusted: false },
                     prefs: Prefs {
                         codex: true,
                         codex_ask: true,
@@ -1874,7 +1891,8 @@ mod tests {
                 page::PROVIDERS,
                 Model {
                     copilot_found: true,
-                    prefs: Prefs { codex: false, copilot: true, copilot_limit: false, ..base.prefs.clone() },
+                    codex_hooks: Hooks { state: tracking::State::Outdated, trusted: false },
+                    prefs: Prefs { codex: true, copilot: true, copilot_limit: false, ..base.prefs.clone() },
                     ..model()
                 },
             ),

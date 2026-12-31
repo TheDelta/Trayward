@@ -170,6 +170,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Every 5 minutes Codex asks OpenAI for your limits, with its own login, which Trayward never reads. Off: as of Codex's last use.",
     ),
     (
+        "Codex hooks",
+        "Adds Trayward's hooks to Codex's hooks.json; off removes exactly those. Codex runs them once you trust them there: /hooks.",
+    ),
+    (
         "In the taskbar",
         "All: Claude's and Codex's limits, and Copilot's monthly one when shown. Claude or Codex: only theirs.",
     ),
