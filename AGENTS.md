@@ -49,7 +49,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   built in, for exactly that version and exe;
   merge and pull requests and Copilot's monthly limit, which run `glab` and `gh` (they
   talk to GitLab and GitHub: merge and pull requests with the token the user pasted for
-  Trayward or else the tool's own login, Copilot's limit always with gh's own login), and
+  Trayward or else the tool's own login, Copilot's limit always with gh's own login),
+  Codex's current limits, which run `codex app-server` (it asks OpenAI with its own login, which
+  Trayward never reads; `codex_ask.rs`), and
   away mode, which posts a
   session's name and state (and, if switched on, its last reply) to the push service the user set up (`push.rs`), and MQTT,
   which publishes limits, session names and states to the user's broker (`mqtt.rs`), and
@@ -220,6 +222,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      a refresh by hand), for both apps
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
+  codex_ask.rs       Codex's current limits, asked through `codex app-server` (off by default)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
   mailbox.rs         the session mailbox (opt-in, off by default): unread and handled messages
   addon.rs           the add-on trayward-ci as the app runs it: when it's started and again, its status line

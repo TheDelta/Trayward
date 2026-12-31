@@ -108,6 +108,22 @@ pub struct Snapshot {
     /// The plan, e.g. "Plus" or "Pro".
     pub plan: Option<String>,
     pub sessions: Vec<Session>,
+    /// Why asking Codex for its limits failed (see `codex_ask`).
+    pub ask_error: Option<String>,
+}
+
+impl Snapshot {
+    /// With what Codex answered when asked: its limits when they're the newer ones.
+    fn with_asked(mut self, asked: &crate::codex_ask::Asked) -> Snapshot {
+        if let Some((limits, plan)) = &asked.answer {
+            if self.limits.is_none_or(|l| l.at < limits.at) {
+                self.limits = Some(*limits);
+                self.plan.clone_from(plan);
+            }
+        }
+        self.ask_error.clone_from(&asked.error);
+        self
+    }
 }
 
 /// Codex's folder, if Codex is used on this PC (the demo's own one in demo mode).
@@ -460,28 +476,41 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
 
 /// The 5-hour and the weekly window from a `rate_limits` object.
 fn rate_limits(v: &Value, at: i64) -> Option<Limits> {
-    let mut limits = Limits::default();
-    for (key, fallback_weekly) in [("primary", false), ("secondary", true)] {
+    let window = |key: &str| {
         let w = &v[key];
-        let Some(used) = w["used_percent"].as_f64() else { continue };
+        let used = w["used_percent"].as_f64()?.clamp(0.0, 100.0);
         let resets_at = w["resets_at"]
             .as_i64()
             .or_else(|| w["resets_in_seconds"].as_i64().and_then(|s| at.checked_add(s)))
             .filter(|t| *t > 0);
-        let limit = Limit { used: used.clamp(0.0, 100.0), resets_at };
-        // The window's length says which one it is; else primary is the 5-hour one.
-        let weekly = w["window_minutes"].as_i64().map_or(fallback_weekly, |m| m > 10 * 60);
-        if weekly {
-            limits.weekly = Some(limit);
+        Some(Window { limit: Limit { used, resets_at }, minutes: w["window_minutes"].as_i64() })
+    };
+    limits_of(window("primary"), window("secondary"))
+}
+
+/// A limit as Codex tells it, and how long its window is.
+pub(crate) struct Window {
+    pub limit: Limit,
+    pub minutes: Option<i64>,
+}
+
+/// Which of Codex's two windows is the 5-hour and which the weekly one: their length says so,
+/// else `primary` is the 5-hour one. A plan may have only one of them.
+pub(crate) fn limits_of(primary: Option<Window>, secondary: Option<Window>) -> Option<Limits> {
+    let mut limits = Limits::default();
+    for (window, fallback_weekly) in [(primary, false), (secondary, true)] {
+        let Some(w) = window else { continue };
+        if w.minutes.map_or(fallback_weekly, |m| m > 10 * 60) {
+            limits.weekly = Some(w.limit);
         } else {
-            limits.five_hour = Some(limit);
+            limits.five_hour = Some(w.limit);
         }
     }
     (limits.weekly.is_some() || limits.five_hour.is_some()).then_some(limits)
 }
 
 /// "plus" → "Plus"; the three Pro plans as OpenAI sells them: Pro 100, 200 and 500.
-fn plan_name(t: &str) -> String {
+pub(crate) fn plan_name(t: &str) -> String {
     match t {
         "prolite" => "Pro 100".to_string(),
         "pro" => "Pro 200".to_string(),
@@ -562,15 +591,24 @@ fn process_with(home: &Path, id: &str, users: impl Fn(&Path) -> Option<Vec<u32>>
 }
 
 /// Reads Codex's files every few seconds on its own thread and posts a
-/// [`Snapshot`] to `send` when something changed. Looks only while `on`.
-pub fn spawn(send: impl Fn(Snapshot) + Send + 'static, on: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+/// [`Snapshot`] to `send` when something changed. Looks only while `on`; `ask` says whether
+/// Codex itself is asked for its limits too.
+pub fn spawn(
+    send: impl Fn(Snapshot) + Send + 'static,
+    on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ask: crate::codex_ask::Ask,
+) {
+    let asked = crate::codex_ask::spawn(ask);
     std::thread::spawn(move || {
         crate::os::background_thread();
         let mut reader = Reader::default();
         let mut last: Option<Snapshot> = None;
         loop {
             let snap = if on.load(std::sync::atomic::Ordering::Relaxed) {
-                home().map(|h| reader.read(&h, crate::os::now_ms() / 1000))
+                home().map(|h| {
+                    let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    reader.read(&h, crate::os::now_ms() / 1000).with_asked(&asked)
+                })
             } else {
                 None
             };
@@ -611,6 +649,23 @@ mod tests {
             parse_line(&mut p, l, true);
         }
         p
+    }
+
+    /// Codex's answer counts while it's newer than what its files say.
+    #[test]
+    fn the_newer_limits_count() {
+        let limits = |used: f64, at: i64| Limits { weekly: Some(Limit { used, resets_at: None }), five_hour: None, at };
+        let snap = |l: Option<Limits>| Snapshot { limits: l, plan: Some("Plus".into()), ..Snapshot::default() };
+        let asked = crate::codex_ask::Asked {
+            answer: Some((limits(7.0, 100), Some("Pro 100".into()))),
+            error: Some("codex: offline".into()),
+        };
+        let used = |s: &Snapshot| (s.limits.unwrap().weekly.unwrap().used, s.plan.clone().unwrap());
+        assert_eq!(used(&snap(Some(limits(3.0, 50))).with_asked(&asked)), (7.0, "Pro 100".into()));
+        assert_eq!(used(&snap(None).with_asked(&asked)), (7.0, "Pro 100".into()));
+        assert_eq!(used(&snap(Some(limits(9.0, 150))).with_asked(&asked)), (9.0, "Plus".into()));
+        assert_eq!(snap(None).with_asked(&asked).ask_error.as_deref(), Some("codex: offline"));
+        assert_eq!(snap(None).with_asked(&Default::default()), snap(None));
     }
 
     /// Pro has no 5-hour limit: its weekly one comes as `primary`, and nothing as `secondary`.
@@ -1039,7 +1094,8 @@ mod tests {
     #[test]
     fn looks_only_while_on() {
         let (tx, rx) = std::sync::mpsc::channel();
-        spawn(move |s| drop(tx.send(s)), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        spawn(move |s| drop(tx.send(s)), off, crate::codex_ask::Ask::default());
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Snapshot::default());
     }
 }

@@ -172,6 +172,8 @@ pub fn run() {
         let prefs = settings::prefs();
         crate::i18n::set(prefs.language);
         let codex_on = Arc::new(AtomicBool::new(prefs.codex));
+        let codex_ask = trayward_core::codex_ask::Ask::default();
+        codex_ask.on.store(prefs.codex && prefs.codex_ask, Ordering::Relaxed);
         let copilot_on = Arc::new(AtomicBool::new(prefs.copilot));
         let mailbox_on = Arc::new(AtomicBool::new(prefs.mailbox));
         let mailbox_dir = Arc::new(Mutex::new(prefs.mailbox_dir.clone()));
@@ -263,6 +265,7 @@ pub fn run() {
             free_held: Default::default(),
             codex: codex::Snapshot::default(),
             codex_on: codex_on.clone(),
+            codex_ask: codex_ask.clone(),
             copilot: Vec::new(),
             copilot_on: copilot_on.clone(),
             copilot_quota: None,
@@ -348,7 +351,7 @@ pub fn run() {
             cache_warned: HashMap::new(),
         };
         uia::spawn(SendHwnd::new(ctl), POSTED_BUTTONS, uia_active);
-        codex::spawn(win::poster(SendHwnd::new(ctl), POSTED_CODEX), codex_on);
+        codex::spawn(win::poster(SendHwnd::new(ctl), POSTED_CODEX), codex_on, codex_ask);
         copilot::spawn(win::poster(SendHwnd::new(ctl), POSTED_COPILOT), copilot_on);
         // The sessions' folders (as for merge requests) say where the mailbox is.
         mailbox::spawn(

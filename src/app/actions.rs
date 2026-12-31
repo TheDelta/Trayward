@@ -41,6 +41,7 @@ impl App {
         crate::log::set_level(p.log);
         let poll_changed = p.session_poll_secs != self.prefs.session_poll_secs;
         self.codex_on.store(p.codex, Ordering::Relaxed);
+        self.codex_ask.on.store(p.codex && p.codex_ask, Ordering::Relaxed);
         self.copilot_on.store(p.copilot, Ordering::Relaxed);
         self.mailbox_on.store(p.mailbox, Ordering::Relaxed);
         self.extensions_on.store(p.own_extensions, Ordering::Relaxed);
@@ -617,6 +618,10 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::Codex => {
             p.codex = !p.codex;
+            set(p);
+        }
+        Action::CodexAsk => {
+            p.codex_ask = !p.codex_ask;
             set(p);
         }
         Action::Copilot(sessions, limit) => {

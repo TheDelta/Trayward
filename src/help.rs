@@ -166,6 +166,10 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     ("Codex", "Read from Codex's own files: no sign-in, no network. Its limits are as of its last use."),
     (
+        "Current Codex limits",
+        "Every 5 minutes Codex asks OpenAI for your limits, with its own login, which Trayward never reads. Off: as of Codex's last use.",
+    ),
+    (
         "In the taskbar",
         "All: Claude's and Codex's limits, and Copilot's monthly one when shown. Claude or Codex: only theirs.",
     ),

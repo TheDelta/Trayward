@@ -173,6 +173,8 @@ impl Forges {
 /// Whether the other agents' readers look (the settings), shared with their threads.
 struct Readers {
     codex: Arc<AtomicBool>,
+    /// Whether Codex is asked for its limits, too.
+    codex_ask: trayward_core::codex_ask::Ask,
     copilot: Arc<AtomicBool>,
     quota: Arc<AtomicBool>,
     /// Ask for Copilot's limit now.
@@ -187,6 +189,7 @@ impl Readers {
             self.poke.store(true, Ordering::Relaxed);
         }
         self.codex.store(prefs.codex, Ordering::Relaxed);
+        self.codex_ask.on.store(prefs.codex && prefs.codex_ask, Ordering::Relaxed);
         self.copilot.store(prefs.copilot, Ordering::Relaxed);
         self.quota.store(quota, Ordering::Relaxed);
         copilot::set_on(prefs.copilot);
@@ -545,6 +548,10 @@ impl App {
             Event::Codex(snap) => {
                 let before = std::mem::take(&mut self.codex.sessions);
                 self.announce_other(conn, Provider::Codex.name(), &before, &snap.sessions);
+                // Said once to whoever started it from a terminal; the limits stay as they were.
+                if let Some(why) = snap.ask_error.as_ref().filter(|_| snap.ask_error != self.codex.ask_error) {
+                    say(&f("Codex's limits: {0}", &[why]));
+                }
                 self.codex = *snap;
             }
             Event::Copilot(next) => {

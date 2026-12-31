@@ -545,6 +545,8 @@ pub struct Prefs {
     pub fable: bool,
     /// Read Codex's limits and sessions (when Codex is used on this PC).
     pub codex: bool,
+    /// Ask Codex for its limits as they are now (it asks OpenAI).
+    pub codex_ask: bool,
     /// Read Copilot's sessions (when Copilot's agent is used on this PC).
     pub copilot: bool,
     /// Ask GitHub for Copilot's monthly limit (via gh).
@@ -774,6 +776,7 @@ impl Prefs {
             notify_free: true,
             fable: true,
             codex: true,
+            codex_ask: false,
             copilot: true,
             copilot_limit: false,
             taskbar_shows: Shown::Both,
@@ -874,6 +877,7 @@ pub fn prefs() -> Prefs {
         notify_free: on("NotifyFree"),
         fable: on("FableLimit"),
         codex: on("Codex"),
+        codex_ask: read_dword("CodexAsk") == Some(1),
         copilot: on("Copilot"),
         // Off unless switched on: it contacts GitHub.
         copilot_limit: read_dword("CopilotLimit") == Some(1),
@@ -989,6 +993,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("NotifyFree", u32::from(p.notify_free));
     write_dword("FableLimit", u32::from(p.fable));
     write_dword("Codex", u32::from(p.codex));
+    write_dword("CodexAsk", u32::from(p.codex_ask));
     write_dword("Copilot", u32::from(p.copilot));
     write_dword("CopilotLimit", u32::from(p.copilot_limit));
     write_dword("Forge", u32::from(p.forge));
@@ -1140,6 +1145,7 @@ mod tests {
     fn defaults_keep_to_themselves() {
         let p = Prefs::defaults();
         assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.ci_addon && !p.copilot_limit);
+        assert!(!p.codex_ask);
         assert!(!p.live_view && !p.web_companion);
         assert_eq!(p.web_port, 47832);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());

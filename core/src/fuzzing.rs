@@ -41,6 +41,8 @@ pub fn transcript(data: &[u8]) {
     for chunk in data.chunks(part) {
         crate::jsonl::whole_lines(&mut carry, chunk, &mut each);
     }
+    // Codex's answer over its app server, one message per line.
+    let _ = crate::codex_ask::parse(data);
     let _ = (parser.stats(), stats.turns(), copilot.turns());
     let _ = (stats.summary(i64::MIN, i64::MAX), copilot.summary(i64::MIN, i64::MAX));
     let entries = feed.snapshot(crate::live::Found::Read).entries;
@@ -463,6 +465,7 @@ mod tests {
                     assert!(crate::store::parse(&data).is_some_and(|(s, whole)| whole && s.usage.is_some()))
                 }
                 ("transcript", "agent-meta.json") => assert!(crate::stats::agent_meta(&text).0.is_some()),
+                ("transcript", "codex-limits.jsonl") => assert!(crate::codex_ask::parse(&data).is_some()),
                 ("transcript", "copilot-user.json") => assert!(crate::copilot::quota(&json(), 0).is_some()),
                 ("tools", "git-config.txt") => {
                     let url = crate::forge::origin_url(&text).unwrap();

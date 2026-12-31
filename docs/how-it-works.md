@@ -3,7 +3,8 @@
 Where every number comes from, and what Trayward does to get it. Everything described here happens
 on your PC; the network requests go to `api.anthropic.com` (only when Claude Code is used on the PC),
 once a day to `api.github.com` for the update check, and only if you switch them on to GitLab and
-GitHub (merge requests and Copilot's monthly limit, through `glab` and `gh`), your push service (away
+GitHub (merge requests and Copilot's monthly limit, through `glab` and `gh`), OpenAI (Codex's
+current limits, through `codex`), your push service (away
 mode) and your MQTT broker.
 
 - [Limits](#limits)
@@ -701,7 +702,7 @@ time. The levels they come at are set in Settings → Limits.
 ## Codex
 
 When `~/.codex/sessions` exists (or `CODEX_HOME` points elsewhere), Trayward also reads OpenAI's
-Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no network.
+Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no network (but for its current limits, if you switch them on).
 
 - **Files:** Codex writes one JSON-lines file per session, `sessions/YYYY/MM/DD/rollout-*.jsonl`.
   Only days whose folder changed in the last 9 days are looked at (every 10 minutes all of them,
@@ -714,6 +715,11 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   5-hour one) and `resets_at` (older versions: `resets_in_seconds` after the record). The plan comes
   from `plan_type`. They're as of the last time Codex was used; once a window's reset time has
   passed, it counts as unused.
+- **Current limits** (off by default, `codex_ask.rs`): Trayward starts `codex app-server`, sends it
+  `initialize`, `initialized` and `account/rateLimits/read` (JSON-RPC, a line each), and closes its
+  input once the answer is there, at which it ends. Codex asks OpenAI with its own login; Trayward
+  doesn't read that. Every 5 minutes and with a refresh by hand; after failures later each time, up to
+  30 minutes. The answer counts while it's newer than what the files say.
 - **Sessions:** files changed within a day. Codex records when a turn starts and ends
   (`task_started`, `task_complete`, `turn_aborted`): working in between, however long a command
   takes, then done, and idle after an hour. A turn that's quiet while no process has the file open

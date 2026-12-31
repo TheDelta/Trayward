@@ -119,6 +119,8 @@ pub struct Prefs {
     pub priorities: trayward_core::away::Priorities,
     /// Codex CLI's limits and sessions (from `~/.codex`).
     pub codex: bool,
+    /// Codex is asked for its limits as they are now (it asks OpenAI).
+    pub codex_ask: bool,
     /// Copilot's agent's sessions (from `~/.copilot`).
     pub copilot: bool,
     /// Copilot's monthly limit, asked through `gh` with its own login.
@@ -194,6 +196,7 @@ impl Default for Prefs {
             away_cache: false,
             priorities: trayward_core::away::Priorities::default(),
             codex: true,
+            codex_ask: false,
             copilot: true,
             copilot_limit: false,
             web: false,
@@ -432,7 +435,7 @@ mod tests {
         assert!(!p.away && p.away_done && !p.away_reply && !p.away_cache && p.away_minutes == 10);
         assert!(!p.mqtt && p.mqtt_broker.is_none());
         // The other agents as on Windows: read when found, Copilot's limit only when asked for.
-        assert!(p.codex && p.copilot && !p.copilot_limit);
+        assert!(p.codex && p.copilot && !p.copilot_limit && !p.codex_ask);
         assert!(!p.web && p.web_port == trayward_core::web::server::PORT && !p.web_send && !p.web_answer);
         assert_eq!(Prefs::from_json(br#"{"web_port": 80}"#).web_port, p.web_port);
         assert_eq!(p.language, Language::System);

@@ -567,9 +567,18 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
 
     let agents = adw::PreferencesGroup::builder()
         .title(t("Other agents"))
-        .description(t("Read from their own files, without signing in. Codex's limits are as of its last use."))
+        .description(t("Read from their own files, without signing in."))
         .build();
-    agents.add(&s.switch("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v));
+    let codex = s.switch("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v);
+    agents.add(&codex);
+    let ask = s.switch(
+        t("Current Codex limits"),
+        t("Asked through Codex, with its own login; off: as of its last use"),
+        |p| p.codex_ask,
+        |p, v| p.codex_ask = v,
+    );
+    codex.bind_property("active", &ask, "sensitive").sync_create().build();
+    agents.add(&ask);
     let copilot = s.switch("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v);
     agents.add(&copilot);
     let limit = s.switch(

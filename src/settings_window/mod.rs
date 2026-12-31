@@ -147,6 +147,8 @@ pub struct Model {
     pub agents: Option<Agents>,
     /// Why Copilot's limit couldn't be read, if so.
     pub copilot_error: Option<String>,
+    /// Why Codex gave no limits when asked.
+    pub codex_error: Option<String>,
     /// How `glab` and `gh` stand: found, and (while merge and pull requests are on) logged in.
     pub forge_tools: crate::forge::Tools,
     /// What happened to a token just pasted or removed: the host, and what to say.
@@ -380,6 +382,7 @@ pub enum Action {
     NotifyFree,
     Fable,
     Codex,
+    CodexAsk,
     /// Copilot: its sessions, and its monthly limit.
     Copilot(bool, bool),
     Shows(settings::Shown),
@@ -1045,6 +1048,7 @@ mod tests {
             copilot_found: false,
             agents: Some(Agents { claude: true, codex: false, copilot: false }),
             copilot_error: Some("gh: program not found".into()),
+            codex_error: None,
             forge_tools: Default::default(),
             forge_note: None,
             gpg_check: None,

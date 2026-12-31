@@ -433,6 +433,8 @@ struct App {
     codex: codex::Snapshot,
     /// The Codex reader looks only while this is set.
     codex_on: Arc<AtomicBool>,
+    /// Whether Codex is asked for its limits, and when at once.
+    codex_ask: trayward_core::codex_ask::Ask,
     /// Copilot's sessions, while Copilot is on.
     copilot: Vec<codex::Session>,
     copilot_on: Arc<AtomicBool>,
@@ -1545,6 +1547,7 @@ impl App {
         self.refresh_started = Some(Instant::now());
         self.awaiting_snapshot = true;
         self.copilot_poke.store(true, Ordering::Relaxed);
+        self.codex_ask.now.store(true, Ordering::Relaxed);
         self.start_fetch();
         self.request_snapshot(true);
         self.refresh_views();
