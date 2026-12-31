@@ -79,6 +79,7 @@ impl Readers {
         let r = Readers {
             codex: Arc::new(AtomicBool::new(false)),
             codex_ask: trayward_core::codex_ask::Ask::default(),
+            codex_heard: trayward_core::codex_heard::Heard::default(),
             copilot: Arc::new(AtomicBool::new(false)),
             quota: Arc::new(AtomicBool::new(false)),
             poke: Arc::new(AtomicBool::new(false)),
@@ -91,6 +92,8 @@ impl Readers {
             },
             r.codex.clone(),
             r.codex_ask.clone(),
+            r.codex_heard.clone(),
+            crate::program::tray().ok(),
         );
         let to = events.clone();
         copilot::spawn(

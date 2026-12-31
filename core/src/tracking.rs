@@ -1,7 +1,10 @@
 //! Session tracking is a set of hooks in Claude Code's user settings
 //! (`~/.claude/settings.json`) that run this exe in hook mode. This module
 //! adds, updates and removes exactly those entries and leaves everything
-//! else in the file as it was.
+//! else in the file as it was. The same for Codex's hooks (`~/.codex/hooks.json`), which Codex
+//! runs only once the user trusted them there ([`codex`]).
+
+pub mod codex;
 
 use crate::hook;
 use serde_json::{Map, Value, json};
@@ -25,50 +28,77 @@ const EVENTS: &[(&str, bool)] = &[
 /// Seconds Claude Code waits for the hook at most. It normally takes a few ms.
 const TIMEOUT_SECS: u64 = 10;
 
+/// Whose hooks: each agent has its file, its events and its way to write a hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    fn events(self) -> &'static [(&'static str, bool)] {
+        match self {
+            Agent::Claude => EVENTS,
+            Agent::Codex => codex::EVENTS,
+        }
+    }
+
+    fn is_ours(self, handler: &Value) -> bool {
+        match self {
+            Agent::Claude => handler["args"].as_array().is_some_and(|a| a.len() == 1 && a[0] == hook::ARG),
+            Agent::Codex => codex::is_ours(handler),
+        }
+    }
+
+    fn handler(self, exe: &str, event: &str, is_async: bool) -> Value {
+        let mut h = match self {
+            Agent::Claude => json!({ "type": "command", "command": exe, "args": [hook::ARG], "timeout": TIMEOUT_SECS }),
+            Agent::Codex => codex::handler(exe, event),
+        };
+        if is_async {
+            h["async"] = Value::Bool(true);
+        }
+        h
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
+    #[default]
     Off,
     On,
     /// Some of our hooks are there but not all, or they point to another exe.
     Outdated,
 }
 
-fn is_ours(handler: &Value) -> bool {
-    handler["args"].as_array().is_some_and(|a| a.len() == 1 && a[0] == hook::ARG)
-}
-
-fn handler(exe: &str, is_async: bool) -> Value {
-    let mut h = json!({ "type": "command", "command": exe, "args": [hook::ARG], "timeout": TIMEOUT_SECS });
-    if is_async {
-        h["async"] = Value::Bool(true);
-    }
-    h
-}
-
 /// Our handlers under one event.
-fn ours_in(settings: &Value, event: &str) -> Vec<Value> {
+fn ours_in(agent: Agent, settings: &Value, event: &str) -> Vec<Value> {
     settings["hooks"][event]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
-        .filter(|h| is_ours(h))
+        .filter(|h| agent.is_ours(h))
         .cloned()
         .collect()
 }
 
 pub fn state(settings: &Value, exe: &str) -> State {
+    state_of(Agent::Claude, settings, exe)
+}
+
+fn state_of(agent: Agent, settings: &Value, exe: &str) -> State {
     let mut any = false;
     let mut all = true;
-    for &(event, is_async) in EVENTS {
-        let ours = ours_in(settings, event);
+    for &(event, is_async) in agent.events() {
+        let ours = ours_in(agent, settings, event);
         any |= !ours.is_empty();
-        all &= ours.len() == 1 && ours[0] == handler(exe, is_async);
+        all &= ours.len() == 1 && ours[0] == agent.handler(exe, event, is_async);
     }
     // Leftovers under events we no longer use also make it outdated.
-    let stray = settings["hooks"]
-        .as_object()
-        .is_some_and(|m| m.keys().any(|k| !EVENTS.iter().any(|(e, _)| e == k) && !ours_in(settings, k).is_empty()));
+    let stray = settings["hooks"].as_object().is_some_and(|m| {
+        m.keys().any(|k| !agent.events().iter().any(|(e, _)| e == k) && !ours_in(agent, settings, k).is_empty())
+    });
     match (any || stray, all && !stray) {
         (_, true) => State::On,
         (false, _) => State::Off,
@@ -80,6 +110,10 @@ pub fn state(settings: &Value, exe: &str) -> State {
 /// only became empty because of that are dropped too; anything that was
 /// already empty is the user's and stays.
 pub fn remove(settings: &mut Value) {
+    remove_of(Agent::Claude, settings);
+}
+
+fn remove_of(agent: Agent, settings: &mut Value) {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else { return };
     let mut emptied_events = Vec::new();
     for (event, groups) in hooks.iter_mut() {
@@ -88,7 +122,7 @@ pub fn remove(settings: &mut Value) {
         groups.retain_mut(|group| {
             let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
             let n = list.len();
-            list.retain(|h| !is_ours(h));
+            list.retain(|h| !agent.is_ours(h));
             !(list.is_empty() && n > 0)
         });
         if groups.is_empty() && before > 0 {
@@ -107,7 +141,11 @@ pub fn remove(settings: &mut Value) {
 
 /// Adds our handlers (replacing any older ones of ours).
 pub fn add(settings: &mut Value, exe: &str) {
-    remove(settings);
+    add_of(Agent::Claude, settings, exe);
+}
+
+fn add_of(agent: Agent, settings: &mut Value, exe: &str) {
+    remove_of(agent, settings);
     if !settings.is_object() {
         *settings = Value::Object(Map::new());
     }
@@ -117,13 +155,13 @@ pub fn add(settings: &mut Value, exe: &str) {
         *hooks = Value::Object(Map::new());
     }
     let Some(hooks) = hooks.as_object_mut() else { return };
-    for &(event, is_async) in EVENTS {
+    for &(event, is_async) in agent.events() {
         let groups = hooks.entry(event).or_insert_with(|| Value::Array(Vec::new()));
         if !groups.is_array() {
             *groups = Value::Array(Vec::new());
         }
         if let Some(groups) = groups.as_array_mut() {
-            groups.push(json!({ "hooks": [handler(exe, is_async)] }));
+            groups.push(json!({ "hooks": [agent.handler(exe, event, is_async)] }));
         }
     }
 }
@@ -180,7 +218,10 @@ pub fn set(config_dir: &Path, on: bool) -> Result<(), String> {
 
 /// [`set`], with the hooks running `program` (the Linux app's tray, from its settings window).
 pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String> {
-    let path = settings_path(config_dir);
+    set_in(Agent::Claude, config_dir, settings_path(config_dir), on, program)
+}
+
+fn set_in(agent: Agent, dir: &Path, path: PathBuf, on: bool, program: &str) -> Result<(), String> {
     // The file itself, where the settings are a link to it (dotfiles): the
     // rename would otherwise put a plain file in the link's place.
     // A link to nothing (its dotfiles not there yet) is left alone too.
@@ -193,18 +234,18 @@ pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String>
     } else {
         path
     };
-    std::fs::create_dir_all(config_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // Read, change, write; again if something else changed the file meanwhile.
     for _ in 0..3 {
         let before = read(&path)?;
         let mut v = before.clone();
-        if let Some(what) = unexpected(&v) {
+        if let Some(what) = unexpected_in(agent, &v) {
             return Err(format!("{}: {what}; it was left unchanged.", path.display()));
         }
         if on {
-            add(&mut v, program);
+            add_of(agent, &mut v, program);
         } else {
-            remove(&mut v);
+            remove_of(agent, &mut v);
         }
         if v == before {
             return Ok(());
@@ -216,9 +257,14 @@ pub fn set_for(config_dir: &Path, on: bool, program: &str) -> Result<(), String>
     Err(format!("{} keeps changing; it was left unchanged.", path.display()))
 }
 
-/// What in the settings isn't shaped as Claude Code writes it, where our
-/// entries go. Such a file is the user's to fix: nothing of theirs is replaced.
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn unexpected(settings: &Value) -> Option<String> {
+    unexpected_in(Agent::Claude, settings)
+}
+
+/// What in the settings isn't shaped as the agent writes it, where our
+/// entries go. Such a file is the user's to fix: nothing of theirs is replaced.
+fn unexpected_in(agent: Agent, settings: &Value) -> Option<String> {
     if !settings.is_object() {
         return Some("it doesn't contain a JSON object".into());
     }
@@ -227,7 +273,8 @@ pub(crate) fn unexpected(settings: &Value) -> Option<String> {
         return None;
     }
     let Some(hooks) = hooks.as_object() else { return Some("\"hooks\" isn't an object".into()) };
-    EVENTS
+    agent
+        .events()
         .iter()
         .find(|(event, _)| hooks.get(*event).is_some_and(|groups| !groups.is_array()))
         .map(|(event, _)| format!("\"hooks.{event}\" isn't a list"))
@@ -301,7 +348,7 @@ mod tests {
         assert_eq!(state(&partial, EXE), State::Outdated);
         let mut stray = json!({});
         add(&mut stray, EXE);
-        stray["hooks"]["PreCompact"] = json!([{ "hooks": [handler(EXE, false)] }]);
+        stray["hooks"]["PreCompact"] = json!([{ "hooks": [Agent::Claude.handler(EXE, "", false)] }]);
         assert_eq!(state(&stray, EXE), State::Outdated);
         add(&mut stray, EXE);
         assert_eq!(state(&stray, EXE), State::On);

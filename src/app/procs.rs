@@ -53,6 +53,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+/// Codex's hooks point at this exe too; if it moved, they're pointed at the new place. (Codex
+/// then asks its user to trust them again.)
+fn repair_codex_hooks() {
+    let (Some(home), Ok(exe)) = (codex::home(), tracking::exe_path()) else { return };
+    if tracking::codex::current(&home, &exe).state == tracking::State::Outdated {
+        let set = tracking::codex::set(&home, true, &exe);
+        log::state("codex hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));
+    }
+}
+
 /// Whether this is the only Trayward (or the only demo: the demo may run
 /// next to the real app). Holds a mutex until the process ends.
 pub fn single_instance(demo: bool) -> bool {
@@ -138,6 +148,7 @@ pub fn run() {
             let set = tracking::set(&config_dir, true);
             log::state("hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));
         }
+        repair_codex_hooks();
         // The Welcome page on the first start and after an update from a Trayward without
         // it; the demo never shows it on its own (nor keeps the version).
         let welcome = match crate::demo::active() {
@@ -173,6 +184,7 @@ pub fn run() {
         crate::i18n::set(prefs.language);
         let codex_on = Arc::new(AtomicBool::new(prefs.codex));
         let codex_ask = trayward_core::codex_ask::Ask::default();
+        let codex_heard = trayward_core::codex_heard::Heard::default();
         codex_ask.on.store(prefs.codex && prefs.codex_ask, Ordering::Relaxed);
         let copilot_on = Arc::new(AtomicBool::new(prefs.copilot));
         let mailbox_on = Arc::new(AtomicBool::new(prefs.mailbox));
@@ -267,6 +279,7 @@ pub fn run() {
             codex: codex::Snapshot::default(),
             codex_on: codex_on.clone(),
             codex_ask: codex_ask.clone(),
+            codex_heard: codex_heard.clone(),
             copilot: Vec::new(),
             copilot_on: copilot_on.clone(),
             copilot_quota: None,
@@ -352,7 +365,13 @@ pub fn run() {
             cache_warned: HashMap::new(),
         };
         uia::spawn(SendHwnd::new(ctl), POSTED_BUTTONS, uia_active);
-        codex::spawn(win::poster(SendHwnd::new(ctl), POSTED_CODEX), codex_on, codex_ask);
+        codex::spawn(
+            win::poster(SendHwnd::new(ctl), POSTED_CODEX),
+            codex_on,
+            codex_ask,
+            codex_heard,
+            tracking::exe_path().ok(),
+        );
         copilot::spawn(win::poster(SendHwnd::new(ctl), POSTED_COPILOT), copilot_on);
         // The sessions' folders (as for merge requests) say where the mailbox is.
         mailbox::spawn(

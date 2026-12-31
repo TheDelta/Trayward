@@ -70,6 +70,7 @@ pub fn session(data: &[u8]) {
     let Ok(v) = serde_json::from_slice::<Value>(data) else { return };
     let _ = crate::registry::parse(&v, None);
     let _ = crate::registry::parse(&v, Some("Ubuntu"));
+    let _ = crate::hook::HookMessage::from_codex(&v, 0);
     let _ = crate::hook::HookMessage::from_input(&v, crate::hook::Origin::default(), 0);
     let _ = crate::tracking::state(&v, "trayward.exe");
 }
@@ -186,6 +187,7 @@ pub fn tools(data: &[u8]) {
     for forge in [Forge::GitLab, Forge::GitHub] {
         let _ = forge::parse(forge, &v, 2);
     }
+    tracking::codex::fuzz(&v, &text);
     if tracking::unexpected(&v).is_none() {
         let mut settings = v;
         tracking::add(&mut settings, "trayward.exe");

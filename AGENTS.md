@@ -38,7 +38,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **Read-only towards the agents.** Their files and logins (such as Claude Code's
   `~/.claude/.credentials.json`) are read, never written, logged or shown. The only write to Claude Code's files is
   Trayward's own hook entries in `~/.claude/settings.json`, added and removed exactly
-  (`core/src/tracking.rs`), keeping the file's key order (serde_json `preserve_order`).
+  (`core/src/tracking.rs`), keeping the file's key order (serde_json `preserve_order`); the only one to
+  Codex's is the same in `~/.codex/hooks.json` (`tracking/codex.rs`). Codex runs a hook only once its
+  user trusted it: never write that trust (its `config.toml`).
 - **The network connections** are `api.anthropic.com` (usage and profile; only when
   Claude Code is used on the PC, `~/.claude` exists) and, once a
   day, `api.github.com` for the newest release (the update check, `update.rs`; it can
@@ -221,10 +223,12 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
   refresh.rs         when to ask for the usage (back-off, Retry-After, the plan's checks, the rest after
                      a refresh by hand), for both apps
-  hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
+  hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks;
+                     tracking/codex.rs: Codex's, in its own file, and whether its user trusted them
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   codex_ask.rs       Codex's current limits, asked through `codex app-server` (off by default)
   codex_stats.rs     Codex's sessions in the statistics: its files, whose helpers wrote which, what a line counts
+  codex_heard.rs     what Codex's hooks told, for the thread that reads its files (off by default)
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
   mailbox.rs         the session mailbox (opt-in, off by default): unread and handled messages
   addon.rs           the add-on trayward-ci as the app runs it: when it's started and again, its status line

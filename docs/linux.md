@@ -293,6 +293,9 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
   runs (`~/.local/bin/trayward`): if you move it, start it once from the new place and it updates
   them. It needs the login's runtime folder (`$XDG_RUNTIME_DIR`), which every desktop session has;
   without it the switch isn't in the menu.
+- **Codex hooks**, a switch in the settings (General, under Codex): the same for Codex, in
+  `~/.codex/hooks.json`; with them a Codex session also shows when it needs your approval. Codex runs
+  them once you trust them there (`/hooks`).
 
 ## Settings and statistics
 
@@ -416,7 +419,8 @@ on to the settings. **Show** under Welcome on the General page opens it again, a
 ## Uninstall
 
 1. In the menu, turn **Claude Code hooks** off (removes them from `~/.claude/settings.json`)
-   and **Start at login** off (removes `~/.config/autostart/trayward.desktop`).
+   and **Start at login** off (removes `~/.config/autostart/trayward.desktop`); in the settings
+   **Codex hooks** off, if you use them (removes them from `~/.codex/hooks.json`).
 2. Quit Trayward from its menu and remove it (removed before step 1, Claude Code's hooks still name
    it: delete the entries with `trayward-hook` in `~/.claude/settings.json`):
 

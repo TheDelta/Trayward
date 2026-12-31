@@ -579,6 +579,9 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
     );
     codex.bind_property("active", &ask, "sensitive").sync_create().build();
     agents.add(&ask);
+    let hooks = codex_hooks(s);
+    codex.bind_property("active", &hooks, "visible").sync_create().build();
+    agents.add(&hooks);
     let copilot = s.switch("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v);
     agents.add(&copilot);
     let limit = s.switch(
@@ -677,6 +680,29 @@ pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
             set: |on| crate::program::tray().and_then(|tray| tracking::set_for(&usage::config_dir(), on, &tray)),
             failed: |e| f("Couldn't change the Claude Code hooks: {0}", &[&e]),
             menu: |menu| menu.hooks,
+        },
+    )
+}
+
+/// Codex hooks: Trayward's hooks in Codex's hooks file, added or removed.
+fn codex_hooks(s: &Settings) -> adw::SwitchRow {
+    fn home() -> Result<std::path::PathBuf, String> {
+        trayward_core::codex::home().ok_or_else(|| t("Codex isn't used on this PC yet").to_string())
+    }
+    outside_switch(
+        s,
+        t("Codex hooks"),
+        t(
+            "Sessions show the moment they change, and when they need your approval, through hooks in Codex's hooks file; Codex runs them once you trust them there: enter /hooks",
+        ),
+        Outside {
+            read: || {
+                let (Ok(home), Ok(tray)) = (home(), crate::program::tray()) else { return false };
+                tracking::codex::current(&home, &tray).state == tracking::State::On
+            },
+            set: |on| crate::program::tray().and_then(|tray| tracking::codex::set(&home()?, on, &tray)),
+            failed: |e| f("Couldn't change the Codex hooks: {0}", &[&e]),
+            menu: |_| None,
         },
     )
 }

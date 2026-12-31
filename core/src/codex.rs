@@ -22,8 +22,10 @@
 //! Codex's own helpers (its automatic reviewer, subagents) write files of their own, naming the
 //! session they work for (`parent_thread_id`): not sessions of the user's.
 
+use crate::codex_heard::{Heard, Says};
 use crate::sessions::Status;
 use crate::timefmt::parse_rfc3339;
+use crate::tracking::codex as hooks;
 use crate::usage::Limit;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -129,6 +131,8 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
     /// Why asking Codex for its limits failed (see `codex_ask`).
     pub ask_error: Option<String>,
+    /// How Trayward's hooks stand in Codex's file.
+    pub hooks: crate::tracking::codex::Hooks,
 }
 
 impl Snapshot {
@@ -181,11 +185,20 @@ pub(crate) struct Parsed {
     last_request: Option<i64>,
     /// Requests go to another provider than OpenAI, whose caches nothing is known of.
     foreign: bool,
+    /// Codex's own reviewer answers approvals (`auto_review`), not the user.
+    reviewed: Option<bool>,
     /// Its last words since the last prompt.
     reply: Option<String>,
 }
 
 impl Parsed {
+    /// Who answers approvals now: a turn's own settings, or those just changed.
+    fn reviewer(&mut self, settings: &Value) {
+        if let Some(who) = settings["approvals_reviewer"].as_str() {
+            self.reviewed = Some(who != "user");
+        }
+    }
+
     /// Keeps what the agent wrote, its end, cut as Markdown.
     fn says(&mut self, text: Option<&str>) {
         if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
@@ -204,6 +217,7 @@ impl Parsed {
             self.reply = self.reply.or_else(|| before.reply.clone());
         }
         self.last_request = self.last_request.or(before.last_request);
+        self.reviewed = self.reviewed.or(before.reviewed);
         if before.turn == Some(true) {
             self.turn_started = self.turn_started.or(before.turn_started);
         }
@@ -225,6 +239,8 @@ pub struct Reader {
     looked: HashMap<PathBuf, (i64, i64, bool)>,
     /// The day folders that had a file in use then or since.
     live_days: std::collections::HashSet<PathBuf>,
+    /// What Codex's hooks told.
+    heard: Heard,
 }
 
 impl Reader {
@@ -257,7 +273,11 @@ impl Reader {
                 let quiet = parsed.turn == Some(true) && now - mtime >= WORKING_SECS;
                 let closed = quiet && self.closed(&path, mtime, now, &users);
                 let parsed = if closed { Parsed { turn: Some(false), ..parsed } } else { parsed };
-                if let Some(s) = session(&path, &parsed, mtime, now) {
+                if let Some(mut s) = session(&path, &parsed, mtime, now) {
+                    let id = s.id.strip_prefix(crate::codex_stats::ID_PREFIX).unwrap_or_default();
+                    if let Some(last) = self.heard.last(id) {
+                        told(&mut s, &parsed, last, now);
+                    }
                     snap.sessions.push(s);
                 }
             }
@@ -470,10 +490,12 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         }
         (Some("turn_context"), _) => {
             p.model = text("model").or(p.model.take());
+            p.reviewer(payload);
             if p.cwd.is_none() {
                 p.cwd = text("cwd");
             }
         }
+        (Some("event_msg"), Some("thread_settings_applied")) => p.reviewer(&payload["thread_settings"]),
         (Some("event_msg"), Some("user_message")) => {
             if head && p.title.is_none() {
                 p.title = text("message").map(|m| first_line(&m));
@@ -613,6 +635,35 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
     })
 }
 
+/// How long after an approval was asked for the request that asked may still say its tokens
+/// (seconds): a later one means it was answered.
+const ASKED_SECS: i64 = 5;
+/// How long a hook's word counts that the file doesn't say too (seconds).
+const TOLD_SECS: i64 = 30;
+
+/// What a hook's last event (`at`, unix seconds) says beyond the session's file `p`.
+fn told(s: &mut Session, p: &Parsed, (says, at): (Says, i64), now: i64) {
+    let after = |t: Option<i64>, at: i64| t.is_some_and(|t| t > at);
+    let fresh = (at..at + TOLD_SECS).contains(&now);
+    let status = match says {
+        // Codex runs this hook whoever answers: only the user is waited for.
+        Says::Asks => {
+            let answered = p.turn == Some(false) || after(p.last_prompt, at) || after(p.last_request, at + ASKED_SECS);
+            (p.reviewed != Some(true) && !answered).then_some(Status::NeedsInput)
+        }
+        Says::Works => {
+            (fresh && s.status != Status::Working && !after(p.last_reply, at - 1)).then_some(Status::Working)
+        }
+        Says::Ends => {
+            let on = after(p.last_prompt, at) || after(p.last_request, at);
+            (fresh && s.status == Status::Working && !on).then_some(Status::Done)
+        }
+    };
+    if let Some(status) = status {
+        (s.status, s.since) = (status, at);
+    }
+}
+
 /// The process that runs the session `id` (as [`Session::id`] has it), and when it started: Codex
 /// keeps the session's file, and its lock in `thread-writer-locks`, open while it does. Asks the
 /// system, so not on the UI thread.
@@ -639,22 +690,27 @@ fn process_with(home: &Path, id: &str, users: impl Fn(&Path) -> Option<Vec<u32>>
 
 /// Reads Codex's files every few seconds on its own thread and posts a
 /// [`Snapshot`] to `send` when something changed. Looks only while `on`; `ask` says whether
-/// Codex itself is asked for its limits too.
+/// Codex itself is asked for its limits too; `heard` has what Codex's hooks told, which run
+/// `program`.
 pub fn spawn(
     send: impl Fn(Snapshot) + Send + 'static,
     on: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ask: crate::codex_ask::Ask,
+    heard: Heard,
+    program: Option<String>,
 ) {
     let asked = crate::codex_ask::spawn(ask);
     std::thread::spawn(move || {
         crate::os::background_thread();
-        let mut reader = Reader::default();
+        let mut reader = Reader { heard: heard.clone(), ..Reader::default() };
         let mut last: Option<Snapshot> = None;
         loop {
             let snap = if on.load(std::sync::atomic::Ordering::Relaxed) {
                 home().map(|h| {
                     let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                    reader.read(&h, crate::os::now_ms() / 1000).with_asked(&asked)
+                    let mut snap = reader.read(&h, crate::os::now_ms() / 1000).with_asked(&asked);
+                    snap.hooks = program.as_deref().map(|p| hooks::current(&h, p)).unwrap_or_default();
+                    snap
                 })
             } else {
                 None
@@ -664,7 +720,7 @@ pub fn spawn(
                 last = Some(snap.clone());
                 send(snap);
             }
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            heard.wait(std::time::Duration::from_secs(3));
         }
     });
 }
@@ -695,6 +751,44 @@ mod tests {
         let before = Parsed { reply: Some("Done.".into()), ..Parsed::default() };
         assert_eq!(Parsed::default().or(&before).reply.as_deref(), Some("Done."));
         assert_eq!(Parsed { last_prompt: Some(1), ..Parsed::default() }.or(&before).reply, None);
+    }
+
+    #[test]
+    fn a_hook_says_what_the_file_does_not() {
+        const AT: i64 = 1_800_000_000;
+        let says = |p: &Parsed, status: Status, says: Says, now: i64| {
+            let mut s = session(Path::new("a.jsonl"), &Parsed { id: Some("a".into()), ..p.clone() }, AT, AT).unwrap();
+            (s.status, s.since) = (status, AT - 100);
+            told(&mut s, p, (says, AT), now);
+            (s.status, s.since == AT)
+        };
+        let (works, needs) = ((Status::Working, false), (Status::NeedsInput, true));
+        let turn = Parsed { turn: Some(true), last_request: Some(AT + 2), ..Parsed::default() };
+        let asks = |p: Parsed| says(&p, Status::Working, Says::Asks, AT + 4_000);
+        assert_eq!(asks(turn.clone()), needs, "until it's answered");
+        assert_eq!(asks(Parsed { reviewed: Some(false), ..turn.clone() }), needs);
+        assert_eq!(asks(Parsed { reviewed: Some(true), ..turn.clone() }), works, "Codex's reviewer answers");
+        assert_eq!(asks(Parsed { last_request: Some(AT + 6), ..turn.clone() }), works, "answered: it went on");
+        assert_eq!(asks(Parsed { last_prompt: Some(AT + 1), ..turn.clone() }), works);
+        assert_eq!(asks(Parsed { turn: Some(false), ..turn.clone() }), works, "its turn ended, or Codex did");
+        // A prompt shows at once, unless the file has a later reply; not for long on its word alone.
+        let done = Parsed { turn: Some(false), last_reply: Some(AT - 60), ..Parsed::default() };
+        assert_eq!(says(&done, Status::Done, Says::Works, AT + 1), (Status::Working, true));
+        assert_eq!(says(&done, Status::Done, Says::Works, AT + 60), (Status::Done, false));
+        let later = Parsed { last_reply: Some(AT), ..done };
+        assert_eq!(says(&later, Status::Done, Says::Works, AT + 1), (Status::Done, false));
+        // The turn's end, unless it goes on (another hook can have it do so).
+        let end = |p: &Parsed, now: i64| says(p, Status::Working, Says::Ends, now);
+        let ended = Parsed { last_request: Some(AT - 1), ..turn.clone() };
+        assert_eq!(end(&ended, AT + 1), (Status::Done, true));
+        assert_eq!((end(&ended, AT + 60), end(&turn, AT + 3)), (works, works));
+        // Who answers is in a turn's settings, and in those just changed.
+        let mut p = Parsed::default();
+        parse_line(&mut p, r#"{"type":"turn_context","payload":{"approvals_reviewer":"auto_review"}}"#, false);
+        assert_eq!(p.reviewed, Some(true));
+        let user = r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"approvals_reviewer":"user"}}}"#;
+        parse_line(&mut p, user, false);
+        assert_eq!((p.reviewed, Parsed::default().or(&p).reviewed), (Some(false), Some(false)));
     }
 
     #[test]
@@ -1179,7 +1273,7 @@ mod tests {
     fn looks_only_while_on() {
         let (tx, rx) = std::sync::mpsc::channel();
         let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        spawn(move |s| drop(tx.send(s)), off, crate::codex_ask::Ask::default());
+        spawn(move |s| drop(tx.send(s)), off, crate::codex_ask::Ask::default(), Heard::default(), None);
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Snapshot::default());
     }
 }

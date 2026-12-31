@@ -85,6 +85,7 @@ words:
   - collab
   - commitlint
   - commondir
+  - condvar
   - conhost
   - connack
   - Connack

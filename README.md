@@ -415,6 +415,9 @@ automation:
 - **Current limits (optional):** Codex's files have its limits only as of its last use on this PC.
   Settings → **Providers** → **Current Codex limits** has Codex ask OpenAI for them every 5
   minutes, with its own login, which Trayward never reads.
+- **Codex hooks (optional):** Settings → **Providers** → **Codex hooks** shows a session's changes at
+  once, and that it needs your approval, which Codex's files don't say. Trust them in Codex
+  afterwards (`/hooks`): it runs no hook before.
 
 ### GitHub Copilot
 
@@ -515,7 +518,7 @@ cargo build --release
 | Sessions          | Claude Code hooks · session details · sessions in WSL · keep statistics · hide archived sessions · how often to check                                                                                                                                                                        |
 | Notifications     | Bubble · "needs you", "done" and "cache runs out" sounds (built-in, your WAV, off) · pipeline bubbles (with merge and pull requests) · volume and mute · snooze                                                                                                                              |
 | Limits            | When to warn: the weekly limit (off, 70, 80 or 90 %, and 95 %) · the 5-hour limit (off, 75, 90 or 95 %) · daily budget: adaptive or even, your own percentage for any weekday · the weekly bar's style · the pace · countdown from 90 %, 95 % or full · "free again" bubble · weekly summary |
-| Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off, its current limits · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                             |
+| Providers         | Claude Code (read when it's used on the PC) · Fable's own limit · Codex on or off, its current limits, its hooks · Copilot: off, sessions, or with its monthly limit · whose limits the taskbar shows: all, Claude or Codex                                                                  |
 | Extensions        | Switches for the optional features, each adding its page or part of the flyout: system monitor · merge and pull requests · GPG key timer · live view · away mode · MQTT · mailbox · web companion · your own extensions                                                                      |
 | System monitor    | Off by default · CPU · memory (% or GB) · GPU (% or video memory) · network · disk (% or read and write) · graphs                                                                                                                                                                            |
 | GitLab and GitHub | With merge and pull requests on: how `glab` and `gh` stand on each host · a read-only token per host (paste, remove) · where they show (flyout, bubbles or both)                                                                                                                             |
@@ -583,7 +586,7 @@ of its own.
   (`%TEMP%\trayward-demo`), its log `trayward.log` next to the exe, or in its own folder when that one can't be written to,
   and the full one before it, `trayward.old.log` (failures and crashes, without
   tokens, sessions' names or texts; Settings → About → Log switches it off), and (only if you turn on Claude Code hooks) its own hook entries
-  in `~/.claude/settings.json`. Turning them off removes exactly those entries.
+  in `~/.claude/settings.json`, and with Codex hooks on in `~/.codex/hooks.json`. Turning them off removes exactly those entries.
 - **Starts** VS Code (to open a session), Explorer (to show a folder, only one on a
   drive or in WSL), your browser (for a link you click), your text editor (for the log), `wsl.exe` (to list running
   distributions and, for a session in WSL you switch to, send text or answer from your phone, to
@@ -615,7 +618,8 @@ number comes from.
 
 ## 🗑️ Uninstall
 
-1. Settings → Sessions → turn **Claude Code hooks** off (removes them), and
+1. Settings → Sessions → turn **Claude Code hooks** off (removes them),
+   Settings → Providers → **Codex hooks** too, and
    Settings → General → turn **Start with Windows** off.
 2. Exit Trayward (right-click → Exit) and delete `trayward.exe`.
 3. Optionally delete `%LOCALAPPDATA%\Trayward` and the registry key

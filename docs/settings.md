@@ -410,6 +410,24 @@ Codex ask OpenAI for the limits every 5 minutes, and when you refresh by hand.
   card says why, and the last numbers stay.
 - Off by default, because it contacts OpenAI.
 
+### Codex hooks
+
+Shown while [Codex](#codex) is on. Adds hooks to Codex's hooks file (`~/.codex/hooks.json`), so a
+session shows as working or done the moment it happens, and as **needing you** when it asks you to
+approve something, which Codex's own files don't say. Off by default.
+
+Codex runs no hook before you trust it: after switching this on, start Codex and trust the hooks when
+it asks, or enter `/hooks` there. Until then the card says so. Trayward never does that for you.
+
+- When Codex's automatic reviewer answers approvals (`auto_review`), a session doesn't show as needing
+  you: nothing waits for you then.
+- Switching it off removes exactly Trayward's entries; it's the only change Trayward ever makes to
+  Codex's files. Sessions already open may only pick the hooks up after a restart.
+- **Needs repair** and **Can't arrive** mean the same as for
+  [Claude Code hooks](#claude-code-hooks). After a repair Codex asks you to trust them again.
+
+Details: [Codex](how-it-works.md#codex).
+
 ### In the taskbar
 
 Shown while [Codex](#codex) is on: whose limits the widget shows.

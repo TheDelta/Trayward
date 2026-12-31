@@ -435,6 +435,8 @@ struct App {
     codex_on: Arc<AtomicBool>,
     /// Whether Codex is asked for its limits, and when at once.
     codex_ask: trayward_core::codex_ask::Ask,
+    /// What Codex's hooks told, for the thread that reads its files.
+    codex_heard: trayward_core::codex_heard::Heard,
     /// Copilot's sessions, while Copilot is on.
     copilot: Vec<codex::Session>,
     copilot_on: Arc<AtomicBool>,
@@ -621,6 +623,8 @@ impl App {
             Event::AnimationTick => self.animate(),
             // Hook events are about real sessions, not the demo's.
             Event::Hook(_) if crate::demo::active() => {}
+            // The thread that reads Codex's files makes of it what it is.
+            Event::Hook(m) if m.of_codex() => self.codex_heard.tell(&m),
             Event::Hook(m) => {
                 let before = self.statuses();
                 if self.sessions.apply(&m) {

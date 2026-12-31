@@ -780,6 +780,7 @@ impl App {
             forge_tools: self.forge.tools.clone(),
             gpg_check: self.gpg_check,
             tracking: self.tracking,
+            codex_hooks: self.codex.hooks,
             elevated: win::elevated(),
             autostart: self.autostart,
             push_status: self.push_status.clone(),
