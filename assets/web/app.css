@@ -437,6 +437,62 @@ main:focus {
   padding: 0;
 }
 
+/* Above the list: which states it shows, and its order. */
+.list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  margin: 0.4rem 0 0.5rem;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.filters button {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 1.2rem;
+  background: var(--card);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.filters button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.filters .dot {
+  margin: 0;
+}
+
+.filters .count {
+  color: var(--dim);
+}
+
+.sorts {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.6rem;
+  align-items: center;
+  color: var(--dim);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.cache.soon {
+  color: var(--crit);
+}
+
 /* A session a row, as in the flyout: rows apart by a line, no card each. */
 .session {
   display: flex;
@@ -1395,6 +1451,7 @@ hr {
     backdrop-filter: none;
   }
 
+  .filters button[aria-pressed="true"],
   .view-switch button[aria-pressed="true"] {
     forced-color-adjust: none;
     background: Highlight;

@@ -209,10 +209,11 @@ test("shows the status, follows its events, and its texts", async () => {
   // The same status again (as every 30 seconds, mostly): the list stays as it is, so a tap on
   // one of its buttons isn't lost to a new one.
   const shown = main(h.d).children[0];
-  const button = tags(main(h.d), "button")[0];
+  const first = () => tags(main(h.d), "button").find((b) => b.dataset.session);
+  const button = first();
   es.send(next);
   assert.equal(main(h.d).children[0], shown);
-  assert.equal(tags(main(h.d), "button")[0], button);
+  assert.equal(first(), button);
   // The focused session stays focused when the status changes.
   button.focus();
   next.sessions[1].title = "Renamed";
@@ -220,6 +221,28 @@ test("shows the status, follows its events, and its texts", async () => {
   assert.notEqual(main(h.d).children[0], shown);
   assert.equal(h.d.activeElement.dataset.session, "demo-1");
   assert.notEqual(h.d.activeElement, button, "a new node, focused again");
+  // The buttons above the list pick states and the order; they stay picked with the next status,
+  // and focused.
+  const tool = (key, value) => tags(main(h.d), "button").find((b) => b.dataset[key] === value);
+  const shows = () => tags(main(h.d), "li").length;
+  const all = shows();
+  tool("filter", "done").focus();
+  tool("filter", "done").click();
+  assert.equal(shows(), 2);
+  assert.equal(h.d.activeElement, tool("filter", "done"));
+  tool("filter", "needs_you").click();
+  assert.equal(shows(), 3);
+  tool("filter", "needs_you").click();
+  next.sessions[2].title = "Renamed too";
+  es.send(next);
+  assert.equal(shows(), 2);
+  tool("filter", "all").click();
+  assert.equal(shows(), all);
+  assert.equal(tool("filter", "all").getAttribute("aria-pressed"), "true");
+  tool("sort", "active").click();
+  assert.equal(tool("sort", "active").getAttribute("aria-pressed"), "true");
+  assert.match(tags(main(h.d), "li")[0].textContent, /^Working: /);
+  tool("sort", "list").click();
   // Every 30 seconds the times go on.
   const before = h.timers.filter((t) => t.ms === 30000).length;
   h.run(30000);

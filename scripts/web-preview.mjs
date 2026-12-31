@@ -46,7 +46,7 @@ export const HEADERS = {
   "Cache-Control": "no-store",
 };
 
-const TIMES = new Set(["now", "since", "at", "resets_at", "updated_at"]);
+const TIMES = new Set(["now", "since", "at", "resets_at", "updated_at", "cache_until"]);
 
 /** `value` with every time in it (unix seconds) moved by `delta`: the fixture's moments
  * as if it were made now. */

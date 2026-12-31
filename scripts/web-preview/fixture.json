@@ -87,6 +87,7 @@
         "urgent": true,
         "agents": 2,
         "watching": "Wait for the pipeline",
+        "cache_until": null,
         "live": true,
         "terminal": true
       },
@@ -102,6 +103,7 @@
         "urgent": false,
         "agents": 2,
         "watching": null,
+        "cache_until": 1800003540,
         "live": true,
         "terminal": true
       },
@@ -117,6 +119,7 @@
         "urgent": false,
         "agents": 0,
         "watching": "Wait for the pipeline",
+        "cache_until": 1800000420,
         "live": true,
         "terminal": true
       },
@@ -132,6 +135,7 @@
         "urgent": false,
         "agents": 0,
         "watching": null,
+        "cache_until": null,
         "live": true,
         "terminal": false
       },
@@ -147,6 +151,7 @@
         "urgent": false,
         "agents": 0,
         "watching": null,
+        "cache_until": null,
         "live": false,
         "terminal": false
       }
@@ -160,6 +165,14 @@
       "limits": "Limits",
       "sessions": "Sessions",
       "no_sessions": "No sessions right now",
+      "filter_label": "Show sessions by their state",
+      "filter_all": "All",
+      "filter_none": "No session has this state now",
+      "sort_label": "Sort by",
+      "sort_list": "Default",
+      "sort_active": "Last active",
+      "sort_cache": "Cache expiry",
+      "cache_left": "Cache {0}",
       "hidden": "{0} hidden in the flyout",
       "updated": "Updated {0}",
       "resets_in": "Resets in {0} · {1}",
@@ -299,6 +312,7 @@
       "urgent": true,
       "agents": 2,
       "watching": "Wait for the pipeline",
+      "cache_until": null,
       "live": true,
       "terminal": true,
       "found": "read",
@@ -531,6 +545,7 @@
       "urgent": false,
       "agents": 2,
       "watching": null,
+      "cache_until": 1800003540,
       "live": true,
       "terminal": true,
       "found": "looking",

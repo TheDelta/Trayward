@@ -90,6 +90,8 @@ pub struct Session {
     /// Subagents running, and background work it waits for.
     pub agents: usize,
     pub watching: Option<String>,
+    /// When its prompt cache expires (unix seconds; Claude Code's sessions).
+    pub cache_until: Option<i64>,
     /// It has a live view on the page (a Claude Code session, its transcript read).
     pub live: bool,
     /// A phone may send it text: it runs in a terminal on this PC, and sending is on.
@@ -143,6 +145,7 @@ pub fn session_json(s: &Session) -> Value {
         "urgent": s.urgent,
         "agents": s.agents,
         "watching": s.watching,
+        "cache_until": s.cache_until,
         "live": s.live,
         "terminal": s.terminal,
     })
@@ -350,6 +353,7 @@ mod tests {
             urgent: false,
             agents: 0,
             watching: None,
+            cache_until: (provider == Provider::Claude).then_some(1_800_003_600),
             live: provider == Provider::Claude,
             terminal: false,
         }
@@ -421,12 +425,13 @@ mod tests {
                     { "id": "a", "provider": "claude", "title": "Fix the login", "project": "shop",
                       "state": "needs_you", "since": 1_800_000_000,
                       "waiting": "Claude needs your permission to use Bash", "details": "Opus 5.5 · 42k ctx",
-                      "urgent": false, "agents": 0, "watching": null, "live": true, "terminal": false },
+                      "urgent": false, "agents": 0, "watching": null,
+                      "cache_until": 1_800_003_600, "live": true, "terminal": false },
                     // What it waited for is gone once it works again.
                     { "id": "b", "provider": "copilot", "title": "Fix the login", "project": "shop",
                       "state": "working", "since": 1_800_000_000, "waiting": null,
                       "details": "Opus 5.5 · 42k ctx", "urgent": false, "agents": 0, "watching": null,
-                      "live": false, "terminal": false },
+                      "cache_until": null, "live": false, "terminal": false },
                 ],
                 "hidden": 2,
             })
