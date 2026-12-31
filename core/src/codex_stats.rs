@@ -710,6 +710,9 @@ mod tests {
         files.sort();
         assert_eq!(files, [(format!("codex:{id}"), old), ("codex:a".to_string(), main.clone())]);
         assert_eq!(helpers(&main), [guard.clone(), spawned.clone()]);
+        // The list of sessions gives them the same ids: its statistics button finds them here.
+        let listed = crate::codex::Reader::default().read(&dir, crate::os::now_ms() / 1000).sessions;
+        assert!(listed.iter().any(|s| s.id == "codex:a"), "{listed:?}");
         assert_eq!(helper_name(&guard).1, "guardian");
         assert_eq!(helper_name(&spawned), (Some("Ada".into()), "explorer".into()));
         assert_eq!(

@@ -1297,10 +1297,7 @@ fn session_row(
     let stats_hovered = (buttons || stats_only) && hits.next_hovered();
     if buttons || stats_only {
         let name = f("Statistics of {0}", &[whose]);
-        // The statistics have Codex's ids with a prefix.
-        let prefix = if row.other == Some(Provider::Codex) { trayward_core::codex_stats::ID_PREFIX } else { "" };
-        let id = format!("{prefix}{}", row.id);
-        hits.push(stats_x, tools_y, close_w, TOOL_H, group, Action::Stats(Some(id)), name);
+        hits.push(stats_x, tools_y, close_w, TOOL_H, group, Action::Stats(Some(row.id.clone())), name);
     }
     // Pin (or unpin) to the taskbar.
     let pin = g.glyph(if row.pinned { '\u{E77A}' } else { '\u{E718}' }, 12.0)?;
@@ -2875,7 +2872,7 @@ mod tests {
         assert!(any(&|a| matches!(a, Action::Hide(x) if x == "s1")));
         assert!(any(&|a| matches!(a, Action::Stats(Some(x)) if x == "s1")));
         assert!(!any(&|a| matches!(a, Action::Hide(x) | Action::Pin(x) if x == "s5")));
-        assert!(any(&|a| matches!(a, Action::Stats(Some(x)) if x == "codex:s5")));
+        assert!(any(&|a| matches!(a, Action::Stats(Some(x)) if x == "s5")));
         let mut m = model();
         m.sessions[5].other = Some(Provider::Copilot);
         let hover_row = render(None, &m, None, None, &View::default()).unwrap().hits;
