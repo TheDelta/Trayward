@@ -8,10 +8,14 @@ pub fn command(id: &str, cwd: &str, posix: bool) -> String {
     // literal path. (Quoted, a POSIX shell doesn't.)
     let cd = if !posix && cwd.contains(['[', ']']) { "cd -LiteralPath" } else { "cd" };
     let word = |text: &str| shell_word(text, posix);
-    match id.strip_prefix(crate::copilot::ID_PREFIX) {
-        Some(id) => format!("{cd} {}; copilot --resume {}", word(cwd), word(id)),
-        None => format!("{cd} {}; claude --resume {}", word(cwd), word(id)),
-    }
+    let (agent, id) = if let Some(id) = id.strip_prefix(crate::copilot::ID_PREFIX) {
+        ("copilot --resume", id)
+    } else if let Some(id) = id.strip_prefix(crate::codex_stats::ID_PREFIX) {
+        ("codex resume", id)
+    } else {
+        ("claude --resume", id)
+    };
+    format!("{cd} {}; {agent} {}", word(cwd), word(id))
 }
 
 /// `text` as one word of a command to paste into a shell: in single quotes, where a shell
@@ -63,5 +67,6 @@ mod tests {
         assert_eq!(command("s1", r"C:\dev\shop", false), r"cd C:\dev\shop; claude --resume s1");
         assert_eq!(command("s1", "/home/me/app [old]", true), "cd '/home/me/app [old]'; claude --resume s1");
         assert_eq!(command("copilot:abc", r"C:\x [1]", false), r"cd -LiteralPath 'C:\x [1]'; copilot --resume abc");
+        assert_eq!(command("codex:abc", "/home/me/app", true), "cd /home/me/app; codex resume abc");
     }
 }

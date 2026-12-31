@@ -45,8 +45,9 @@ const ERROR_CHARS: usize = 300;
 /// Tool results larger than this aren't parsed for their error text.
 const MAX_RESULT_LINE: usize = 2 << 20;
 
-// Claude Code's tools, then Copilot's.
-const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "create", "str_replace_editor"];
+// Claude Code's tools, then Copilot's and Codex's.
+const EDIT_TOOLS: &[&str] =
+    &["Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "create", "str_replace_editor", crate::codex_stats::PATCH];
 const SHELL_TOOLS: &[&str] = &["Bash", "PowerShell", "bash", "powershell", "shell"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -96,6 +97,37 @@ const PRICES: &[(&str, Price)] = &[
     ("haiku-3", Price { input: 0.25, output: 1.25, cache_read: 0.03 }),
 ];
 
+/// OpenAI's API prices (the standard ones, https://developers.openai.com/api/docs/pricing) by
+/// model id, without its `gpt-`. Cache writes cost 1.25x input.
+const OPENAI: &[(&str, Price)] = &[
+    ("6.3-astra", Price { input: 8.0, output: 40.0, cache_read: 0.40 }),
+    ("6.2-astra", Price { input: 8.0, output: 40.0, cache_read: 0.40 }),
+    ("6-astra", Price { input: 10.0, output: 50.0, cache_read: 1.0 }),
+    ("6.2-sol", Price { input: 2.0, output: 10.0, cache_read: 0.10 }),
+    ("6.1-sol", Price { input: 2.0, output: 10.0, cache_read: 0.10 }),
+    ("6-sol", Price { input: 2.0, output: 10.0, cache_read: 0.20 }),
+    ("6.1-terra", Price { input: 1.0, output: 5.0, cache_read: 0.05 }),
+    ("6-luna", Price { input: 0.10, output: 0.50, cache_read: 0.01 }),
+    ("5.6-sol", Price { input: 5.0, output: 30.0, cache_read: 0.50 }),
+    ("5.6-terra", Price { input: 2.0, output: 12.0, cache_read: 0.20 }),
+    ("5.6-luna", Price { input: 0.20, output: 1.20, cache_read: 0.02 }),
+    ("5.5", Price { input: 5.0, output: 30.0, cache_read: 0.50 }),
+    ("5.4-mini", Price { input: 0.75, output: 4.50, cache_read: 0.075 }),
+    ("5.4-nano", Price { input: 0.20, output: 1.25, cache_read: 0.02 }),
+    ("5.4", Price { input: 2.50, output: 15.0, cache_read: 0.25 }),
+    ("5.3", Price { input: 1.75, output: 14.0, cache_read: 0.175 }),
+    ("5.2", Price { input: 1.75, output: 14.0, cache_read: 0.175 }),
+    ("5.1", Price { input: 1.25, output: 10.0, cache_read: 0.125 }),
+];
+
+/// The prices of the OpenAI model `id` (without `gpt-`): the model itself, its version for
+/// Codex or one of a date. Others of its family (`-pro`, `-law`) have prices of their own.
+fn openai_price(id: &str) -> Option<&'static Price> {
+    let same =
+        |rest: &str| rest.is_empty() || rest == "-codex" || rest.strip_prefix("-20").is_some_and(|d| d.len() >= 8);
+    OPENAI.iter().find(|(known, _)| id.strip_prefix(known).is_some_and(same)).map(|(_, p)| p)
+}
+
 /// A model id with its family first, the order the prices go by: the ids of
 /// Claude 3 have the version first (`3-7-sonnet-20250219` is `sonnet-3-7-…`
 /// here); newer ones stay as they are.
@@ -116,6 +148,14 @@ fn family_first(id: &str) -> std::borrow::Cow<'_, str> {
 
 /// What a reply of `model` would cost at API prices, in dollars.
 pub fn cost(model: &str, t: &Tokens) -> f64 {
+    if let Some(id) = model.strip_prefix("gpt-") {
+        let Some(p) = openai_price(id) else { return 0.0 };
+        // A request of over 272k tokens costs twice as much to read and half as much again to write.
+        let (read, write) = if t.context() > 272_000 { (2.0, 1.5) } else { (1.0, 1.0) };
+        let input =
+            t.input as f64 * p.input + t.cache_write as f64 * p.input * 1.25 + t.cache_read as f64 * p.cache_read;
+        return (input * read + t.output as f64 * p.output * write) / 1e6;
+    }
     let id = family_first(model.strip_prefix("claude-").unwrap_or(model));
     let Some((_, p)) = PRICES.iter().find(|(prefix, _)| id.starts_with(prefix)) else { return 0.0 };
     // Haiku 5.5 costs five times as much for prompts over 100k tokens.
@@ -209,7 +249,7 @@ impl Call {
 
     /// A web search or fetch run by Claude Code (rather than on the server).
     pub fn web(&self) -> bool {
-        matches!(self.tool.as_str(), "WebSearch" | "WebFetch")
+        matches!(self.tool.as_str(), "WebSearch" | "WebFetch" | crate::codex_stats::WEB_SEARCH)
     }
 
     /// What kind of failure this is, so that repeated ones group together:
@@ -250,7 +290,8 @@ impl Call {
     /// Declined by the user or blocked by a permission check rather than failed.
     pub fn declined(&self) -> bool {
         self.error.as_deref().is_some_and(|e| {
-            e.starts_with("The user doesn't want to proceed")
+            e == crate::codex_stats::DECLINED
+                || e.starts_with("The user doesn't want to proceed")
                 || e.starts_with("[Request interrupted")
                 || (e.starts_with("Permission for this") && e.contains("denied"))
         })
@@ -299,16 +340,19 @@ pub struct Stats {
     /// Replies, tool calls and prompts already counted (see
     /// `transcripts::once_key`): lines can be written again later in the file.
     #[serde(skip_serializing_if = "HashSet::is_empty")]
-    counted: HashSet<u64>,
+    pub(crate) counted: HashSet<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     custom_title: bool,
     /// Tool call ids to their index in `calls`, to attach errors.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
-    open: HashMap<String, usize>,
+    pub(crate) open: HashMap<String, usize>,
     /// In a fork's transcript, until its first prompt: the reply before it is
     /// the one of the session that started the fork, counted there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     fork_head: bool,
+    /// In a Codex session's file: what was read so far. (What's kept has none of Codex's.)
+    #[serde(skip)]
+    pub(crate) codex: crate::codex_stats::Reading,
 }
 
 /// Sums over a time window.
@@ -387,7 +431,7 @@ impl Summary {
     }
 }
 
-fn shorten(s: &str, max: usize) -> String {
+pub(crate) fn shorten(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max + 8));
     let mut n = 0;
     for (i, line) in s.trim().lines().enumerate() {
@@ -404,6 +448,15 @@ fn shorten(s: &str, max: usize) -> String {
         }
     }
     out
+}
+
+/// The detail and the error of a call, as long as they're kept.
+pub(crate) fn detail_text(s: &str) -> String {
+    shorten(s, DETAIL_CHARS)
+}
+
+pub(crate) fn error_text(s: &str) -> String {
+    shorten(s, ERROR_CHARS)
 }
 
 fn lines(s: &str) -> u32 {
@@ -449,7 +502,7 @@ impl Stats {
     }
 
     /// The line's time, or the last known one for lines without.
-    fn time(&mut self, v: &Value) -> i64 {
+    pub(crate) fn time(&mut self, v: &Value) -> i64 {
         match v["timestamp"].as_str().and_then(crate::timefmt::parse_rfc3339) {
             Some(at) => {
                 self.seen(at);
@@ -457,6 +510,15 @@ impl Stats {
             }
             None => self.last_at.unwrap_or(0),
         }
+    }
+
+    /// The index of the model `name` in [`Self::models`], added if it's new.
+    pub(crate) fn model_index(&mut self, name: &str) -> u16 {
+        let i = self.models.iter().position(|m| m == name).unwrap_or_else(|| {
+            self.models.push(name.to_string());
+            self.models.len() - 1
+        });
+        i as u16
     }
 
     /// Takes in one transcript line.
@@ -599,13 +661,7 @@ impl Stats {
                     thinking: n("reasoningTokens"),
                 };
                 let name = u["modelDisplayName"].as_str().or(u["model"].as_str()).filter(|m| !m.is_empty());
-                let model = name.map(|name| match self.models.iter().position(|m| m == name) {
-                    Some(i) => i as u16,
-                    None => {
-                        self.models.push(name.to_string());
-                        (self.models.len() - 1) as u16
-                    }
-                });
+                let model = name.map(|name| self.model_index(name));
                 let at = self.time(&v);
                 self.replies.push(Reply { at, model, tokens, web: 0 });
             }
@@ -695,15 +751,7 @@ impl Stats {
         };
         let requests = |k: &str| u["server_tool_use"][k].as_u64().unwrap_or(0).min(1 << 16) as u32;
         let web = requests("web_search_requests") + requests("web_fetch_requests");
-        let model = m["model"].as_str().filter(|s| s.starts_with("claude")).map(|name| {
-            match self.models.iter().position(|m| m == name) {
-                Some(i) => i as u16,
-                None => {
-                    self.models.push(name.to_string());
-                    (self.models.len() - 1) as u16
-                }
-            }
-        });
+        let model = m["model"].as_str().filter(|s| s.starts_with("claude")).map(|name| self.model_index(name));
         self.replies.push(Reply { at, model, tokens, web });
     }
 
@@ -929,9 +977,12 @@ fn read_file(path: &Path, session: Option<(&Source, &str)>) -> Option<(Arc<Stats
     }
     let st = cache.entry(path.to_path_buf()).or_default();
     read_into(st, path)?;
-    if is_copilot(path) {
-        // Its name isn't in the events: it's in the file next to them.
-        let name = crate::copilot::name_of(path).map(|n| shorten(&n, 140));
+    let agent = Agent::of_file(path);
+    if agent != Agent::Claude {
+        // Its name isn't in the events: it's in a file next to them.
+        let name =
+            if agent == Agent::Codex { crate::codex_stats::name_of(path) } else { crate::copilot::name_of(path) };
+        let name = name.map(|n| shorten(&n, 140));
         if name.is_some() && st.stats.title != name {
             Arc::make_mut(&mut st.stats).title = name;
         }
@@ -939,9 +990,50 @@ fn read_file(path: &Path, session: Option<(&Source, &str)>) -> Option<(Arc<Stats
     Some((st.stats.clone(), st.tail.lines_end(), st.kept.clone()))
 }
 
-/// Whether `path` is a Copilot session's events (not a Claude Code transcript).
-fn is_copilot(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == "events.jsonl")
+/// The agent whose session it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Copilot,
+}
+
+impl Agent {
+    /// By the session's id: Codex's and Copilot's have a prefix.
+    pub fn of(id: &str) -> Agent {
+        match id {
+            _ if id.starts_with(crate::codex_stats::ID_PREFIX) => Agent::Codex,
+            _ if id.starts_with(crate::copilot::ID_PREFIX) => Agent::Copilot,
+            _ => Agent::Claude,
+        }
+    }
+
+    /// By the file its session is in.
+    fn of_file(path: &Path) -> Agent {
+        match path.file_name() {
+            Some(n) if n == "events.jsonl" => Agent::Copilot,
+            _ if crate::codex_stats::is_file(path) => Agent::Codex,
+            _ => Agent::Claude,
+        }
+    }
+
+    /// Its name (a product's: the same in every language).
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Copilot => "Copilot",
+        }
+    }
+
+    /// What follows a session's project in lists of every agent's sessions.
+    fn tag(self) -> &'static str {
+        match self {
+            Agent::Claude => "",
+            Agent::Codex => " · Codex",
+            Agent::Copilot => " · Copilot",
+        }
+    }
 }
 
 impl Stats {
@@ -954,13 +1046,17 @@ impl Stats {
 /// Reads what was appended to a transcript since `st` last read it.
 fn read_into(st: &mut FileState, path: &Path) -> Option<()> {
     use crate::jsonl::Outcome;
-    let copilot = is_copilot(path);
+    let agent = Agent::of_file(path);
     loop {
         let FileState { tail, stats, .. } = st;
         let outcome = tail.read(path, None, |line| {
             // Its own copy only once there is something to add.
             let stats = Arc::make_mut(stats);
-            if copilot { stats.copilot_line(line) } else { stats.line(line) }
+            match agent {
+                Agent::Claude => stats.line(line),
+                Agent::Codex => stats.codex_line(line),
+                Agent::Copilot => stats.copilot_line(line),
+            }
         });
         match outcome {
             Outcome::Replaced => *st = FileState::default(),
@@ -972,20 +1068,21 @@ fn read_into(st: &mut FileState, path: &Path) -> Option<()> {
 
 /// The transcript files of the subagents of the session whose transcript is `path`.
 pub fn subagent_files(path: &Path) -> Vec<PathBuf> {
+    if Agent::of_file(path) == Agent::Codex {
+        return crate::codex_stats::helpers(path);
+    }
     let Ok(entries) = std::fs::read_dir(path.with_extension("").join("subagents")) else { return Vec::new() };
     entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect()
 }
 
 /// The subagents' transcripts of the session whose transcript is `path`, as they are now, by name.
 fn agent_files(path: &Path) -> Vec<(PathBuf, AgentFile)> {
-    let Ok(entries) = std::fs::read_dir(path.with_extension("").join("subagents")) else { return Vec::new() };
-    let mut files: Vec<(PathBuf, AgentFile)> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            Some((e.path(), AgentFile { name, written: modified(&meta), size: meta.len() }))
+    let mut files: Vec<(PathBuf, AgentFile)> = subagent_files(path)
+        .into_iter()
+        .filter_map(|p| {
+            let meta = std::fs::metadata(&p).ok()?;
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some((p, AgentFile { name, written: modified(&meta), size: meta.len() }))
         })
         .collect();
     files.sort_by(|a, b| a.1.name.cmp(&b.1.name));
@@ -1069,8 +1166,10 @@ type Loaded = (Arc<Stats>, Vec<Arc<Stats>>);
 ///
 /// Also returns whether there is anything to keep in it, and whether it was kept now.
 fn read_session(source: &Source, id: &str, path: &Path, exact: bool) -> Option<(Loaded, bool, bool)> {
-    if is_copilot(path) {
-        return Some(((of_file(path)?, Vec::new()), false, false));
+    if Agent::of_file(path) != Agent::Claude {
+        // Nothing is kept of them: Codex and Copilot don't delete theirs.
+        let agents = agent_replies(path).into_iter().map(|(_, s)| s).collect();
+        return Some(((of_file(path)?, agents), false, false));
     }
     // Before reading: what's kept under this time has at least what was written until then.
     let written = std::fs::metadata(path).map_or(0, |m| modified(&m));
@@ -1195,7 +1294,11 @@ fn agent_runs(path: &Path, now: i64) -> Vec<AgentRun> {
         .filter_map(|p| {
             let stats = of_file(p)?;
             let meta = std::fs::read_to_string(p.with_extension("meta.json")).unwrap_or_default();
-            let (description, kind, finished) = agent_meta(&meta);
+            let (mut description, mut kind, mut finished) = agent_meta(&meta);
+            if Agent::of_file(p) == Agent::Codex {
+                let (name, of) = crate::codex_stats::helper_name(p);
+                (description, kind, finished) = (name, Some(of), !stats.codex.turn);
+            }
             let written = std::fs::metadata(p).ok().map(|m| modified(&m)).unwrap_or(0);
             let sum = stats.summary(i64::MIN, i64::MAX);
             Some(AgentRun {
@@ -1426,9 +1529,9 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
             }
         }
     }
-    // Copilot's sessions (while it's switched on), with the Windows ones.
+    // Codex's and Copilot's sessions (while they're switched on), with the Windows ones.
     if let Some(source) = roots.iter().find(|s| s.distro.is_none()) {
-        for (id, path) in crate::copilot::event_files() {
+        for (id, path) in crate::codex_stats::files().into_iter().chain(crate::copilot::event_files()) {
             let written = std::fs::metadata(&path).map_or(0, |m| modified(&m));
             if since == 0 || written >= since {
                 by_id.insert((None, id.clone()), (written, Found::new(source, path, id, false)));
@@ -1445,15 +1548,17 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
 /// The transcripts of one place (the latest copy of each): id and file.
 pub fn transcript_files(source: &Source) -> Vec<(String, PathBuf)> {
     // Claude Code's only: these are the ones `keep` keeps statistics of.
-    let claude = |f: &Found| !f.kept && !f.id.starts_with(crate::copilot::ID_PREFIX);
+    let claude = |f: &Found| !f.kept && Agent::of(&f.id) == Agent::Claude;
     transcripts(std::slice::from_ref(source), 0).into_iter().filter(claude).map(|f| (f.id, f.path)).collect()
 }
 
 /// Where the transcript of session `id` is.
 pub fn locate(roots: &[Source], id: &str) -> Option<(Source, PathBuf)> {
-    if id.starts_with(crate::copilot::ID_PREFIX) {
+    let agent = Agent::of(id);
+    if agent != Agent::Claude {
         let source = roots.iter().find(|s| s.distro.is_none())?;
-        return Some((source.clone(), crate::copilot::events_of(id)?));
+        let file = if agent == Agent::Codex { crate::codex_stats::file_of(id) } else { crate::copilot::events_of(id) };
+        return Some((source.clone(), file?));
     }
     let name = format!("{id}.jsonl");
     for source in roots {
@@ -1553,8 +1658,8 @@ pub fn session(roots: &[Source], id: &str) -> Option<SessionData> {
             storage.push(Usage::of(part, p, size));
         }
     }
-    // Copilot's sessions have none (that's Claude Code's project memory).
-    let memory_files = path.parent().filter(|_| !is_copilot(&path)).map(crate::setup::memory_files);
+    // Other agents' sessions have none (that's Claude Code's project memory).
+    let memory_files = path.parent().filter(|_| Agent::of_file(&path) == Agent::Claude).map(crate::setup::memory_files);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let agents = agent_runs(&path, now);
     Some(SessionData {
@@ -1709,19 +1814,23 @@ pub struct ProjectInfo {
     pub errors: u32,
     pub first_at: Option<i64>,
     pub last_at: Option<i64>,
+    /// The agents that worked in it.
+    pub agents: Vec<Agent>,
 }
-
-/// After a Copilot session's project in the list of all sessions.
-const COPILOT_TAG: &str = " · Copilot";
 
 /// The projects of these sessions, the latest used first. A project is its
 /// folder, whichever agent worked in it.
 pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
     let mut by_name: HashMap<&str, ProjectInfo> = HashMap::new();
     for s in sessions {
-        let name = s.project.strip_suffix(COPILOT_TAG).unwrap_or(&s.project);
+        let name = s.project.strip_suffix(Agent::of(&s.id).tag()).unwrap_or(&s.project);
         let p = by_name.entry(name).or_insert_with(|| ProjectInfo { name: name.to_string(), ..Default::default() });
         p.sessions += 1;
+        let agent = Agent::of(&s.id);
+        if !p.agents.contains(&agent) {
+            p.agents.push(agent);
+            p.agents.sort_unstable();
+        }
         p.prompts += s.prompts;
         p.output += s.output;
         p.cost += s.cost;
@@ -1819,6 +1928,17 @@ pub fn failures<'a>(calls: impl Iterator<Item = &'a Call>) -> Vec<Failure> {
     v
 }
 
+/// What the sessions of one agent did in a period, subagents included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgentUse {
+    pub agent: Agent,
+    pub sessions: u32,
+    pub prompts: u32,
+    pub output: u64,
+    /// At API prices (dollars).
+    pub cost: f64,
+}
+
 /// All sessions in a period.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
@@ -1841,6 +1961,8 @@ pub struct Overview {
     /// By tokens written, the most first; subagents included.
     pub models: Vec<ModelUse>,
     pub commands: Vec<(String, u32)>,
+    /// What each agent did, the one that wrote the most first.
+    pub agents: Vec<AgentUse>,
     /// The sessions that wrote the most.
     pub top: Vec<SessionInfo>,
     /// The longest turns.
@@ -1924,7 +2046,7 @@ pub fn overview_of(
         tally.top.push(SessionInfo {
             id: found.id.clone(),
             title: s.display_title(),
-            project: name,
+            project: format!("{name}{}", Agent::of(&found.id).tag()),
             distro: found.source.distro.clone(),
             first_at: s.first_at,
             last_at: s.last_at,
@@ -2041,6 +2163,7 @@ impl<'a> Tally<'a> {
     fn session(&mut self, s: &Stats, agents: &[Arc<Stats>], sum: &Summary, id: &str) {
         self.o.sessions += 1;
         self.o.summary.add(sum);
+        self.agent(Agent::of(id), sum);
         self.start(s);
         let inside = self.inside();
         for p in s.prompts.iter().filter(|p| inside(p.at)) {
@@ -2057,6 +2180,19 @@ impl<'a> Tally<'a> {
         let p = self.projects.entry(name).or_default();
         p.0 += sum.output();
         p.1 += 1;
+    }
+
+    fn agent(&mut self, agent: Agent, sum: &Summary) {
+        let i = self.o.agents.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
+            self.o.agents.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
+            self.o.agents.len() - 1
+        });
+        if let Some(a) = self.o.agents.get_mut(i) {
+            a.sessions += 1;
+            a.prompts += sum.prompts;
+            a.output += sum.output();
+            a.cost += sum.total_cost();
+        }
     }
 
     /// A session that started in the period: its starting context, and what it
@@ -2138,6 +2274,7 @@ impl<'a> Tally<'a> {
         // (Things without a time of their own have the time 0.)
         o.first_at = hourly.iter().filter(|(h, a)| **h > 0 && a.prompts + a.replies > 0).map(|(h, _)| *h).min();
         (o.bucket, o.buckets) = buckets(hourly, from, to, offset);
+        o.agents.sort_by(|a, b| b.output.cmp(&a.output).then(a.agent.cmp(&b.agent)));
         o.tools = sorted(&tools);
         o.models = ModelUse::ranked(models);
         o.commands = sorted(&commands);
@@ -2381,11 +2518,7 @@ fn sessions_of(roots: &[Source], range: Option<(i64, i64)>, archived: &HashSet<S
                 project: {
                     let project = s.cwd.as_deref().map(project_name).unwrap_or_else(|| "?".into());
                     // Told apart in the list of all sessions.
-                    if found.id.starts_with(crate::copilot::ID_PREFIX) {
-                        format!("{project}{COPILOT_TAG}")
-                    } else {
-                        project
-                    }
+                    format!("{project}{}", Agent::of(&found.id).tag())
                 },
                 distro: found.source.distro.clone(),
                 first_at: s.first_at,
@@ -2423,8 +2556,19 @@ fn this_system() -> String {
     crate::os::system::name()
 }
 
-/// How much space Claude Code's files take in each of `roots`.
+/// How much space the agents' files take: Claude Code's in each of `roots`, and Codex's.
 pub fn storage(roots: &[Source]) -> Vec<Storage> {
+    let codex = crate::codex_stats::home().and_then(|dir| {
+        let entries = std::fs::read_dir(&dir).ok()?.flatten().map(|e| {
+            let size = size_of(&e.path());
+            Usage::new(e.file_name().to_string_lossy(), e.path(), size)
+        });
+        let mut entries: Vec<Usage> = entries.collect();
+        entries.sort_by_key(|u| std::cmp::Reverse(u.size.bytes));
+        let mut total = Size::default();
+        entries.iter().for_each(|u| total.add(u.size));
+        Some(Storage { label: Agent::Codex.name().into(), dir, total, entries, projects: Vec::new() })
+    });
     roots
         .iter()
         .filter_map(|source| {
@@ -2458,6 +2602,7 @@ pub fn storage(roots: &[Source]) -> Vec<Storage> {
             s.projects.sort_by_key(|u| std::cmp::Reverse(u.size.bytes));
             Some(s)
         })
+        .chain(codex)
         .collect()
 }
 
@@ -2769,7 +2914,7 @@ mod tests {
     #[test]
     fn sums_sessions_per_project() {
         let s = |project: &str, prompts: u32, last: i64| SessionInfo {
-            id: format!("{project}{last}"),
+            id: if project.contains("Copilot") { "copilot:c".into() } else { format!("{project}{last}") },
             title: String::new(),
             project: project.into(),
             distro: None,
@@ -2788,6 +2933,7 @@ mod tests {
         let shop = &p[1];
         assert_eq!((shop.sessions, shop.prompts, shop.output, shop.errors), (2, 5, 2000, 2));
         assert_eq!((shop.first_at, shop.last_at), (Some(100), Some(500)));
+        assert_eq!((&p[0].agents[..], &shop.agents[..]), (&[Agent::Claude][..], &[Agent::Claude, Agent::Copilot][..]));
         assert!((shop.cost - 1.0).abs() < 1e-9);
     }
 

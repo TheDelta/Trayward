@@ -193,6 +193,7 @@ impl Readers {
         self.copilot.store(prefs.copilot, Ordering::Relaxed);
         self.quota.store(quota, Ordering::Relaxed);
         copilot::set_on(prefs.copilot);
+        trayward_core::codex_stats::set_on(prefs.codex);
     }
 }
 

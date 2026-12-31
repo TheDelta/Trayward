@@ -209,7 +209,7 @@ fn week_row(
         (WeekSort::Prompts, t("prompts"), num(week.prompts.into())),
         (WeekSort::Tokens, t("tokens"), tokens(week.tokens)),
         (WeekSort::Cost, t("API value"), stats::dollars(week.cost)),
-        (WeekSort::Working, t("Claude worked"), duration(week.working)),
+        (WeekSort::Working, t("Time working"), duration(week.working)),
     ];
     let col_w = 92.0;
     let text_w = w - 20.0 - cols.len() as f32 * col_w - 12.0;

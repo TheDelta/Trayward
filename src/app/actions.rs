@@ -67,6 +67,7 @@ impl App {
             self.mailbox_poke.store(true, Ordering::Relaxed);
         }
         copilot::set_on(p.copilot);
+        trayward_core::codex_stats::set_on(p.codex);
         self.copilot_quota_on.store(p.copilot && p.copilot_limit, Ordering::Relaxed);
         // Codex's and Copilot's last readings stay while switched off (every
         // view checks the switch): switched on again before their readers

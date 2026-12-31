@@ -154,7 +154,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("Free again", "For the weekly and the 5-hour limit, with the “done” sound."),
     (
         "Weekly summary",
-        "From 08:00 on Monday: prompts, tokens, API value and how long Claude worked. A click opens the statistics' list of weeks.",
+        "From 08:00 on Monday: prompts, tokens, API value and the time working. A click opens the statistics' list of weeks.",
     ),
     (
         "Claude Code",

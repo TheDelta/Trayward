@@ -171,7 +171,7 @@ Turn on **Start at login** in its menu to keep it: that writes
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
   and when a nearly used-up limit is free again; on Monday from 08:00, last week's summary
-  (prompts, tokens written, API value, the time Claude worked), as on Windows. Turn them off in
+  (prompts, tokens written, API value, the time working), as on Windows. Turn them off in
   the menu, or **Snooze notifications** there for 30 minutes, 1 or 2 hours or until 08:00: no
   notifications, sounds or pushes until then. Limit warnings, a new version and a limit that got
   free again (if it still is) come afterwards.

@@ -1281,10 +1281,9 @@ fn session_row(
     let close_w = TOOL_W;
     let (tools_y, close_x) = (y + 3.0, x0 + w - close_w - 3.0);
     let row_hovered = hits.group_hovered(group);
-    // Other providers' sessions can't be hidden or pinned: no buttons, but
-    // Copilot's have statistics, so they get that one button.
+    // Other providers' sessions can't be hidden or pinned: they have their statistics' button only.
     let buttons = row.other.is_none();
-    let stats_only = row.other == Some(Provider::Copilot);
+    let stats_only = row.other.is_some();
     let close_hovered = buttons && hits.next_hovered();
     // The row's buttons, for screen readers: their names say whose they are.
     let whose = if row.title.is_empty() { &row.workspace } else { &row.title };
@@ -1298,7 +1297,10 @@ fn session_row(
     let stats_hovered = (buttons || stats_only) && hits.next_hovered();
     if buttons || stats_only {
         let name = f("Statistics of {0}", &[whose]);
-        hits.push(stats_x, tools_y, close_w, TOOL_H, group, Action::Stats(Some(row.id.clone())), name);
+        // The statistics have Codex's ids with a prefix.
+        let prefix = if row.other == Some(Provider::Codex) { trayward_core::codex_stats::ID_PREFIX } else { "" };
+        let id = format!("{prefix}{}", row.id);
+        hits.push(stats_x, tools_y, close_w, TOOL_H, group, Action::Stats(Some(id)), name);
     }
     // Pin (or unpin) to the taskbar.
     let pin = g.glyph(if row.pinned { '\u{E77A}' } else { '\u{E718}' }, 12.0)?;
@@ -2866,14 +2868,14 @@ mod tests {
     }
 
     #[test]
-    fn codex_rows_have_no_buttons() {
+    fn other_providers_rows_have_statistics_only() {
         let m = model();
         let hits = render(None, &m, None, None, &View::default()).unwrap().hits;
-        let hide_or_stats =
-            |id: &str| hits.iter().any(|h| matches!(&h.action, Action::Hide(x) | Action::Stats(Some(x)) if x == id));
-        assert!(hide_or_stats("s1"));
-        assert!(!hide_or_stats("s5"));
-        // Copilot's rows have statistics: that button, and no other.
+        let any = |a: &dyn Fn(&Action) -> bool| hits.iter().any(|h| a(&h.action));
+        assert!(any(&|a| matches!(a, Action::Hide(x) if x == "s1")));
+        assert!(any(&|a| matches!(a, Action::Stats(Some(x)) if x == "s1")));
+        assert!(!any(&|a| matches!(a, Action::Hide(x) | Action::Pin(x) if x == "s5")));
+        assert!(any(&|a| matches!(a, Action::Stats(Some(x)) if x == "codex:s5")));
         let mut m = model();
         m.sessions[5].other = Some(Provider::Copilot);
         let hover_row = render(None, &m, None, None, &View::default()).unwrap().hits;

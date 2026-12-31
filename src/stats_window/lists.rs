@@ -65,6 +65,10 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     let title = ui.text(&p.name, 13.0, true, Some(text_w))?;
     c.text(&title, x + 10.0, y + 7.0, if hovered { pal.accent } else { pal.text });
     let mut sub = Vec::new();
+    // Which agents worked in it, unless it's Claude Code alone.
+    if p.agents.iter().any(|a| *a != stats::Agent::Claude) {
+        sub.push(p.agents.iter().map(|a| a.name()).collect::<Vec<_>>().join(" + "));
+    }
     if let Some(last) = p.last_at {
         sub.push(f("last used {0}", &[&when(last, now)]));
     }
@@ -563,7 +567,7 @@ pub(super) fn storage_page(ui: &Ui, roots: &[Storage], y: f32) -> Result<f32> {
     let total: u64 = roots.iter().map(|s| s.total.bytes).sum();
     let files: u64 = roots.iter().map(|s| s.total.files).sum();
     let subtitle =
-        f("{0} in {1} · Claude Code's own folders", &[&stats::bytes(total), &plural(files, "{0} file", "{0} files")]);
+        f("{0} in {1} · the agents' own folders", &[&stats::bytes(total), &plural(files, "{0} file", "{0} files")]);
     ui.button(X0 + W, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
     let mut y = header(ui, y, W - 150.0, t("Storage"), &subtitle)?;
     for s in roots {

@@ -112,9 +112,14 @@ pub fn agent_lines(data: &[u8]) {
             crate::codex::parse_line(&mut codex, line, i == 0);
         }
     }
+    let mut counted = crate::stats::Stats::default();
     for line in text.lines() {
         crate::copilot::parse_line(&mut copilot, line);
+        counted.codex_line(line);
+        let _ = crate::codex_stats::parse_head(line);
     }
+    let _ = (counted.summary(i64::MIN, i64::MAX), counted.turns(), counted.main_model());
+    let _ = crate::codex_stats::parse_names(&text);
     let path = std::path::Path::new("rollout-2026-11-22T10-00-00-0199c0de-0000-7000-8000-00000000c0d1.jsonl");
     let _ = crate::codex::session(path, &codex, 0, 60);
     let _ = crate::copilot::session("c0b1107a", &copilot, &text, 0, 60);
@@ -447,6 +452,12 @@ mod tests {
                     lines.enumerate().for_each(|(i, l)| crate::codex::parse_line(&mut parsed, l, i == 0));
                     let path = std::path::Path::new("rollout.jsonl");
                     assert!(crate::codex::session(path, &parsed, 0, 0).is_some_and(|s| !s.cwd.is_empty()));
+                }
+                ("agent_lines", "codex-steps.jsonl") => {
+                    let mut counted = crate::stats::Stats::default();
+                    text.lines().for_each(|l| counted.codex_line(l));
+                    let sum = counted.summary(i64::MIN, i64::MAX);
+                    assert_eq!((sum.prompts, sum.replies, sum.tool_calls, sum.errors), (1, 1, 3, 1));
                 }
                 ("agent_lines", "copilot.jsonl") => {
                     let mut parsed = crate::copilot::Parsed::default();

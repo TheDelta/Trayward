@@ -293,7 +293,7 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         let empty = adw::StatusPage::builder()
             .icon_name("document-open-recent-symbolic")
             .title(t("Nothing in this period"))
-            .description(t("Claude Code's sessions show here once there are some."))
+            .description(t("Sessions show here once there are some."))
             .build();
         return empty.upcast();
     }
@@ -326,7 +326,7 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
     turn_times(&totals, s);
     let written = compared(
         t("Tokens written"),
-        Some(t("Claude's replies, subagents included")),
+        Some(t("Replies, subagents included")),
         &tokens(s.output()),
         versus(&|s| s.output() as f64),
     );
@@ -354,6 +354,10 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         errors
     });
     content.append(&totals);
+    // Which agent did how much of it, once there's more than one.
+    if o.agents.len() > 1 {
+        content.append(&by_agent(&o.agents));
+    }
     content.append(&did(s, |files| {
         if project.is_some() || s.files_changed == 0 {
             return files;
@@ -414,6 +418,20 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
     clamped(&content)
 }
 
+/// What each agent (Claude Code, Codex, Copilot) did.
+fn by_agent(agents: &[stats::AgentUse]) -> adw::PreferencesGroup {
+    let list = group(t("By agent"));
+    for a in agents {
+        let about = [
+            super::format::sessions(a.sessions),
+            stats_text::plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
+            stats::dollars(a.cost),
+        ];
+        list.add(&row(a.agent.name(), Some(&about.join(" · ")), &tokens(a.output)));
+    }
+    list
+}
+
 /// A chart in a group's frame.
 pub(super) fn card(chart: &gtk::Widget) -> gtk::Widget {
     let frame = gtk::Frame::builder().child(chart).build();
@@ -423,7 +441,7 @@ pub(super) fn card(chart: &gtk::Widget) -> gtk::Widget {
 
 /// The period's chart: what Claude wrote per hour, day or week.
 fn activity(o: &Overview) -> gtk::Widget {
-    let chart = group(t("When Claude wrote"));
+    let chart = group(t("When it was written"));
     let values = o.buckets.iter().map(|(_, a)| (a.output + a.agent_output) as f64).collect();
     let tips = o
         .buckets
@@ -461,16 +479,16 @@ pub(super) fn from_cache(s: &Summary) -> adw::ActionRow {
     row
 }
 
-/// What Claude did besides writing: subagents, files (whose row `files` may make open their list),
+/// What was done besides writing: subagents, files (whose row `files` may make open their list),
 /// lines, commits and web lookups.
 pub(super) fn did(s: &Summary, files: impl FnOnce(adw::ActionRow) -> adw::ActionRow) -> adw::PreferencesGroup {
-    let group = group(t("What Claude did"));
+    let group = group(t("What was done"));
     let tipped = |row: adw::ActionRow, tip: &str| {
         row.set_tooltip_text(Some(tip));
         row
     };
     let number = |title: &str, n: u32| row(title, None, &count(n.into()));
-    group.add(&tipped(number(t("Subagents started"), s.agents), t("Subagents Claude started with the Agent tool.")));
+    group.add(&tipped(number(t("Subagents started"), s.agents), t("Subagents the sessions started.")));
     group.add(&files(number(t("Files changed"), s.files_changed)));
     let lines = row(t("Lines written"), None, &format!("+{} −{}", count(s.added), count(s.removed)));
     group.add(&tipped(lines, &stats_text::lines_tip(s)));
@@ -517,7 +535,7 @@ fn starting(o: &Overview) -> adw::PreferencesGroup {
         group.add(&row(t("Not in the transcripts of this period."), None, ""));
         return group;
     };
-    let about = f("How much Claude read before each session's first reply; median {0}", &[&tokens(median)]);
+    let about = f("How much was read before each session's first reply; median {0}", &[&tokens(median)]);
     group.set_description(Some(&about));
     let name = |s: Option<&(i64, u64)>| {
         s.map(|(at, n)| format!("{} · {}", super::format::when(*at), tokens(*n))).unwrap_or_default()
@@ -626,7 +644,7 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         }
     });
     all.add(&projects);
-    let storage = opens(row(t("Storage"), Some(t("The space Claude Code's own folders take")), ""), {
+    let storage = opens(row(t("Storage"), Some(t("The space the agents' own folders take")), ""), {
         let nav = nav.clone();
         move || push(&nav, t("Storage"), || stats::storage(&roots()), |s: &Vec<stats::Storage>, _| storage_page(s))
     });

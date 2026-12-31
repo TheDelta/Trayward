@@ -223,6 +223,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   hook.rs, tracking.rs  the hook mode (the app delivers its message) and installing the hooks
   codex.rs           Codex CLI: limits and sessions from ~/.codex/sessions (second provider)
   codex_ask.rs       Codex's current limits, asked through `codex app-server` (off by default)
+  codex_stats.rs     Codex's sessions in the statistics: its files, whose helpers wrote which, what a line counts
   copilot.rs         Copilot's agent: sessions from ~/.copilot/session-state, the monthly limit via gh
   mailbox.rs         the session mailbox (opt-in, off by default): unread and handled messages
   addon.rs           the add-on trayward-ci as the app runs it: when it's started and again, its status line

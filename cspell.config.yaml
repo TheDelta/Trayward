@@ -47,6 +47,7 @@ words:
   - Argb
   - artipacked
   - ascii
+  - astra
   - Authenticode
   - availabilityoffline
   - availabilityonline
@@ -81,6 +82,7 @@ words:
   - cmark
   - cmdline
   - codegen
+  - collab
   - commitlint
   - commondir
   - conhost
@@ -272,6 +274,7 @@ words:
   - nvml
   - onclick
   - oneline
+  - openai
   - openpgp
   - openssl
   - optdepends
@@ -337,6 +340,7 @@ words:
   - rpmdir
   - rposition
   - rsplit
+  - rsplitn
   - rustc
   - rustdoc
   - rustflags
