@@ -87,7 +87,7 @@ pub fn cache_tip(s: &Summary) -> String {
 /// What the API value is.
 pub fn price_tip(s: &Summary) -> String {
     f(
-        "What these tokens would cost at Anthropic's API prices ({0} of it by subagents). Your plan is billed differently.",
+        "What these tokens would cost at the providers' API prices ({0} of it by subagents). Your plan is billed differently.",
         &[&stats::dollars(s.agent_cost)],
     )
 }

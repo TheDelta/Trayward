@@ -1586,6 +1586,9 @@ mod tests {
             tools: named(&["Read", "Edit", "Bash", "Grep", "Glob", "Write", "Agent", "WebFetch", "WebSearch", "Task"]),
             models: models_used(),
             commands: named(&["git", "cargo", "npm", "python", "rg", "ls", "cd", "node", "gh"]),
+            agents: [stats::Agent::Claude, stats::Agent::Codex]
+                .map(|agent| stats::AgentUse { agent, sessions: 6, prompts: 40, output: 90_000, cost: 2.5 })
+                .into(),
             top: session_list(5),
             longest: (0..4)
                 .map(|i| TurnRow { id: format!("s{i}"), title: format!("Session {i}"), turn: turn(i) })

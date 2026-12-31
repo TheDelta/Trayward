@@ -367,7 +367,7 @@ A bubble, and the "done" sound, when a limit that was at 80 % or more resets. On
 ### Weekly summary
 
 On Monday morning (from 08:00), a bubble about the week before: prompts, tokens written, API value
-and how long Claude worked. A click opens the statistics on **Weeks**, where every week is listed
+and the time working. A click opens the statistics on **Weeks**, where every week is listed
 with these numbers (they are saved once a week is over, with or without the bubble). It skips a
 week without prompts. On by default.
 
@@ -390,7 +390,7 @@ when it resets, as Claude Desktop shows it. The tooltip has a "Fable" row, and M
 ### Codex
 
 OpenAI's Codex CLI: its 5-hour and weekly limits next to Claude's, and its sessions in the same
-list. On by default; it shows nothing until Codex is used on this PC (`~/.codex`). Trayward reads
+list and the statistics. On by default; it shows nothing until Codex is used on this PC (`~/.codex`). Trayward reads
 Codex's own files: no sign-in, no network. Codex's limits are as of its last use
 (or as they are now: [Current Codex limits](#current-codex-limits)); a plan
 without a 5-hour limit shows only the weekly one. A click on

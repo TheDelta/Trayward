@@ -770,6 +770,13 @@ pub fn model_name(model: &str) -> String {
     if model.contains(' ') || model.chars().any(char::is_uppercase) {
         return model.to_string();
     }
+    // OpenAI's: `gpt-6.3-astra` is GPT-6.3 Astra, `codex-auto-review` Codex Auto Review.
+    if let Some(rest) = model.strip_prefix("gpt-") {
+        return format!("GPT-{}", words(rest));
+    }
+    if model.starts_with("codex-") {
+        return words(model);
+    }
     let rest = model.strip_prefix("claude-").unwrap_or(model);
     let mut parts = rest.split('-');
     let Some(family) = parts.next().filter(|f| f.chars().all(|c| c.is_ascii_alphabetic()) && !f.is_empty()) else {
@@ -784,6 +791,15 @@ pub fn model_name(model: &str) -> String {
         name.push_str(&version.join("."));
     }
     name
+}
+
+/// `auto-review` as words with capitals: `Auto Review`.
+fn words(id: &str) -> String {
+    let word = |w: &str| {
+        let mut letters = w.chars();
+        letters.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(letters).collect::<String>()
+    };
+    id.split('-').map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// A model's context window in tokens, from its id: 1M from the 4.6

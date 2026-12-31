@@ -182,6 +182,7 @@ pub fn run() {
         let extensions_poke = Arc::new(AtomicBool::new(false));
         let ci_addon_on = Arc::new(AtomicBool::new(prefs.own_extensions && prefs.ci_addon));
         copilot::set_on(prefs.copilot);
+        trayward_core::codex_stats::set_on(prefs.codex);
         let copilot_quota_on = Arc::new(AtomicBool::new(prefs.copilot && prefs.copilot_limit));
         let copilot_poke = Arc::new(AtomicBool::new(false));
         let forge_on = Arc::new(AtomicBool::new(prefs.forge));

@@ -556,7 +556,7 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
         (Status::Idle, mtime)
     };
     Some(Session {
-        id: format!("codex:{id}"),
+        id: format!("{}{id}", crate::codex_stats::ID_PREFIX),
         cwd: p.cwd.clone().unwrap_or_default(),
         title: p.title.clone().unwrap_or_default(),
         status,

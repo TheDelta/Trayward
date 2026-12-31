@@ -282,10 +282,11 @@ each moment: over a range with a clock change, a day still starts at its own mid
 - **Overview** for today, the last 7 or 30 days, or all time: sessions, projects and active hours;
   prompts, replies, tool calls, agents started, tokens written (subagents included), the share of
   input served from the prompt cache, failed tool calls, files changed, lines written and replaced,
-  commits and web lookups; API value; turns, time Claude worked, median and longest turn; tokens
+  commits and web lookups; API value; turns, time working, median and longest turn; tokens
   written per hour, day or week; the weekly limit over its window with earlier weeks in grey;
   when you work (prompts and replies by weekday and hour); projects (each opens its page), tools,
   shell commands and models (share and tokens written, subagents included) ranked; the sessions that wrote the most; the longest turns; common failures.
+  With sessions of more than one agent (Claude Code, Codex, Copilot), **By agent** shows what each did.
 - **Projects:** every project (a session's folder, whichever agent worked in it) with its sessions,
   prompts, tokens written, API value, failed calls and when it was first and last used, the latest
   first, or sorted by any of these or by name. A project's page is the overview of its sessions for the chosen period, with its sessions
@@ -293,7 +294,7 @@ each moment: over a range with a clock change, a day still starts at its own mid
   each one's share of the tokens written, tokens written and read (input and cache), replies and
   API value, subagents included. Its numbers don't open the lists of all sessions' calls and files.
 - **Weekly summary:** from Monday 08:00 local time, once per week, a bubble with last week's
-  prompts, tokens written, API value and time Claude worked (Monday 00:00 to Monday 00:00, the
+  prompts, tokens written, API value and time working (Monday 00:00 to Monday 00:00, the
   same numbers as the overview for that range). It waits while it's quiet and isn't shown for a
   week without prompts; the week it was made for is kept in `state.json` (`summary_week`). A click
   opens the weeks. When it's due and what it counts are the core's (`alerts::summary_due`,
@@ -343,7 +344,7 @@ each moment: over a range with a clock change, a day still starts at its own mid
   A call that failed, was declined or was blocked counts as no change and no read.
 - **All sessions:** every transcript, including past sessions and ones archived in the extension.
   The sessions tile of a period opens the list of that period's.
-- **Storage:** the size of each of Claude Code's folders and of each project's transcripts.
+- **Storage:** the size of each of Claude Code's folders and of each project's transcripts, and of Codex's folders.
 
 Main numbers of the overview are compared with as long a time right before (today with yesterday
 until the same time, 7 days with the 7 days before, 30 with 30): ▲ or ▼ and the change, more on
@@ -355,13 +356,15 @@ to your Downloads folder, with commas between the columns whatever the PC's regi
 that expects `;` imports it as comma-separated).
 
 **Resume command** on a session's page copies `cd <folder>; claude --resume <id>`
-(`copilot --resume <id>` for a Copilot session), which continues the session in a terminal:
+(`codex resume <id>` for a Codex session, `copilot --resume <id>` for a Copilot one), which continues the session in a terminal:
 PowerShell for a Windows session, the shell in the distribution for a WSL one, the shell on Linux
 (`resume.rs`). A folder with spaces or other special characters is put in single quotes, so
 nothing in its name is expanded or run when the command is pasted.
 
-**API value** prices every reply with Anthropic's API prices for its model: input, output, cache
+**API value** prices every reply with its provider's API prices for its model: input, output, cache
 reads, and cache writes at 1.25× input for 5 minutes or 2× for an hour (the transcript says which).
+OpenAI's requests of more than 272k tokens cost 2× to read and 1.5× to write. A model without a
+public price (Codex's `codex-auto-review`, Copilot's) counts as $0.
 It shows what the usage is worth, not what a subscription costs. Prices of older models are
 approximate.
 
@@ -729,6 +732,14 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   guess it: a command that takes long looks the same.
 - **Codex's helpers** (its automatic reviewer, subagents) have files of their own that name the
   session they work for (`parent_thread_id`). They aren't listed as sessions; their limits count.
+- **Statistics** (`codex_stats.rs`): every session file, in `archived_sessions` too, read whole but
+  for the lines that can't count (outputs and pictures, most of a file). Newer files have an
+  `item_completed` per step: prompts, commands with how they ended, changed files with their diff,
+  MCP tools, web searches; older ones the model's own `function_call`s. Tokens and the model come
+  from `token_usage_record`, in older files from `token_count` (a count repeated with new limits
+  counts once). Steps that name another thread were copied from the session a fork came from and
+  count there. Helpers count as their session's agents, a session's name comes from
+  `session_index.jsonl`. Nothing of it is kept: Codex doesn't delete its files.
 - **In the taskbar:** a second block with Codex's limits (on a plan without a 5-hour limit, such as
   Pro, the plan's name is in its place), each block with a small mark (✻ Claude,
   ⬡ Codex; plain symbols, not logos). Settings → Providers picks All, Claude or Codex.

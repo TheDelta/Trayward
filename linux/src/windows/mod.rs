@@ -56,8 +56,10 @@ pub fn main() -> i32 {
     }
     let prefs = Prefs::load();
     trayward_core::i18n::set(prefs.language.choice());
-    // The statistics count what was kept, too.
+    // The statistics count what was kept, too, and the other agents' sessions.
     trayward_core::keep::set_enabled(prefs.keep_stats);
+    trayward_core::codex_stats::set_on(prefs.codex);
+    trayward_core::copilot::set_on(prefs.copilot);
     let app = adw::Application::builder()
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

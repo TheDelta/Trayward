@@ -43,7 +43,7 @@ pub(super) fn summary_tiles(
             tile(num(s.tool_calls.into()), "tool calls")
                 .go(calls(Filter::All))
                 .versus(vs(&|x| f64::from(x.tool_calls))),
-            tile(num(s.agents.into()), "agents started").tip(t("Subagents Claude started with the Agent tool.").into()),
+            tile(num(s.agents.into()), "agents started").tip(t("Subagents the sessions started.").into()),
             tile(tokens(s.output()), "tokens written")
                 .accent(Some(pal.done))
                 .tip(written_tip(s))
@@ -134,6 +134,11 @@ pub(super) fn overview_page(
         all.then_some(Action::Go(Page::Files { session: None, period })),
         (Some(sessions), None),
     )?;
+
+    // Which agent did how much of it, once there's more than one.
+    if o.agents.len() > 1 {
+        y = agents_card(ui, y, &o.agents)? + GAP;
+    }
 
     let (left_w, right_x, right_w) = columns();
     // Tokens per bucket.
@@ -274,6 +279,54 @@ pub(super) fn overview_page(
         ry += 50.0;
     }
     Ok(y + h)
+}
+
+/// What each agent (Claude Code, Codex, Copilot) did: its share of the tokens written as a bar,
+/// its sessions, prompts, tokens and API value.
+fn agents_card(ui: &Ui, y: f32, agents: &[stats::AgentUse]) -> Result<f32> {
+    let row_h = 26.0;
+    let h = 12.0 + 18.0 + 10.0 + agents.len() as f32 * row_h + 8.0;
+    let cy = ui.card(X0, y, W, h, t("By agent"), t("share of tokens written · incl. agents"), None)?;
+    let Some(c) = ui.c else { return Ok(y + h) };
+    let pal = ui.pal;
+    let total: u64 = agents.iter().map(|a| a.output).sum::<u64>().max(1);
+    let (col, name_w) = (104.0, 116.0);
+    let bar_x = X0 + 16.0 + name_w;
+    let bar_w = W - 32.0 - name_w - 4.0 * col - 50.0;
+    for (i, a) in agents.iter().enumerate() {
+        let ry = cy + i as f32 * row_h;
+        let (mark, color) = crate::widget::mark(provider(a.agent), &pal);
+        let sign = ui.text(mark, 13.0, false, None)?;
+        c.text(&sign, X0 + 16.0, ry - 1.0, color);
+        let name = ui.text(a.agent.name(), 12.5, true, Some(name_w - 24.0))?;
+        c.text(&name, X0 + 34.0, ry, pal.text);
+        let share = a.output as f64 / total as f64;
+        let bar_y = ry + name.height / 2.0 - 3.0;
+        c.fill_round_rect(bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
+        c.fill_round_rect(bar_x, bar_y, (bar_w * share as f32).max(6.0), 6.0, 3.0, color);
+        let part = ui.text(&format!("{:.0}%", share * 100.0), 12.5, true, None)?;
+        c.text(&part, bar_x + bar_w + 44.0 - part.width, ry, pal.text);
+        let values = [
+            plural(a.sessions.into(), "{0} session", "{0} sessions"),
+            plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
+            f("{0} tokens", &[&tokens(a.output)]),
+            stats::dollars(a.cost),
+        ];
+        for (i, value) in values.iter().enumerate() {
+            let v = ui.text(value, 12.5, false, Some(col - 6.0))?;
+            c.text(&v, X0 + W - 16.0 - (3 - i) as f32 * col - v.width, ry, pal.text);
+        }
+    }
+    Ok(y + h)
+}
+
+/// The agent as the widget knows it, for its mark and colour.
+fn provider(agent: stats::Agent) -> crate::widget::Provider {
+    match agent {
+        stats::Agent::Claude => crate::widget::Provider::Claude,
+        stats::Agent::Codex => crate::widget::Provider::Codex,
+        stats::Agent::Copilot => crate::widget::Provider::Copilot,
+    }
 }
 
 /// The weekly limit chart.

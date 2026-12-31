@@ -593,7 +593,13 @@ fn normalize(points: &[(i64, f64)], x_min: i64, x_max: i64, y_max: f64) -> Vec<(
 
 pub(super) use crate::timefmt::duration;
 
-pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, plural, turn_time};
+pub(super) use trayward_core::stats_text::{activity_lines, bucket_title, num, percent, turn_time};
+
+/// `one` or `many` with the number `n`, translated by the app's texts, too (the core's
+/// `stats_text::plural` knows only its own).
+pub(super) fn plural(n: u64, one: &'static str, many: &'static str) -> String {
+    f(if n == 1 { one } else { many }, &[&num(n)])
+}
 
 /// A point in time, with as much date as it needs: one of another year has that instead of
 /// the time of day.
@@ -849,6 +855,14 @@ pub(super) fn rows_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_in_the_apps_language() {
+        crate::i18n::set(crate::i18n::Choice::German);
+        assert_eq!(plural(1, "in {0} project", "in {0} projects"), "in 1 Projekt");
+        assert_eq!(plural(2, "{0} session", "{0} sessions"), "2 Sitzungen");
+        crate::i18n::set(crate::i18n::Choice::English);
+    }
 
     #[test]
     fn normalizes_points() {

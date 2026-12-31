@@ -140,10 +140,7 @@ pub fn week_text(w: &Week) -> Option<(String, String)> {
                 (1, tokens) => i18n::f("Your week: 1 prompt, {0} tokens", &[&tokens]),
                 (prompts, tokens) => i18n::f("Your week: {0} prompts, {1} tokens", &[&prompts, &tokens]),
             },
-            i18n::f(
-                "{0} API value · Claude worked {1}",
-                &[&crate::stats::dollars(w.cost), &timefmt::countdown(w.working)],
-            ),
+            i18n::f("{0} API value · {1} working", &[&crate::stats::dollars(w.cost), &timefmt::countdown(w.working)]),
         )
     })
 }
@@ -640,7 +637,7 @@ mod tests {
         let w = Week { prompts: 74, tokens: 843_000, cost: 50.55, working: 7 * 3600 + 48 * 60, ..Week::default() };
         let (head, detail) = week_text(&w).unwrap();
         assert_eq!(head, "Your week: 74 prompts, 843k tokens");
-        assert!(detail.contains("$50.55") && detail.ends_with("7h 48m"), "{detail}");
+        assert!(detail.contains("$50.55") && detail.ends_with("7h 48m working"), "{detail}");
     }
 
     #[test]

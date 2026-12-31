@@ -1060,7 +1060,7 @@ fn codex(home: &Path, now: i64) {
             json!({"timestamp": at(start), "type": "session_meta", "payload": {"id": id, "timestamp": at(start), "cwd": cwd, "originator": "codex_cli_rs", "cli_version": "0.63.0"}}),
             json!({"timestamp": at(start), "type": "turn_context", "payload": {"cwd": cwd, "model": "gpt-5.5-codex"}}),
             json!({"timestamp": at(start + 2), "type": "event_msg", "payload": {"type": "user_message", "message": prompt}}),
-            json!({"timestamp": at(end - 30), "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 48_210}}, "rate_limits": limits}}),
+            json!({"timestamp": at(end - 30), "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 48_210, "cached_input_tokens": 41_300, "output_tokens": 6_840, "reasoning_output_tokens": 1_900}}, "rate_limits": limits}}),
         ];
         lines.push(if done {
             json!({"timestamp": at(end), "type": "event_msg", "payload": {"type": "agent_message", "message": "Done: retries with backoff, and a test."}})

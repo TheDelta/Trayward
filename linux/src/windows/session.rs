@@ -32,7 +32,7 @@ pub fn open_session(nav: &adw::NavigationView, id: &str, title: &str) {
 
 /// One session's page: its numbers, when it ran, what it started with, its tools and lists, its
 /// models and subagents, the space its files take, the command that resumes it in its folder (not
-/// once its transcript is gone), and its live view while it runs (`running`; Copilot's have none).
+/// once its transcript is gone), and its live view while it runs (`running`; other agents' have none).
 fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gtk::Widget {
     let content = statistics::content();
     let s = &d.summary;
@@ -49,8 +49,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
     let turns = Some(t("Prompts that were worked on."));
     about.add(&statistics::row(t("Turns"), turns, &count(s.turns.len() as u64)));
     statistics::turn_times(&about, s);
-    let written =
-        statistics::row(t("Tokens written"), Some(t("Claude's replies, subagents included")), &tokens(s.output()));
+    let written = statistics::row(t("Tokens written"), Some(t("Replies, subagents included")), &tokens(s.output()));
     written.set_tooltip_text(Some(&stats_text::written_tip(s)));
     about.add(&written);
     about.add(&statistics::from_cache(s));
@@ -73,7 +72,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
     content.append(&statistics::did(s, |files| if s.files_changed > 0 { opens_files(files, d, nav) } else { files }));
     if d.context.len() >= 2 {
         let context = statistics::group(t("Context"));
-        let about = t("How much Claude read with each reply, as the session went on");
+        let about = t("How much was read with each reply, as the session went on");
         context.set_description(Some(&format!("{about} · {}", stats_text::context_note(d))));
         let points = d.context.iter().map(|(at, n)| (*at as f64, *n as f64)).collect();
         let name = |p: Option<&(i64, u64)>| {
@@ -132,7 +131,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
 
     let more = statistics::group(t("More"));
     let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
-    let live = running && !d.kept && !d.id.starts_with(trayward_core::copilot::ID_PREFIX);
+    let live = running && !d.kept && stats::Agent::of(&d.id) == stats::Agent::Claude;
     if let Some(cwd) = resume {
         more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
     }

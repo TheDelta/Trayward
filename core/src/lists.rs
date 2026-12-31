@@ -247,7 +247,7 @@ impl Order for WeekSort {
             WeekSort::Prompts => "Prompts",
             WeekSort::Tokens => "Tokens",
             WeekSort::Cost => "API value",
-            WeekSort::Working => "Claude worked",
+            WeekSort::Working => "Time working",
         })
     }
     // Every order of the weeks starts with the most (the latest) first.
