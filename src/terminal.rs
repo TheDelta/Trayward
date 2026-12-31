@@ -916,6 +916,22 @@ fn shows(shown: &str, stem: &str) -> bool {
     rest.is_some_and(|r| r.chars().next().is_none_or(|c| c == ' ' || c == ','))
 }
 
+/// A terminal in VS Code: its window, the window's root, its own element, its number.
+type FoundTerminal = (HWND, IUIAutomationElement, IUIAutomationElement, u32);
+
+/// Adds `new` to the terminals found. A terminal's text area and its entry in the list are one:
+/// the text area, if it has one.
+fn add_terminal(found: &mut Vec<FoundTerminal>, new: FoundTerminal) {
+    let Some(known) = found.iter_mut().find(|t| t.0 == new.0 && t.3 == new.3) else {
+        found.push(new);
+        return;
+    };
+    // SAFETY: a live UI Automation element, whose control type was cached with it.
+    if unsafe { new.2.CachedControlType() }.is_ok_and(|t| t == UIA_EditControlTypeId) {
+        known.2 = new.2;
+    }
+}
+
 /// Waits for VS Code (process `code`) to name a terminal after `marker`: in
 /// one of its windows, the terminal's text area is named
 /// `Terminal 3, <title> …`. Else the only one that has the session's own `title`.
@@ -950,7 +966,7 @@ fn find_in_vscode(
             let every = last || likely.is_empty();
             let windows = if every { &all } else { &likely };
             // Those with the session's own title, one entry for each terminal.
-            let mut same: Vec<(HWND, IUIAutomationElement, IUIAutomationElement, u32)> = Vec::new();
+            let mut same: Vec<FoundTerminal> = Vec::new();
             for (window, _) in windows.iter().cloned() {
                 if past_deadline(HELPER_START.get()) {
                     return Ok(None);
@@ -963,14 +979,7 @@ fn find_in_vscode(
                     let Ok(name) = e.CachedName().map(|n| n.display().to_string()) else { continue };
                     let Some(number) = terminal_number(&name, Some(marker)) else {
                         if let Some((number, _)) = terminal_name(&name).filter(|(_, t)| shows(t, own)) {
-                            // Its text area and its entry in the list are one: the text area, if it has one.
-                            let known = same.iter().position(|(w, _, _, n)| *w == window && *n == number);
-                            let area = e.CachedControlType().is_ok_and(|t| t == UIA_EditControlTypeId);
-                            match known.and_then(|i| same.get_mut(i)) {
-                                Some(entry) if area => entry.2 = e,
-                                Some(_) => {}
-                                None => same.push((window, root.clone(), e, number)),
-                            }
+                            add_terminal(&mut same, (window, root.clone(), e, number));
                         }
                         continue;
                     };
