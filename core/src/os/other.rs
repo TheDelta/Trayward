@@ -56,6 +56,11 @@ pub fn lock(_file: &std::fs::File) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// The processes that have a file open: not known here.
+pub fn file_users(_path: &std::path::Path) -> Option<Vec<u32>> {
+    None
+}
+
 /// A process's environment: not read here.
 pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
     None

@@ -192,6 +192,20 @@ fn stat(pid: u32) -> Option<super::proc_stat::Stat> {
     super::proc_stat::parse(&String::from_utf8_lossy(&bytes))
 }
 
+/// The processes of this user that have the file `path` open, from their `/proc/<pid>/fd`.
+/// None when the file isn't there or `/proc` can't be read.
+pub fn file_users(path: &Path) -> Option<Vec<u32>> {
+    let path = std::fs::canonicalize(path).ok()?;
+    let pids = std::fs::read_dir("/proc").ok()?.flatten();
+    let pids = pids.filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+    // Another user's can't be read, and count as not having it.
+    let has = |pid: &u32| {
+        let open = std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+        open.into_iter().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+    };
+    Some(pids.filter(has).collect())
+}
+
 /// The environment of process `pid` as `/proc` holds it (`NAME=value`, each ended by a zero
 /// byte): only a process of this user's (its `/proc` folder is theirs; the kernel shows no
 /// other's anyway).

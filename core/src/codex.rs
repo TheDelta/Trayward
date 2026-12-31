@@ -6,7 +6,9 @@
 //! Each line is `{"timestamp", "type", "payload"}`. Used here:
 //! - `session_meta`: the session's id and folder (first line);
 //! - `turn_context`: the model;
-//! - `event_msg` `user_message` / `agent_message`: prompts and replies;
+//! - `event_msg` `task_started` / `task_complete` / `turn_aborted`: a turn's start and end;
+//! - `event_msg` `item_completed` with a `UserMessage`: a prompt (older versions: `user_message`,
+//!   and `agent_message` for a reply);
 //! - `event_msg` `token_count`: tokens and `rate_limits` (`primary` / `secondary`
 //!   with `used_percent`, `window_minutes`, `resets_at`, older versions
 //!   `resets_in_seconds`; `plan_type`);
@@ -14,8 +16,11 @@
 //!
 //! Session files can grow to hundreds of megabytes, so only the start (for
 //! the id, folder and first prompt) and the end (for the latest state) are read.
-//! Codex doesn't record that it waits for an approval: a tool call without a
-//! result for a while counts as needing the user.
+//! Codex doesn't record that it waits for an approval, and Trayward doesn't guess it: a command
+//! that takes long, or a wait for one, looks just the same in the file.
+//!
+//! Codex's own helpers (its automatic reviewer, subagents) write files of their own, naming the
+//! session they work for (`parent_thread_id`): not sessions of the user's.
 
 use crate::sessions::Status;
 use crate::timefmt::parse_rfc3339;
@@ -29,6 +34,8 @@ use std::time::UNIX_EPOCH;
 /// What's read from the start and the end of a session file.
 const HEAD_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
+/// How far back the end is read when it's one long line (a picture), or the turn began earlier.
+const FAR_BYTES: u64 = 16 * 1024 * 1024;
 /// How far into a file its first prompt is looked for (a project's instructions come before it).
 const TITLE_BYTES: u64 = 1024 * 1024;
 /// Limits are taken from session files of the last week.
@@ -40,8 +47,8 @@ const WALK_EVERY_SECS: i64 = 10 * 60;
 const LIST_SECS: i64 = 24 * 3600;
 /// Written to this recently: working.
 const WORKING_SECS: i64 = 15;
-/// A tool call without a result for this long: waiting for an approval.
-const APPROVAL_SECS: i64 = 20;
+/// How often it's asked whether a quiet turn's Codex still runs: asking takes the system a while.
+const LOOK_EVERY_SECS: i64 = 30;
 /// Done this long ago: idle.
 const IDLE_AFTER_SECS: i64 = 3600;
 
@@ -128,7 +135,31 @@ pub(crate) struct Parsed {
     last_reply: Option<i64>,
     /// A tool call started (unix seconds) that has no result yet.
     open_call: Option<i64>,
+    /// Whether a turn runs; none when the file doesn't say (older versions).
+    turn: Option<bool>,
+    /// When the last turn started (unix seconds), when that was read.
+    turn_started: Option<i64>,
+    /// One of Codex's own helpers, not a session of the user's.
+    helper: bool,
     context_tokens: u64,
+}
+
+impl Parsed {
+    /// Keeps from `before`, an earlier reading of the same file, what this one didn't reach.
+    fn or(mut self, before: &Parsed) -> Parsed {
+        self.title = self.title.or_else(|| before.title.clone());
+        self.model = self.model.or_else(|| before.model.clone());
+        self.limits = self.limits.or_else(|| before.limits.clone());
+        self.last_prompt = self.last_prompt.or(before.last_prompt);
+        self.turn = self.turn.or(before.turn);
+        if before.turn == Some(true) {
+            self.turn_started = self.turn_started.or(before.turn_started);
+        }
+        if self.context_tokens == 0 {
+            self.context_tokens = before.context_tokens;
+        }
+        self
+    }
 }
 
 /// Reads Codex's session files, re-reading only those that changed.
@@ -137,12 +168,20 @@ pub struct Reader {
     cache: HashMap<PathBuf, (u64, i64, Parsed)>,
     /// When every day's folder was last looked at (unix seconds).
     walked: Option<i64>,
+    /// Quiet turns whose Codex was looked for: the file's time then, when (unix seconds), and
+    /// whether it was gone.
+    looked: HashMap<PathBuf, (i64, i64, bool)>,
     /// The day folders that had a file in use then or since.
     live_days: std::collections::HashSet<PathBuf>,
 }
 
 impl Reader {
     pub fn read(&mut self, home: &Path, now: i64) -> Snapshot {
+        self.read_with(home, now, crate::os::file_users)
+    }
+
+    /// [`Self::read`], with `users` saying which processes have a file open.
+    fn read_with(&mut self, home: &Path, now: i64, users: impl Fn(&Path) -> Option<Vec<u32>>) -> Snapshot {
         let all = self.walked.is_none_or(|t| !(0..WALK_EVERY_SECS).contains(&(now - t)));
         let live = &self.live_days;
         let files = recent_files(&home.join("sessions"), now - LIMITS_DAYS * 86_400, |day| all || live.contains(day));
@@ -151,23 +190,21 @@ impl Reader {
         }
         self.live_days = files.iter().filter_map(|(f, _, _)| f.parent().map(Path::to_path_buf)).collect();
         self.cache.retain(|p, _| files.iter().any(|(f, _, _)| f == p));
+        self.looked.retain(|p, _| files.iter().any(|(f, _, _)| f == p));
         let mut snap = Snapshot::default();
         for (path, len, mtime) in files {
-            let parsed = match self.cache.get(&path) {
-                Some((l, m, p)) if *l == len && *m == mtime => p.clone(),
-                _ => {
-                    let p = parse_file(&path, len);
-                    self.cache.insert(path.clone(), (len, mtime, p.clone()));
-                    p
-                }
-            };
+            let parsed = self.parsed(&path, len, mtime);
             if let Some((at, limits, plan)) = &parsed.limits {
                 if snap.limits.is_none_or(|l| l.at < *at) {
                     snap.limits = Some(Limits { at: *at, ..*limits });
                     snap.plan.clone_from(plan);
                 }
             }
-            if now - mtime <= LIST_SECS {
+            if now - mtime <= LIST_SECS && !parsed.helper {
+                // A turn that's quiet for a while: Codex may have been closed in the middle of it.
+                let quiet = parsed.turn == Some(true) && now - mtime >= WORKING_SECS;
+                let closed = quiet && self.closed(&path, mtime, now, &users);
+                let parsed = if closed { Parsed { turn: Some(false), ..parsed } } else { parsed };
                 if let Some(s) = session(&path, &parsed, mtime, now) {
                     snap.sessions.push(s);
                 }
@@ -175,6 +212,41 @@ impl Reader {
         }
         snap.sessions.sort_by_key(|s| std::cmp::Reverse(s.since));
         snap
+    }
+}
+
+impl Reader {
+    /// What the session file `path` says (`len` long, changed at `mtime`): read again only when
+    /// it changed.
+    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Parsed {
+        let before = self.cache.get(path);
+        if let Some((_, _, p)) = before.filter(|(l, m, _)| *l == len && *m == mtime) {
+            return p.clone();
+        }
+        let first = before.is_none();
+        let mut p = parse_file(path, len);
+        if let Some((_, _, before)) = before.filter(|(l, _, _)| *l <= len) {
+            p = p.or(before);
+        }
+        // Further back than the end that's read: once, then it's remembered.
+        if p.turn_started.is_none() && (p.turn == Some(true) || p.turn.is_none() && first) {
+            let far = last_turn(path, len);
+            (p.turn, p.turn_started) = (p.turn.or(far.turn), far.turn_started);
+        }
+        self.cache.insert(path.to_path_buf(), (len, mtime, p.clone()));
+        p
+    }
+
+    /// Whether no process has the session file `path` (changed at `mtime`) open any more.
+    fn closed(&mut self, path: &Path, mtime: i64, now: i64, users: impl Fn(&Path) -> Option<Vec<u32>>) -> bool {
+        if let Some((m, at, gone)) = self.looked.get(path) {
+            if *m == mtime && (*gone || (0..LOOK_EVERY_SECS).contains(&(now - at))) {
+                return *gone;
+            }
+        }
+        let gone = users(path).is_some_and(|u| u.is_empty());
+        self.looked.insert(path.to_path_buf(), (mtime, now, gone));
+        gone
     }
 }
 
@@ -242,14 +314,40 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
             p.title = title_after(&mut f, head_end, len);
         }
         let (start, cut) = if far <= HEAD_BYTES { (head_end, false) } else { (far, true) };
-        let mut tail = Vec::new();
-        if f.seek(SeekFrom::Start(start)).is_ok() {
-            let _ = f.take(len - start).read_to_end(&mut tail);
+        let mut tail = part(&mut f, start, len);
+        // All one line, longer than that: from further back.
+        if cut && complete_lines(&tail, cut).next().is_none() {
+            tail = part(&mut f, len.saturating_sub(FAR_BYTES).max(head_end), len);
         }
+        // What the start said of a turn is long over.
+        p.turn = None;
+        p.turn_started = None;
         for line in complete_lines(&tail, cut) {
             parse_line(&mut p, line, false);
         }
     }
+    p
+}
+
+/// The bytes of `f` from `start` to `end`.
+fn part(f: &mut std::fs::File, start: u64, end: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    if f.seek(SeekFrom::Start(start)).is_ok() {
+        let _ = f.take(end.saturating_sub(start)).read_to_end(&mut out);
+    }
+    out
+}
+
+/// What the file (`len` long) says of its last turn, unless that's too far back.
+fn last_turn(path: &Path, len: u64) -> Parsed {
+    let mut p = Parsed::default();
+    let Ok(mut f) = std::fs::File::open(path) else { return p };
+    let from = len.saturating_sub(FAR_BYTES);
+    let end = part(&mut f, from, len);
+    let marks = ["\"task_started\"", "\"task_complete\"", "\"turn_aborted\""];
+    complete_lines(&end, from > 0)
+        .filter(|l| marks.iter().any(|m| l.contains(m)))
+        .for_each(|l| parse_line(&mut p, l, false));
     p
 }
 
@@ -259,10 +357,12 @@ fn title_after(f: &mut std::fs::File, start: u64, len: u64) -> Option<String> {
     let mut part = Vec::new();
     let _ = f.take(len.min(TITLE_BYTES).saturating_sub(start)).read_to_end(&mut part);
     let mut p = Parsed::default();
-    complete_lines(&part, false).filter(|l| l.contains("\"user_message\"")).find_map(|line| {
-        parse_line(&mut p, line, true);
-        p.title.take()
-    })
+    complete_lines(&part, false).filter(|l| l.contains("\"user_message\"") || l.contains("\"UserMessage\"")).find_map(
+        |line| {
+            parse_line(&mut p, line, true);
+            p.title.take()
+        },
+    )
 }
 
 /// The whole lines in `buf`; a cut-off first line (`skip_first`) and an
@@ -286,6 +386,29 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
         (Some("session_meta"), _) => {
             p.id = p.id.take().or_else(|| text("id"));
             p.cwd = p.cwd.take().or_else(|| text("cwd"));
+            p.helper |= payload["parent_thread_id"].is_string() || payload["source"]["subagent"].is_object();
+        }
+        (Some("event_msg"), Some("task_started")) => {
+            p.turn = Some(true);
+            p.turn_started = Some(at);
+            p.open_call = None;
+        }
+        (Some("event_msg"), Some("task_complete")) => {
+            p.turn = Some(false);
+            p.last_reply = Some(at);
+            p.open_call = None;
+        }
+        (Some("event_msg"), Some("item_completed")) => {
+            // Only while a turn runs, whose start may be further back than what's read.
+            p.turn = p.turn.or(Some(true));
+            let item = &payload["item"];
+            if item["type"] == "UserMessage" {
+                if head && p.title.is_none() {
+                    let said = item["content"].as_array().and_then(|c| c.iter().find_map(|c| c["text"].as_str()));
+                    p.title = said.map(first_line).filter(|l| !l.is_empty());
+                }
+                p.last_prompt = Some(at);
+            }
         }
         (Some("turn_context"), _) => {
             p.model = text("model").or(p.model.take());
@@ -305,6 +428,7 @@ pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
             p.open_call = None;
         }
         (Some("event_msg"), Some("turn_aborted")) => {
+            p.turn = Some(false);
             p.last_reply = Some(at);
             p.open_call = None;
         }
@@ -379,10 +503,14 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
     })?;
     let idle = now - mtime;
     let replied = p.last_reply.is_some_and(|r| p.last_prompt.is_none_or(|q| r >= q));
-    let (status, since) = if idle < WORKING_SECS && p.last_prompt.is_some() {
-        (Status::Working, p.last_prompt.unwrap_or(mtime))
-    } else if let Some(call) = p.open_call.filter(|_| (APPROVAL_SECS..IDLE_AFTER_SECS).contains(&idle)) {
-        (Status::NeedsInput, call.max(mtime))
+    let works = match p.turn {
+        // It says so itself; a turn quiet for an hour isn't followed any further.
+        Some(runs) => runs && idle < IDLE_AFTER_SECS,
+        // Older versions: written to just now, or a tool at work.
+        None => p.last_prompt.is_some() && (idle < WORKING_SECS || p.open_call.is_some() && idle < IDLE_AFTER_SECS),
+    };
+    let (status, since) = if works {
+        (Status::Working, p.turn_started.or(p.last_prompt).unwrap_or(mtime))
     } else if replied && idle < IDLE_AFTER_SECS {
         (Status::Done, mtime)
     } else {
@@ -397,6 +525,30 @@ pub(crate) fn session(path: &Path, p: &Parsed, mtime: i64, now: i64) -> Option<S
         model: p.model.clone(),
         context_tokens: p.context_tokens,
     })
+}
+
+/// The process that runs the session `id` (as [`Session::id`] has it), and when it started: Codex
+/// keeps the session's file, and its lock in `thread-writer-locks`, open while it does. Asks the
+/// system, so not on the UI thread.
+pub fn process_of(home: &Path, id: &str) -> Option<(u32, Option<u64>)> {
+    process_with(home, id, crate::os::file_users)
+}
+
+/// [`process_of`], with `users` saying which processes have a file open.
+fn process_with(home: &Path, id: &str, users: impl Fn(&Path) -> Option<Vec<u32>>) -> Option<(u32, Option<u64>)> {
+    let id = id.strip_prefix("codex:")?;
+    // An id only, as it becomes part of a file's name.
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let lock = home.join("thread-writer-locks").join(format!("{id}.lock"));
+    let holder = |p: &Path| users(p).into_iter().flatten().find(|pid| *pid != std::process::id());
+    let pid = holder(&lock).or_else(|| {
+        let ending = format!("{id}.jsonl");
+        let files = recent_files(&home.join("sessions"), 0, |_| true).into_iter().map(|(p, _, _)| p);
+        files.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&ending))).find_map(|p| holder(&p))
+    })?;
+    Some((pid, crate::os::process_start_time(pid)))
 }
 
 /// Reads Codex's files every few seconds on its own thread and posts a
@@ -484,8 +636,9 @@ mod tests {
         assert_eq!(p.title.as_deref(), Some("Fix the login test"));
         assert_eq!(session(path, &p, t, t + 5).unwrap().status, Status::Working);
 
+        // A tool that takes its time: at work, not waiting for the user.
         let p = parse(&[prompt.clone(), call.clone()]);
-        assert_eq!(session(path, &p, t, t + 60).unwrap().status, Status::NeedsInput);
+        assert_eq!(session(path, &p, t, t + 60).unwrap().status, Status::Working);
 
         // It said something, ran a tool, and thinks about the result: not done yet.
         let says = line("10:01:03", "event_msg", r#"{"type":"agent_message","message":"I'll run the tests."}"#);
@@ -502,6 +655,152 @@ mod tests {
         assert_eq!(s.id, "codex:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
         assert_eq!(s.project(), "shop");
         assert_eq!(session(path, &p, t, t + 2 * 3600).unwrap().status, Status::Idle);
+    }
+
+    /// A turn as Codex 0.180 writes it: its start, the prompt, a tool call; `done`: and its end.
+    fn turn(done: bool) -> Vec<String> {
+        let mut lines = vec![
+            line("10:01:00", "event_msg", r#"{"type":"task_started","turn_id":"t1"}"#),
+            line(
+                "10:01:01",
+                "event_msg",
+                r#"{"type":"item_completed","item":{"type":"UserMessage","id":"i1","content":[{"type":"text","text":"Fix the login test\nmore"}]}}"#,
+            ),
+            line("10:01:05", "response_item", r#"{"type":"custom_tool_call","name":"exec","call_id":"c1"}"#),
+        ];
+        if done {
+            lines.push(line("10:02:00", "event_msg", r#"{"type":"task_complete","turn_id":"t1"}"#));
+        }
+        lines
+    }
+
+    /// Codex says itself when a turn starts and ends: a long command isn't a wait for the user.
+    #[test]
+    fn follows_the_turns_codex_records() {
+        let path = Path::new("short.jsonl");
+        let start = parse_rfc3339("2026-11-12T10:01:00Z").unwrap();
+        let p = parse(&turn(false));
+        assert_eq!(p.title.as_deref(), Some("Fix the login test"));
+        for quiet in [1, 31, 61, 1200] {
+            let s = session(path, &p, start + 5, start + 5 + quiet).unwrap();
+            assert_eq!((s.status, s.since), (Status::Working, start), "{quiet} s");
+        }
+        assert_eq!(session(path, &p, start, start + IDLE_AFTER_SECS).unwrap().status, Status::Idle);
+        // Done at once, though the file was written to just now.
+        let p = parse(&turn(true));
+        assert_eq!(session(path, &p, start + 60, start + 61).unwrap().status, Status::Done);
+        // A turn whose start is further back than what's read.
+        let mut p = Parsed::default();
+        parse_line(
+            &mut p,
+            &line("10:05:00", "event_msg", r#"{"type":"item_completed","item":{"type":"Reasoning"}}"#),
+            false,
+        );
+        assert_eq!(p.turn, Some(true));
+    }
+
+    /// A folder of its own for a test, with one day's folder in it.
+    fn test_home(name: &str) -> (PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("trayward-codex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let day = home.join("sessions").join("2026").join("11").join("12");
+        std::fs::create_dir_all(&day).unwrap();
+        (home, day)
+    }
+
+    fn real_now() -> i64 {
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    /// Codex closed in the middle of a turn: nobody has the file open any more.
+    #[test]
+    fn a_turn_ends_with_its_codex() {
+        let (home, day) = test_home("closed");
+        let text = std::iter::once(META.to_string()).chain(turn(false)).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(day.join("rollout-a.jsonl"), text).unwrap();
+        let now = real_now() + 60;
+        let status = |users: Option<Vec<u32>>| {
+            Reader::default().read_with(&home, now, |_| users.clone()).sessions.first().map(|s| s.status)
+        };
+        assert_eq!(status(Some(vec![7])), Some(Status::Working));
+        assert_eq!(status(None), Some(Status::Working), "not known: as the file says");
+        assert_eq!(status(Some(Vec::new())), Some(Status::Idle));
+        // Asked again only after a while.
+        let asked = std::cell::Cell::new(0);
+        let mut reader = Reader::default();
+        for t in [0, 3, 6, LOOK_EVERY_SECS] {
+            reader.read_with(&home, now + t, |_| {
+                asked.set(asked.get() + 1);
+                Some(vec![7])
+            });
+        }
+        assert_eq!(asked.get(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The automatic reviewer's file is no session of the user's, but its limits count.
+    #[test]
+    fn leaves_the_helpers_out() {
+        let (home, day) = test_home("helper");
+        let meta = line(
+            "10:00:00",
+            "session_meta",
+            r#"{"id":"h1","session_id":"s1","parent_thread_id":"s1","cwd":"C:\\work\\shop","source":{"subagent":{"other":"guardian"}}}"#,
+        );
+        let limits = line(
+            "10:01:00",
+            "event_msg",
+            r#"{"type":"token_count","rate_limits":{"primary":{"used_percent":5.0},"plan_type":"plus"}}"#,
+        );
+        std::fs::write(day.join("rollout-h.jsonl"), format!("{meta}\n{limits}\n")).unwrap();
+        let snap = Reader::default().read_with(&home, real_now(), |_| None);
+        assert!(snap.sessions.is_empty() && snap.limits.is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Long lines (pictures) between the turn's start and the end, and at the end.
+    #[test]
+    fn finds_a_turn_behind_long_lines() {
+        let (home, day) = test_home("long");
+        let picture = line(
+            "10:03:00",
+            "response_item",
+            &format!(r#"{{"type":"custom_tool_call_output","output":"{}"}}"#, "x".repeat(TAIL_BYTES as usize * 2)),
+        );
+        let step = line("10:04:00", "event_msg", r#"{"type":"item_completed","item":{"type":"Reasoning"}}"#);
+        let mut lines = vec![META.to_string()];
+        lines.extend(turn(false));
+        lines.push(picture.clone());
+        let path = day.join("rollout-a.jsonl");
+        let mut reader = Reader::default();
+        let mut working = |lines: &[String]| {
+            std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+            let s = reader.read_with(&home, real_now() + 60, |_| None).sessions.remove(0);
+            assert_eq!((s.status, s.title.as_str()), (Status::Working, "Fix the login test"));
+            assert_eq!(Some(s.since), parse_rfc3339("2026-11-12T10:01:00Z"));
+        };
+        working(&lines);
+        lines.push(step);
+        working(&lines);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn finds_the_process_that_runs_a_session() {
+        let (home, day) = test_home("process");
+        std::fs::write(day.join("rollout-2026-11-12T10-00-00-0199a1b2.jsonl"), "").unwrap();
+        let me = std::process::id();
+        let by = |ending: &'static str| {
+            move |p: &Path| Some(if p.to_string_lossy().ends_with(ending) { vec![me, 4_000_000_001] } else { vec![] })
+        };
+        let pid = |id: &str, ending| process_with(&home, id, by(ending)).map(|(pid, _)| pid);
+        assert_eq!(pid("codex:0199a1b2", "0199a1b2.lock"), Some(4_000_000_001));
+        assert_eq!(pid("codex:0199a1b2", "0199a1b2.jsonl"), Some(4_000_000_001));
+        assert_eq!(pid("codex:0199ffff", "0199a1b2.jsonl"), None);
+        // Nothing that isn't an id becomes part of a path.
+        assert_eq!(pid("codex:..\\0199a1b2", "lock"), None);
+        assert_eq!(pid("copilot:0199a1b2", "lock"), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

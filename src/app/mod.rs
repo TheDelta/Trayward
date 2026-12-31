@@ -1676,12 +1676,20 @@ impl App {
             post_boxed(SendHwnd::new(self.ctl), POSTED_SWITCHED, Err::<(), String>(why.into()));
             return;
         }
-        if id.starts_with("codex:") {
-            let ctl = SendHwnd::new(self.ctl);
-            let why = i18n::t(
-                "Codex sessions can't be switched to from here yet: Codex doesn't say which terminal runs them.",
-            );
-            post_boxed(ctl, POSTED_SWITCHED, Err::<(), String>(why.into()));
+        if let Some(s) = self.codex.sessions.iter().find(|s| s.id == id) {
+            let (ctl, id, cwd) = (SendHwnd::new(self.ctl), s.id.clone(), s.cwd.clone());
+            if crate::demo::active() {
+                let why = i18n::t("Demo mode: this would now switch to the session's terminal.");
+                post_boxed(ctl, POSTED_SWITCHED, Err::<(), String>(why.into()));
+                return;
+            }
+            std::thread::spawn(move || {
+                let switched = match codex::home().and_then(|h| codex::process_of(&h, &id)) {
+                    Some((pid, started)) => crate::terminal::switch_to(pid, started, &cwd),
+                    None => Err(i18n::t("No Codex has this session open: it was closed.").to_string()),
+                };
+                post_boxed(ctl, POSTED_SWITCHED, switched);
+            });
             return;
         }
         let Some(s) = self.sessions.get(id) else { return };

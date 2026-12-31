@@ -1040,8 +1040,7 @@ pub fn copilot_quota(now: i64) -> crate::copilot::Quota {
     }
 }
 
-/// Two Codex sessions: one done a few minutes ago, one waiting for an
-/// approval; with the limits of a ChatGPT Plus plan.
+/// Two Codex sessions: one done a few minutes ago, one running a command; with the limits of a ChatGPT Plus plan.
 fn codex(home: &Path, now: i64) {
     let limits = json!({
         "primary": {"used_percent": 18.0, "window_minutes": 300, "resets_at": now + 3 * HOUR + 20 * MINUTE},
@@ -1467,13 +1466,13 @@ mod tests {
         let title = std::fs::read_to_string(base.join("projects").join("shop").join(".vscode").join("settings.json"));
         assert!(title.unwrap().contains("Shop | ${activeEditorShort}"));
 
-        // Codex: one done, one waiting for an approval; with the Plus plan's limits.
+        // Codex: one done, one at work; with the Plus plan's limits.
         let snap = crate::codex::Reader::default().read(&base.join(".codex"), now);
         assert_eq!(snap.plan.as_deref(), Some("Plus"));
         assert_eq!(snap.limits.and_then(|l| l.weekly).map(|w| w.used), Some(41.0));
         let states: Vec<_> = snap.sessions.iter().map(|s| (s.project(), s.status)).collect();
         assert!(states.contains(&("payments", crate::sessions::Status::Done)), "{states:?}");
-        assert!(states.contains(&("api", crate::sessions::Status::NeedsInput)), "{states:?}");
+        assert!(states.contains(&("api", crate::sessions::Status::Working)), "{states:?}");
 
         // Copilot: a question to the user, while the demo's process holds the session.
         let held = |pid: u32, _: i64| pid == PID_BASE + 900;

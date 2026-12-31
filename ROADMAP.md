@@ -64,7 +64,7 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   ("2× resets") after Weekly in the flyout, opening the usage page. Waits for the usage endpoint
   to report them: today it doesn't. Only when resets are there, never as a button that's always
   shown.
-- **Codex and Copilot sessions:** jump to them like to Claude Code's, and a live view of them.
+- **Codex and Copilot sessions:** a live view of them, and jumping to Copilot's like to Claude Code's.
 - **Live view:** a subagent's own steps under its call (its transcript is a file of its own).
 - **Sending and answering from the phone for Codex and Copilot sessions**, once they have a live
   view.
@@ -133,7 +133,6 @@ Found by reading the code, not seen happen:
 - **Switching to a session in VS Code** sends the session's address once VS Code is in front. With
   several windows of one VS Code, that can be another window than the session's, when the right one
   takes long to come up.
-- **Codex thinking without writing** for more than 15 seconds shows as idle until it writes again.
 - **A session whose prompt cache lasts 5 minutes** (not the hour Claude Code asks for on a
   subscription): the warning that its cache runs out comes at 10 minutes left, so right after
   "is done". Whether Claude Code still writes such caches, and what the warning should do then.

@@ -116,6 +116,49 @@ fn creation_time(h: &OwnedHandle) -> Option<u64> {
     Some(filetime_u64(created))
 }
 
+/// The processes that have the file `path` open, as Windows' Restart Manager knows them (it's
+/// only asked; it never closes anything here). None when it can't say.
+pub fn file_users(path: &std::path::Path) -> Option<Vec<u32>> {
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows::Win32::System::RestartManager::{
+        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
+    };
+    struct Session(u32);
+    impl Drop for Session {
+        fn drop(&mut self) {
+            // SAFETY: the session was started below and is ended once.
+            let _ = unsafe { RmEndSession(self.0) };
+        }
+    }
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    let mut handle = 0u32;
+    // SAFETY: the key's buffer has the size the function asks for.
+    if unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) } != ERROR_SUCCESS {
+        return None;
+    }
+    let session = Session(handle);
+    let name = windows::core::HSTRING::from(path);
+    // SAFETY: the name outlives the call.
+    if unsafe { RmRegisterResources(session.0, Some(&[PCWSTR(name.as_ptr())]), None, None) } != ERROR_SUCCESS {
+        return None;
+    }
+    let mut found = vec![RM_PROCESS_INFO::default(); 8];
+    // Another process may open it between two calls: a few tries.
+    for _ in 0..3 {
+        let (mut needed, mut count, mut why) = (0u32, found.len() as u32, 0u32);
+        // SAFETY: `count` says how many entries the buffer holds.
+        let r = unsafe { RmGetList(session.0, &mut needed, &mut count, Some(found.as_mut_ptr()), &mut why) };
+        if r == ERROR_SUCCESS {
+            return Some(found.iter().take(count as usize).map(|p| p.Process.dwProcessId).collect());
+        }
+        if r != ERROR_MORE_DATA {
+            return None;
+        }
+        found.resize(needed as usize + 4, RM_PROCESS_INFO::default());
+    }
+    None
+}
+
 /// A process's environment: not read on Windows (only Linux's terminals are found by it).
 pub fn process_environ(_pid: u32) -> Option<Vec<u8>> {
     None

@@ -413,9 +413,9 @@ edges, and please report them.
 
 - If you also use OpenAI's **Codex CLI**, Trayward shows its 5-hour and weekly limits
   next to Claude's (each with a small mark), its sessions in the same list, and says
-  when one is done or waits for you. It reads Codex's own files: no sign-in, no
+  when one is done. It reads Codex's own files: no sign-in, no
   network. Settings → **Providers** switches it off or picks whose limits the taskbar
-  shows. Codex's sessions can't be switched to, hidden or pinned yet.
+  shows. A click on a session switches to its terminal; Codex's sessions can't be hidden or pinned yet.
 
 ### GitHub Copilot
 
