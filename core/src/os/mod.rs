@@ -275,6 +275,39 @@ pub fn run_talk(
     run_watched(program, args, &[], timeout, |_| {}, Some((questions, &answered)))
 }
 
+/// What a pipe gave so far, and a signal once it's closed.
+type Pipe = (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+
+/// Reads a program's output on a thread of its own. `too_much`: it gave more than it may.
+fn read_pipe(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    too_much: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Pipe {
+    let (got, (tx, rx)) = (std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default(), std::sync::mpsc::channel());
+    let Some(mut pipe) = pipe else {
+        let _ = tx.send(());
+        return (got, rx);
+    };
+    let (shared, too_much) = (got.clone(), too_much.clone());
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let read = chunk.get(..n).unwrap_or_default();
+            let mut got = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if got.len() + read.len() > MAX_OUTPUT {
+                too_much.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            got.extend_from_slice(read);
+        }
+        let _ = tx.send(());
+    });
+    (got, rx)
+}
+
 /// What a program is sent, and whether its output has the answer.
 type Talk<'a> = (&'a str, &'a dyn Fn(&[u8]) -> bool);
 
@@ -286,10 +319,10 @@ fn run_watched(
     started: impl FnOnce(u32),
     talk: Option<Talk>,
 ) -> Result<Output, String> {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     let name = std::path::Path::new(program).file_stem().unwrap_or(program).to_string_lossy().into_owned();
     let mut command = Command::new(program);
@@ -325,35 +358,8 @@ fn run_watched(
         let _ = child.kill();
         let _ = child.wait();
     };
-    type Pipe = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
-    // What a pipe gave so far, and a signal once it's closed. `too_much`: it gave more than it may.
-    fn reader(pipe: Option<impl Read + Send + 'static>, too_much: &Arc<AtomicBool>) -> Pipe {
-        let (got, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), std::sync::mpsc::channel());
-        if let Some(mut pipe) = pipe {
-            let (got, too_much) = (got.clone(), too_much.clone());
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    let read = chunk.get(..n).unwrap_or_default();
-                    let mut got = got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if got.len() + read.len() > MAX_OUTPUT {
-                        too_much.store(true, Relaxed);
-                        return;
-                    }
-                    got.extend_from_slice(read);
-                }
-                let _ = tx.send(());
-            });
-        } else {
-            let _ = tx.send(());
-        }
-        (got, rx)
-    }
     let too_much = Arc::new(AtomicBool::new(false));
-    let (stdout, stderr) = (reader(child.stdout.take(), &too_much), reader(child.stderr.take(), &too_much));
+    let (stdout, stderr) = (read_pipe(child.stdout.take(), &too_much), read_pipe(child.stderr.take(), &too_much));
     // A few lines, which the pipe holds: this doesn't wait for the program to read them.
     let mut input = child.stdin.take();
     if let (Some(pipe), Some((questions, _))) = (&mut input, talk) {
@@ -362,10 +368,9 @@ fn run_watched(
     }
     let start = Instant::now();
     let status = loop {
-        if let (Some(_), Some((_, answered))) = (&input, talk) {
-            if answered(&stdout.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
-                input = None;
-            }
+        let so_far = || stdout.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if input.is_some() && talk.is_some_and(|(_, answered)| answered(&so_far())) {
+            input = None;
         }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
