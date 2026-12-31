@@ -417,7 +417,7 @@ fn plan_name(v: &Value) -> Option<String> {
         _ if sku.contains("plus") => "Pro+".to_string(),
         "individual" => "Pro".to_string(),
         "" => return None,
-        other => crate::codex::plan_name(&other.replace('_', " ")),
+        other => crate::codex::capitalized(&other.replace('_', " ")),
     };
     Some(name)
 }
@@ -757,6 +757,8 @@ mod tests {
             plan_name(&serde_json::json!({"access_type_sku": "plus_monthly_subscriber_quota"})).as_deref(),
             Some("Pro+")
         );
+        // Copilot's own Pro, not one of ChatGPT's.
+        assert_eq!(plan_name(&serde_json::json!({"copilot_plan": "pro"})).as_deref(), Some("Pro"));
         assert_eq!(plan_name(&serde_json::json!({})), None);
     }
 

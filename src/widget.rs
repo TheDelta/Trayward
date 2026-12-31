@@ -195,6 +195,8 @@ pub struct Limits {
     pub weekly: Option<u8>,
     pub five_hour: Option<u8>,
     pub countdown: [Option<String>; 2],
+    /// The plan's name, shown in place of the 5-hour row on plans without a 5-hour limit.
+    pub plan: Option<String>,
 }
 
 /// Copilot's monthly limit as the widget shows it.
@@ -375,11 +377,11 @@ pub fn render(c: Option<&Canvas>, m: &Model, height: f32) -> windows::core::Resu
         blocks.push((Provider::Claude, [Row::Limit("W", m.weekly, m.countdown[0].clone(), m.weekly_pace), second]));
     }
     if let Some(cx) = &m.codex {
-        let rows = [
-            Row::Limit("W", cx.weekly, cx.countdown[0].clone(), None),
-            Row::Limit("5h", cx.five_hour, cx.countdown[1].clone(), None),
-        ];
-        blocks.push((Provider::Codex, rows));
+        let second = match (&cx.plan, cx.five_hour) {
+            (Some(plan), None) => Row::Note(plan.clone()),
+            _ => Row::Limit("5h", cx.five_hour, cx.countdown[1].clone(), None),
+        };
+        blocks.push((Provider::Codex, [Row::Limit("W", cx.weekly, cx.countdown[0].clone(), None), second]));
     }
     if let Some(cp) = &m.copilot {
         let rows = [Row::Limit("M", cp.used, cp.countdown.clone(), None), Row::Note(cp.note.clone())];
@@ -1555,7 +1557,7 @@ mod tests {
 
     #[test]
     fn stacks_in_a_column_on_a_side_taskbar() {
-        let codex = Limits { weekly: Some(12), five_hour: Some(100), countdown: [None, None] };
+        let codex = Limits { weekly: Some(12), five_hour: Some(100), countdown: [None, None], plan: None };
         let busy = Model { five_hour: Some(17), plan: None, codex: Some(codex), ..model() };
         let wide = column(None, &busy, 60.0).unwrap();
         // Every limit on a line of its own: more limits, a taller column.
@@ -1763,7 +1765,7 @@ mod tests {
         // Codex too: its limits join the turns.
         let both = Model {
             slim: Some(0),
-            codex: Some(Limits { weekly: Some(5), five_hour: Some(1), countdown: [None, None] }),
+            codex: Some(Limits { weekly: Some(5), five_hour: Some(1), countdown: [None, None], plan: None }),
             ..model()
         };
         assert_eq!(slim_limits(&both).len(), 3);
@@ -1830,7 +1832,7 @@ mod tests {
         let plain = render(None, &model(), 40.0).unwrap();
         assert!(plain > 60.0);
         // Codex adds a block, a countdown is wider than a percentage.
-        let codex = Limits { weekly: Some(41), five_hour: Some(18), countdown: [None, None] };
+        let codex = Limits { weekly: Some(41), five_hour: Some(18), countdown: [None, None], plan: None };
         let both = render(None, &Model { codex: Some(codex.clone()), ..model() }, 40.0).unwrap();
         assert!(both > plain + 40.0, "{both} vs {plain}");
         let counting = Model { countdown: [Some("2d 7h".into()), None], ..model() };
@@ -1839,6 +1841,15 @@ mod tests {
         let pinned =
             Pinned { name: "shop".into(), status: Status::Working, line: "Working · 3m".into(), urgent: false };
         assert!(render(None, &Model { pinned: Some(pinned), ..model() }, 40.0).unwrap() > plain + 40.0);
+        // A Codex plan without a 5-hour limit has its name there: no "5h –".
+        let weekly_only = |plan: Option<&str>| {
+            let codex = Limits { five_hour: None, plan: plan.map(str::to_string), ..codex.clone() };
+            render(None, &Model { codex: Some(codex), ..model() }, 40.0).unwrap()
+        };
+        assert!(weekly_only(Some("A plan with a long name")) > weekly_only(None));
+        // With one, the limit is what counts.
+        let named = Limits { plan: Some("A plan with a long name".into()), ..codex.clone() };
+        assert_eq!(render(None, &Model { codex: Some(named), ..model() }, 40.0).unwrap(), both);
         // Codex alone still works, with its mark.
         let codex_only = Model { claude: false, codex: Some(codex), ..model() };
         assert!(render(None, &codex_only, 40.0).unwrap() > 40.0);
@@ -1895,7 +1906,7 @@ mod tests {
     fn every_state() -> Vec<Model> {
         let busy = Attention { urgent: true, glow: 0.6, shake: 1.5, done_expiring: true, done_glow: 0.4 };
         let quiet = Attention { done_expiring: true, ..Attention::default() };
-        let codex = Limits { weekly: Some(0), five_hour: None, countdown: [None, Some("3h 2m".into())] };
+        let codex = Limits { weekly: Some(0), five_hour: None, countdown: [None, Some("3h 2m".into())], plan: None };
         let copilot = Monthly { used: Some(97), countdown: None, note: "9 left".into() };
         let pinned =
             |status, urgent| Pinned {
