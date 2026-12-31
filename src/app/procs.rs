@@ -3,12 +3,13 @@
 use super::actions::{message, set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
-    APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA, POSTED_DOWNLOADED,
-    POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG,
-    POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS,
-    POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB, POSTED_WEB_DIALOG, POSTED_WEB_FEED,
-    POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH,
-    T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
+    APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CI_ADDON, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
+    POSTED_DOWNLOADED, POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED,
+    POSTED_LIVE_DIALOG, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH,
+    POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB,
+    POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER,
+    T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT,
+    control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -178,6 +179,7 @@ pub fn run() {
         let mailbox_poke = Arc::new(AtomicBool::new(false));
         let extensions_on = Arc::new(AtomicBool::new(prefs.own_extensions));
         let extensions_poke = Arc::new(AtomicBool::new(false));
+        let ci_addon_on = Arc::new(AtomicBool::new(prefs.own_extensions && prefs.ci_addon));
         copilot::set_on(prefs.copilot);
         let copilot_quota_on = Arc::new(AtomicBool::new(prefs.copilot && prefs.copilot_limit));
         let copilot_poke = Arc::new(AtomicBool::new(false));
@@ -273,6 +275,13 @@ pub fn run() {
             extensions: extensions::Snapshot::default(),
             extensions_on: extensions_on.clone(),
             extensions_poke: extensions_poke.clone(),
+            // The demo starts nothing, and shows it running.
+            ci_addon: if crate::demo::active() {
+                trayward_core::addon::State::Running
+            } else {
+                trayward_core::addon::State::Checking
+            },
+            ci_addon_on: ci_addon_on.clone(),
             mailbox: mailbox::Snapshot::default(),
             mailbox_on: mailbox_on.clone(),
             mailbox_dir: mailbox_dir.clone(),
@@ -352,6 +361,9 @@ pub fn run() {
             mailbox_found.map(PathBuf::from),
         );
         extensions::spawn(win::poster(SendHwnd::new(ctl), POSTED_EXTENSIONS), extensions_on, extensions_poke);
+        if !crate::demo::active() {
+            crate::ci_addon::spawn(win::poster(SendHwnd::new(ctl), POSTED_CI_ADDON), ci_addon_on);
+        }
         copilot::spawn_quota(win::poster(SendHwnd::new(ctl), POSTED_COPILOT_QUOTA), copilot_quota_on, copilot_poke);
         forge::spawn(win::poster(SendHwnd::new(ctl), POSTED_FORGE), forge_on, forge_poke, forge_folders);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
@@ -559,6 +571,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_FORGE => boxed(value).map(Event::Forge),
         POSTED_MAILBOX => boxed(value).map(Event::Mailbox),
         POSTED_EXTENSIONS => boxed(value).map(Event::Extensions),
+        POSTED_CI_ADDON => boxed(value).map(|s| Event::CiAddon(*s)),
         POSTED_MAILBOX_DIR => boxed::<Option<String>>(value).map(|path| Event::MailboxPasted(*path)),
         POSTED_COPILOT => boxed(value).map(|s| Event::Copilot(*s)),
         POSTED_COPILOT_QUOTA => boxed(value).map(|q| Event::CopilotQuota(*q)),

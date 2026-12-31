@@ -349,6 +349,21 @@ impl ProcessTree {
         Some(tree)
     }
 
+    /// From now on it ends with this program, however that ends: once nobody holds the job, Windows
+    /// ends what's in it. Whether that worked.
+    pub fn end_with_us(&self) -> bool {
+        use windows::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = u32::try_from(size_of_val(&limits)).unwrap_or(0);
+        // SAFETY: our own job handle; the pointer is to `limits`, of the size given, only read.
+        unsafe { SetInformationJobObject(self.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) }
+            .is_ok()
+    }
+
     /// Ends every process in it.
     pub fn stop(&self) {
         use windows::Win32::System::JobObjects::TerminateJobObject;
@@ -359,7 +374,8 @@ impl ProcessTree {
 
 impl Drop for ProcessTree {
     fn drop(&mut self) {
-        // SAFETY: our own job handle, closed exactly once. Closing it ends nothing.
+        // SAFETY: our own job handle, closed exactly once. Closing it ends what's in it only after
+        // `end_with_us`.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }

@@ -23,6 +23,7 @@ use trayward_core::{
 mod a11y;
 mod app;
 mod bubble;
+mod ci_addon;
 mod edit;
 mod flyout;
 mod frame;

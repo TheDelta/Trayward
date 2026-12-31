@@ -426,9 +426,28 @@ is switched only here: its page lists the extensions found).
   page, where its settings are explained: [System monitor](#system-monitor-page),
   [Away](#away-page), [MQTT](#mqtt-page), [Mailbox](#mailbox-page),
   [Custom extensions](#custom-extensions-page).
-- **Merge and pull requests**, the **GPG key timer**, the **Live view** and the **Web companion**: below
+- **Merge and pull requests**, the **GPG key timer**, the **Live view**, the **Web companion** and **CI
+  runners and pipelines**: below
   (the web companion adds [its page](#web-companion-page) too). Merge and pull requests also add
   [Pipeline bubbles](#pipeline-bubbles) to the Notifications page.
+
+### CI runners and pipelines
+
+Your CI runners and pipelines of GitLab and GitHub in the flyout, by the add-on
+[trayward-ci](../addons/trayward-ci/README.md): a program of its own, released with Trayward. Put
+`trayward-ci.exe` from the same [release](https://github.com/TheDelta/Trayward/releases/latest) next to
+`trayward.exe` and switch this on. Trayward then starts it without a window, starts it again if it fails (after a while,
+longer each time), and ends it when Trayward ends or you switch this off. Off by default, because it
+starts a program that contacts GitLab and GitHub.
+
+- **Only the released file is started.** Before each start Trayward checks that the file is the one
+  its own version's release signed. For that it downloads the release's signed list of files from GitHub, once for each
+  version. A copy you built yourself, or another version's, isn't started; you can still start one yourself.
+- **Your custom extensions** is switched on with it, as its rows are shown the same way. Each server it finds
+  gets a card on the [Custom extensions](#custom-extensions-page) page, switched on once; one you
+  switch off stays off. **Options** there say what it shows and how often it asks.
+- The card says how it stands: running, not found, or why it wasn't started. If a copy runs already
+  (from Task Scheduler, say), Trayward leaves it alone.
 
 ### Merge and pull requests
 

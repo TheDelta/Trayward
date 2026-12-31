@@ -558,6 +558,9 @@ of its own.
   click **Update**: then the release is downloaded from GitHub (`github.com` and its file
   hosts), and installed only when it's signed with Trayward's key
   ([how](docs/how-it-works.md#updating-itself)).
+- **CI runners and pipelines** (off by default): starts the add-on `trayward-ci.exe` next to Trayward, which asks
+  GitLab and GitHub through `glab` and `gh`. Only the file its release signed is started; for that the
+  release's signed list of files is downloaded from GitHub, once for each version.
 - **Your login** (`~/.claude/.credentials.json`) is read, never written or sent
   anywhere else.
 - **Reads** Claude Code's session list, transcripts and IDE files under `~/.claude`

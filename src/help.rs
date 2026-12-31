@@ -276,6 +276,10 @@ pub const TOPICS: &[(&str, &str)] = &[
         "Your own programs write JSON files that Trayward only reads: rows for the tooltip and the flyout. Nothing in them is run, opened or sent.",
     ),
     (
+        "CI runners and pipelines",
+        "Runs trayward-ci, the add-on from Trayward's release: put its exe next to Trayward's. Started only if it's signed; it asks GitLab and GitHub.",
+    ),
+    (
         "Extensions folder",
         "Where your programs put their files, one per extension. Each one found gets its switch below, off until you switch it on.",
     ),

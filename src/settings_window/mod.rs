@@ -182,6 +182,8 @@ pub struct Model {
     pub mailbox_inboxes: Vec<InboxRow>,
     /// The user's own extensions' files.
     pub extensions: crate::extensions::Snapshot,
+    /// How the add-on `trayward-ci` stands.
+    pub ci_addon: trayward_core::addon::State,
     /// Notifications are snoozed until then (unix seconds).
     pub snoozed_until: Option<i64>,
     /// This week's plan, for the daily budget's card.
@@ -326,6 +328,8 @@ pub enum Action {
     Mailbox,
     /// The user's own extensions, as a whole.
     OwnExtensions,
+    /// Trayward runs the add-on `trayward-ci`.
+    CiAddon,
     /// The live view of a session.
     LiveView,
     /// One of them, by its id.
@@ -1116,6 +1120,7 @@ mod tests {
                     .collect(),
                 more: 2,
             },
+            ci_addon: trayward_core::addon::State::Running,
         }
     }
 

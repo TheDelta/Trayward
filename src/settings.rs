@@ -596,6 +596,11 @@ pub struct Prefs {
     pub own_extensions: bool,
     /// Their ids switched on; a new one is off until switched on.
     pub extensions_on: Vec<String>,
+    /// Trayward runs the add-on `trayward-ci` (`ci_addon.rs`): off by default. Its rows are
+    /// extensions, so it runs only with `own_extensions`.
+    pub ci_addon: bool,
+    /// The add-on's servers whose cards were switched on by themselves: once each.
+    pub ci_seen: Vec<String>,
     /// The live view of a session (`live_window.rs`): off by default. Needs `transcripts`.
     pub live_view: bool,
     /// The web companion (`web_companion.rs`, `trayward_core::web`): experimental, off by
@@ -785,6 +790,8 @@ impl Prefs {
             mailbox_dir: None,
             own_extensions: false,
             extensions_on: Vec::new(),
+            ci_addon: false,
+            ci_seen: Vec::new(),
             live_view: false,
             web_companion: false,
             web_port: crate::web::server::PORT,
@@ -804,6 +811,12 @@ impl Prefs {
             },
         }
     }
+}
+
+/// A list of extensions' ids, which have no commas (`extensions::parse`).
+fn ids(name: &str) -> Vec<String> {
+    let list = private_string(name).unwrap_or_default();
+    list.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect()
 }
 
 pub fn prefs() -> Prefs {
@@ -884,9 +897,10 @@ pub fn prefs() -> Prefs {
         mailbox_dir: private_string("MailboxDir"),
         // Off unless switched on, and each extension too.
         own_extensions: read_dword("OwnExtensions") == Some(1),
-        extensions_on: private_string("ExtensionsOn")
-            .map(|s| s.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect())
-            .unwrap_or_default(),
+        extensions_on: ids("ExtensionsOn"),
+        // Off unless switched on: it starts a program.
+        ci_addon: read_dword("CiAddon") == Some(1),
+        ci_seen: ids("CiSeen"),
         // Off unless switched on.
         live_view: read_dword("LiveView") == Some(1),
         // Off unless switched on: the one server Trayward runs.
@@ -1007,6 +1021,8 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("OwnExtensions", u32::from(p.own_extensions));
     // Ids have no commas (`extensions::parse`).
     write_string("ExtensionsOn", &p.extensions_on.join(","));
+    write_dword("CiAddon", u32::from(p.ci_addon));
+    write_string("CiSeen", &p.ci_seen.join(","));
     write_dword("LiveView", u32::from(p.live_view));
     write_dword("WebCompanion", u32::from(p.web_companion));
     write_dword("WebPort", u32::from(p.web_port));
@@ -1105,7 +1121,7 @@ mod tests {
     #[test]
     fn defaults_keep_to_themselves() {
         let p = Prefs::defaults();
-        assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.copilot_limit);
+        assert!(!p.forge && !p.away && !p.mqtt && !p.mailbox && !p.own_extensions && !p.ci_addon && !p.copilot_limit);
         assert!(!p.live_view && !p.web_companion);
         assert_eq!(p.web_port, 47832);
         assert!(!p.monitor.on && p.push.is_none() && p.mqtt_broker.is_none());

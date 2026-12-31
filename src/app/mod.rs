@@ -107,6 +107,7 @@ const POSTED_LIVE_DIALOG: u32 = 25;
 const POSTED_LIVE_ANSWERED: u32 = 26;
 const POSTED_WEB_DIALOG: u32 = 27;
 const POSTED_DOWNLOADED: u32 = 28;
+const POSTED_CI_ADDON: u32 = 29;
 /// Kept statistics are saved this long after start, then this often.
 const KEEP_AFTER: Duration = Duration::from_secs(60);
 const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -211,6 +212,8 @@ pub enum Event {
     ForgeNote(Option<(String, settings_window::Status)>),
     /// The user's own extensions' folder now.
     Extensions(Box<extensions::Snapshot>),
+    /// How the add-on `trayward-ci` stands.
+    CiAddon(trayward_core::addon::State),
     /// The user picked a value for an option of an extension: its id, the option's, the pick.
     PickOption(String, String, extensions::options::Pick),
     /// Merge and pull requests and pipelines, from GitLab and GitHub.
@@ -442,6 +445,9 @@ struct App {
     extensions_on: Arc<AtomicBool>,
     /// Asks the extensions' reader to look now.
     extensions_poke: Arc<AtomicBool>,
+    /// The add-on `trayward-ci`, while it's switched on: how it stands.
+    ci_addon: trayward_core::addon::State,
+    ci_addon_on: Arc<AtomicBool>,
     /// The session mailbox, while it's switched on.
     mailbox: mailbox::Snapshot,
     mailbox_on: Arc<AtomicBool>,
@@ -815,8 +821,16 @@ impl App {
             }
             Event::Extensions(snap) => {
                 self.extensions = *snap;
+                self.show_new_ci_servers();
                 // One read just before they were switched off tells no program it's on.
                 self.extensions.tell(self.prefs.own_extensions, &self.prefs.extensions_on);
+                self.refresh_views();
+            }
+            Event::CiAddon(state) => {
+                // Why it failed can name a file of the user's: only that it did.
+                let failed = matches!(state, trayward_core::addon::State::Failed(_));
+                crate::log::state("trayward-ci", failed.then_some("it wasn't started, or ended"));
+                self.ci_addon = state;
                 self.refresh_views();
             }
             Event::PickOption(id, option, pick) => {

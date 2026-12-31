@@ -24,8 +24,8 @@ const DISPLAY_CARD_H: f32 = 52.0;
 /// Cards on the page with the most of them (Limits): eight. 56 with seven (the
 /// "Weekly bar" card is there to try its two styles).
 const COMPACT_CARD_H: f32 = 49.0;
-/// The Extensions page's cards: nine of them.
-const EXTENSION_CARD_H: f32 = 42.0;
+/// The Extensions page's cards: ten of them.
+const EXTENSION_CARD_H: f32 = 37.0;
 /// The Providers page's cards: up to seven.
 const PROVIDERS_CARD_H: f32 = 56.0;
 /// The About page's cards: six of them, and the note below.
@@ -846,15 +846,10 @@ pub(super) fn render<'a>(
                 p.own_extensions,
                 Action::OwnExtensions,
             )?;
-            let note = l.g.wrapped(
-                t("Switched on, an extension adds its page to the list on the left, or its part of the flyout."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
-            if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-                c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-            }
+            let on = p.ci_addon && p.own_extensions;
+            let ci = m.ci_addon.status(on);
+            l.desc_style = Some(DescStyle { color: tone_color(pal, ci.tone), spin: None });
+            l.toggle_card_h(y, H, "CI runners and pipelines", &ci.text, on, Action::CiAddon)?;
         }
         page::WEB => super::web::page(&mut l, m, y, form)?,
         page::LIMITS => {

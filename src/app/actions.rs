@@ -20,6 +20,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 impl App {
+    /// The cards of the add-on's new servers are switched on, once: its own switch is the yes to them.
+    pub(super) fn show_new_ci_servers(&mut self) {
+        if !self.prefs.ci_addon || crate::demo::active() {
+            return;
+        }
+        let new = trayward_core::addon::new_servers(&self.extensions, &self.prefs.ci_seen);
+        if new.is_empty() {
+            return;
+        }
+        let mut p = self.prefs.clone();
+        p.extensions_on.extend(new.iter().filter(|id| !self.prefs.extensions_on.contains(id)).cloned());
+        p.ci_seen.extend(new);
+        self.set_prefs(p);
+    }
+
     pub(super) fn set_prefs(&mut self, p: settings::Prefs) {
         settings::set_prefs(&p);
         crate::i18n::set(p.language);
@@ -31,6 +46,11 @@ impl App {
         self.extensions_on.store(p.own_extensions, Ordering::Relaxed);
         // The programs of those with options are told which are switched on.
         self.extensions.tell(p.own_extensions, &p.extensions_on);
+        self.ci_addon_on.store(p.own_extensions && p.ci_addon, Ordering::Relaxed);
+        if p.ci_addon != self.prefs.ci_addon {
+            // The servers it knows from before get their cards switched on.
+            self.extensions_poke.store(true, Ordering::Relaxed);
+        }
         if p.own_extensions != self.prefs.own_extensions {
             self.extensions = extensions::Snapshot::default();
             self.extensions_poke.store(true, Ordering::Relaxed);
@@ -734,6 +754,12 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
         }
         Action::OwnExtensions => {
             p.own_extensions = !p.own_extensions;
+            set(p);
+        }
+        Action::CiAddon => {
+            // Its rows are extensions: without those there's nothing it could show.
+            p.ci_addon = !(p.ci_addon && p.own_extensions);
+            p.own_extensions |= p.ci_addon;
             set(p);
         }
         Action::LiveView => {

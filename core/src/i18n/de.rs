@@ -265,6 +265,15 @@ pub const DE: Table = &[
     // From update.rs:
     ("Trayward {0} is out", "Trayward {0} ist da"),
     ("Update to version {0}", "Auf Version {0} aktualisieren"),
+    // From addon.rs:
+    ("From GitLab and GitHub, by the add-on trayward-ci", "Von GitLab und GitHub, über das Add-on trayward-ci"),
+    ("Checking trayward-ci…", "trayward-ci wird geprüft…"),
+    ("Put {0} from the release next to Trayward's exe", "{0} aus dem Release neben Traywards Exe legen"),
+    ("trayward-ci is running", "trayward-ci läuft"),
+    ("trayward-ci is running, started by another program", "trayward-ci läuft, von einem anderen Programm gestartet"),
+    ("trayward-ci ended: {0}", "trayward-ci wurde beendet: {0}"),
+    ("trayward-ci ended with code {0}", "trayward-ci wurde mit Code {0} beendet"),
+    ("trayward-ci ended", "trayward-ci wurde beendet"),
     // From self_update.rs:
     ("{0} updates it", "{0} aktualisiert es"),
     ("Built on this PC: it isn't replaced", "Auf diesem PC gebaut: es wird nicht ersetzt"),
