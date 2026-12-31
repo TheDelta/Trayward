@@ -485,7 +485,7 @@ impl App {
             .iter()
             .map(|row| {
                 let waiting = self.sessions.get(&row.id).and_then(|s| s.waiting_for()).map(str::to_string);
-                web_page::session(row, waiting, live, self.web_terminal(&row.id).is_some())
+                web_page::session(row, t, waiting, live, self.web_terminal(&row.id).is_some())
             })
             .collect();
         data::Status {

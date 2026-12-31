@@ -29,7 +29,8 @@ pub fn terminals() -> crate::web::site::Terminals {
 
 /// A session's row in the flyout, for the page: what it waits for (while it needs you),
 /// whether it has a live view there, and whether a phone may send it text (`terminal`).
-pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, terminal: bool) -> Session {
+/// `now` is when the row was made (unix seconds).
+pub fn session(row: &flyout::SessionRow, now: i64, waiting: Option<String>, live: bool, terminal: bool) -> Session {
     let provider = row.other.unwrap_or(Provider::Claude);
     Session {
         id: row.id.clone(),
@@ -43,6 +44,7 @@ pub fn session(row: &flyout::SessionRow, waiting: Option<String>, live: bool, te
         urgent: row.urgent,
         agents: row.agents,
         watching: row.watching.clone(),
+        cache_until: row.cache_left.map(|left| left + now),
         live: live && provider != Provider::Copilot,
         terminal: terminal && live && provider == Provider::Claude,
     }
@@ -113,18 +115,20 @@ mod tests {
 
     #[test]
     fn sessions_as_the_flyout_lists_them() {
-        let waits = session(&row("a", State::NeedsInput, None), Some("Claude needs you".into()), true, false);
+        let waits = session(&row("a", State::NeedsInput, None), NOW, Some("Claude needs you".into()), true, false);
         assert_eq!(
             (waits.provider, waits.since, waits.waiting.as_deref(), waits.live, waits.agents),
             (Provider::Claude, NOW - 90, Some("Claude needs you"), true, 2)
         );
-        let works = session(&row("b", State::Working, None), Some("old".into()), false, false);
-        assert_eq!((works.waiting, works.live), (None, false));
-        let codex = session(&row("c", State::Idle, Some(Provider::Codex)), None, true, false);
+        let works = session(&row("b", State::Working, None), NOW, Some("old".into()), false, false);
+        assert_eq!((works.waiting, works.live, works.cache_until), (None, false, None));
+        let cached = flyout::SessionRow { cache_left: Some(60), ..row("e", State::Done, None) };
+        assert_eq!(session(&cached, NOW, None, true, false).cache_until, Some(NOW + 60));
+        let codex = session(&row("c", State::Idle, Some(Provider::Codex)), NOW, None, true, false);
         assert_eq!((codex.provider, codex.live), (Provider::Codex, true));
         assert!(!codex.terminal, "nothing is typed into Codex");
         assert_eq!(
-            session(&row("d", State::Done, Some(Provider::Copilot)), None, true, false).provider,
+            session(&row("d", State::Done, Some(Provider::Copilot)), NOW, None, true, false).provider,
             Provider::Copilot
         );
     }
@@ -179,6 +183,7 @@ mod tests {
                 urgent: false,
                 watching: None,
                 since: at(1) * 1000,
+                cache_left: Some(3540),
                 ..row("demo-2", State::Working, None)
             },
             flyout::SessionRow {
@@ -187,6 +192,7 @@ mod tests {
                 urgent: false,
                 agents: 0,
                 since: at(12) * 1000,
+                cache_left: Some(420),
                 ..row("demo-3", State::Done, None)
             },
             flyout::SessionRow {
@@ -218,7 +224,7 @@ mod tests {
                 codex_limits(Some("Plus"), &codex, NOW),
                 copilot_limits(&copilot, NOW),
             ],
-            sessions: rows.iter().map(|r| session(r, waiting(r), true, true)).collect(),
+            sessions: rows.iter().map(|r| session(r, NOW, waiting(r), true, true)).collect(),
             hidden: 1,
         };
         let reply = "## What I changed\n\nThe **checkout** button stays put on *mobile* now; ~~sticky~~ is gone. See [the issue](https://example.com/issues/42) and `Checkout.tsx`.\n\n1. Moved the button\n2. Added a test\n- [x] lint\n- [ ] docs\n\n> Careful: the old layout <b>breaks</b> on iOS.\n\n```tsx\nexport function Checkout() {\n  return <Button sticky={false}>Pay now and a long line that has to scroll sideways on a phone</Button>;\n}\n```\n\n| Screen | Before | After |\n|---|---|---|\n| Phone | jumps | stays |\n\n---\n\n![the new layout](https://example.com/shot.png)";

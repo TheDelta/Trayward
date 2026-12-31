@@ -291,7 +291,7 @@ test("the status shows limits and sessions as the flyout does", () => {
   assert.match(text, /No data yet/);
   assert.match(text, /Premium requests · 225 of 300 left/);
   // Sessions: Claude Code's and Codex's open their live view, Copilot's don't.
-  const buttons = tags(node, "button");
+  const buttons = tags(node, "button").filter((b) => b.dataset.session);
   assert.deepEqual(
     buttons.map((b) => b.dataset.session),
     ["demo-1", "demo-2", "demo-3", "demo-4"],
@@ -315,6 +315,60 @@ test("the status shows limits and sessions as the flyout does", () => {
     [["Idle: "], ["site", "Copilot"], ["5h"]],
   );
   assert.match(text, /1 hidden in the flyout/);
+});
+
+test("the sessions can be narrowed to states and sorted", () => {
+  const s = (id, state, since, cache_until = null) => ({ id, state, since, cache_until });
+  const sessions = [
+    s("asks", "needs_you", NOW - 60, NOW + 3000),
+    s("works", "working", NOW - 900),
+    s("done", "done", NOW - 30, NOW + 300),
+    s("gone", "done", NOW - 5000, NOW - 10),
+    s("busy", "working", NOW - 10, NOW + 3000),
+    s("odd", "weird", "soon"),
+  ];
+  const ids = (sort, ...states) =>
+    page.pickSessions(sessions, { states: new Set(states), sort }, NOW).map((x) => x.id);
+  assert.deepEqual(
+    ids("list"),
+    sessions.map((x) => x.id),
+  );
+  assert.deepEqual(ids("list", "done", "working"), ["works", "done", "gone", "busy"]);
+  assert.deepEqual(ids("active"), ["works", "busy", "done", "asks", "gone", "odd"]);
+  // The next to expire first; equal ones, expired ones and those without a cache as listed.
+  assert.deepEqual(ids("cache"), ["done", "asks", "busy", "works", "gone", "odd"]);
+  assert.deepEqual(ids("cache", "idle"), ["odd"]);
+
+  const d = new Document();
+  const show = (list, of = sessions) =>
+    page.renderStatus(d, { sessions: of }, NOW, TEXTS, { states: new Set(list), sort: "active" });
+  const node = show(["done"]);
+  const tools = tags(node, "button").filter((b) => b.dataset.filter || b.dataset.sort);
+  assert.deepEqual(
+    tools.map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    [
+      ["All6", "false"],
+      ["Needs you1", "false"],
+      ["Working2", "false"],
+      ["Done2", "true"],
+      ["Idle1", "false"],
+      ["Default", "false"],
+      ["Last active", "true"],
+      ["Cache expiry", "false"],
+    ],
+  );
+  assert.equal(tags(node, "li").length, 2);
+  // How long a cache lasts; red near its end, nothing once it's gone.
+  const caches = findAll(node, (n) => /^cache/.test(n.className));
+  assert.deepEqual(
+    caches.map((n) => [n.className, n.textContent]),
+    [["cache soon", "Cache 5m"]],
+  );
+  // One session: nothing to pick. Hidden by what's picked: the way back is there.
+  assert.equal(tags(show([], sessions.slice(0, 1)), "button").length, 0);
+  const none = show(["done"], sessions.slice(0, 1));
+  assert.match(none.textContent, /No session has this state now/);
+  assert.ok(tags(none, "button").some((b) => b.dataset.filter === "all"));
 });
 
 test("an empty or failed status says so", () => {

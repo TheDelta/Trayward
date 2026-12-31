@@ -45,19 +45,38 @@ test("the page's scripts never turn text into HTML or code", () => {
     /\blocation\s*\.\s*(assign|replace)\b/,
     /\bsetTimeout\(\s*["'`]/,
     /\bpostMessage\b/,
-    /\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bdocument\.cookie\b/,
+    // app.js keeps what was picked on the page (checked below), nothing else is stored.
+    /\blocalStorage\b/,
+    /\bsessionStorage\b|\bindexedDB\b|\bdocument\.cookie\b|\bcaches\b/,
   ];
   for (const name of scripts) {
     const js = code(read(name));
     for (const pattern of forbidden) {
       // app.js has the one Trusted Types policy, for the service worker (checked below).
       if (name === "app.js" && pattern.source === "\\btrustedTypes\\b") continue;
+      if (name === "app.js" && pattern.source === "\\blocalStorage\\b") continue;
       const found = js.split("\n").find((line) => pattern.test(line));
       assert.equal(found, undefined, `${name}: ${pattern}`);
     }
     // Every script is a strict module.
     assert.match(read(name), /^(\/\/.*\n)*"use strict";\n/, `${name} starts with "use strict"`);
   }
+});
+
+test("the page stores one thing: what was picked on it", () => {
+  const js = code(read("app.js"));
+  assert.deepEqual(js.match(/\blocalStorage\b[^;]*;/g), [
+    "localStorage.getItem(PICKS);",
+    "localStorage.setItem(PICKS, text);",
+  ]);
+  assert.match(js, /const PICKS = "trayward\.picks";/);
+  // Written in one place, from the picks alone: no session, name or text the PC sent.
+  const page = code(read("page.js"));
+  assert.equal(page.match(/picks\?\.write\(/g).length, 1);
+  assert.match(
+    page,
+    /write\(JSON\.stringify\(\{ states: \[\.\.\.states\], sort, alerts: this\.alerts \}\)\)/,
+  );
 });
 
 test("the one Trusted Types policy lets only the service worker's address through", () => {

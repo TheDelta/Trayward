@@ -929,10 +929,17 @@ page is opened again). Nothing on it changes anything on the PC (unless you swit
 [sending from the phone](#send-from-the-phone-experimental)), and it opens nothing an agent wrote:
 links show their address as text, images their description.
 
+With more than one session, buttons above the list narrow it to the states you tap (**Needs you**,
+**Working**, **Done**, **Idle**, each with how many there are; tap several to see them together, or
+**All**), and sort it: **Default** as in the flyout, **Last active** with the working ones first, or
+**Cache expiry** with the session whose prompt cache expires next first. How long a cache lasts
+shows next to the project, red in its last ten minutes. The phone keeps your choice for the next time;
+a session that starts needing you still alerts you when the list doesn't show it.
+
 While the page is open, a session that starts needing you makes the phone buzz (where it can) and
 beep (once you tapped the page: browsers play nothing before). **🔔 Alerts on** at the top switches
-that off for as long as the page is open; the page keeps nothing on the phone, so it's on again
-next time. With the page closed, nothing reaches the phone: for that, use
+that off, and stays off the next time too. That switch and the list's buttons are all the page keeps
+on the phone (in the browser's storage), nothing of your sessions. With the page closed, nothing reaches the phone: for that, use
 [Away mode](#away-mode).
 
 **As an app:** the page can be installed, with its own icon and a window without the browser's bar

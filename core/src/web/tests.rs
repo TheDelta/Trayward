@@ -447,6 +447,7 @@ fn the_page_shows_paired_phones_the_status_and_live_views() {
         urgent: false,
         agents: 0,
         watching: None,
+        cache_until: None,
         live: provider == Provider::Claude,
         terminal: provider == Provider::Claude,
     };

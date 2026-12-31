@@ -571,6 +571,7 @@ mod tests {
             urgent: false,
             agents: 0,
             watching: None,
+            cache_until: None,
             live,
             terminal: false,
         }

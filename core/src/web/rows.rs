@@ -71,6 +71,7 @@ pub fn claude_session(s: &sessions::Session, at_ms: i64, live: bool, terminal: b
         urgent: s.urgent(at_ms),
         agents: s.running_agents(at_ms),
         watching: s.watching(at_ms),
+        cache_until: s.stats.cache_expires_at,
         live,
         terminal: terminal && live,
     }
@@ -90,6 +91,7 @@ pub fn other_session(s: &codex::Session, provider: Provider, live: bool) -> Sess
         urgent: false,
         agents: 0,
         watching: None,
+        cache_until: s.cache_until,
         live: live && provider == Provider::Codex,
         terminal: false,
     }

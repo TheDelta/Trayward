@@ -76,7 +76,7 @@ pub fn texts(terminals: &Terminals) -> Value {
         crate::i18n::Lang::De => "de",
         crate::i18n::Lang::En => "en",
     };
-    let pairs: [(&str, &str); 124] = [
+    let pairs: [(&str, &str); 132] = [
         // The banner, the status.
         (
             "experimental",
@@ -88,6 +88,14 @@ pub fn texts(terminals: &Terminals) -> Value {
         ("limits", t("Limits")),
         ("sessions", t("Sessions")),
         ("no_sessions", t("No sessions right now")),
+        ("filter_label", t("Show sessions by their state")),
+        ("filter_all", t("All")),
+        ("filter_none", t("No session has this state now")),
+        ("sort_label", t("Sort by")),
+        ("sort_list", t("Default")),
+        ("sort_active", t("Last active")),
+        ("sort_cache", t("Cache expiry")),
+        ("cache_left", t("Cache {0}")),
         ("hidden", t("{0} hidden in the flyout")),
         ("updated", t("Updated {0}")),
         ("resets_in", t("Resets in {0} · {1}")),

@@ -412,6 +412,91 @@ export function stateLine(s, now, texts) {
 
 const STATES = new Set(["working", "needs_you", "done", "idle"]);
 
+/** The orders of the list, and the states it can be narrowed to, as the buttons above it. */
+const SORTS = ["list", "active", "cache"];
+const FILTERS = ["needs_you", "working", "done", "idle"];
+
+/** A cache with this many seconds left is about to expire, as in the flyout. */
+const CACHE_WARN = 600;
+
+function stateOf(s) {
+  return STATES.has(s?.state) ? s.state : "idle";
+}
+
+/** What was picked the last time, from the `text` the phone kept: what this version knows of it,
+ * and the page's own way for the rest. */
+export function readPicks(text) {
+  let kept = null;
+  try {
+    kept = JSON.parse(text ?? "null");
+  } catch {
+    // Not ours, or damaged: as if nothing was kept.
+  }
+  const states = Array.isArray(kept?.states) ? kept.states.filter((s) => FILTERS.includes(s)) : [];
+  const sort = SORTS.includes(kept?.sort) ? kept.sort : "list";
+  return { list: { states: new Set(states), sort }, alerts: kept?.alerts !== false };
+}
+
+/** How long a session's prompt cache lasts, in seconds (none or expired: 0). */
+function cacheLeft(s, now) {
+  return typeof s?.cache_until === "number" ? Math.max(0, s.cache_until - now) : 0;
+}
+
+/** The sessions with one of the `states` picked (none picked: all), in the order `sort`: as the
+ * PC lists them, the last active first (one that works is active now), or the one whose cache
+ * expires next first and those without a cache last. */
+export function pickSessions(sessions, { states, sort }, now) {
+  const picked = sessions.filter((s) => !states.size || states.has(stateOf(s)));
+  const by = {
+    active: (s) => (stateOf(s) === "working" ? -Infinity : -(Number(s?.since) || 0)),
+    cache: (s) => cacheLeft(s, now) || Infinity,
+  }[sort];
+  if (!by) return picked;
+  // Equal ones (two at work, two without a cache) stay as the PC lists them.
+  return picked.sort((a, b) => {
+    const [x, y] = [by(a), by(b)];
+    if (x === y) return 0;
+    return x < y ? -1 : 1;
+  });
+}
+
+/** The buttons above the list: which states show, with how many sessions each has, and the order. */
+function listTools(d, sessions, list, texts) {
+  const button = (data, on, children) =>
+    h(d, "button", { type: "button", data, "aria-pressed": String(on) }, children);
+  const count = (state) => sessions.filter((s) => stateOf(s) === state).length;
+  const all = { text: "filter_all", n: sessions.length, on: !list.states.size };
+  const states = FILTERS.map((state) => ({
+    state,
+    text: `state_${state}`,
+    n: count(state),
+    on: list.states.has(state),
+  })).filter((f) => f.n || f.on);
+  return h(d, "div", { class: "list-tools" }, [
+    h(
+      d,
+      "div",
+      { class: "filters", role: "group", "aria-label": tr(texts, "filter_label") },
+      [all, ...states].map((f) =>
+        button({ filter: f.state ?? "all" }, f.on, [
+          f.state ? h(d, "span", { class: `dot state-${f.state}`, "aria-hidden": "true" }) : null,
+          h(d, "span", { text: tr(texts, f.text) }),
+          h(d, "span", { class: "count", text: f.n }),
+        ]),
+      ),
+    ),
+    h(d, "div", { class: "sorts" }, [
+      h(d, "span", { id: "sort-label", text: tr(texts, "sort_label") }),
+      h(
+        d,
+        "div",
+        { class: "view-switch", role: "group", "aria-labelledby": "sort-label" },
+        SORTS.map((sort) => button({ sort }, sort === list.sort, [tr(texts, `sort_${sort}`)])),
+      ),
+    ]),
+  ]);
+}
+
 /** The dot of a state, and its name for screen readers. */
 function stateDot(d, state, texts) {
   const s = STATES.has(state) ? state : "idle";
@@ -463,7 +548,8 @@ function groupNode(d, status, g, now, texts) {
  * below, its project and agent as tags and its details; then what it waits for or watches. */
 function sessionNode(d, s, now, texts) {
   const waiting = s.waiting ? `${tr(texts, "waiting")}: ${s.waiting}` : tr(texts, "waiting");
-  const state = STATES.has(s.state) ? s.state : "idle";
+  const state = stateOf(s);
+  const cache = cacheLeft(s, now);
   const tags = [s.project, s.provider === "claude" ? null : PROVIDERS[s.provider]]
     .filter(Boolean)
     .map((tag) => h(d, "span", { class: "tag", text: tag }));
@@ -477,9 +563,15 @@ function sessionNode(d, s, now, texts) {
           text: stateLine(s, now, texts),
         }),
       ]),
-      tags.length || s.details
+      tags.length || s.details || cache
         ? h(d, "span", { class: "line meta" }, [
             ...tags,
+            cache
+              ? h(d, "span", {
+                  class: cache <= CACHE_WARN ? "cache soon" : "cache",
+                  text: tr(texts, "cache_left", countdown(cache)),
+                })
+              : null,
             s.details ? h(d, "span", { class: "details", text: s.details }) : null,
           ])
         : null,
@@ -504,14 +596,18 @@ function sessionNode(d, s, now, texts) {
   return h(d, "li", {}, [row]);
 }
 
-/** The status as nodes: the limits of each provider, then the sessions. */
-export function renderStatus(d, status, now, texts) {
+/** The status as nodes: the limits of each provider, then the sessions (`list`: which states
+ * of them, none for all, and their order). */
+export function renderStatus(d, status, now, texts, list = readPicks(null).list) {
   const groups = (Array.isArray(status?.limits) ? status.limits : []).map((g) =>
     groupNode(d, status, g, now, texts),
   );
   const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
-  const items = sessions.map((s) => sessionNode(d, s, now, texts));
+  const items = pickSessions(sessions, list, now).map((s) => sessionNode(d, s, now, texts));
   const hidden = Number(status?.hidden) || 0;
+  const empty = sessions.length ? "filter_none" : "no_sessions";
+  // Nothing to pick from with one session, unless what's picked hides it.
+  const tools = sessions.length > 1 || (sessions.length && list.states.size);
   return h(d, "div", { class: "status" }, [
     h(d, "section", { "aria-labelledby": "limits-title" }, [
       h(d, "h2", { id: "limits-title", tabindex: "-1", text: tr(texts, "limits") }),
@@ -520,9 +616,10 @@ export function renderStatus(d, status, now, texts) {
     ]),
     h(d, "section", { "aria-labelledby": "sessions-title" }, [
       h(d, "h2", { id: "sessions-title", text: tr(texts, "sessions") }),
+      tools ? listTools(d, sessions, list, texts) : null,
       items.length
         ? h(d, "ul", { class: "sessions" }, items)
-        : h(d, "p", { class: "empty", text: tr(texts, "no_sessions") }),
+        : h(d, "p", { class: "empty", text: tr(texts, empty) }),
       hidden > 0 ? h(d, "p", { class: "hidden-count", text: tr(texts, "hidden", hidden) }) : null,
     ]),
   ]);
@@ -735,16 +832,22 @@ export class Page {
   shownKey = null;
   dialogNote = null;
   /** Whether a session that starts needing you makes the phone buzz and beep (while this page
-   * is open; it keeps nothing on the phone, so it's on again next time). The sessions that
+   * is open; kept on the phone, see `keepPicks`). The sessions that
    * needed you at the last status (none yet: the first status alerts nobody). The sound,
    * once a tap on the page allowed it (browsers play none before). */
   alerts = true;
+  /** Which sessions the list shows (their states; none picked: all) and in which order: kept
+   * on the phone, too. */
+  list = { states: new Set(), sort: "list" };
   asking = null;
   audio = null;
 
   constructor(env) {
     this.env = env;
     this.d = env.document;
+    const kept = readPicks(env.picks?.read());
+    this.alerts = kept.alerts;
+    this.list = kept.list;
   }
 
   el(id) {
@@ -778,6 +881,7 @@ export class Page {
       bell.hidden = false;
       bell.addEventListener("click", () => {
         this.alerts = !this.alerts;
+        this.keepPicks();
         this.showAlerts();
       });
       this.el("notify")?.addEventListener("click", () => this.allowNotifications());
@@ -1275,19 +1379,44 @@ export class Page {
   }
 
   showStatus(status) {
-    const focused = this.d.activeElement?.dataset?.session;
-    const node = renderStatus(this.d, status, this.now(), this.texts);
+    const had = this.d.activeElement?.dataset ?? {};
+    const focused = ["session", "filter", "sort"].find((k) => had[k]);
+    const node = renderStatus(this.d, status, this.now(), this.texts, this.list);
     this.d.title = "Trayward";
     // Nothing changed that shows (the times go on by the minute): the list stays, and a tap on
     // one of its buttons isn't lost to a new one put in its place.
     if (this.main().children[0]?.isEqualNode(node)) return;
     this.main().replaceChildren(node);
-    if (focused) findBy(node, (n) => n.dataset?.session === focused)?.focus();
+    if (focused) findBy(node, (n) => n.dataset?.[focused] === had[focused])?.focus();
+  }
+
+  /** Keeps what was picked here for the next time (`readPicks`). */
+  keepPicks() {
+    const { states, sort } = this.list;
+    this.env.picks?.write(JSON.stringify({ states: [...states], sort, alerts: this.alerts }));
+  }
+
+  /** Shows the sessions of `state` too, or no more ("all": of every state). */
+  setFilter(state) {
+    const { states } = this.list;
+    if (state === "all") states.clear();
+    else if (!states.delete(state)) states.add(state);
+    this.keepPicks();
+    this.showStatus(this.status);
+  }
+
+  setSort(sort) {
+    this.list.sort = sort;
+    this.keepPicks();
+    this.showStatus(this.status);
   }
 
   clicked(ev) {
     let n = ev.target;
-    while (n && !n.dataset?.session) n = n.parentNode;
+    const ours = (d) => d?.session || d?.filter || d?.sort;
+    while (n && !ours(n.dataset)) n = n.parentNode;
+    if (n?.dataset.filter) return this.setFilter(n.dataset.filter);
+    if (n?.dataset.sort) return this.setSort(n.dataset.sort);
     const id = n?.dataset?.session;
     if (sessionIdOk(id)) this.env.window.location.hash = `#live/${id}`;
   }
