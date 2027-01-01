@@ -10,13 +10,14 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
 
 ## Next
 
+- **Codex's newest parts with real sessions:** the hooks (trusted with `/hooks`; an approval you're
+  asked for shows as needing you, one that Codex's own reviewer answers doesn't), the prompt cache's
+  half hour, and the live view.
 - **The web companion on real phones:** pairing from the QR code, installing the CA certificate
   and the page on Android (Chrome) and iOS (Safari): the certificate steps as the phones' settings
   name them today, how the page looks at their sizes, and how the event streams fare when the phone
-  sleeps or changes networks.
-- **Drop the katex override** in `package.json` (`katex@<0.18.2`) once markdownlint brings
-  katex 0.18.2 or newer itself: it comes through `micromark-extension-math`, which still asks for
-  katex `^0.16.0`, and 0.16 has no fixed release.
+  sleeps or changes networks. Also whether what was picked on the page (filter, order, alerts) is
+  still there the next time, in the installed app too.
 
 ## Later
 
@@ -60,6 +61,10 @@ under "Known limitations" in [AGENTS.md](AGENTS.md).
   - macOS afterwards: a menu bar item, Claude Code's login from the Keychain, a signed and notarized
     app; the drawing behind an interface the flyout, settings and statistics windows can share.
 - **More languages** than English and German.
+- **Drop the katex override** in `package.json`: katex before 0.18.2 has a known vulnerability, and
+  `micromark-extension-math` (through markdownlint, only used for checking the docs) still asks for
+  `^0.16.0`. Waits for a release of it that takes a newer one (January 2027: none; npm audit
+  reports it again without the override).
 - **Limit resets:** when claude.ai offers limit resets (a weekly or a Fable reset), show how many
   ("2× resets") after Weekly in the flyout, opening the usage page. Waits for the usage endpoint
   to report them: today it doesn't. Only when resets are there, never as a button that's always
