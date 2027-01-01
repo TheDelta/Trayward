@@ -93,6 +93,8 @@ fn part_row(part: &ProjectPart, main: bool, nav: &adw::NavigationView) -> adw::A
     let row = row(&project_name(&part.path), Some(&format!("{}\n{sessions}", part.path)), "");
     if !main {
         let button = gtk::Button::builder().label(t("Unlink")).valign(gtk::Align::Center).build();
+        let name = f("Unlink {0}", &[&project_name(&part.path)]);
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
         let (path, nav) = (part.path.clone(), nav.downgrade());
         button.connect_clicked(move |b| {
             if let Some(nav) = nav.upgrade() {
@@ -104,20 +106,24 @@ fn part_row(part: &ProjectPart, main: bool, nav: &adw::NavigationView) -> adw::A
     row
 }
 
-/// Saves `change` on a thread and goes back to the project, or says why it couldn't.
+/// Saves `change` on a thread and goes back to the project, or says why it couldn't. Nothing else
+/// on the page can be clicked meanwhile.
 fn save(change: Change, button: &gtk::Button, nav: &adw::NavigationView) {
-    button.set_sensitive(false);
+    let Some(page) = nav.visible_page() else { return };
+    page.set_sensitive(false);
     let (button, nav) = (button.clone(), nav.clone());
     glib::spawn_future_local(async move {
-        match gio::spawn_blocking(move || projects::change(&change)).await {
-            Ok(Ok(())) => drop(nav.pop()),
+        let saved = gio::spawn_blocking(move || projects::change(&change)).await;
+        page.set_sensitive(true);
+        match saved {
+            // (Unless the user went back already.)
+            Ok(Ok(())) if nav.visible_page().as_ref() == Some(&page) => drop(nav.pop()),
             Ok(Err(e)) => {
-                button.set_sensitive(true);
                 let window = button.root().and_downcast::<gtk::Window>();
                 let text = f("Couldn't save which projects are combined:\n{0}", &[&e]);
                 super::export::tell(window.as_ref(), &text);
             }
-            Err(_) => button.set_sensitive(true),
+            Ok(Ok(())) | Err(_) => {}
         }
     });
 }

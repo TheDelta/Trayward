@@ -2890,6 +2890,26 @@ mod tests {
         }
     }
 
+    /// What's left of Fable's limit when the week ends first fits its line, with the reset.
+    #[test]
+    fn fables_line_fits_when_the_week_ends_first() {
+        let reset = Some(NOW + 6 * 86_400 + 23 * 3600 + 59 * 60);
+        let m = Model {
+            weekly: Some(Limit { used: 88.0, resets_at: reset }),
+            fable: Some(crate::usage::ModelLimit { limit: Limit { used: 10.0, resets_at: reset }, share: Some(50.0) }),
+            ..model()
+        };
+        for (lang, said) in [(Choice::English, "Only 24% usable"), (Choice::German, "Nur 24% nutzbar")] {
+            i18n::set(lang);
+            gfx::take_cut();
+            let u = crate::usage::Usage { weekly: m.weekly, five_hour: None, fable: m.fable };
+            assert!(crate::web::rows::fable_note(&u, NOW).is_some_and(|n| n.starts_with(said)));
+            drawn(&m, None, &View::default());
+            let cut = gfx::take_cut();
+            assert!(!cut.iter().any(|c| c.starts_with(said)), "{cut:?}");
+        }
+    }
+
     #[test]
     fn extensions_show_their_rows_with_nothing_to_click() {
         let mut m = model();
@@ -3623,7 +3643,7 @@ mod tests {
     /// The day after one that overspent, on a week that runs out because of it:
     /// green while it keeps to its own budget, in both styles.
     #[test]
-    fn a_day_keeping_its_budget_is_green_on_a_week_running_out() {
+    fn on_a_week_running_out_a_day_that_kept_its_budget_is_green_and_today_yellow() {
         let pal = &theme::palette(true);
         // A window from midnight (UTC, as `forecast::plan` has its days).
         let reset = (NOW / 86_400 + 6) * 86_400;
@@ -3637,9 +3657,15 @@ mod tests {
         let plan = forecast::plan(&h, 41.0, reset, now);
         assert_eq!((plan.today, plan.standing()), (1, forecast::Pace::Out));
         assert!(!plan.days[1].over() && !plan.today_over_pace());
-        assert_eq!(ink(pal, day_tone(&plan, 1)), pal.done);
+        assert_eq!(ink(pal, day_tone(&plan, 1)), pal.warn);
         assert_eq!(ink(pal, day_tone(&plan, 0)), pal.crit);
-        // Today ahead of its own pace: yellow.
+        // The day after, it's one that kept to its budget.
+        let mut later = h.to_vec();
+        later.push(forecast::Sample { at: start + 2 * 86_400 - 60, used: 41.0, resets_at: Some(reset), plan: None });
+        let later = forecast::plan(&later, 42.0, reset, now + 86_400);
+        assert_eq!((later.today, later.standing()), (2, forecast::Pace::Out));
+        assert_eq!(ink(pal, day_tone(&later, 1)), pal.done);
+        // Today ahead of its own pace: yellow too.
         let ahead = forecast::plan(&h, 49.0, reset, now);
         assert!(ahead.today_over_pace() && !ahead.days[1].over());
         assert_eq!(ink(pal, day_tone(&ahead, 1)), pal.warn);

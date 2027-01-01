@@ -1839,17 +1839,23 @@ pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
     list
 }
 
-/// Names the projects that are called the same with the folder each is in: "api · shop".
+/// Names the projects that are called the same with the folder each is in ("api · shop"), or by
+/// their whole path where that's called the same too.
 fn tell_apart(projects: &mut [Project]) {
-    let mut names: HashMap<String, u32> = HashMap::new();
-    for p in projects.iter() {
-        *names.entry(p.name.clone()).or_default() += 1;
-    }
-    for p in projects.iter_mut().filter(|p| names.get(&p.name).is_some_and(|n| *n > 1)) {
-        let folder =
-            p.path.trim_end_matches(['\\', '/']).rsplit_once(['\\', '/']).map(|(folder, _)| project_name(folder));
-        if let Some(folder) = folder.filter(|f| !f.is_empty()) {
-            p.name = format!("{} · {folder}", p.name);
+    let with_parent = |p: &Project| {
+        let (folder, _) = p.path.trim_end_matches(['\\', '/']).rsplit_once(['\\', '/'])?;
+        let folder = project_name(folder);
+        (!folder.is_empty()).then(|| format!("{} · {folder}", p.name))
+    };
+    for whole in [false, true] {
+        let mut names: HashMap<String, u32> = HashMap::new();
+        for p in projects.iter() {
+            *names.entry(p.name.clone()).or_default() += 1;
+        }
+        for p in projects.iter_mut().filter(|p| names.get(&p.name).is_some_and(|n| *n > 1)) {
+            if let Some(name) = if whole { Some(p.path.clone()) } else { with_parent(p) } {
+                p.name = name;
+            }
         }
     }
 }
@@ -2997,6 +3003,14 @@ mod tests {
         );
         assert!((shop.cost - 1.0).abs() < 1e-9);
         assert_eq!((shop.path.as_str(), shop.parts.len()), ("/work/shop", 1));
+    }
+
+    #[test]
+    fn projects_called_the_same_are_told_apart() {
+        let p = |path: &str| Project { name: project_name(path), path: path.into(), output: 0, sessions: 1 };
+        let mut list = [p("/a/src/api"), p("/b/src/api"), p("/shop/api"), p("/docs")];
+        tell_apart(&mut list);
+        assert_eq!(list.map(|p| p.name), ["/a/src/api", "/b/src/api", "api · shop", "docs"]);
     }
 
     /// Folders of the same name are projects of their own, until the user combines them.

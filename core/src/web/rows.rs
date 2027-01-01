@@ -26,7 +26,7 @@ fn share_note(share: f64) -> String {
 /// The line under Fable's limit: how much of it is left where the week ends first, else its share.
 pub fn fable_note(u: &Usage, now: i64) -> Option<String> {
     match u.fable_left(now) {
-        Some(left) => Some(f("Only {0}% left: the weekly limit ends first", &[&format!("{left:.0}")])),
+        Some(left) => Some(f("Only {0}% usable (weekly limit)", &[&format!("{left:.0}")])),
         None => u.fable?.share.map(share_note),
     }
 }

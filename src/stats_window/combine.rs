@@ -19,12 +19,7 @@ const ROW_H: f32 = 48.0;
 /// What's combined with the project `path`, and every other project to pick from.
 pub(super) fn combine_page(ui: &Ui, v: &View, path: &str, l: &[ProjectInfo], y: f32) -> Result<f32> {
     let now = v.m.now;
-    let mut right = X0 + W;
-    if !v.picked.is_empty() {
-        let label = plural(v.picked.len() as u64, "Combine {0} project", "Combine {0} projects");
-        right -= ui.button(right, y + 2.0, CHECK, &label, Action::Combine)? + 8.0;
-    }
-    right -= ui.search_box(right, y + 2.0, v.search)? + 12.0;
+    let right = X0 + W - ui.search_box(X0 + W, y + 2.0, v.search)? - 12.0;
     let title = f("Combine with {0}", &[&project_name(path)]);
     let about = t("The projects you pick are counted as part of this one. No files are changed.");
     let mut y = header(ui, y, right - X0, &title, about)?;
@@ -47,7 +42,12 @@ pub(super) fn combine_page(ui: &Ui, v: &View, path: &str, l: &[ProjectInfo], y: 
         y += 14.0;
     }
 
-    y = heading(y, t("Other projects"))?;
+    // The button's place is kept while nothing is ticked, so the rows stay where they are.
+    if !v.picked.is_empty() {
+        let label = plural(v.picked.len() as u64, "Combine {0} project", "Combine {0} projects");
+        ui.button(X0 + W, y, CHECK, &label, Action::Combine)?;
+    }
+    y = heading(y + 10.0, t("Other projects"))?;
     let found = memo(&("combine", path, v.search), || {
         let rows = projects::candidates(l, path);
         let rows = rows.into_iter().filter(|p| trayward_core::lists::project_matches(p, v.search));

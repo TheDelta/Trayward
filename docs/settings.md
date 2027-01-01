@@ -398,7 +398,7 @@ On plans where Fable has a limit of its own (a share of the weekly limit, for ex
 your weekly limit"), the flyout shows it under **Weekly**: how much of Fable's own limit is used and
 when it resets, as Claude Desktop shows it. The tooltip has a "Fable" row, and MQTT publishes it as
 `claude_fable`. Fable counts towards the weekly limit too: when less is left of the week than of
-Fable's limit, the line under it says how much of it can still be used, and the rest of its bar is
+Fable's limit, the line under it says how much of it can still be used, and on Windows the rest of its bar is
 only a thin line. On by default; on plans without it, nothing shows.
 
 ### Codex

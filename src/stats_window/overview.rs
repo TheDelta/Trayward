@@ -108,10 +108,6 @@ pub(super) fn overview_page(
     ui.segmented(X0 + W, y + 2.0, &periods)?;
     let mut right = X0 + W - 330.0;
     right -= ui.button(right, y + 2.0, DOWNLOAD, "CSV", Action::Export)? + 8.0;
-    if let Some(path) = project.filter(|p| *p != trayward_core::projects::UNKNOWN) {
-        let combine = Action::Go(Page::Combine { path: path.clone() });
-        right -= ui.button(right, y + 2.0, LINK, t("Combine…"), combine)? + 8.0;
-    }
     let since = match period {
         Period::Today => t("Today").to_string(),
         Period::All => o.first_at.map_or(t("All time").into(), |at| f("Since {0}", &[&timefmt::dated(at, v.m.now)])),
@@ -132,11 +128,17 @@ pub(super) fn overview_page(
         // Its folder, and the names of those combined with it.
         let with = o.combined.iter().map(|p| stats::project_name(p)).collect::<Vec<_>>().join(", ");
         let line = if with.is_empty() { path.clone() } else { format!("{path} · {}", f("with {0}", &[&with])) };
-        let line = ui.text(&line, 12.0, false, Some(W))?;
-        if let Some(c) = ui.c {
-            c.text(&line, X0, y - 12.0, ui.pal.text_dim);
+        let mut room = W;
+        y -= 8.0;
+        if path != trayward_core::projects::UNKNOWN {
+            let combine = Action::Go(Page::Combine { path: path.clone() });
+            room -= ui.button(X0 + W, y, LINK, t("Combine…"), combine)? + 12.0;
         }
-        y += line.height + 2.0;
+        let line = ui.text(&line, 12.0, false, Some(room))?;
+        if let Some(c) = ui.c {
+            c.text(&line, X0, y + (30.0 - line.height) / 2.0, ui.pal.text_dim);
+        }
+        y += 30.0 + GAP;
     }
     let all = project.is_none();
     let calls = |filter: Filter| all.then_some(Action::Go(Page::Calls { session: None, period, filter }));

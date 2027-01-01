@@ -39,10 +39,10 @@ pub enum Change {
 }
 
 /// A folder as it's compared. They come from this PC and from WSL, so the path itself says by
-/// whose rules; WSL's `/mnt/c/dev` is `C:\dev`.
+/// whose rules; WSL's `/mnt/c/dev` is `C:\dev`, and `\\wsl$\Ubuntu\home` is WSL's `/home`.
 pub fn key(path: &str) -> String {
     if !path.starts_with('/') {
-        return PathRules::WINDOWS.normalize(path);
+        return in_wsl(path).map_or_else(|| PathRules::WINDOWS.normalize(path), |inside| key(&inside));
     }
     let drive = path.strip_prefix("/mnt/").filter(|_| cfg!(windows)).and_then(|rest| {
         let (letter, rest) = rest.split_once('/').unwrap_or((rest, ""));
@@ -50,6 +50,16 @@ pub fn key(path: &str) -> String {
         one.then(|| PathRules::WINDOWS.normalize(&format!("{letter}:/{rest}")))
     });
     drive.unwrap_or_else(|| PathRules::UNIX.normalize(path))
+}
+
+/// The Linux path a share of WSL's files names (`\\wsl$\Ubuntu\home\me`, `\\wsl.localhost\…`).
+fn in_wsl(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let (host, rest) = path.strip_prefix("//")?.split_once('/')?;
+    if !["wsl$", "wsl.localhost"].iter().any(|share| host.eq_ignore_ascii_case(share)) {
+        return None;
+    }
+    Some(format!("/{}", rest.split_once('/').map_or("", |(_distro, inside)| inside)))
 }
 
 /// Whether two paths are the same project's folder.
@@ -147,6 +157,9 @@ pub fn load() -> Groups {
 
 /// Makes `change` and saves it. Reads and writes a file: not on the UI thread.
 pub fn change(change: &Change) -> std::io::Result<()> {
+    // One at a time: each starts from what the one before it saved.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     if crate::demo::active() {
         DEMO.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().apply(change);
         CHANGES.fetch_add(1, Ordering::Relaxed);
@@ -192,6 +205,11 @@ mod tests {
         // The same folder from WSL.
         assert_eq!(same("/mnt/c/dev/shop", r"C:\dev\shop"), cfg!(windows));
         assert!(same("/mnt/data/shop", "/mnt/data/shop/"));
+        // WSL's files through its share.
+        assert!(same(r"\\wsl$\Ubuntu\home\me\shop", "/home/me/shop"));
+        assert!(same(r"\\wsl.localhost\Ubuntu\home\me\shop\", "/home/me/shop"));
+        assert!(!same(r"\\nas\Ubuntu\home\me\shop", "/home/me/shop"));
+        assert_eq!(key(r"\\wsl$\Ubuntu"), "/");
         assert!(inside(r"C:\dev\shop", r"c:\dev\shop\api") && !inside(r"C:\dev\shop", r"C:\dev\shop2"));
         assert!(!inside("/home/me/shop", "/home/me/shop"));
     }
@@ -230,6 +248,25 @@ mod tests {
         let list = [p("/docs"), p("/shop"), p(UNKNOWN), p("/shop/api"), p("/web")];
         let found: Vec<&str> = candidates(&list, "/shop").iter().map(|p| p.path.as_str()).collect();
         assert_eq!(found, ["/shop/api", "/docs", "/web"]);
+    }
+
+    /// Changes made at the same time are all kept.
+    #[test]
+    fn changes_at_once_are_all_saved() {
+        let dir = std::env::temp_dir().join(format!("trayward-projects-at-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let dir = &dir;
+                s.spawn(move || {
+                    crate::store::use_dir(dir);
+                    change(&combine("/shop", &[&format!("/part{i}")])).unwrap();
+                });
+            }
+        });
+        crate::store::use_dir(&dir);
+        assert_eq!(load().others("/shop").len(), 8);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

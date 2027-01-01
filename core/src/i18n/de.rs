@@ -106,6 +106,7 @@ pub const DE: Table = &[
     ("Week after this day: on pace", "Woche nach diesem Tag: im Soll"),
     ("Week after this day: {0} under pace", "Woche nach diesem Tag: {0} unter dem Soll"),
     ("Week after this day: {0} over pace", "Woche nach diesem Tag: {0} über dem Soll"),
+    ("At this week's pace: 100% {0}", "Beim Tempo dieser Woche: 100% {0}"),
     ("Week so far: on pace", "Woche bisher: im Soll"),
     ("Week so far: {0} under pace", "Woche bisher: {0} unter dem Soll"),
     ("Week so far: {0} over pace", "Woche bisher: {0} über dem Soll"),
@@ -648,7 +649,7 @@ pub const DE: Table = &[
     ("5-hour (simulated)", "5 Stunden (simuliert)"),
     ("Up to {0}% of your weekly limit", "Bis zu {0}% deines Wochenlimits"),
     ("Fable", "Fable"),
-    ("Only {0}% left: the weekly limit ends first", "Nur noch {0}% wegen des Wochenlimits"),
+    ("Only {0}% usable (weekly limit)", "Nur {0}% nutzbar (Wochenlimit)"),
     // From week_chart.rs:
     ("{0}% now", "jetzt {0}%"),
     ("last week", "letzte Woche"),

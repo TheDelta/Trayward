@@ -162,7 +162,8 @@ const PLAN_JUMP: f64 = 10.0;
 
 /// Whether a new reading (`used` % of the window that resets at `resets_at`) looks
 /// like the plan changed since the `last` one: the percentage fell, or jumped,
-/// within the same window. Then the plan's name is asked for again.
+/// within the same window. Then the plan's name is asked for again. (By less than [`DROP`]:
+/// asking once too often costs nothing, and the name then tells the readings apart.)
 pub fn plan_may_have_changed(last: Option<&Sample>, used: f64, resets_at: Option<i64>) -> bool {
     last.filter(|s| same_window(s.resets_at, resets_at) || s.resets_at.is_none())
         .is_some_and(|s| used < s.used - 0.5 || used > s.used + PLAN_JUMP)
@@ -318,6 +319,11 @@ impl Plan {
     /// its days' budgets this way.
     pub fn today_over_pace(&self) -> bool {
         self.today_day().ahead(self.now).is_some_and(|a| a > ON_PACE)
+    }
+
+    /// When the limit is used up, if that's before the reset at this week's own pace.
+    pub fn runs_out_at(&self) -> Option<i64> {
+        self.full_at.filter(|_| self.this_week)
     }
 
     /// How far the week was over (positive) or under (negative) an even
