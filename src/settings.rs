@@ -139,11 +139,15 @@ pub fn repair_autostart() {
         return;
     }
     let read = || reg_string(RUN_KEY, &HSTRING::from("Trayward"));
-    let Some(entry) = read() else { return };
-    // Looking can take a while on a slow drive: only if it's still the same entry then.
-    if entry_gone(&entry) && read().as_ref() == Some(&entry) {
+    if takes_over(read, entry_gone) {
         let _ = set_autostart(true);
     }
+}
+
+/// Whether the Run entry (as `read` says it) is this copy's to take: it's `gone`, and still the
+/// same entry after looking, which can take a while on a slow drive.
+fn takes_over(read: impl Fn() -> Option<String>, gone: impl FnOnce(&str) -> bool) -> bool {
+    read().is_some_and(|entry| gone(&entry) && read().as_ref() == Some(&entry))
 }
 
 /// Whether the Run entry `entry` starts nothing any more: its exe is gone, or it names none.
@@ -1151,6 +1155,24 @@ mod tests {
         if let Some(free) = ('D'..='Z').map(|d| format!("{d}:\\")).find(|d| !std::path::Path::new(d).is_dir()) {
             assert!(!entry_gone(&format!("\"{free}trayward.exe\"")));
         }
+    }
+
+    /// The user switches it off, or another copy takes it, while its drive is slow to answer.
+    #[test]
+    fn a_start_entry_changed_while_looking_is_left_alone() {
+        let entry = std::cell::RefCell::new(Some("old".to_string()));
+        let read = || entry.borrow().clone();
+        assert!(takes_over(read, |e| e == "old"));
+        assert!(!takes_over(read, |_| false), "its exe is there");
+        for now in [Some("new".to_string()), None] {
+            *entry.borrow_mut() = Some("old".into());
+            let slow = |_: &str| {
+                entry.borrow_mut().clone_from(&now);
+                true
+            };
+            assert!(!takes_over(read, slow), "{now:?}");
+        }
+        assert!(!takes_over(read, |_| true), "none");
     }
 
     #[test]

@@ -307,7 +307,8 @@ pub(super) struct Asking(&'static AtomicBool);
 impl Asking {
     /// None while `asked` is still being asked.
     pub(super) fn start(asked: &'static AtomicBool) -> Option<Asking> {
-        (!asked.swap(true, Ordering::Relaxed)).then_some(Asking(asked))
+        // (`then_some` would make one here in any case, and dropping it ends the question's turn.)
+        (!asked.swap(true, Ordering::Relaxed)).then(|| Asking(asked))
     }
 }
 
@@ -1156,7 +1157,10 @@ mod tests {
     fn a_question_is_asked_once_at_a_time() {
         static ASKED: AtomicBool = AtomicBool::new(false);
         let asking = Asking::start(&ASKED);
-        assert!(asking.is_some() && Asking::start(&ASKED).is_none());
+        assert!(asking.is_some());
+        for click in 2..5 {
+            assert!(Asking::start(&ASKED).is_none(), "click {click}");
+        }
         // Answered or cancelled: the next click asks again.
         drop(asking);
         assert!(Asking::start(&ASKED).is_some());
