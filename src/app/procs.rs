@@ -84,11 +84,14 @@ static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 /// The copy of Trayward to start once this one is done.
 static NEXT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Ends this Trayward and starts the copy that starts with Windows. Runs outside event handling.
+/// Ends this Trayward and starts the copy that starts with Windows, after asking. Runs outside event handling.
 pub fn switch_to_installed() {
     let Some(exe) = with(|a| a.installed.clone()).flatten() else { return };
     if !exe.is_file() {
         super::actions::not_started(&exe, crate::i18n::t("the file isn't there any more"));
+        return;
+    }
+    if !super::actions::confirm_switch(&exe) {
         return;
     }
     *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(exe);

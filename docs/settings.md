@@ -1266,8 +1266,8 @@ started once from its new place: "Start with Windows" and the hooks then point t
 Shown only while the Trayward that runs isn't the one that starts with Windows: a build
 (`npm start`) or a download you try out. It names that copy's folder.
 
-- **Switch** ends this one and starts that; the widget's right-click menu has it too, as **Switch to
-  the installed Trayward**. If Windows doesn't start it, this one comes back.
+- **Switch** ends this one and starts that, after saying so and asking; the widget's right-click menu
+  has it too, as **Switch to the installed Trayward…**. If Windows doesn't start it, this one comes back.
 - **Open** shows it in Explorer.
 
 Both use the same settings and statistics. To have this copy start with Windows instead, switch

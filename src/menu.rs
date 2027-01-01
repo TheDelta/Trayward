@@ -105,7 +105,7 @@ pub fn show(
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, &HSTRING::from(text));
         }
         if other {
-            let _ = AppendMenuW(menu, MF_STRING, ID_SWITCH, &HSTRING::from(t("Switch to the installed Trayward")));
+            let _ = AppendMenuW(menu, MF_STRING, ID_SWITCH, &HSTRING::from(t("Switch to the installed Trayward…")));
         }
         // The demo can show every plan, to see how each looks.
         if crate::demo::active() {
