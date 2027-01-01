@@ -32,6 +32,68 @@ release's notes on GitHub are its section here.
     🔒 Security, 📚 Documentation, 📦 Dependencies, 🧰 Maintenance.
 -->
 
+## [0.7.0] - 2027-01-01
+
+### 🚀 Features
+
+- **usage:** Show the current limits of Codex, asked through Codex itself by [@TheDelta](https://github.com/TheDelta) in [#273](https://github.com/TheDelta/Trayward/pull/273)
+- **stats:** Count Codex's sessions, next to Claude Code's in the same projects by [@TheDelta](https://github.com/TheDelta) in [#274](https://github.com/TheDelta/Trayward/pull/274)
+- **sessions:** Show when a Codex session's prompt cache runs out by [@TheDelta](https://github.com/TheDelta) in [#277](https://github.com/TheDelta/Trayward/pull/277)
+- **sessions:** Live view and last reply of Codex sessions by [@TheDelta](https://github.com/TheDelta) in [#278](https://github.com/TheDelta/Trayward/pull/278)
+- **hooks:** Optional hooks for Codex, so a session shows when it needs your approval by [@TheDelta](https://github.com/TheDelta) in [#279](https://github.com/TheDelta/Trayward/pull/279)
+- **web:** Filter the phone's sessions by state, and sort them by [@TheDelta](https://github.com/TheDelta) in [#276](https://github.com/TheDelta/Trayward/pull/276)
+- **windows:** Switch to the copy that starts with Windows from another one by [@TheDelta](https://github.com/TheDelta) in [#280](https://github.com/TheDelta/Trayward/pull/280)
+- **flyout:** Say what Codex's hooks need while Codex is used by [@TheDelta](https://github.com/TheDelta) in [#289](https://github.com/TheDelta/Trayward/pull/289)
+- Give Codex budgets, pace and warnings of its own, and let Claude Code be switched off by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **flyout:** Show how much of Fable's limit the week has room for by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **stats:** Show each project's folder, and combine projects by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **flyout:** Warn today while the week runs out, and fix what the review found by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **settings:** Switch each agent and its hooks on the Welcome page, shown once more by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+
+### 🐛 Fixes
+
+- **widget:** No empty 5-hour row for a Codex plan without that limit by [@TheDelta](https://github.com/TheDelta) in [#272](https://github.com/TheDelta/Trayward/pull/272)
+- **usage:** Name Codex's three Pro plans: Pro 100, 200 and 500 by [@TheDelta](https://github.com/TheDelta) in [#272](https://github.com/TheDelta/Trayward/pull/272)
+- **linux:** Tell the weeks' working time from the sessions that work by [@TheDelta](https://github.com/TheDelta) in [#274](https://github.com/TheDelta/Trayward/pull/274)
+- **flyout:** The statistics button finds a Codex session by [@TheDelta](https://github.com/TheDelta) in [#274](https://github.com/TheDelta/Trayward/pull/274)
+- **hooks:** See which Codex hooks run, and keep each approval until it's answered by [@TheDelta](https://github.com/TheDelta) in [#282](https://github.com/TheDelta/Trayward/pull/282)
+- **stats:** Count a forked Codex session's own work only by [@TheDelta](https://github.com/TheDelta) in [#283](https://github.com/TheDelta/Trayward/pull/283)
+- **windows:** Look for the installed copy without holding up the app by [@TheDelta](https://github.com/TheDelta) in [#284](https://github.com/TheDelta/Trayward/pull/284)
+- **sessions:** Keep Codex commands that run at the same time in their own rows by [@TheDelta](https://github.com/TheDelta) in [#286](https://github.com/TheDelta/Trayward/pull/286)
+- **notifications:** Send a waiting push by the settings as they are then by [@TheDelta](https://github.com/TheDelta) in [#290](https://github.com/TheDelta/Trayward/pull/290)
+- **linux:** Hold pushes until the push service was read again by [@TheDelta](https://github.com/TheDelta) in [#290](https://github.com/TheDelta/Trayward/pull/290)
+- **linux:** Hold pushes from the moment the settings are read again by [@TheDelta](https://github.com/TheDelta) in [#290](https://github.com/TheDelta/Trayward/pull/290)
+- **linux:** Hold pushes until the changed settings could be read by [@TheDelta](https://github.com/TheDelta) in [#290](https://github.com/TheDelta/Trayward/pull/290)
+- **linux:** Delete the kept statistics as soon as that's switched off by [@TheDelta](https://github.com/TheDelta) in [#291](https://github.com/TheDelta/Trayward/pull/291)
+- **stats:** Say when the kept statistics couldn't be deleted by [@TheDelta](https://github.com/TheDelta) in [#291](https://github.com/TheDelta/Trayward/pull/291)
+- **web:** Notify the phone of every session that starts needing you by [@TheDelta](https://github.com/TheDelta) in [#292](https://github.com/TheDelta/Trayward/pull/292)
+- **settings:** Write an extension's options again once a pick isn't offered any more by [@TheDelta](https://github.com/TheDelta) in [#293](https://github.com/TheDelta/Trayward/pull/293)
+- **windows:** Leave another copy its start and hooks while it can't be read by [@TheDelta](https://github.com/TheDelta) in [#294](https://github.com/TheDelta/Trayward/pull/294)
+- **sessions:** Tell Codex's helpers apart also by a long or unfinished first line by [@TheDelta](https://github.com/TheDelta) in [#295](https://github.com/TheDelta/Trayward/pull/295)
+- **linux:** Let waiting pushes expire, and keep the tests away from push services by [@TheDelta](https://github.com/TheDelta) in [#298](https://github.com/TheDelta/Trayward/pull/298)
+- **usage:** Keep Codex's week whole when its percentage wobbles by a point by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **sessions:** Show a Codex session as working while Windows leaves its file's time as it was by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **stats:** Read nothing of an agent that's off, and keep WSL distributions' projects apart by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **stats:** Let go of everything of an agent that's off, and keep backing off when it's on again by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+- **web:** Keep the page where it's scrolled to when the status changes by [@TheDelta](https://github.com/TheDelta) in [#301](https://github.com/TheDelta/Trayward/pull/301)
+
+### ⚡ Performance
+
+- **stats:** Read a Codex file's unusable first line again only once it changed by [@TheDelta](https://github.com/TheDelta) in [#295](https://github.com/TheDelta/Trayward/pull/295)
+
+### 📚 Documentation
+
+- Bring the roadmap up to date by [@TheDelta](https://github.com/TheDelta) in [#287](https://github.com/TheDelta/Trayward/pull/287)
+- **usage:** Don't link to a private constant by [@TheDelta](https://github.com/TheDelta) in [#299](https://github.com/TheDelta/Trayward/pull/299)
+
+### 🧰 Maintenance
+
+- **usage:** Split how a program's output is read by [@TheDelta](https://github.com/TheDelta) in [#273](https://github.com/TheDelta/Trayward/pull/273)
+- **web:** The list's own way comes from one place by [@TheDelta](https://github.com/TheDelta) in [#276](https://github.com/TheDelta/Trayward/pull/276)
+- **sessions:** One type for the agents, and what both apps shared twice in the core by [@TheDelta](https://github.com/TheDelta) in [#285](https://github.com/TheDelta/Trayward/pull/285)
+- **settings:** Cover when the start entry is taken over by [@TheDelta](https://github.com/TheDelta) in [#294](https://github.com/TheDelta/Trayward/pull/294)
+- **windows:** Save once when Trayward ends, and find WSL's sessions in one place by [@TheDelta](https://github.com/TheDelta) in [#296](https://github.com/TheDelta/Trayward/pull/296)
+
 ## [0.6.0] - 2026-12-31
 
 ### 🚀 Features
@@ -596,7 +658,8 @@ and OpenSSF Scorecard, and the exe built by GitHub Actions with a provenance att
 - **Demo mode** (`--demo`): made-up sessions, usage and statistics, for screenshots
   and trying it out, as a Max or an Ultra plan.
 
-[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/TheDelta/Trayward/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/TheDelta/Trayward/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/TheDelta/Trayward/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/TheDelta/Trayward/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/TheDelta/Trayward/compare/v0.3.0...v0.4.0
