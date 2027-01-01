@@ -387,7 +387,13 @@ pub fn stopped(roots: &[Source]) -> Vec<Source> {
 pub fn delete_all() {
     let _writing = writing();
     if let Some(dir) = base() {
-        let _ = std::fs::remove_dir_all(dir);
+        // Again should the other program (Linux's tray) write into it meanwhile.
+        for _ in 0..RENAME_TRIES {
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(RENAME_GAP),
+                _ => break,
+            }
+        }
     }
     forget();
 }

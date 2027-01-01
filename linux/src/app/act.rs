@@ -278,7 +278,8 @@ impl App {
         self.own.set(&before, &self.prefs);
         trayward_core::i18n::set(self.prefs.language.choice());
         keep::set_enabled(self.prefs.keep_stats);
-        // Switched off (the settings window asked first): what was kept goes too.
+        // Switched off (the settings window asked first, and deleted what was kept): what was
+        // kept since goes too.
         if before.keep_stats && !self.prefs.keep_stats {
             std::thread::spawn(keep::delete_all);
         }

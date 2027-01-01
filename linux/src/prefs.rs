@@ -356,7 +356,8 @@ impl Prefs {
     /// Saves what changed from `before` to `after` into the file as it is now, and gives the
     /// settings as saved: what the other program (the tray, the settings window) saved meanwhile
     /// stays. Nothing is saved over a file that can't be read. Reads and writes a file: not on a
-    /// loop that mustn't wait.
+    /// loop that mustn't wait. "Keep statistics" switched off deletes what was kept right here: the
+    /// tray may not run, or only read the settings once it's on again.
     pub fn save_change(before: &Prefs, after: &Prefs) -> Result<Prefs, String> {
         Self::save_change_at(&Self::path().ok_or_else(no_folder)?, before, after)
     }
@@ -380,6 +381,9 @@ impl Prefs {
             }
         }
         write(path, &file)?;
+        if changes.contains_key("keep_stats") && !merged.keep_stats {
+            trayward_core::keep::delete_all();
+        }
         Ok(merged)
     }
 
@@ -540,6 +544,24 @@ mod tests {
         assert_eq!(Prefs::load_from(&path), saved);
         // Nothing changed: nothing written but what's there.
         assert_eq!(Prefs::save_change_at(&path, &saved, &saved).unwrap(), saved);
+    }
+
+    /// Without a tray that hears of it, and also when it's switched on again at once.
+    #[test]
+    fn switching_keep_statistics_off_deletes_them() {
+        let folder = crate::test_bus::Dir::new("keep-off");
+        let (path, kept) = (folder.path().join("settings.json"), folder.path().join("kept"));
+        trayward_core::keep::use_dir(&kept);
+        std::fs::create_dir_all(kept.join("linux")).unwrap();
+        std::fs::write(kept.join("linux/a.json"), "{}").unwrap();
+        let on = Prefs::default();
+        let quiet = Prefs { sounds: false, ..on.clone() };
+        let on = Prefs::save_change_at(&path, &on, &quiet).unwrap();
+        assert!(kept.exists(), "another setting leaves them");
+        let off = Prefs { keep_stats: false, ..on.clone() };
+        let off = Prefs::save_change_at(&path, &on, &off).unwrap();
+        assert!(!kept.exists());
+        assert_eq!(Prefs::save_change_at(&path, &off, &on).unwrap(), on);
     }
 
     /// After an update the older tray still runs while the new settings window saves: what the
