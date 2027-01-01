@@ -536,7 +536,6 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
 
-    /// A file that isn't for everyone (Claude Code's settings can hold a key) stays so.
     #[test]
     fn gone_only_where_its_drive_is() {
         let here = std::env::current_exe().unwrap();
@@ -548,6 +547,7 @@ mod tests {
         }
     }
 
+    /// A file that isn't for everyone (Claude Code's settings can hold a key) stays so.
     #[cfg(unix)]
     #[test]
     fn a_replaced_file_is_read_by_who_could_before() {

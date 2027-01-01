@@ -9,7 +9,7 @@ use crate::{
     copilot, extensions, forge, i18n, live_window, mailbox, settings, settings_window, sound, stats_window, tracking,
     transcripts, usage,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -301,10 +301,29 @@ pub fn set_tracking(on: bool) {
     });
 }
 
+/// A question asked from a thread is on its way or open: a second click doesn't ask again.
+pub(super) struct Asking(&'static AtomicBool);
+
+impl Asking {
+    /// None while `asked` is still being asked.
+    pub(super) fn start(asked: &'static AtomicBool) -> Option<Asking> {
+        (!asked.swap(true, Ordering::Relaxed)).then_some(Asking(asked))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Turns Codex's hooks on or off after asking. On a thread: its folder can be on a slow drive.
 pub fn set_codex_hooks(on: bool) {
+    static ASKED: AtomicBool = AtomicBool::new(false);
     let Some(heard) = with(|a| a.codex_heard.clone()) else { return };
+    let Some(asking) = Asking::start(&ASKED) else { return };
     std::thread::spawn(move || {
+        let _asking = asking;
         let Some(home) = crate::codex::home() else { return };
         if on && !confirm_codex_hooks(&tracking::codex::path(&home)) {
             return;
@@ -1126,5 +1145,20 @@ Switch on answering from the phone?",
             }
         }
         Action::Play(kind) => preview(&p, kind),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_asked_once_at_a_time() {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        let asking = Asking::start(&ASKED);
+        assert!(asking.is_some() && Asking::start(&ASKED).is_none());
+        // Answered or cancelled: the next click asks again.
+        drop(asking);
+        assert!(Asking::start(&ASKED).is_some());
     }
 }
