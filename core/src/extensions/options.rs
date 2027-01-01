@@ -129,6 +129,8 @@ pub(super) struct Stored {
     pub on: Option<bool>,
     /// It has the options as they stand: no value, and no option, that isn't offered any more.
     pub current: bool,
+    /// It has options at all.
+    pub some: bool,
 }
 
 /// Takes over what was picked before, as far as it's still offered.
@@ -141,27 +143,27 @@ pub(super) fn load(path: &Path, options: &mut [Setting]) -> std::io::Result<Stor
     match bytes {
         Ok(bytes) => {
             let text = bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            let on = apply(&text, options);
             let file = serde_json::from_str::<Json>(&text).unwrap_or_default();
-            Ok(Stored { on, current: file["options"] == Json::Object(picks(options)) })
+            let on = take(&file, options);
+            let some = file["options"].as_object().is_some_and(|o| !o.is_empty());
+            Ok(Stored { on, current: file["options"] == Json::Object(picks(options)), some })
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored::default()),
         Err(e) => Err(e),
     }
 }
 
-/// Takes the picks in the file's `text` into `options`, those they offer; and its `on`.
-pub(crate) fn apply(text: &str, options: &mut [Setting]) -> Option<bool> {
-    let v: Json = serde_json::from_str(text).ok()?;
+/// Takes the picks in the `file` into `options`, those they offer; and its `on`.
+pub(crate) fn take(file: &Json, options: &mut [Setting]) -> Option<bool> {
     for option in options {
-        let pick = match &v["options"][option.id.as_str()] {
+        let pick = match &file["options"][option.id.as_str()] {
             Json::Bool(on) => Pick::On(*on),
             Json::String(value) => Pick::Value(value.clone()),
             _ => continue,
         };
         option.pick(&pick);
     }
-    v["on"].as_bool()
+    file["on"].as_bool()
 }
 
 /// Every option as it stands, as the file has them.
@@ -257,13 +259,17 @@ fn make(path: &Path, change: Change) -> std::io::Result<()> {
 impl Snapshot {
     /// Tells the programs which of their extensions are switched on (`on` and `ids`, as for
     /// [`Snapshot::shown`]), where that changed or they weren't told yet: one that's off needs no
-    /// work done for it. Only those that offer options have such a file.
+    /// work done for it. Only those that offer options have such a file; one that offers none any
+    /// more has its old picks taken out.
     pub fn tell(&mut self, on: bool, ids: &[String]) {
         let Some(dir) = self.dir.clone() else { return };
-        for e in self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).filter(|e| !e.options.is_empty()) {
+        for e in
+            self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).filter(|e| !e.options.is_empty() || e.leftover)
+        {
             let now = on && ids.contains(&e.id);
             if e.told != Some(now) {
                 e.told = Some(now);
+                e.leftover = false;
                 let change = Change { id: e.id.clone(), options: e.options.clone(), picks: Vec::new(), on: Some(now) };
                 save_soon(path(&dir, &e.id), change);
             }
@@ -421,6 +427,19 @@ mod tests {
         written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{"runners":"auto","quiet":true}}));
         let back = listed(&FILE.replace(r#"{"value":"none"}"#, r#"{"value":"gone"}"#));
         assert!(matches!(&back[0].kind, Kind::Choice { value, .. } if value == "auto"));
+        // It offers none for a while: the picks go as well, and the default is back with the option.
+        let quiet = json!({"version":1,"id":"ci","on":true,"options":{"runners":"none","quiet":true}});
+        std::fs::write(path(&dir, "ci"), quiet.to_string()).unwrap();
+        let bare = r#"{"version":1,"id":"ci","label":"CI","options":[]}"#;
+        assert!(listed(bare).is_empty());
+        written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{}}));
+        assert!(matches!(&listed(FILE)[1].kind, Kind::Switch(false)));
+        written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{"runners":"auto","quiet":false}}));
+        // One that never offered any gets no file.
+        std::fs::remove_file(path(&dir, "ci")).unwrap();
+        assert!(listed(bare).is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!path(&dir, "ci").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
