@@ -271,7 +271,9 @@ struct App {
     secrets_asked: u64,
     secrets_pending: bool,
     /// Pushes that wait for the push service.
-    held: Vec<news::Held>,
+    held: news::HeldPushes,
+    /// Sends a push (the program to the push service; a test only notes it).
+    send_push: Box<dyn Fn(Pushed)>,
     /// What the activity log remembers between the companion's reports (the log itself is kept
     /// in `saved`).
     web_log: web::activity::Recorder,
@@ -331,6 +333,7 @@ struct Parts {
     ask_update: fn(&str) -> Result<Option<Release>, String>,
     read_settings: fn() -> (Result<Prefs, String>, bool),
     keyring: bool,
+    send_push: Box<dyn Fn(Pushed)>,
     mqtt: mqtt::Publisher,
     readers: Readers,
     web: Option<crate::web::Web>,
@@ -356,11 +359,20 @@ pub struct Secrets {
 /// in the settings, `App1.Recheck`).
 static KEYRING_DECLINED: AtomicBool = AtomicBool::new(false);
 
+/// A push as it goes out: to which service, its text, the last reply that goes along, its priority.
+#[derive(Clone, Debug, PartialEq)]
+struct Pushed {
+    config: push::Config,
+    line: String,
+    reply: Option<String>,
+    priority: Option<u8>,
+}
+
 /// Sends a push on a thread of its own. The reply only goes into the request: it's never
 /// logged or shown; a push that failed says why to whoever started Trayward from a terminal.
-fn send_push(config: push::Config, line: String, reply: Option<String>, priority: Option<u8>) {
+fn send_push(p: Pushed) {
     std::thread::spawn(move || {
-        if let Err(e) = push::send(&config, &line, reply.as_deref(), priority) {
+        if let Err(e) = push::send(&p.config, &p.line, p.reply.as_deref(), p.priority) {
             say(&f("Away mode's push wasn't sent: {0}", &[&e]));
         }
     });
@@ -487,7 +499,8 @@ impl App {
             keyring_locked: false,
             secrets_asked: 0,
             secrets_pending: false,
-            held: Vec::new(),
+            held: news::HeldPushes::default(),
+            send_push: parts.send_push,
             web_log: Default::default(),
             sending: crate::send::Sending::default(),
             gpg_check: None,

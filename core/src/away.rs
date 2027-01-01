@@ -164,6 +164,11 @@ impl Waiting {
         self.0.is_empty()
     }
 
+    /// Drops those about a change from before `ms`: too long ago to be worth a push.
+    pub fn forget_before(&mut self, ms: i64) {
+        self.0.retain(|p| p.after_ms >= ms);
+    }
+
     /// The pushes to send now, taken out: those a reading that started at `read_ms` has
     /// read, and any that waited [`WAIT_MS`] already (they take the reply as it is by then). Those
     /// that the settings `s` or a snooze since rule out are dropped.
@@ -210,6 +215,18 @@ mod tests {
         assert!(!wanted(&s, Kind::NeedsYou, false, Some(599)));
         assert!(!wanted(&s, Kind::NeedsYou, false, None));
         assert!(!wanted(&Settings { on: false, ..s }, Kind::NeedsYou, false, away));
+    }
+
+    #[test]
+    fn old_pushes_are_forgotten() {
+        let push = |after_ms| Push { kind: Kind::NeedsYou, line: String::new(), session: "a".into(), after_ms };
+        let mut w = Waiting::default();
+        w.add(push(1000));
+        w.add(push(5000));
+        w.forget_before(1000);
+        assert_eq!(w.0.len(), 2);
+        w.forget_before(1001);
+        assert_eq!(w.0, [push(5000)]);
     }
 
     #[test]

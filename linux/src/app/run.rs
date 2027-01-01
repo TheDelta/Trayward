@@ -5,8 +5,8 @@
 use super::{
     App, Arc, AtomicBool, AtomicU64, Duration, Event, Forges, Instant, Item, LocalConnection, Mutex, Ordering, Parts,
     PathBuf, Prefs, Readers, Receiver, RequestNameReply, Sender, VERSION, VIEW_EVERY, autostart, channel, codex,
-    collector, copilot, demo, f, files, forge, jobs, launch, mqtt, os, say, signals, store, switch, t, update, usage,
-    vscode_state, web,
+    collector, copilot, demo, f, files, forge, jobs, launch, mqtt, os, say, send_push, signals, store, switch, t,
+    update, usage, vscode_state, web,
 };
 
 /// One Trayward per login: the name it takes on the session's bus.
@@ -261,6 +261,7 @@ impl App {
             ask_update: update::check,
             read_settings: || (Prefs::read(), autostart::enabled()),
             keyring: true,
+            send_push: Box::new(send_push),
             saved,
             prefs,
             collector,
