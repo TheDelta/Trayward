@@ -151,7 +151,7 @@ impl App {
             away::Words::Read(reply) => send_push(config, line, Some(reply.to_string()), priority),
             away::Words::Of(id) => {
                 let after_ms = self.read_at.unwrap_or_else(os::now_ms);
-                self.away.add(away::Push { config, line, priority, session: id.to_string(), after_ms });
+                self.away.add(away::Push { kind, line, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
                     self.request_snapshot(false);
                 }
@@ -165,9 +165,15 @@ impl App {
         if self.away.is_empty() {
             return;
         }
-        for p in self.away.due(read_ms, os::now_ms()) {
-            let reply = self.saved.sessions.get(&p.session).and_then(|s| s.stats.last_reply.clone());
-            send_push(p.config, p.line, reply, p.priority);
+        let snoozed = self.snoozed().is_some();
+        for p in self.away.due(read_ms, os::now_ms(), &self.prefs.away(), snoozed) {
+            // As the settings are now: another service, or no replies any more.
+            let Some(config) = self.push.clone() else { continue };
+            let replies = self.prefs.away_reply && p.kind.with_reply();
+            let session = self.saved.sessions.get(&p.session).filter(|_| replies);
+            let reply = session.and_then(|s| s.stats.last_reply.clone());
+            let priority = self.prefs.priorities.get(config.service(), p.kind);
+            send_push(config, p.line, reply, priority);
         }
     }
 

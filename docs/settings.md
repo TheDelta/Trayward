@@ -739,7 +739,7 @@ sends to an address outside your PC. Only the session's name and state go out, e
 you ✋", and the agent's last reply only if you switch on [Include the last reply](#include-the-last-reply):
 no prompts or paths. Each push ends with an emoji for its state: ✋ needs you, ✅
 done, ⏳ a cache running out. Snoozing notifications stops the pushes too; presenting and Do
-not disturb don't. Details: [Away mode](how-it-works.md#away-mode).
+not disturb don't. A push that still waits for the reply goes by the settings as they are when it's sent. Details: [Away mode](how-it-works.md#away-mode).
 
 ### Away after
 

@@ -322,6 +322,10 @@ fn a_push_waits_for_the_last_reply() {
     t.app.idle.set_secs(Some(3600));
     t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
     assert!(!t.app.away.is_empty());
+    // Switched off while it waited: dropped.
+    t.app.prefs.away = false;
+    t.app.send_away(None);
+    assert!(t.app.away.is_empty());
 }
 
 #[test]
