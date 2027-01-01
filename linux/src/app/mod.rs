@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use trayward_core::away;
 use trayward_core::hook::HookMessage;
 use trayward_core::mqtt;
+use trayward_core::provider::Provider;
 use trayward_core::push;
 use trayward_core::refresh::{self, Refresh};
 use trayward_core::registry::Source;
@@ -33,7 +34,6 @@ use trayward_core::sounds::{self as chimes, Kind};
 use trayward_core::terminal::jobs;
 use trayward_core::update::{self, Release};
 use trayward_core::usage::{self, FetchError, Usage};
-use trayward_core::web::data::Provider;
 use trayward_core::{
     alerts, codex, collector, copilot, demo, forecast, forge, gpg, keep, os, snooze, status, store, timefmt, tracking,
     vscode, vscode_state, web,

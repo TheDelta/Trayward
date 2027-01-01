@@ -9,8 +9,9 @@
 
 use crate::flyout;
 use crate::i18n::t;
+use crate::provider::Provider;
 use crate::sessions::Status as State;
-use crate::web::data::{Provider, Session};
+use crate::web::data::Session;
 
 /// What the page says of the terminals Trayward types into on Windows.
 pub fn terminals() -> crate::web::site::Terminals {
@@ -45,7 +46,7 @@ pub fn session(row: &flyout::SessionRow, now: i64, waiting: Option<String>, live
         agents: row.agents,
         watching: row.watching.clone(),
         cache_until: row.cache_left.map(|left| left + now),
-        live: live && provider != Provider::Copilot,
+        live: live && provider.has_live_view(),
         terminal: terminal && live && provider == Provider::Claude,
     }
 }

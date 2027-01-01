@@ -16,8 +16,8 @@
 // work in this crate as if they were its own modules.
 use trayward_core::{
     alerts, away, codex, collector, copilot, demo, extensions, flyout_text, forecast, forge, gpg, hook, keep, live,
-    log, mailbox, mqtt, push, refresh, registry, rich, self_update, sessions, setup, snooze, sounds, stats, store,
-    timefmt, tracking, transcripts, update, usage, vscode, vscode_state, web, welcome,
+    log, mailbox, mqtt, provider, push, refresh, registry, rich, self_update, sessions, setup, snooze, sounds, stats,
+    store, timefmt, tracking, transcripts, update, usage, vscode, vscode_state, web, welcome,
 };
 
 mod a11y;

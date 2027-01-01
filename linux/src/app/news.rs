@@ -95,25 +95,14 @@ impl App {
         }
         // Waiting for the user: needing them, or done (also one seen, for a while), as on Windows.
         let at = os::now_ms();
-        let waiting = self
-            .shown()
-            .filter(|s| s.status == Status::NeedsInput || s.finished(at))
-            .map(|s| (s.id.as_str(), s.stats.cache_expires_at));
-        let others = self.other_sessions().map(|(s, _)| (s.id.as_str(), s.waiting_cache()));
-        let Some((id, expires)) = sessions::cache_due(waiting.chain(others), &self.cache_warned, now()) else { return };
-        let own = self.shown().find(|s| s.id == id);
-        let other = self.other_sessions().find(|(s, _)| s.id == id);
-        let (name, about) = match (own, other) {
-            (Some(s), _) => (s.display_name(), s.description().unwrap_or_default().to_string()),
-            (None, Some((s, provider))) => (format!("{} · {}", provider.name(), s.project()), s.title.clone()),
-            (None, None) => return,
-        };
-        let id = id.to_string();
-        let headline = sessions::cache_headline(&name, expires, now());
-        self.cache_warned.insert(id.clone(), expires);
+        let waiting = self.shown().filter(|s| s.status == Status::NeedsInput || s.finished(at));
+        let warning = sessions::cache_warning(waiting, self.other_sessions(), &self.cache_warned, now());
+        let Some(w) = warning else { return };
+        self.cache_warned.insert(w.id.clone(), w.expires);
         let sound = self.sound(Kind::Cache);
-        self.notify(conn, Popup::new(headline.clone(), about, sound).dot(Dot::Urgent).click(Action::Open(id.clone())));
-        self.push_away(&headline, away::Kind::Cache, away::Words::None);
+        let popup = Popup::new(w.headline.clone(), w.detail, sound).dot(Dot::Urgent).click(Action::Open(w.id));
+        self.notify(conn, popup);
+        self.push_away(&w.headline, away::Kind::Cache, away::Words::None);
     }
 
     /// Says which sessions came to need the user or got done since `before` ([`App::tell`]);

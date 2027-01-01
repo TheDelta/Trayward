@@ -11,11 +11,12 @@ use trayward_core::flyout_text::{self as text, Tone};
 use trayward_core::forecast::{Pace, Plan};
 use trayward_core::forge::{self, Checks};
 use trayward_core::gpg::Countdown;
+use trayward_core::provider::Provider;
 use trayward_core::sessions::{self, Status};
 use trayward_core::transcripts::Fill;
 use trayward_core::update::{self, Release};
 use trayward_core::usage::Limit;
-use trayward_core::web::data::{self, Provider};
+use trayward_core::web::data;
 use trayward_core::{mailbox, snooze, timefmt};
 
 /// The rows shown of the user's own merge and pull requests, as on Windows.

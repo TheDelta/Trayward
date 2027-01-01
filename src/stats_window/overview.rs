@@ -295,7 +295,7 @@ fn agents_card(ui: &Ui, y: f32, agents: &[stats::AgentUse]) -> Result<f32> {
     let bar_w = W - 32.0 - name_w - 4.0 * col - 50.0;
     for (i, a) in agents.iter().enumerate() {
         let ry = cy + i as f32 * row_h;
-        let (mark, color) = crate::widget::mark(provider(a.agent), &pal);
+        let (mark, color) = crate::widget::mark(a.agent, &pal);
         let sign = ui.text(mark, 13.0, false, None)?;
         c.text(&sign, X0 + 16.0, ry - 1.0, color);
         let name = ui.text(a.agent.name(), 12.5, true, Some(name_w - 24.0))?;
@@ -318,15 +318,6 @@ fn agents_card(ui: &Ui, y: f32, agents: &[stats::AgentUse]) -> Result<f32> {
         }
     }
     Ok(y + h)
-}
-
-/// The agent as the widget knows it, for its mark and colour.
-fn provider(agent: stats::Agent) -> crate::widget::Provider {
-    match agent {
-        stats::Agent::Claude => crate::widget::Provider::Claude,
-        stats::Agent::Codex => crate::widget::Provider::Codex,
-        stats::Agent::Copilot => crate::widget::Provider::Copilot,
-    }
 }
 
 /// The weekly limit chart.

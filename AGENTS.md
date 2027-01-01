@@ -222,6 +222,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      as alt text, HTML as text, links shown and never opened
   usage.rs           the login and the usage endpoint
   flyout_text.rs     what both apps' flyouts say: the week's forecast, a day of it, how many sessions stand how
+  provider.rs        the agents (Claude Code, Codex, Copilot): whose a session is, its name, where its file is
   forecast.rs        weekly budget per day, pace, simulated 5-hour limit
   refresh.rs         when to ask for the usage (back-off, Retry-After, the plan's checks, the rest after
                      a refresh by hand), for both apps

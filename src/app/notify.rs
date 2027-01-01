@@ -3,9 +3,9 @@
 use super::{
     App, BUBBLE_MS, POSTED_PUSH, POSTED_UPDATE, POSTED_WEEK, STARTUP_QUIET, T_BUBBLE, VERSION, now, stats_roots,
 };
+use crate::provider::Provider;
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
-use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, taskbars, timefmt};
 use std::collections::HashMap;
@@ -474,31 +474,17 @@ impl App {
             .sessions
             .iter()
             .filter(|s| self.prefs.transcripts && (s.status == Status::NeedsInput || self.finished(s, at)))
-            .filter(|s| self.listed(s))
-            .map(|s| (s.id.as_str(), s.stats.cache_expires_at));
-        let others = self.other_sessions().map(|(s, _)| (s.id.as_str(), s.waiting_cache()));
-        let Some((id, expires)) = crate::sessions::cache_due(waiting.chain(others), &self.cache_warned, now())
-            .map(|(id, e)| (id.to_string(), e))
-        else {
-            return;
-        };
-        self.cache_warned.insert(id.clone(), expires);
-        // Whose it is.
-        let other = self.other_sessions().find(|(s, _)| s.id == id);
-        let (name, status, detail) = match (self.sessions.get(&id), &other) {
-            (Some(s), _) => (s.display_name(), s.status, s.description().unwrap_or_default().to_string()),
-            (None, Some((s, provider))) => {
-                (format!("{} · {}", provider.name(), s.project()), s.status, s.title.clone())
-            }
-            (None, None) => return,
-        };
+            .filter(|s| self.listed(s));
+        let warning = crate::sessions::cache_warning(waiting, self.other_sessions(), &self.cache_warned, now());
+        let Some(w) = warning else { return };
+        self.cache_warned.insert(w.id.clone(), w.expires);
         let model = bubble::Model {
             dark: self.dark,
-            session_id: id.clone(),
-            status,
+            session_id: w.id,
+            status: w.status,
             urgent: true,
-            headline: crate::sessions::cache_headline(&name, expires, now()),
-            detail,
+            headline: w.headline,
+            detail: w.detail,
             badge: None,
         };
         self.push_away(&model.headline, Away::Cache, Words::None);

@@ -133,7 +133,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
 
     let more = statistics::group(t("More"));
     let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
-    let live = running && !d.kept && stats::Agent::of(&d.id) != stats::Agent::Copilot;
+    let live = running && !d.kept && trayward_core::provider::Provider::of(&d.id).has_live_view();
     if let Some(cwd) = resume {
         more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
     }

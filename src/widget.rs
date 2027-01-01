@@ -209,7 +209,7 @@ pub struct Monthly {
 }
 
 /// Whose limits a block shows.
-pub use crate::web::data::Provider;
+pub use crate::provider::Provider;
 
 /// The small mark in front of a provider's block: a symbol and its colour.
 /// (Plain symbols, not the companies' logos.)

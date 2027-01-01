@@ -14,6 +14,7 @@
 //! The transcript format is internal to Claude Code; unexpected lines are
 //! skipped.
 
+use crate::provider::Provider;
 use crate::registry::Source;
 use crate::transcripts::token_count;
 use serde::{Deserialize, Serialize};
@@ -977,63 +978,12 @@ fn read_file(path: &Path, session: Option<(&Source, &str)>) -> Option<(Arc<Stats
     }
     let st = cache.entry(path.to_path_buf()).or_default();
     read_into(st, path)?;
-    let agent = Agent::of_file(path);
-    if agent != Agent::Claude {
-        // Its name isn't in the events: it's in a file next to them.
-        let name =
-            if agent == Agent::Codex { crate::codex_stats::name_of(path) } else { crate::copilot::name_of(path) };
-        let name = name.map(|n| shorten(&n, 140));
-        if name.is_some() && st.stats.title != name {
-            Arc::make_mut(&mut st.stats).title = name;
-        }
+    let agent = Provider::of_file(path);
+    let name = agent.name_beside(path).map(|n| shorten(&n, 140));
+    if name.is_some() && st.stats.title != name {
+        Arc::make_mut(&mut st.stats).title = name;
     }
     Some((st.stats.clone(), st.tail.lines_end(), st.kept.clone()))
-}
-
-/// The agent whose session it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Agent {
-    Claude,
-    Codex,
-    Copilot,
-}
-
-impl Agent {
-    /// By the session's id: Codex's and Copilot's have a prefix.
-    pub fn of(id: &str) -> Agent {
-        match id {
-            _ if id.starts_with(crate::codex_stats::ID_PREFIX) => Agent::Codex,
-            _ if id.starts_with(crate::copilot::ID_PREFIX) => Agent::Copilot,
-            _ => Agent::Claude,
-        }
-    }
-
-    /// By the file its session is in.
-    fn of_file(path: &Path) -> Agent {
-        match path.file_name() {
-            Some(n) if n == "events.jsonl" => Agent::Copilot,
-            _ if crate::codex_stats::is_file(path) => Agent::Codex,
-            _ => Agent::Claude,
-        }
-    }
-
-    /// Its name (a product's: the same in every language).
-    pub fn name(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude Code",
-            Agent::Codex => "Codex",
-            Agent::Copilot => "Copilot",
-        }
-    }
-
-    /// What follows a session's project in lists of every agent's sessions.
-    fn tag(self) -> &'static str {
-        match self {
-            Agent::Claude => "",
-            Agent::Codex => " · Codex",
-            Agent::Copilot => " · Copilot",
-        }
-    }
 }
 
 impl Stats {
@@ -1046,16 +996,16 @@ impl Stats {
 /// Reads what was appended to a transcript since `st` last read it.
 fn read_into(st: &mut FileState, path: &Path) -> Option<()> {
     use crate::jsonl::Outcome;
-    let agent = Agent::of_file(path);
+    let agent = Provider::of_file(path);
     loop {
         let FileState { tail, stats, .. } = st;
         let outcome = tail.read(path, None, |line| {
             // Its own copy only once there is something to add.
             let stats = Arc::make_mut(stats);
             match agent {
-                Agent::Claude => stats.line(line),
-                Agent::Codex => stats.codex_line(line),
-                Agent::Copilot => stats.copilot_line(line),
+                Provider::Claude => stats.line(line),
+                Provider::Codex => stats.codex_line(line),
+                Provider::Copilot => stats.copilot_line(line),
             }
         });
         match outcome {
@@ -1068,7 +1018,7 @@ fn read_into(st: &mut FileState, path: &Path) -> Option<()> {
 
 /// The transcript files of the subagents of the session whose transcript is `path`.
 pub fn subagent_files(path: &Path) -> Vec<PathBuf> {
-    if Agent::of_file(path) == Agent::Codex {
+    if Provider::of_file(path) == Provider::Codex {
         return crate::codex_stats::helpers(path);
     }
     let Ok(entries) = std::fs::read_dir(path.with_extension("").join("subagents")) else { return Vec::new() };
@@ -1166,7 +1116,7 @@ type Loaded = (Arc<Stats>, Vec<Arc<Stats>>);
 ///
 /// Also returns whether there is anything to keep in it, and whether it was kept now.
 fn read_session(source: &Source, id: &str, path: &Path, exact: bool) -> Option<(Loaded, bool, bool)> {
-    if Agent::of_file(path) != Agent::Claude {
+    if Provider::of_file(path) != Provider::Claude {
         // Nothing is kept of them: Codex and Copilot don't delete theirs.
         let agents = agent_replies(path).into_iter().map(|(_, s)| s).collect();
         return Some(((of_file(path)?, agents), false, false));
@@ -1295,7 +1245,7 @@ fn agent_runs(path: &Path, now: i64) -> Vec<AgentRun> {
             let stats = of_file(p)?;
             let meta = std::fs::read_to_string(p.with_extension("meta.json")).unwrap_or_default();
             let (mut description, mut kind, mut finished) = agent_meta(&meta);
-            if Agent::of_file(p) == Agent::Codex {
+            if Provider::of_file(p) == Provider::Codex {
                 let (name, of) = crate::codex_stats::helper_name(p);
                 (description, kind, finished) = (name, Some(of), !stats.codex.turn);
             }
@@ -1548,17 +1498,16 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
 /// The transcripts of one place (the latest copy of each): id and file.
 pub fn transcript_files(source: &Source) -> Vec<(String, PathBuf)> {
     // Claude Code's only: these are the ones `keep` keeps statistics of.
-    let claude = |f: &Found| !f.kept && Agent::of(&f.id) == Agent::Claude;
+    let claude = |f: &Found| !f.kept && Provider::of(&f.id) == Provider::Claude;
     transcripts(std::slice::from_ref(source), 0).into_iter().filter(claude).map(|f| (f.id, f.path)).collect()
 }
 
 /// Where the transcript of session `id` is.
 pub fn locate(roots: &[Source], id: &str) -> Option<(Source, PathBuf)> {
-    let agent = Agent::of(id);
-    if agent != Agent::Claude {
+    let agent = Provider::of(id);
+    if agent != Provider::Claude {
         let source = roots.iter().find(|s| s.distro.is_none())?;
-        let file = if agent == Agent::Codex { crate::codex_stats::file_of(id) } else { crate::copilot::events_of(id) };
-        return Some((source.clone(), file?));
+        return Some((source.clone(), agent.file_of(id)?));
     }
     let name = format!("{id}.jsonl");
     for source in roots {
@@ -1659,7 +1608,8 @@ pub fn session(roots: &[Source], id: &str) -> Option<SessionData> {
         }
     }
     // Other agents' sessions have none (that's Claude Code's project memory).
-    let memory_files = path.parent().filter(|_| Agent::of_file(&path) == Agent::Claude).map(crate::setup::memory_files);
+    let memory_files =
+        path.parent().filter(|_| Provider::of_file(&path) == Provider::Claude).map(crate::setup::memory_files);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let agents = agent_runs(&path, now);
     Some(SessionData {
@@ -1815,7 +1765,7 @@ pub struct ProjectInfo {
     pub first_at: Option<i64>,
     pub last_at: Option<i64>,
     /// The agents that worked in it.
-    pub agents: Vec<Agent>,
+    pub agents: Vec<Provider>,
 }
 
 /// The projects of these sessions, the latest used first. A project is its
@@ -1823,10 +1773,10 @@ pub struct ProjectInfo {
 pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
     let mut by_name: HashMap<&str, ProjectInfo> = HashMap::new();
     for s in sessions {
-        let name = s.project.strip_suffix(Agent::of(&s.id).tag()).unwrap_or(&s.project);
+        let name = s.project.strip_suffix(Provider::of(&s.id).tag()).unwrap_or(&s.project);
         let p = by_name.entry(name).or_insert_with(|| ProjectInfo { name: name.to_string(), ..Default::default() });
         p.sessions += 1;
-        let agent = Agent::of(&s.id);
+        let agent = Provider::of(&s.id);
         if !p.agents.contains(&agent) {
             p.agents.push(agent);
             p.agents.sort_unstable();
@@ -1931,7 +1881,7 @@ pub fn failures<'a>(calls: impl Iterator<Item = &'a Call>) -> Vec<Failure> {
 /// What the sessions of one agent did in a period, subagents included.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentUse {
-    pub agent: Agent,
+    pub agent: Provider,
     pub sessions: u32,
     pub prompts: u32,
     pub output: u64,
@@ -2046,7 +1996,7 @@ pub fn overview_of(
         tally.top.push(SessionInfo {
             id: found.id.clone(),
             title: s.display_title(),
-            project: format!("{name}{}", Agent::of(&found.id).tag()),
+            project: format!("{name}{}", Provider::of(&found.id).tag()),
             distro: found.source.distro.clone(),
             first_at: s.first_at,
             last_at: s.last_at,
@@ -2163,7 +2113,7 @@ impl<'a> Tally<'a> {
     fn session(&mut self, s: &Stats, agents: &[Arc<Stats>], sum: &Summary, id: &str) {
         self.o.sessions += 1;
         self.o.summary.add(sum);
-        self.agent(Agent::of(id), sum);
+        self.agent(Provider::of(id), sum);
         self.start(s);
         let inside = self.inside();
         for p in s.prompts.iter().filter(|p| inside(p.at)) {
@@ -2182,7 +2132,7 @@ impl<'a> Tally<'a> {
         p.1 += 1;
     }
 
-    fn agent(&mut self, agent: Agent, sum: &Summary) {
+    fn agent(&mut self, agent: Provider, sum: &Summary) {
         let i = self.o.agents.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
             self.o.agents.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
             self.o.agents.len() - 1
@@ -2518,7 +2468,7 @@ fn sessions_of(roots: &[Source], range: Option<(i64, i64)>, archived: &HashSet<S
                 project: {
                     let project = s.cwd.as_deref().map(project_name).unwrap_or_else(|| "?".into());
                     // Told apart in the list of all sessions.
-                    format!("{project}{}", Agent::of(&found.id).tag())
+                    format!("{project}{}", Provider::of(&found.id).tag())
                 },
                 distro: found.source.distro.clone(),
                 first_at: s.first_at,
@@ -2567,7 +2517,7 @@ pub fn storage(roots: &[Source]) -> Vec<Storage> {
         entries.sort_by_key(|u| std::cmp::Reverse(u.size.bytes));
         let mut total = Size::default();
         entries.iter().for_each(|u| total.add(u.size));
-        Some(Storage { label: Agent::Codex.name().into(), dir, total, entries, projects: Vec::new() })
+        Some(Storage { label: Provider::Codex.name().into(), dir, total, entries, projects: Vec::new() })
     });
     roots
         .iter()
@@ -2933,7 +2883,10 @@ mod tests {
         let shop = &p[1];
         assert_eq!((shop.sessions, shop.prompts, shop.output, shop.errors), (2, 5, 2000, 2));
         assert_eq!((shop.first_at, shop.last_at), (Some(100), Some(500)));
-        assert_eq!((&p[0].agents[..], &shop.agents[..]), (&[Agent::Claude][..], &[Agent::Claude, Agent::Copilot][..]));
+        assert_eq!(
+            (&p[0].agents[..], &shop.agents[..]),
+            (&[Provider::Claude][..], &[Provider::Claude, Provider::Copilot][..])
+        );
         assert!((shop.cost - 1.0).abs() < 1e-9);
     }
 

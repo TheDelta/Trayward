@@ -66,7 +66,7 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     c.text(&title, x + 10.0, y + 7.0, if hovered { pal.accent } else { pal.text });
     let mut sub = Vec::new();
     // Which agents worked in it, unless it's Claude Code alone.
-    if p.agents.iter().any(|a| *a != stats::Agent::Claude) {
+    if p.agents.iter().any(|a| *a != crate::provider::Provider::Claude) {
         sub.push(p.agents.iter().map(|a| a.name()).collect::<Vec<_>>().join(" + "));
     }
     if let Some(last) = p.last_at {
