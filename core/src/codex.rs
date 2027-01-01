@@ -268,7 +268,7 @@ impl Reader {
         // The subagents that asked for an approval, by their ids: their own files say how it went.
         let mut agents: HashMap<String, Parsed> = HashMap::new();
         for (path, len, mtime) in files {
-            let Some(parsed) = self.parsed(&path, len, mtime) else { continue };
+            let Some((parsed, mtime)) = self.parsed(&path, len, mtime) else { continue };
             if let Some((at, limits, plan)) = &parsed.limits {
                 if snap.limits.is_none_or(|l| l.at < *at) {
                     snap.limits = Some(Limits { at: *at, ..*limits });
@@ -304,14 +304,14 @@ impl Reader {
 impl Reader {
     /// What the session file `path` says (`len` long, changed at `mtime`): read again only when
     /// it changed. One that can't be read now (another program holds it) says what it said before,
-    /// if anything, and is read again the next time.
-    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Option<Parsed> {
+    /// if anything, and is read again the next time. With when it was changed, as of that reading.
+    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Option<(Parsed, i64)> {
         let before = self.cache.get(path);
         if let Some((_, _, p)) = before.filter(|(l, m, _)| *l == len && *m == mtime) {
-            return Some(p.clone());
+            return Some((p.clone(), mtime));
         }
         let first = before.is_none();
-        let Ok(mut p) = parse_file(path, len) else { return before.map(|(_, _, p)| p.clone()) };
+        let Ok(mut p) = parse_file(path, len) else { return before.map(|(_, m, p)| (p.clone(), *m)) };
         if let Some((_, _, before)) = before.filter(|(l, _, _)| *l <= len) {
             p = p.or(before);
         }
@@ -324,7 +324,7 @@ impl Reader {
             p.reviewed = p.reviewed.or(far.reviewed);
         }
         self.cache.insert(path.to_path_buf(), (len, mtime, p.clone()));
-        Some(p)
+        Some((p, mtime))
     }
 
     /// Whether no process has the session file `path` (changed at `mtime`) open any more.
@@ -1173,13 +1173,23 @@ mod tests {
         std::fs::write(&path, line("10:00:00", "session_meta", r#"{"id":"s1","cwd":"C:\\work\\shop"}"#) + "\n")
             .unwrap();
         let mut reader = Reader::default();
-        let mut ids = || -> Vec<String> {
-            reader.read_with(&home, real_now(), |_| None).sessions.into_iter().map(|s| s.id).collect()
-        };
+        let mut listed = || reader.read_with(&home, real_now(), |_| None).sessions;
         let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-        assert!(ids().is_empty());
+        assert!(listed().is_empty());
         drop(lock);
-        assert_eq!(ids(), ["codex:s1"]);
+        // (Last changed a minute ago.)
+        let write = |at: std::time::SystemTime| {
+            std::fs::OpenOptions::new().append(true).open(&path).unwrap().set_modified(at).unwrap();
+        };
+        write(std::time::SystemTime::now() - std::time::Duration::from_secs(60));
+        let before = listed();
+        assert_eq!(before.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["codex:s1"]);
+        // Changed and held again: as it was read, its time too.
+        write(std::time::SystemTime::now());
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(listed()[0].since, before[0].since);
+        drop(lock);
+        assert!(listed()[0].since > before[0].since);
         let _ = std::fs::remove_dir_all(&home);
     }
 
