@@ -374,22 +374,27 @@ fn waiting_pushes_never_pile_up() {
     t.app.push = service("mine");
     t.app.idle = idle::Watch::spawn();
     t.app.idle.set_secs(Some(3600));
-    // One waits for its session's reply from before that.
-    t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    // Some wait for their session's reply from before that: they count too, and go first.
+    for _ in 0..30 {
+        t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    }
     t.app.settings.unread = true;
     for n in 0..60 {
         t.app.push_away(&format!("{n} needs you"), away::Kind::NeedsYou, away::Words::None);
+        let waiting = (t.app.held.iter().count(), t.app.away.len());
+        let held = (n + 1).min(50);
+        assert_eq!(waiting, (held, 30.min(50 - held)));
     }
-    assert_eq!(t.app.held.iter().count(), 50, "the newest");
     let at = os::now_ms();
     t.app.forget_old_pushes(at + news::PUSH_WAIT_MS - 60_000);
-    assert!(t.app.held.iter().count() == 50 && !t.app.away.is_empty());
+    assert_eq!(t.app.held.iter().count(), 50, "the newest");
     // Readable again in time: they go, the oldest kept first.
     t.app.settings.unread = false;
     t.app.push_held();
     let sent = t.pushed();
     assert_eq!((sent.len(), sent[0].0.as_str(), sent[49].0.as_str()), (50, "10 needs you ✋", "59 needs you ✋"));
     // Half an hour and more: nothing of it goes, late.
+    t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
     t.app.settings.unread = true;
     t.app.push_away("b needs you", away::Kind::NeedsYou, away::Words::None);
     t.app.forget_old_pushes(os::now_ms() + news::PUSH_WAIT_MS + 1000);

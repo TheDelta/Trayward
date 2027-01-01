@@ -9,7 +9,8 @@ use super::{
 /// How long a push waits at most for the settings or the push service to be read (ms): one that
 /// comes later than this tells nothing any more.
 pub(super) const PUSH_WAIT_MS: i64 = 30 * 60_000;
-/// How many wait at most, the newest: the settings may stay unreadable for days.
+/// How many wait at most while the settings or the push service are unread, the newest, with those
+/// that waited for their reply already: the settings may stay unreadable for days.
 const MOST_HELD: usize = 50;
 
 /// The pushes that wait until the push service was read, the oldest first: none for longer than
@@ -208,6 +209,8 @@ impl App {
         // Where this goes, or what may go along, isn't known yet.
         if self.pushes_wait() {
             self.held.add(Held::new(text, kind, words, os::now_ms()));
+            // Those that wait for a reply are older: they make room first.
+            self.away.keep_newest(MOST_HELD.saturating_sub(self.held.0.len()));
             return;
         }
         let Some(config) = self.push.clone() else { return };

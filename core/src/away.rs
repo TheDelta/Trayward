@@ -164,6 +164,16 @@ impl Waiting {
         self.0.is_empty()
     }
 
+    /// Drops all but the newest `n`.
+    pub fn keep_newest(&mut self, n: usize) {
+        let over = self.0.len().saturating_sub(n);
+        self.0.drain(..over);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Drops those about a change from before `ms`: too long ago to be worth a push.
     pub fn forget_before(&mut self, ms: i64) {
         self.0.retain(|p| p.after_ms >= ms);
