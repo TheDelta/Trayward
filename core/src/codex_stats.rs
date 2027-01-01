@@ -48,8 +48,8 @@ pub(crate) struct Head {
     kind: Option<String>,
     /// The name Codex gave it.
     name: Option<String>,
-    /// The line was there and could be read: it stays as it is.
-    whole: bool,
+    /// The line couldn't be used (Codex may still write it): the file's size and time then.
+    unfinished: Option<(u64, std::time::SystemTime)>,
 }
 
 /// The session files, as last listed.
@@ -90,8 +90,8 @@ fn files_in(home: &Path) -> Vec<(String, PathBuf)> {
     let heads: HashMap<PathBuf, Head> = found
         .into_iter()
         .map(|path| {
-            // Read while Codex still wrote it: again.
-            let known = list.heads.remove(&path).filter(|h| h.whole);
+            // One that Codex still wrote then is read again once the file changed.
+            let known = list.heads.remove(&path).filter(|h| h.unfinished.is_none() || h.unfinished == stamp(&path));
             let head = known.unwrap_or_else(|| head_of(&path));
             (path, head)
         })
@@ -160,11 +160,19 @@ pub(crate) fn first_line(f: impl Read) -> Vec<u8> {
     line
 }
 
+/// A file's size and when it was written.
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
 fn head_of(path: &Path) -> Head {
+    // Before it's read: what's written meanwhile counts as a change.
+    let now = stamp(path).unwrap_or((0, std::time::UNIX_EPOCH));
     let line = std::fs::File::open(path).map(first_line).unwrap_or_default();
     let mut head = parse_head(&String::from_utf8_lossy(&line));
-    head.whole = !head.id.is_empty();
-    if !head.whole {
+    if head.id.is_empty() {
+        head.unfinished = Some(now);
         // The file's name ends with the id: rollout-2026-12-31T10-00-00-<id>.jsonl.
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let parts: Vec<&str> = name.rsplitn(6, '-').take(5).collect();
@@ -190,7 +198,7 @@ pub(crate) fn parse_head(line: &str) -> Head {
         parent: text(&p["parent_thread_id"]).or_else(|| text(&spawn["parent_thread_id"])),
         kind,
         name: text(&spawn["agent_nickname"]),
-        whole: false,
+        unfinished: None,
     }
 }
 
@@ -845,6 +853,7 @@ mod tests {
             std::fs::write(&early, start).unwrap();
             assert_eq!(files_in(&dir).len(), 3);
         }
+        assert_eq!(listing().heads[&early].unfinished, stamp(&early), "not read again until it changes");
         write(&early, json!({"id": "e", "parent_thread_id": "a"}));
         assert_eq!(files_in(&dir).len(), 2);
         assert_eq!(helpers(&main), [guard, spawned, early]);
