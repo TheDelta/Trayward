@@ -259,6 +259,7 @@ impl App {
             switch: if demo::active() { None } else { switch::way() },
             archived: vscode_state::archived_sessions,
             ask_update: update::check,
+            read_settings: || (Prefs::read(), autostart::enabled()),
             keyring: true,
             saved,
             prefs,

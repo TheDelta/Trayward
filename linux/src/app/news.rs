@@ -6,6 +6,34 @@ use super::{
     VERSION, alerts, away, codex, demo, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
 };
 
+/// A push that waits until the push service was read, as [`App::push_away`] was given it.
+pub(super) struct Held {
+    text: String,
+    kind: away::Kind,
+    /// The session whose last reply goes along, or that reply.
+    session: Option<String>,
+    reply: Option<String>,
+}
+
+impl Held {
+    fn new(text: &str, kind: away::Kind, words: away::Words) -> Held {
+        let (session, reply) = match words {
+            away::Words::None => (None, None),
+            away::Words::Of(id) => (Some(id.to_string()), None),
+            away::Words::Read(reply) => (None, Some(reply.to_string())),
+        };
+        Held { text: text.to_string(), kind, session, reply }
+    }
+
+    pub(super) fn words(&self) -> away::Words<'_> {
+        match (&self.session, &self.reply) {
+            (Some(id), _) => away::Words::Of(id),
+            (None, Some(reply)) => away::Words::Read(reply),
+            (None, None) => away::Words::None,
+        }
+    }
+}
+
 impl App {
     /// A notification, with a sound, when a session of another agent (`name`: Codex,
     /// Copilot) comes to need the user or gets done; to the phone in away mode and to MQTT
@@ -136,10 +164,12 @@ impl App {
     pub(super) fn push_away(&mut self, text: &str, kind: away::Kind, words: away::Words) {
         let settings = self.prefs.away();
         // (How long it's been idle comes from the idle watch's thread: nothing waits here.)
-        if !settings.on
-            || self.push.is_none()
-            || !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs())
-        {
+        if !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs()) {
+            return;
+        }
+        // Where this goes, or what may go along, isn't known yet.
+        if self.pushes_wait() {
+            self.held.push(Held::new(text, kind, words));
             return;
         }
         let Some(config) = self.push.clone() else { return };
@@ -151,7 +181,7 @@ impl App {
             away::Words::Read(reply) => send_push(config, line, Some(reply.to_string()), priority),
             away::Words::Of(id) => {
                 let after_ms = self.read_at.unwrap_or_else(os::now_ms);
-                self.away.add(away::Push { config, line, priority, session: id.to_string(), after_ms });
+                self.away.add(away::Push { kind, line, session: id.to_string(), after_ms });
                 if self.read_at.is_none() {
                     self.request_snapshot(false);
                 }
@@ -159,15 +189,37 @@ impl App {
         }
     }
 
+    /// Whether the settings or the push service changed and aren't read yet: pushes wait.
+    fn pushes_wait(&self) -> bool {
+        self.settings.unread || self.secrets_pending
+    }
+
+    /// The push service is known again: what waited for it goes, if it still may.
+    pub(super) fn push_held(&mut self) {
+        if self.pushes_wait() {
+            return;
+        }
+        for held in std::mem::take(&mut self.held) {
+            self.push_away(&held.text, held.kind, held.words());
+        }
+        self.send_away(None);
+    }
+
     /// Sends the pushes waiting for their reply: those whose transcript a reading that
     /// started at `read_ms` has read, and any that waited too long (the core's).
     pub(super) fn send_away(&mut self, read_ms: Option<i64>) {
-        if self.away.is_empty() {
+        if self.away.is_empty() || self.pushes_wait() {
             return;
         }
-        for p in self.away.due(read_ms, os::now_ms()) {
-            let reply = self.saved.sessions.get(&p.session).and_then(|s| s.stats.last_reply.clone());
-            send_push(p.config, p.line, reply, p.priority);
+        let snoozed = self.snoozed().is_some();
+        for p in self.away.due(read_ms, os::now_ms(), &self.prefs.away(), snoozed) {
+            // As the settings are now: another service, or no replies any more.
+            let Some(config) = self.push.clone() else { continue };
+            let replies = self.prefs.away_reply && p.kind.with_reply();
+            let session = self.saved.sessions.get(&p.session).filter(|_| replies);
+            let reply = session.and_then(|s| s.stats.last_reply.clone());
+            let priority = self.prefs.priorities.get(config.service(), p.kind);
+            send_push(config, p.line, reply, priority);
         }
     }
 

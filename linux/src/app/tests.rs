@@ -42,6 +42,7 @@ impl Test {
             // Nothing of VS Code's on this PC is read.
             archived: || None,
             ask_update: |_| Ok(None),
+            read_settings: || (Ok(Prefs::default()), false),
             keyring: false,
             mqtt: mqtt::Publisher::new(mqtt),
             readers: Readers {
@@ -322,6 +323,90 @@ fn a_push_waits_for_the_last_reply() {
     t.app.idle.set_secs(Some(3600));
     t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
     assert!(!t.app.away.is_empty());
+    // Switched off while it waited: dropped.
+    t.app.prefs.away = false;
+    t.app.send_away(None);
+    assert!(t.app.away.is_empty());
+}
+
+/// After a settings change the push service is read again: until the last reading's answer is
+/// there, no push goes to the one from before, and an overtaken answer changes nothing.
+#[test]
+fn pushes_wait_for_the_push_service() {
+    let prefs = Prefs { away: true, away_reply: true, away_done: true, away_cache: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs.clone()) else { return };
+    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
+    let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
+    t.app.push = service("old");
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
+    // Two changes, one right after the other.
+    t.app.apply_prefs(prefs.clone());
+    let first = t.app.secrets_asked;
+    t.app.apply_prefs(prefs);
+    t.app.idle.set_secs(Some(3600));
+    // Neither its transcript read nor the time up sends the one that waits for its reply.
+    t.app.send_away(Some(i64::MAX));
+    t.app.send_away(None);
+    assert!(!t.app.away.is_empty());
+    // What comes now waits too, with the words it had.
+    t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::Of("x"));
+    t.app.push_away("y needs you", away::Kind::NeedsYou, away::Words::Read("Which one?"));
+    t.app.push_away("z: cache expires", away::Kind::Cache, away::Words::None);
+    let words: Vec<_> = t.app.held.iter().map(news::Held::words).collect();
+    assert_eq!(words, [away::Words::Of("x"), away::Words::Read("Which one?"), away::Words::None]);
+    t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
+    assert!(t.app.secrets_pending && t.app.held.len() == 3, "overtaken");
+    // The service was removed meanwhile: nothing goes anywhere.
+    t.app.handle(Event::Secrets(first + 1, answer(None)), &t.conn);
+    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.is_empty());
+    t.app.send_away(Some(i64::MAX));
+    assert!(t.app.away.is_empty());
+    // And the overtaken answer, come late, doesn't bring the old one back.
+    t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
+    assert!(t.app.push.is_none());
+}
+
+/// From the moment the settings window says it saved, also while the settings are still being read
+/// and when that fails: no push goes to the service from before.
+#[test]
+fn pushes_wait_from_the_reload_on() {
+    let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs.clone()) else { return };
+    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
+    let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
+    t.app.push = service("old");
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
+    let before = t.app.secrets_asked;
+    t.app.reload();
+    t.app.send_away(Some(i64::MAX));
+    t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::None);
+    assert!(!t.app.away.is_empty() && t.app.held.len() == 1);
+    // A reading from before the reload comes back: overtaken.
+    t.app.handle(Event::Secrets(before, answer(service("old"))), &t.conn);
+    assert!(t.app.secrets_pending);
+    // The settings can't be read: whether replies may still go isn't known, also once the keyring
+    // (asked by Recheck) says where to.
+    t.app.settings.reading = false;
+    t.app.on_prefs(Err("denied".into()));
+    t.app.read_secrets(true);
+    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
+    t.app.send_away(Some(i64::MAX));
+    assert!(!t.app.secrets_pending && !t.app.away.is_empty() && t.app.held.len() == 1);
+    // Tried again after a while, not at once.
+    t.app.retry_settings();
+    assert!(!t.app.settings.reading);
+    t.app.settings.retry = Some(Instant::now());
+    t.app.retry_settings();
+    assert!(t.app.settings.reading && t.app.settings.unread);
+    // Read: away mode was switched off, so what waited is dropped.
+    t.app.on_prefs(Ok(Prefs { away: false, ..prefs }));
+    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
+    assert!(!t.app.settings.unread && t.app.settings.retry.is_none());
+    assert!(t.app.away.is_empty() && t.app.held.is_empty());
 }
 
 #[test]
@@ -696,7 +781,7 @@ fn a_phones_job_that_cant_be_done_is_refused_and_said() {
     t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);
     assert!(!t.app.sending.pressing("a"));
     // The PIN gone: phones may type no more.
-    t.app.handle(Event::WebPin(None), &t.conn);
+    t.app.handle(Event::Secrets(t.app.secrets_asked, Box::default()), &t.conn);
     t.app.handle(Event::WebFeed("a".into(), 1, serde_json::Value::Null), &t.conn);
     assert!(!t.app.web_sending());
     t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
@@ -780,8 +865,8 @@ fn what_phones_did_is_logged() {
 #[test]
 fn the_readers_answers_are_kept() {
     let Some(mut t) = Test::new(Prefs::default()) else { return };
-    t.app.handle(Event::Push(None), &t.conn);
-    t.app.handle(Event::MqttPassword(Some("secret".into())), &t.conn);
+    let secrets = Secrets { mqtt_password: Some("secret".into()), ..Secrets::default() };
+    t.app.handle(Event::Secrets(t.app.secrets_asked, Box::new(secrets)), &t.conn);
     assert_eq!(t.app.mqtt_password.as_deref(), Some("secret"));
     assert!(!t.app.window_state().keyring_locked);
     t.app.handle(Event::KeyringLocked(true), &t.conn);

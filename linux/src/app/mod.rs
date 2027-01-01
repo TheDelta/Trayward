@@ -85,10 +85,8 @@ enum Event {
     Hook(Box<HookMessage>),
     /// The week the summary is for (its Monday), and the week before it as counted.
     Week(i64, Box<alerts::Week>),
-    /// Away mode's push service, as read from the Secret Service.
-    Push(Option<Box<push::Config>>),
-    /// The MQTT broker's password, as read from the Secret Service.
-    MqttPassword(Option<String>),
+    /// What was read from the Secret Service, and for which reading (`App::secrets_asked`).
+    Secrets(u64, Box<Secrets>),
     /// Whether something Trayward keeps is in a locked keyring.
     KeyringLocked(bool),
     /// How the connection to the MQTT broker goes.
@@ -103,8 +101,6 @@ enum Event {
     Web(Box<web::companion::Report>),
     /// A live view's feed for the page: the session, the watch's number, the feed.
     WebFeed(String, u64, serde_json::Value),
-    /// The PIN phones send text with, as read from the Secret Service.
-    WebPin(Option<Box<web::send::Pin>>),
     /// A phone's job for a session's terminal, where to say what became of it, and by when it
     /// must start (the server stops waiting then).
     WebJob(Box<web::page::Job>, crate::send::Reply, Instant),
@@ -270,6 +266,12 @@ struct App {
     web_pin: Option<web::send::Pin>,
     /// Something Trayward keeps is in a locked keyring, as last seen.
     keyring_locked: bool,
+    /// How many times the secrets were asked for, and whether the last answer is still to come:
+    /// until then the push service may be another one, and pushes wait.
+    secrets_asked: u64,
+    secrets_pending: bool,
+    /// Pushes that wait for the push service.
+    held: Vec<news::Held>,
     /// What the activity log remembers between the companion's reports (the log itself is kept
     /// in `saved`).
     web_log: web::activity::Recorder,
@@ -291,6 +293,8 @@ struct App {
     archived: fn() -> Option<HashSet<String>>,
     /// Asks for a release newer than a version (the program asks GitHub; a test asks nobody).
     ask_update: fn(&str) -> Result<Option<Release>, String>,
+    /// Reads the saved settings, and whether it starts at login (a test reads nothing of the user's).
+    read_settings: fn() -> (Result<Prefs, String>, bool),
     /// Secrets are read from the desktop's keyring (the program; a test never touches the user's).
     keyring: bool,
     /// The session mailbox: its reader and what it read.
@@ -325,6 +329,7 @@ struct Parts {
     switch: Option<Way>,
     archived: fn() -> Option<HashSet<String>>,
     ask_update: fn(&str) -> Result<Option<Release>, String>,
+    read_settings: fn() -> (Result<Prefs, String>, bool),
     keyring: bool,
     mqtt: mqtt::Publisher,
     readers: Readers,
@@ -334,6 +339,17 @@ struct Parts {
     mail: files::Mail,
     own: files::Own,
     events: Sender<Event>,
+}
+
+/// What Trayward keeps in the Secret Service for what's switched on.
+#[derive(Default)]
+pub struct Secrets {
+    /// Away mode's push service.
+    push: Option<push::Config>,
+    /// The MQTT broker's password.
+    mqtt_password: Option<String>,
+    /// The PIN phones send text with.
+    pin: Option<web::send::Pin>,
 }
 
 /// The user dismissed the keyring's dialog: it isn't shown again until they ask (Unlock
@@ -399,7 +415,14 @@ struct SettingsFile {
     reading: bool,
     /// It's to be read (again): it changed.
     wanted: bool,
+    /// The settings window saved, and that isn't read yet: what may be shared may have changed.
+    unread: bool,
+    /// The last read failed: when it's tried again.
+    retry: Option<Instant>,
 }
+
+/// How long until settings that couldn't be read are read again.
+const SETTINGS_RETRY: Duration = Duration::from_secs(5);
 
 impl SettingsFile {
     /// Whether a read starts now: one is wanted, and nothing is under way.
@@ -462,6 +485,9 @@ impl App {
             web: parts.web,
             web_pin: None,
             keyring_locked: false,
+            secrets_asked: 0,
+            secrets_pending: false,
+            held: Vec::new(),
             web_log: Default::default(),
             sending: crate::send::Sending::default(),
             gpg_check: None,
@@ -471,6 +497,7 @@ impl App {
             monitor: None,
             archived: parts.archived,
             ask_update: parts.ask_update,
+            read_settings: parts.read_settings,
             keyring: parts.keyring,
             mail: parts.mail,
             own: parts.own,
@@ -543,14 +570,10 @@ impl App {
                 }
             }
             Event::Week(monday, week) => self.on_week(monday, &week, conn),
-            Event::Push(config) => self.push = config.map(|c| *c),
+            Event::Secrets(asked, secrets) => self.on_secrets(asked, *secrets),
             Event::KeyringLocked(locked) => {
                 self.changed |= self.keyring_locked != locked;
                 self.keyring_locked = locked;
-            }
-            Event::MqttPassword(password) => {
-                self.mqtt_password = password;
-                self.configure_mqtt();
             }
             Event::Codex(snap) => {
                 let before = std::mem::take(&mut self.codex.sessions);
@@ -580,12 +603,6 @@ impl App {
                 if let Some(web) = &mut self.web {
                     web.feed(&id, number, feed);
                 }
-            }
-            Event::WebPin(pin) => {
-                self.web_pin = pin.map(|p| *p);
-                self.idle.set(self.idle_wanted());
-                self.configure_web();
-                self.changed = true;
             }
             Event::WebJob(job, reply, deadline) => self.on_web_job(*job, reply, deadline, conn),
             Event::WebTyped(done) => {
@@ -672,6 +689,7 @@ impl App {
         self.summarize_week();
         self.keep_stats();
         self.warn_caches(conn);
+        self.retry_settings();
         self.send_away(None);
         self.look_live();
         self.say_refused(conn);
@@ -814,10 +832,15 @@ impl App {
     /// settings, Recheck), never on a reader's turn. A dialog the user dismissed isn't shown
     /// again for a settings change, only when `asked` (Recheck says so). What a feature that's
     /// off keeps isn't read. Not in the demo.
-    fn read_secrets(&self, asked: bool) {
-        if demo::active() || !self.keyring {
+    fn read_secrets(&mut self, asked: bool) {
+        if demo::active() {
             return;
         }
+        self.distrust_secrets();
+        if !self.keyring {
+            return;
+        }
+        let reading = self.secrets_asked;
         let p = &self.prefs;
         let (away, mqtt, pin, forge) = (p.away, p.mqtt, p.web_send, p.forge);
         let (events, poke) = (self.events.clone(), self.forges.poke.clone());
@@ -832,13 +855,37 @@ impl App {
                 }
             }
             let read = |on: bool, target: &str| if on { os::secret::read(target) } else { None };
-            let config = read(away, crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s));
-            let _ = events.send(Event::Push(config.map(Box::new)));
-            let _ = events.send(Event::MqttPassword(read(mqtt, crate::prefs::MQTT_SECRET)));
-            let pin = read(pin, crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p));
-            let _ = events.send(Event::WebPin(pin.map(Box::new)));
+            let secrets = Secrets {
+                push: read(away, crate::prefs::PUSH_SECRET).and_then(|s| push::Config::load(&s)),
+                mqtt_password: read(mqtt, crate::prefs::MQTT_SECRET),
+                pin: read(pin, crate::prefs::PIN_SECRET).and_then(|p| web::send::Pin::from_text(&p)),
+            };
+            let _ = events.send(Event::Secrets(reading, Box::new(secrets)));
             let _ = events.send(Event::KeyringLocked(os::secret::locked()));
         });
+    }
+
+    /// The secrets may have changed: pushes wait until they're read again, and a reading under way
+    /// says nothing any more.
+    fn distrust_secrets(&mut self) {
+        self.secrets_asked += 1;
+        self.secrets_pending = true;
+    }
+
+    /// The secrets as reading `asked` found them. One that a later reading overtook says nothing:
+    /// it would bring an older push service, password or PIN back.
+    fn on_secrets(&mut self, asked: u64, secrets: Secrets) {
+        if asked != self.secrets_asked {
+            return;
+        }
+        self.secrets_pending = false;
+        self.push = secrets.push;
+        self.mqtt_password = secrets.mqtt_password;
+        self.configure_mqtt();
+        self.web_pin = secrets.pin;
+        self.idle.set(self.idle_wanted());
+        self.configure_web();
+        self.push_held();
     }
 
     /// Whether the idle time is asked: for away mode, and for phones typing (keys go only after

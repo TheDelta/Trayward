@@ -5,7 +5,6 @@
 //! has been read up to their event, so the reply they carry is the one that came with it.
 //! How long the PC has been idle, the settings and sending are the app's.
 
-use crate::push::Config;
 use crate::sessions::Status;
 
 /// What a push is about. In this order: the Windows app keeps each kind's priority by it.
@@ -89,12 +88,17 @@ pub struct Settings {
 /// aren't `snoozed`, and nobody has used the PC for the settings' minutes. An idle time
 /// that can't be told (`None`) doesn't count as away.
 pub fn wanted(s: &Settings, kind: Kind, snoozed: bool, idle_secs: Option<u64>) -> bool {
+    allowed(s, kind, snoozed) && idle_secs.is_some_and(|i| i >= u64::from(s.minutes) * 60)
+}
+
+/// Whether pushes of `kind` may go at all now, by the settings and the snooze.
+fn allowed(s: &Settings, kind: Kind, snoozed: bool) -> bool {
     let of_kind = match kind {
         Kind::NeedsYou => true,
         Kind::Done => s.done,
         Kind::Cache => s.cache,
     };
-    s.on && of_kind && !snoozed && idle_secs.is_some_and(|i| i >= u64::from(s.minutes) * 60)
+    s.on && of_kind && !snoozed
 }
 
 /// The priority each kind of push goes with, per service that takes one (ntfy, Gotify); none:
@@ -134,14 +138,13 @@ impl Priorities {
 /// How long a push with a reply waits for its transcript to be read, at most (ms).
 pub const WAIT_MS: i64 = 10_000;
 
-/// A push that waits for its session's transcript to be read up to its event.
+/// A push that waits for its session's transcript to be read up to its event. Where it goes and
+/// whether the reply goes along is looked up when it's sent: the settings can change meanwhile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Push {
-    pub config: Config,
+    pub kind: Kind,
     /// The headline and the state's emoji.
     pub line: String,
-    /// The service's priority for its kind.
-    pub priority: Option<u8>,
     /// The session whose last reply goes along.
     pub session: String,
     /// A reading of the transcripts that started after this (unix ms) has read it.
@@ -162,11 +165,13 @@ impl Waiting {
     }
 
     /// The pushes to send now, taken out: those a reading that started at `read_ms` has
-    /// read, and any that waited [`WAIT_MS`] already (they take the reply as it is by then).
-    pub fn due(&mut self, read_ms: Option<i64>, now_ms: i64) -> Vec<Push> {
+    /// read, and any that waited [`WAIT_MS`] already (they take the reply as it is by then). Those
+    /// that the settings `s` or a snooze since rule out are dropped.
+    pub fn due(&mut self, read_ms: Option<i64>, now_ms: i64, s: &Settings, snoozed: bool) -> Vec<Push> {
         let late = now_ms - WAIT_MS;
         let (due, waiting) = std::mem::take(&mut self.0)
             .into_iter()
+            .filter(|p| allowed(s, p.kind, snoozed))
             .partition(|p| read_ms.is_some_and(|r| p.after_ms <= r) || p.after_ms <= late);
         self.0 = waiting;
         due
@@ -260,20 +265,27 @@ mod tests {
     #[test]
     fn a_push_waits_for_its_reply_a_while_at_most() {
         let push = |session: &str, after_ms: i64| Push {
-            config: Config::Webhook { address: "https://example.com/hook".into() },
+            kind: Kind::Done,
             line: format!("{session} is done ✅"),
-            priority: None,
             session: session.into(),
             after_ms,
         };
+        let s = Settings { on: true, minutes: 10, done: true, cache: true };
         let mut waiting = Waiting::default();
         waiting.add(push("a", 1_000));
         waiting.add(push("b", 5_000));
         // A reading that started before b's event read only a's.
-        assert_eq!(waiting.due(Some(2_000), 3_000), [push("a", 1_000)]);
-        assert!(waiting.due(None, 6_000).is_empty());
+        assert_eq!(waiting.due(Some(2_000), 3_000, &s, false), [push("a", 1_000)]);
+        assert!(waiting.due(None, 6_000, &s, false).is_empty());
         // No reading came: b goes after the wait, with the reply as it is.
-        assert_eq!(waiting.due(None, 5_000 + WAIT_MS), [push("b", 5_000)]);
+        assert_eq!(waiting.due(None, 5_000 + WAIT_MS, &s, false), [push("b", 5_000)]);
         assert!(waiting.is_empty());
+        // Switched off, this kind too, or snoozed while it waited: dropped, and not sent later.
+        for (now, snoozed) in [(Settings { on: false, ..s }, false), (Settings { done: false, ..s }, false), (s, true)]
+        {
+            waiting.add(push("c", 1_000));
+            assert!(waiting.due(None, 2_000, &now, snoozed).is_empty());
+            assert!(waiting.is_empty());
+        }
     }
 }
