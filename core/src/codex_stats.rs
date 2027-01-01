@@ -221,12 +221,15 @@ pub(crate) struct Reading {
     model: Option<String>,
     /// Whether a turn runs.
     pub(crate) turn: bool,
+    /// In a fork's file, its first line, until its own part starts.
+    fork: Option<Box<Value>>,
 }
 
 /// Whether a line can be of a kind that counts, without reading it as JSON: most of a file are
 /// outputs and pictures.
 fn counts(line: &str) -> bool {
-    const KINDS: [&str; 17] = [
+    const KINDS: [&str; 18] = [
+        "\"thread_settings_applied\"",
         "\"session_meta\"",
         "\"turn_context\"",
         "\"token_usage_record\"",
@@ -267,6 +270,10 @@ impl Stats {
         if foreign(&p["thread_id"]) {
             return;
         }
+        if p["type"] == "thread_settings_applied" {
+            self.codex_own(p);
+            return;
+        }
         match (v["type"].as_str().unwrap_or_default(), p["type"].as_str().unwrap_or_default()) {
             ("session_meta", _) => self.codex_meta(&v),
             ("turn_context", _) => {
@@ -304,6 +311,18 @@ impl Stats {
         }
     }
 
+    /// A fork's own settings come after what it copied of the session it's from, which is counted
+    /// there: what was read up to here isn't this one's. (Older files copy the steps without saying
+    /// whose they were.)
+    fn codex_own(&mut self, settings: &Value) {
+        let own = settings["thread_id"].as_str().is_some_and(|id| self.codex.id.as_deref() == Some(id));
+        if let Some(meta) = self.codex.fork.take_if(|_| own) {
+            *self = Stats::default();
+            self.codex_meta(&meta);
+            self.codex.fork = None;
+        }
+    }
+
     fn codex_meta(&mut self, v: &Value) {
         // A fork's file has the first line of the session it came from, too: after its own.
         if self.codex.id.is_some() {
@@ -313,6 +332,7 @@ impl Stats {
         let p = &v["payload"];
         self.codex.id = p["id"].as_str().map(str::to_string);
         self.codex.items = p["history_mode"] == "paginated";
+        self.codex.fork = p["forked_from_id"].is_string().then(|| Box::new(v.clone()));
         self.cwd = p["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
     }
 
@@ -692,6 +712,30 @@ mod tests {
         assert_eq!(s.calls[1].error.as_deref(), Some("Exit code 2 ↵ no rule"));
         assert_eq!(s.prompts[1].text, "…");
         assert_eq!(s.main_model().as_deref(), Some("GPT-5.5 Codex"));
+    }
+
+    /// A fork's file starts with what it copied of the session it's from: counted there.
+    #[test]
+    fn a_fork_counts_only_its_own() {
+        let prompt = |at: &str, text: &str| line(at, "event_msg", json!({"type": "user_message", "message": text}));
+        let settings = |id: &str| {
+            line(
+                "10:02:00",
+                "event_msg",
+                json!({"type": "thread_settings_applied", "thread_id": id, "thread_settings": {}}),
+            )
+        };
+        let meta = |id: &str, from: Value| {
+            line("10:00:00", "session_meta", json!({"id": id, "cwd": "/p", "forked_from_id": from}))
+        };
+        let copied = [meta("f", json!("a")), meta("a", Value::Null), settings("a"), prompt("10:01:00", "theirs")];
+        let own = [settings("f"), prompt("10:03:00", "mine"), settings("f")];
+        let s = read(&[&copied[..], &own[..]].concat());
+        let texts = |s: &Stats| s.prompts.len();
+        assert_eq!((texts(&s), s.first_prompt.as_deref(), s.cwd.as_deref()), (1, Some("mine"), Some("/p")));
+        // Not a fork: its settings change nothing.
+        let s = read(&[meta("f", Value::Null), prompt("10:01:00", "one"), settings("f"), prompt("10:03:00", "two")]);
+        assert_eq!(texts(&s), 2);
     }
 
     #[test]
