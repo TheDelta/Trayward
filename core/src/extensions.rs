@@ -503,7 +503,9 @@ fn read(dir: &Path, known: &mut HashMap<PathBuf, Known>) -> Snapshot {
         // What was picked for it, in a file of its own beside it.
         if let Some(e) = read.as_mut().ok().filter(|e| !e.options.is_empty()) {
             // One that can't be read now says nothing (and is written into, not over: `options`).
-            e.told = options::load(&options::path(dir, &e.id), &mut e.options).unwrap_or(None);
+            let stored = options::load(&options::path(dir, &e.id), &mut e.options).unwrap_or_default();
+            // One with a pick that isn't offered any more is written again, as if nothing was told.
+            e.told = stored.on.filter(|_| stored.current);
         }
         files.push(File { name, read });
     }

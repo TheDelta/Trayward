@@ -121,17 +121,31 @@ pub fn path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.options"))
 }
 
-/// Takes over what was picked before, as far as it's still offered; whether the program was told
-/// that the extension is switched on (none: nothing was written yet, or nothing that can be used).
+/// What an extension's options file says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Stored {
+    /// Whether the program was told that the extension is switched on (none: nothing was written
+    /// yet, or nothing that can be used).
+    pub on: Option<bool>,
+    /// It has the options as they stand: no value, and no option, that isn't offered any more.
+    pub current: bool,
+}
+
+/// Takes over what was picked before, as far as it's still offered.
 /// A file that is there and can't be read now (another program holds it) is an error: what's
 /// picked in it isn't known, so nothing may be written over it.
-pub(super) fn load(path: &Path, options: &mut [Setting]) -> std::io::Result<Option<bool>> {
+pub(super) fn load(path: &Path, options: &mut [Setting]) -> std::io::Result<Stored> {
     // A file, not a link elsewhere.
     let bytes = std::fs::symlink_metadata(path)
         .and_then(|m| if m.is_file() && m.len() <= MAX_BYTES { std::fs::read(path).map(Some) } else { Ok(None) });
     match bytes {
-        Ok(bytes) => Ok(bytes.and_then(|b| apply(&String::from_utf8_lossy(&b), options))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(bytes) => {
+            let text = bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let on = apply(&text, options);
+            let file = serde_json::from_str::<Json>(&text).unwrap_or_default();
+            Ok(Stored { on, current: file["options"] == Json::Object(picks(options)) })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored::default()),
         Err(e) => Err(e),
     }
 }
@@ -150,19 +164,18 @@ pub(crate) fn apply(text: &str, options: &mut [Setting]) -> Option<bool> {
     v["on"].as_bool()
 }
 
+/// Every option as it stands, as the file has them.
+fn picks(options: &[Setting]) -> Map<String, Json> {
+    let value = |o: &Setting| match &o.kind {
+        Kind::Switch(on) => json!(on),
+        Kind::Choice { value, .. } => json!(value),
+    };
+    options.iter().map(|o| (o.id.clone(), value(o))).collect()
+}
+
 /// The file for the program: whether its extension is switched on, and every option as it stands.
 fn text(id: &str, options: &[Setting], on: bool) -> String {
-    let picks: Map<String, Json> = options
-        .iter()
-        .map(|o| {
-            let value = match &o.kind {
-                Kind::Switch(on) => json!(on),
-                Kind::Choice { value, .. } => json!(value),
-            };
-            (o.id.clone(), value)
-        })
-        .collect();
-    let file = json!({ "version": VERSION, "id": id, "on": on, "options": picks });
+    let file = json!({ "version": VERSION, "id": id, "on": on, "options": picks(options) });
     format!("{file:#}\n")
 }
 
@@ -232,7 +245,7 @@ fn save_soon(path: PathBuf, new: Change) {
 /// Writes `change` into the file at `path`, over what it has.
 fn make(path: &Path, change: Change) -> std::io::Result<()> {
     let Change { id, mut options, picks, on } = change;
-    let told = load(path, &mut options)?;
+    let told = load(path, &mut options)?.on;
     for (option, pick) in picks {
         if let Some(o) = options.iter_mut().find(|o| o.id == option) {
             o.pick(&pick);
@@ -392,13 +405,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A pick that isn't offered any more goes from the program's file too, and doesn't come back.
+    #[test]
+    fn picks_no_longer_offered_are_written_out() {
+        let dir = folder("stale");
+        let listed = |file: &str| {
+            std::fs::write(dir.join("ci.json"), file).unwrap();
+            let mut snap = extensions::read(&dir, &mut std::collections::HashMap::new());
+            snap.tell(true, &["ci".into()]);
+            snap.extensions().next().unwrap().options.clone()
+        };
+        let gone = r#"{"version":1,"id":"ci","on":true,"options":{"runners":"gone","quiet":true,"old":true}}"#;
+        std::fs::write(path(&dir, "ci"), gone).unwrap();
+        assert!(matches!(&listed(FILE)[0].kind, Kind::Choice { value, .. } if value == "auto"));
+        written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{"runners":"auto","quiet":true}}));
+        let back = listed(&FILE.replace(r#"{"value":"none"}"#, r#"{"value":"gone"}"#));
+        assert!(matches!(&back[0].kind, Kind::Choice { value, .. } if value == "auto"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What another program holds for a moment isn't written over: what's picked in it would be lost.
     #[test]
     fn picks_that_cant_be_read_stay() {
         let dir = folder("held");
         let mut list = extensions::parse(FILE, 0).unwrap().options;
         let file = path(&dir, "ci");
-        assert_eq!(load(&file, &mut list).unwrap(), None, "nothing there yet");
+        assert_eq!(load(&file, &mut list).unwrap(), Stored::default(), "nothing there yet");
         std::fs::write(&file, r#"{"version":1,"id":"ci","on":true,"options":{"runners":"none","quiet":true}}"#)
             .unwrap();
         // Told that it's off, with the options as they stood before they were read: the picks stay.
