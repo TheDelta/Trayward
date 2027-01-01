@@ -795,6 +795,7 @@ pub const DE: Table = &[
     ("5-hour", "5 Stunden"),
     ("Off", "Aus"),
     ("Default", "Standard"),
+    ("Couldn't delete the kept statistics: {0}", "Die behaltenen Statistiken ließen sich nicht löschen: {0}"),
     ("Couldn't save {0}:\n{1}", "{0} konnte nicht gespeichert werden:\n{1}"),
     ("Mailbox", "Postfach"),
     ("Mail between Claude sessions in a shared folder", "Post zwischen Claude-Sitzungen in einem gemeinsamen Ordner"),

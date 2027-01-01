@@ -3092,7 +3092,7 @@ mod tests {
         // Switched off: not counted, and deleted.
         crate::keep::set_enabled(false);
         assert_eq!(overview(&roots, Period::Week.start(today, &|_| 0), now, &|_| 0, &HashSet::new()).sessions, 0);
-        crate::keep::delete_all();
+        crate::keep::delete_all().unwrap();
         assert!(!kept.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
