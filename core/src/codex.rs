@@ -389,6 +389,10 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
     let Ok(mut f) = std::fs::File::open(path) else { return p };
     let mut head = Vec::new();
     let _ = (&mut f).take(HEAD_BYTES.min(len)).read_to_end(&mut head);
+    // Long instructions are in the first line: it's read whole, as it says whose session it is.
+    if !head.contains(&b'\n') && f.seek(SeekFrom::Start(0)).is_ok() {
+        head = crate::codex_stats::first_line(&f);
+    }
     // The start: the session's id, folder and first prompt.
     for line in complete_lines(&head, false) {
         parse_line(&mut p, line, true);
@@ -1133,6 +1137,28 @@ mod tests {
         std::fs::write(day.join("rollout-h.jsonl"), format!("{meta}\n{limits}\n")).unwrap();
         let snap = Reader::default().read_with(&home, real_now(), |_| None);
         assert!(snap.sessions.is_empty() && snap.limits.is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Instructions longer than the start that's read: whose session it is counts all the same.
+    #[test]
+    fn reads_a_long_first_line_whole() {
+        let (home, day) = test_home("long-first");
+        let long = "x".repeat(HEAD_BYTES as usize + 5_000);
+        let meta = |id: &str, parent: &str| {
+            let text = format!(r#"{{"id":"{id}","cwd":"C:\\work\\shop"{parent},"base_instructions":"{long}"}}"#);
+            line("10:00:00", "session_meta", &text)
+        };
+        for filler in [1, 200_000] {
+            let rest = "{}\n".repeat(filler);
+            std::fs::write(day.join("rollout-s1.jsonl"), format!("{}\n{rest}", meta("s1", ""))).unwrap();
+            let helper = meta("h1", r#","parent_thread_id":"s1""#);
+            std::fs::write(day.join("rollout-h1.jsonl"), format!("{helper}\n{rest}")).unwrap();
+            let snap = Reader::default().read_with(&home, real_now(), |_| None);
+            let ids: Vec<&str> = snap.sessions.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, ["codex:s1"]);
+            assert_eq!(snap.sessions[0].cwd, "C:\\work\\shop");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

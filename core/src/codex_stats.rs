@@ -48,6 +48,8 @@ pub(crate) struct Head {
     kind: Option<String>,
     /// The name Codex gave it.
     name: Option<String>,
+    /// The line was there and could be read: it stays as it is.
+    whole: bool,
 }
 
 /// The session files, as last listed.
@@ -88,7 +90,9 @@ fn files_in(home: &Path) -> Vec<(String, PathBuf)> {
     let heads: HashMap<PathBuf, Head> = found
         .into_iter()
         .map(|path| {
-            let head = list.heads.remove(&path).unwrap_or_else(|| head_of(&path));
+            // Read while Codex still wrote it: again.
+            let known = list.heads.remove(&path).filter(|h| h.whole);
+            let head = known.unwrap_or_else(|| head_of(&path));
             (path, head)
         })
         .collect();
@@ -149,13 +153,18 @@ pub(crate) fn helper_name(path: &Path) -> (Option<String>, String) {
     (head.name, head.kind.unwrap_or_default())
 }
 
-fn head_of(path: &Path) -> Head {
+/// The first line of a session's file, with its end; up to [`FIRST_LINE`].
+pub(crate) fn first_line(f: impl Read) -> Vec<u8> {
     let mut line = Vec::new();
-    if let Ok(f) = std::fs::File::open(path) {
-        let _ = std::io::BufReader::new(f.take(FIRST_LINE)).read_until(b'\n', &mut line);
-    }
+    let _ = std::io::BufReader::new(f.take(FIRST_LINE)).read_until(b'\n', &mut line);
+    line
+}
+
+fn head_of(path: &Path) -> Head {
+    let line = std::fs::File::open(path).map(first_line).unwrap_or_default();
     let mut head = parse_head(&String::from_utf8_lossy(&line));
-    if head.id.is_empty() {
+    head.whole = !head.id.is_empty();
+    if !head.whole {
         // The file's name ends with the id: rollout-2026-12-31T10-00-00-<id>.jsonl.
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let parts: Vec<&str> = name.rsplitn(6, '-').take(5).collect();
@@ -181,6 +190,7 @@ pub(crate) fn parse_head(line: &str) -> Head {
         parent: text(&p["parent_thread_id"]).or_else(|| text(&spawn["parent_thread_id"])),
         kind,
         name: text(&spawn["agent_nickname"]),
+        whole: false,
     }
 }
 
@@ -829,6 +839,15 @@ mod tests {
             (Provider::of("codex:a"), Provider::of("copilot:a"), Provider::of("a")),
             (Provider::Codex, Provider::Copilot, Provider::Claude)
         );
+        // Listed while Codex still wrote its first line: read again until that says whose it is.
+        let early = day.join("rollout-early.jsonl");
+        for start in ["", r#"{"type":"session_me"#] {
+            std::fs::write(&early, start).unwrap();
+            assert_eq!(files_in(&dir).len(), 3);
+        }
+        write(&early, json!({"id": "e", "parent_thread_id": "a"}));
+        assert_eq!(files_in(&dir).len(), 2);
+        assert_eq!(helpers(&main), [guard, spawned, early]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
