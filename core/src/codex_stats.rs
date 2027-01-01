@@ -89,11 +89,12 @@ fn files_in(home: &Path) -> Vec<(String, PathBuf)> {
     let mut list = listing();
     let heads: HashMap<PathBuf, Head> = found
         .into_iter()
-        .map(|path| {
+        .filter_map(|path| {
             // One that Codex still wrote then is read again once the file changed.
             let known = list.heads.remove(&path).filter(|h| h.unfinished.is_none() || h.unfinished == stamp(&path));
-            let head = known.unwrap_or_else(|| head_of(&path));
-            (path, head)
+            // One that can't be read now (another program holds it) says nothing: looked at again.
+            let head = known.or_else(|| head_of(&path).ok())?;
+            Some((path, head))
         })
         .collect();
     let by_id: HashMap<&str, (&PathBuf, &Head)> = heads.iter().map(|(p, h)| (h.id.as_str(), (p, h))).collect();
@@ -154,10 +155,10 @@ pub(crate) fn helper_name(path: &Path) -> (Option<String>, String) {
 }
 
 /// The first line of a session's file, with its end; up to [`FIRST_LINE`].
-pub(crate) fn first_line(f: impl Read) -> Vec<u8> {
+pub(crate) fn first_line(f: impl Read) -> std::io::Result<Vec<u8>> {
     let mut line = Vec::new();
-    let _ = std::io::BufReader::new(f.take(FIRST_LINE)).read_until(b'\n', &mut line);
-    line
+    std::io::BufReader::new(f.take(FIRST_LINE)).read_until(b'\n', &mut line)?;
+    Ok(line)
 }
 
 /// A file's size and when it was written.
@@ -166,10 +167,10 @@ fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-fn head_of(path: &Path) -> Head {
+fn head_of(path: &Path) -> std::io::Result<Head> {
     // Before it's read: what's written meanwhile counts as a change.
     let now = stamp(path).unwrap_or((0, std::time::UNIX_EPOCH));
-    let line = std::fs::File::open(path).map(first_line).unwrap_or_default();
+    let line = std::fs::File::open(path).and_then(first_line)?;
     let mut head = parse_head(&String::from_utf8_lossy(&line));
     if head.id.is_empty() {
         head.unfinished = Some(now);
@@ -178,7 +179,7 @@ fn head_of(path: &Path) -> Head {
         let parts: Vec<&str> = name.rsplitn(6, '-').take(5).collect();
         head.id = parts.into_iter().rev().collect::<Vec<_>>().join("-");
     }
-    head
+    Ok(head)
 }
 
 pub(crate) fn parse_head(line: &str) -> Head {
@@ -857,6 +858,19 @@ mod tests {
         write(&early, json!({"id": "e", "parent_thread_id": "a"}));
         assert_eq!(files_in(&dir).len(), 2);
         assert_eq!(helpers(&main), [guard, spawned, early]);
+        // Held by another program when it's first seen, and unchanged since: read once it's free.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = day.join("rollout-held.jsonl");
+            write(&held, json!({"id": "h", "parent_thread_id": "a"}));
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+            assert_eq!(files_in(&dir).len(), 2);
+            assert!(!helpers(&main).contains(&held));
+            drop(lock);
+            assert_eq!(files_in(&dir).len(), 2);
+            assert!(helpers(&main).contains(&held));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

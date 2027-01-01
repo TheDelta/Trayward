@@ -268,7 +268,7 @@ impl Reader {
         // The subagents that asked for an approval, by their ids: their own files say how it went.
         let mut agents: HashMap<String, Parsed> = HashMap::new();
         for (path, len, mtime) in files {
-            let parsed = self.parsed(&path, len, mtime);
+            let Some(parsed) = self.parsed(&path, len, mtime) else { continue };
             if let Some((at, limits, plan)) = &parsed.limits {
                 if snap.limits.is_none_or(|l| l.at < *at) {
                     snap.limits = Some(Limits { at: *at, ..*limits });
@@ -303,14 +303,15 @@ impl Reader {
 
 impl Reader {
     /// What the session file `path` says (`len` long, changed at `mtime`): read again only when
-    /// it changed.
-    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Parsed {
+    /// it changed. One that can't be read now (another program holds it) says what it said before,
+    /// if anything, and is read again the next time.
+    fn parsed(&mut self, path: &Path, len: u64, mtime: i64) -> Option<Parsed> {
         let before = self.cache.get(path);
         if let Some((_, _, p)) = before.filter(|(l, m, _)| *l == len && *m == mtime) {
-            return p.clone();
+            return Some(p.clone());
         }
         let first = before.is_none();
-        let mut p = parse_file(path, len);
+        let Ok(mut p) = parse_file(path, len) else { return before.map(|(_, _, p)| p.clone()) };
         if let Some((_, _, before)) = before.filter(|(l, _, _)| *l <= len) {
             p = p.or(before);
         }
@@ -323,7 +324,7 @@ impl Reader {
             p.reviewed = p.reviewed.or(far.reviewed);
         }
         self.cache.insert(path.to_path_buf(), (len, mtime, p.clone()));
-        p
+        Some(p)
     }
 
     /// Whether no process has the session file `path` (changed at `mtime`) open any more.
@@ -384,14 +385,14 @@ fn day_files(day: &Path, since: i64, out: &mut Vec<(PathBuf, u64, i64)>) {
     }
 }
 
-fn parse_file(path: &Path, len: u64) -> Parsed {
+fn parse_file(path: &Path, len: u64) -> std::io::Result<Parsed> {
     let mut p = Parsed::default();
-    let Ok(mut f) = std::fs::File::open(path) else { return p };
+    let mut f = std::fs::File::open(path)?;
     let mut head = Vec::new();
-    let _ = (&mut f).take(HEAD_BYTES.min(len)).read_to_end(&mut head);
+    (&mut f).take(HEAD_BYTES.min(len)).read_to_end(&mut head)?;
     // Long instructions are in the first line: it's read whole, as it says whose session it is.
     if !head.contains(&b'\n') && f.seek(SeekFrom::Start(0)).is_ok() {
-        head = crate::codex_stats::first_line(&f);
+        head = crate::codex_stats::first_line(&f)?;
     }
     // The start: the session's id, folder and first prompt.
     for line in complete_lines(&head, false) {
@@ -421,7 +422,7 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
             parse_line(&mut p, line, false);
         }
     }
-    p
+    Ok(p)
 }
 
 /// The bytes of `f` from `start` to `end`.
@@ -1162,6 +1163,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Held by another program when it's first seen: no session of its own, and read once it's free.
+    #[cfg(windows)]
+    #[test]
+    fn reads_a_held_file_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (home, day) = test_home("held");
+        let path = day.join("rollout-s1.jsonl");
+        std::fs::write(&path, line("10:00:00", "session_meta", r#"{"id":"s1","cwd":"C:\\work\\shop"}"#) + "\n")
+            .unwrap();
+        let mut reader = Reader::default();
+        let mut ids = || -> Vec<String> {
+            reader.read_with(&home, real_now(), |_| None).sessions.into_iter().map(|s| s.id).collect()
+        };
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(ids().is_empty());
+        drop(lock);
+        assert_eq!(ids(), ["codex:s1"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// Long lines (pictures) between the turn's start and the end, and at the end.
     #[test]
     fn finds_a_turn_behind_long_lines() {
@@ -1288,7 +1309,7 @@ mod tests {
             [META.to_string(), instructions, prompt("Refactor the API"), prompt("And the docs")].join("\n") + "\n";
         assert!(text.len() as u64 > HEAD_BYTES);
         std::fs::write(&path, &text).unwrap();
-        let p = parse_file(&path, text.len() as u64);
+        let p = parse_file(&path, text.len() as u64).unwrap();
         assert_eq!(p.title.as_deref(), Some("Refactor the API"));
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -1312,7 +1333,7 @@ mod tests {
         assert!(text.len() as u64 > HEAD_BYTES);
         let path = home.join("rollout.jsonl");
         std::fs::write(&path, &text).unwrap();
-        let p = parse_file(&path, text.len() as u64);
+        let p = parse_file(&path, text.len() as u64).unwrap();
         assert!(p.last_reply.is_some() && p.last_reply > p.last_prompt);
         let _ = std::fs::remove_dir_all(&home);
     }
