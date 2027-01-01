@@ -543,6 +543,7 @@ of its own.
   With **Merge and pull requests** switched on, it also starts `glab` and `gh`, which
   ask your GitLab and GitHub about the sessions' branches and your own requests. With
   Copilot's **monthly limit** switched on, it starts `gh` to ask GitHub for it. With
+  **Current Codex limits** on, it starts `codex` to ask OpenAI for them. With
   **Away mode** on, it sends "shop needs you" or "shop is done" to the push service you
   set up, and nothing else (with **Include the last reply** on, also the agent's last reply). With **MQTT** on, it sends limits, session names and states
   to your broker.
@@ -591,7 +592,8 @@ of its own.
   drive or in WSL), your browser (for a link you click), your text editor (for the log), `wsl.exe` (to list running
   distributions and, for a session in WSL you switch to, send text or answer from your phone, to
   find its terminal), `glab` and `gh` (if you switch merge requests on; `gh` also for
-  Copilot's monthly limit), `codex` (if you switch its current limits on) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
+  Copilot's monthly limit), `codex` (if you switch its current limits on), the Trayward that starts with Windows (if you
+  switch to it from another copy) and, for the GPG timer, `git`, `gpg`, `gpgconf` and
   `gpg-connect-agent`.
 
 **On Linux** (experimental) the same goes, but for:

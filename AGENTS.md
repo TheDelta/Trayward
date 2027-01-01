@@ -20,7 +20,9 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
 - **One native exe.** On Windows 11, the main platform: the `windows` crate,
   its companions `windows-core` and `windows-numerics`, serde and serde_json, `schannel` (TLS for MQTT and the web companion) and `pulldown-cmark` (Markdown in the live view) and `qrcodegen` (the web companion's pairing QR code); no runtime, no installer, no other process running alongside (the exe starts itself for a
   moment where a second process is the only safe way: the hook mode, looking at a terminal,
-  `terminal.rs`, and swapping itself for an update, `updater.rs`). The one other program it
+  `terminal.rs`, and swapping itself for an update, `updater.rs`).
+  Asked to, it ends and starts the copy of Trayward that starts with Windows in its place (the Run
+  entry's file, if it's named `trayward….exe`: `settings::installed_copy`, `app/procs.rs`). The one other program it
   starts and keeps running is its own add-on `trayward-ci`, once the user switches that on
   (`ci_addon.rs`): only the file of that name next to the exe, only as its own version's release signed
   it, and it ends with Trayward. On Linux the core uses the system's own TLS the same way: `openssl` (the
