@@ -1,6 +1,7 @@
 //! Tests of what the app does with its events, on a bus of their own (`test_bus.rs`).
 
 use super::*;
+use crate::prefs::TopBar;
 use crate::test_bus::{Bus, Calls, Dir, Service, notifications, wait};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -137,6 +138,13 @@ fn change(number: u64, state: forge::State, checks: Option<Checks>) -> Change {
 /// A push service nobody has: its address leads nowhere, whatever sent there.
 fn service(topic: &str) -> Option<push::Config> {
     push::Config::from_address(&format!("https://ntfy.example.invalid/{topic}"))
+}
+
+/// What Codex reports of its limits now.
+fn codex_says(weekly: f64, resets_at: i64) -> codex::Snapshot {
+    let weekly = Some(usage::Limit { used: weekly, resets_at: Some(resets_at) });
+    let limits = codex::Limits { five_hour: None, weekly, at: now() };
+    codex::Snapshot { limits: Some(limits), plan: Some("Plus".into()), ..Default::default() }
 }
 
 fn other(id: &str, status: Status) -> codex::Session {
@@ -1078,7 +1086,7 @@ fn a_snooze_holds_back_and_ends() {
     t.app.act(Action::Resume);
     assert_eq!(t.app.snoozed(), None);
     t.app.announce_freed(&t.conn);
-    assert!(t.shown(1).iter().any(|s| s.contains("The 5-hour limit is free again")));
+    assert!(t.shown(1).iter().any(|s| s.contains("Claude's 5-hour limit is free again")));
     // One that ran out is forgotten.
     t.app.saved.snoozed_until = Some(now() - 1);
     t.app.end_snooze();
@@ -1134,13 +1142,13 @@ fn shows_and_plays_what_the_settings_say() {
         fable: Some(usage::ModelLimit { limit: limit(5.0, 86_400), share: None }),
         ..Usage::default()
     });
-    let (shown, simulated) = t.app.shown_usage();
+    let (shown, simulated) = t.app.shown_usage(Provider::Claude);
     assert!(simulated && shown.fable.is_none() && shown.five_hour.is_some());
     // Nearly used up: the top bar counts down instead of saying 97%.
     let label = t.app.view().label;
     assert!(!label.contains("97%") && label.contains('d'), "{label}");
     // An even week: a seventh a day, whatever was used.
-    let plan = t.app.week_plan(now()).unwrap();
+    let plan = t.app.week_plan(Provider::Claude, now()).unwrap();
     assert!(plan.days.iter().skip(1).take(5).all(|d| (d.budget - 100.0 / 7.0).abs() < 1.0), "{plan:?}");
     // "Free again" switched off: nothing told, nothing kept for later.
     t.app.saved.usage = Some(Usage { five_hour: Some(limit(95.0, -5)), ..Usage::default() });
@@ -1206,4 +1214,130 @@ fn several_sessions_at_once_are_one_bubble() {
     };
     t.app.tell(&t.conn, vec![news("needs", Status::NeedsInput), news("done", Status::Done)]);
     assert_eq!(t.app.popup, (1, Some(Action::Open("needs".into()))));
+}
+
+/// Codex's limits are kept, warned about and told free again by its own settings, whatever
+/// Claude's are.
+#[test]
+fn the_limits_of_codex_go_by_its_own_settings() {
+    let prefs = Prefs {
+        warn_weekly: 0,
+        notify_free: false,
+        codex_warn_weekly: 70,
+        codex_daily_budget: forecast::Budget::Even,
+        codex_simulate_five_hour: true,
+        codex_ask: true,
+        ..Prefs::default()
+    };
+    let Some(mut t) = Test::new(prefs) else { return };
+    let reset = now() + 2 * 86_400;
+    t.app.handle(Event::Codex(Box::new(codex_says(90.0, reset))), &t.conn);
+    assert_eq!(t.app.saved.codex_limits.latest().map(|l| l.used), Some(90.0), "its reading is kept");
+    assert!(t.app.saved.history.is_empty(), "and isn't Claude's");
+    t.app.tick(&t.conn);
+    let shown = t.shown(1);
+    assert!(shown.iter().any(|s| s.contains("Codex's weekly limit at 90 %")), "{shown:?}");
+    assert!(t.app.saved.warned.iter().all(|(key, _)| key.starts_with("codex-")), "{:?}", t.app.saved.warned);
+    // Its week split as set for it; a simulated 5-hour limit.
+    let plan = t.app.week_plan(Provider::Codex, now()).unwrap();
+    assert!((plan.days[1].budget - 100.0 / 7.0).abs() < 1.0, "{plan:?}");
+    assert!(t.app.codex_limits().is_some_and(|(l, simulated)| simulated && l.five_hour.is_some()));
+    assert!(t.app.week_plan(Provider::Claude, now()).is_none());
+    // Claude's own, nearly used up: neither warned about nor told free again, as it's set.
+    let limit = |used, resets_at| usage::Limit { used, resets_at: Some(resets_at) };
+    t.app.saved.usage = Some(Usage { weekly: Some(limit(99.0, now() - 5)), ..Usage::default() });
+    // Codex's week ended, and its next report says so: told before the old numbers go.
+    let had = t.shown(0).len();
+    t.app.codex.limits = codex_says(99.0, now() - 5).limits;
+    t.app.handle(Event::Codex(Box::new(codex_says(1.0, now() + forecast::WEEK))), &t.conn);
+    let shown = t.shown(had + 1);
+    assert!(shown.len() == had + 1 && shown[had].contains("Codex's weekly limit is free again"), "{shown:?}");
+    assert!(shown[had].contains("Codex is ready"), "{}", shown[had]);
+    assert!(t.app.readers.codex_ask.now.load(Ordering::Relaxed), "then it's asked anew");
+}
+
+/// Claude Code switched off: nothing is asked of Anthropic, nothing of it shows or is told, and
+/// Codex's limits take its place; on again, it's asked at once.
+#[test]
+fn claude_code_can_be_switched_off() {
+    trayward_core::i18n::set(trayward_core::i18n::Choice::English);
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    let limit = |used, left| Some(usage::Limit { used, resets_at: Some(now() + left) });
+    let u = Usage { five_hour: limit(20.0, 3600), weekly: limit(30.0, 86_400), fable: None };
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::Asked(Some("Max".into()))), &t.conn);
+    t.app.handle(Event::Codex(Box::new(codex_says(41.0, now() + 3 * 86_400))), &t.conn);
+    t.hook("a", "UserPromptSubmit", None);
+    assert_eq!(t.app.view().label, "20% 30%");
+    t.collector.try_iter().count();
+
+    let off = Prefs { claude: false, ..Prefs::default() };
+    t.app.apply_prefs(off.clone());
+    assert!(t.collector.try_iter().last().is_some_and(|r| !r.claude && r.force));
+    t.app.next_fetch = os::steady();
+    t.app.tick(&t.conn);
+    assert!(!t.app.fetching, "nothing asked");
+    // What was still under way says nothing any more: an answer, a pass over the sessions, a hook.
+    t.app.handle(Event::Fetched(Ok(u), refresh::Plan::NotAsked), &t.conn);
+    t.hook("a", "Notification", Some("permission_prompt"));
+    assert!(t.app.saved.usage.is_none() && t.app.saved.sessions.iter().next().is_none());
+    assert!(t.shown(0).is_empty(), "{:?}", t.shown(0));
+    let view = t.app.view();
+    assert_eq!((view.label.as_str(), view.bars), ("41%", [None, Some(41.0)]));
+    let text = format!("{:?}{:?}", view.menu, view.tooltip);
+    assert!(text.contains("Codex weekly") && !text.contains("5-hour: ") && !text.contains("Claude"), "{text}");
+    let status = t.app.web_status();
+    assert_eq!(status.limits.iter().map(|l| l.provider).collect::<Vec<_>>(), [Provider::Codex]);
+    assert!(status.updated_at.is_some() && status.error.is_none());
+    assert_eq!(t.app.mqtt_report().claude_plan, None);
+    // Codex off too: nothing but a placeholder, and nothing breaks.
+    t.app.apply_prefs(Prefs { codex: false, ..off });
+    let view = t.app.view();
+    assert_eq!((view.label.as_str(), view.bars), ("–", [None, None]));
+    assert!(t.app.web_status().limits.is_empty());
+
+    t.app.next_fetch = os::steady() + Duration::from_secs(600);
+    t.app.apply_prefs(Prefs::default());
+    assert!(t.app.next_fetch <= os::steady(), "asked at once");
+    assert!(t.collector.try_iter().last().is_some_and(|r| r.claude));
+    // What its first pass finds isn't news.
+    let snap = collector::Snapshot { listed_at_ms: os::now_ms(), ..Default::default() };
+    t.app.handle(Event::Snapshot(Box::new(snap)), &t.conn);
+    assert!(t.app.sessions_read);
+}
+
+/// Refused just as Claude Code was switched off: on again, it's still not asked before the time the
+/// server said.
+#[test]
+fn switched_on_again_waits_as_long_as_the_server_asked() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.fetching = true;
+    t.app.apply_prefs(Prefs { claude: false, ..Prefs::default() });
+    let refused = Err(FetchError::RateLimited(Some(900)));
+    t.app.handle(Event::Fetched(refused, refresh::Plan::Asked(None)), &t.conn);
+    assert!(t.app.problem.is_none() && !t.app.fetching, "nothing of it shows");
+    t.app.apply_prefs(Prefs::default());
+    assert!(t.app.next_fetch > os::steady() + Duration::from_secs(880));
+    t.app.tick(&t.conn);
+    assert!(!t.app.fetching, "not asked yet");
+}
+
+#[test]
+fn the_top_bar_shows_the_agents_picked() {
+    let Some(mut t) = Test::new(Prefs { top_bar: TopBar::All, ..Prefs::default() }) else { return };
+    let names = |t: &Test| t.app.top_bar().iter().map(|top| top.name).collect::<Vec<_>>();
+    assert!(names(&t).is_empty(), "nothing read yet");
+    t.app.handle(Event::Codex(Box::new(codex_says(97.0, now() + 3 * 86_400))), &t.conn);
+    assert_eq!(names(&t), ["Codex"]);
+    t.app.prefs.top_bar = TopBar::Claude;
+    assert_eq!(names(&t), ["Codex"], "the one that has limits");
+    // Nearly used up: it counts down, as Claude's does.
+    let label = t.app.view().label;
+    assert!(!label.contains('%') && label.contains('d'), "{label}");
+    let weekly = Some(usage::Limit { used: 30.0, resets_at: Some(now() + 86_400) });
+    t.app.saved.usage = Some(Usage { weekly, ..Usage::default() });
+    assert_eq!(names(&t), ["Claude"]);
+    t.app.prefs.top_bar = TopBar::Codex;
+    assert_eq!(names(&t), ["Codex"]);
+    t.app.prefs.top_bar = TopBar::All;
+    assert_eq!(names(&t), ["Claude", "Codex"]);
 }

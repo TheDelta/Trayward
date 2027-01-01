@@ -37,13 +37,14 @@ pub fn claude_limits(u: &Usage, simulated: bool, read: bool, plan: Option<String
     Limits { provider: Provider::Claude, plan, at: None, rows }
 }
 
-/// Codex's limits (`plan`: "Plus").
-pub fn codex_limits(plan: Option<&str>, l: &codex::Limits, now: i64) -> Limits {
+/// Codex's limits (`plan`: "Plus"), with the 5-hour one as shown (`simulated` or its own).
+pub fn codex_limits(plan: Option<&str>, l: &codex::Limits, simulated: bool, now: i64) -> Limits {
+    let five = if simulated { t("5-hour (simulated)") } else { t("5-hour") };
     Limits {
         provider: Provider::Codex,
         plan: plan.map(|p| format!("ChatGPT {p}")),
         at: Some(l.at),
-        rows: vec![row(t("Weekly"), l.weekly, now), row(t("5-hour"), l.five_hour, now)],
+        rows: vec![row(t("Weekly"), l.weekly, now), LimitRow { simulated, ..row(five, l.five_hour, now) }],
     }
 }
 
@@ -134,8 +135,12 @@ mod tests {
             (sim.rows[1].label.as_str(), sim.rows[1].simulated, sim.rows[1].used),
             ("5-hour (simulated)", true, Some(0.0))
         );
-        let codex =
-            codex_limits(Some("Plus"), &codex::Limits { weekly: Some(week), five_hour: None, at: NOW - 60 }, NOW);
+        let codex = codex_limits(
+            Some("Plus"),
+            &codex::Limits { weekly: Some(week), five_hour: None, at: NOW - 60 },
+            false,
+            NOW,
+        );
         assert_eq!((codex.plan.as_deref(), codex.at, codex.rows.len()), (Some("ChatGPT Plus"), Some(NOW - 60), 2));
         let quota = copilot::Quota {
             kind: copilot::Kind::Premium,

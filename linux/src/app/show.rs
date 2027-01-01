@@ -2,8 +2,8 @@
 //! extension's flyout, and how things stand for the settings window.
 
 use super::{
-    App, Flyout, HashMap, Provider, Row, Status, Usage, View, alerts, codex, copilot, flyout, forecast, forge, now, os,
-    sessions, state, status, t, timefmt, tracking, update, usage, view,
+    App, Flyout, HashMap, Provider, Row, Status, Usage, View, alerts, codex, copilot, flyout, forecast, forge, limits,
+    now, os, sessions, state, status, t, timefmt, tracking, update, usage, view,
 };
 use trayward_core::tracking::codex::Hint;
 
@@ -49,7 +49,8 @@ impl App {
             if self.prefs.forge { self.forges.last.mine.iter().map(view::Change::of).collect() } else { Vec::new() };
         let others = self.other_limits();
         let extensions = self.extensions_shown();
-        let (usage, simulated) = self.shown_usage();
+        let (usage, simulated) = self.shown_usage(Provider::Claude);
+        let top = self.top_bar();
         let mut view = view::build(&view::State {
             usage: self.saved.usage.is_some().then_some(&usage),
             problem: self.problem.as_ref().map(ToString::to_string),
@@ -57,7 +58,7 @@ impl App {
             now: now(),
             notifications: self.prefs.notifications,
             autostart: self.autostart,
-            hooks: self.tracking.map(|s| s == tracking::State::On),
+            hooks: self.tracking.filter(|_| self.prefs.claude).map(|s| s == tracking::State::On),
             windows: self.windows.is_some(),
             others: &others,
             pairing: self.web.as_ref().is_some_and(crate::web::Web::listening),
@@ -69,7 +70,8 @@ impl App {
             update: self.shown_update().map(|u| (u, self.new_update().is_none())),
             snoozed_until: self.snoozed(),
             simulated,
-            countdowns: alerts::countdowns([usage.five_hour, usage.weekly], self.prefs.countdown_at, now()),
+            top: &top,
+            off: !limits::AGENTS.iter().any(|who| self.prefs.reads(*who)),
         });
         view.flyout = self.flyout(at);
         view
@@ -120,8 +122,7 @@ impl App {
             busy: self.fetching,
             error: status.error,
             limits: &status.limits,
-            others: &self.other_limits(),
-            week: self.week_plan(at / 1000),
+            weeks: limits::AGENTS.iter().filter_map(|&w| Some((w, self.week_plan(w, at / 1000)?))).collect(),
             sessions: &rows,
             mine: if self.prefs.forge { &self.forges.last.mine } else { &[] },
             mailbox: self.mailbox_shown(),
@@ -135,20 +136,56 @@ impl App {
         })
     }
 
-    /// The usage as it's shown: Fable's limit as set, a simulated 5-hour limit where that's switched
-    /// on. Also says whether it's simulated.
-    pub(super) fn shown_usage(&self) -> (Usage, bool) {
-        let p = &self.prefs;
-        forecast::shown_usage(self.saved.usage, &self.saved.history, p.fable, p.simulate_five_hour, now())
+    /// `who`'s limits as last read, while it's switched on: Claude's as Anthropic said, Codex's as it
+    /// reported them.
+    pub(super) fn limits_read(&self, who: Provider) -> Option<Usage> {
+        match who {
+            Provider::Claude => self.saved.usage,
+            Provider::Codex => self.codex.limits.map(|l| l.usage()),
+            Provider::Copilot => None,
+        }
+        .filter(|_| self.prefs.reads(who))
     }
 
-    /// The weekly limit split into its days as the settings say, when its reset is known.
-    pub(super) fn week_plan(&self, now: i64) -> Option<forecast::Plan> {
-        let weekly = self.saved.usage?.weekly?;
-        let reset = weekly.resets_at.filter(|r| *r > now)?;
-        let used = weekly.used_at(now);
-        let split = self.prefs.split();
-        Some(forecast::plan_with(&self.saved.history, used, reset, now, split, &timefmt::utc_offset))
+    /// The readings kept of `who`'s weekly limit.
+    pub(super) fn readings(&self, who: Provider) -> &[forecast::Sample] {
+        match who {
+            Provider::Claude => &self.saved.history,
+            Provider::Codex => &self.saved.codex_limits.history,
+            Provider::Copilot => &[],
+        }
+    }
+
+    /// `who`'s usage as it's shown: Fable's limit as set, a simulated 5-hour limit where that's
+    /// switched on. Also says whether it's simulated.
+    pub(super) fn shown_usage(&self, who: Provider) -> (Usage, bool) {
+        let simulate = self.prefs.limits(who).simulate_five_hour;
+        forecast::shown_usage(self.limits_read(who), self.readings(who), self.prefs.fable, simulate, now())
+    }
+
+    /// `who`'s weekly limit split into its days as its settings say, when its reset is known.
+    pub(super) fn week_plan(&self, who: Provider, now: i64) -> Option<forecast::Plan> {
+        let weekly = self.limits_read(who)?.weekly;
+        limits::week_plan(self.readings(who), weekly, &self.prefs.limits(who), now, &timefmt::utc_offset)
+    }
+
+    /// Whose limits the icon and the label next to it show, the icon's first: as the settings say,
+    /// or the first agent's that has any.
+    pub(super) fn top_bar(&self) -> Vec<view::Top> {
+        let mut there: Vec<Provider> = limits::AGENTS.to_vec();
+        there.retain(|who| self.limits_read(*who).is_some());
+        let mut shown = there.clone();
+        shown.retain(|who| self.prefs.top_bar.wants(*who));
+        if shown.is_empty() {
+            there.truncate(1);
+            shown = there;
+        }
+        let top = |who: Provider| {
+            let (usage, _) = self.shown_usage(who);
+            let countdowns = alerts::countdowns([usage.five_hour, usage.weekly], self.prefs.countdown_at, now());
+            view::Top { name: who.short_name(), usage, countdowns }
+        };
+        shown.into_iter().map(top).collect()
     }
 
     /// Whether a click on a session switches to it.
@@ -220,12 +257,14 @@ impl App {
     /// Claude Code's sessions the menu shows (archived ones in VS Code left out if so set).
     pub(super) fn shown(&self) -> impl Iterator<Item = &sessions::Session> {
         let sessions = &self.saved.sessions;
-        sessions.iter().filter(|s| sessions.shows(s, self.prefs.hide_archived))
+        sessions.iter().filter(|s| self.prefs.claude && sessions.shows(s, self.prefs.hide_archived))
     }
 
-    /// Codex's limits while they're shown.
-    pub(super) fn codex_limits(&self) -> Option<codex::Limits> {
-        self.codex.limits.filter(|_| self.prefs.codex)
+    /// Codex's limits while they're shown, and whether the 5-hour one is simulated.
+    pub(super) fn codex_limits(&self) -> Option<(codex::Limits, bool)> {
+        let l = self.codex.limits.filter(|_| self.prefs.codex)?;
+        let (u, simulated) = self.shown_usage(Provider::Codex);
+        Some((codex::Limits { five_hour: u.five_hour, ..l }, simulated))
     }
 
     /// Copilot's monthly limit while it's shown.
@@ -236,8 +275,9 @@ impl App {
     /// The other agents' limits as the menu lists them.
     pub(super) fn other_limits(&self) -> Vec<(String, usage::Limit)> {
         let mut out = Vec::new();
-        if let Some(l) = self.codex_limits() {
-            out.extend(l.five_hour.map(|f| (t("Codex 5-hour").to_string(), f)));
+        if let Some((l, simulated)) = self.codex_limits() {
+            let five = if simulated { t("Codex 5-hour (simulated)") } else { t("Codex 5-hour") };
+            out.extend(l.five_hour.map(|f| (five.to_string(), f)));
             out.extend(l.weekly.map(|w| (t("Codex weekly").to_string(), w)));
         }
         out.extend(self.copilot_shown().map(|q| (t("Copilot monthly").to_string(), q.limit)));

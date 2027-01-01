@@ -6,54 +6,46 @@ use super::status::{
     forge_status, gpg_status, host_rows, host_status, monitor_fit, position_fit, tone_color, tool_status,
 };
 use super::{
-    Action, CARD_H, Form, GAP, HEIGHT, Model, NAV_W, PAD, PAGES, Select, Status, Tone, WIDTH, page, page_shown,
+    Action, CARD_H, Form, GAP, Model, NAV_W, PAD, PAGES, Select, Status, Tone, WIDTH, page, page_shown, view_h,
 };
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
 use crate::push::Service;
+use crate::settings::Prefs;
 use crate::settings::{self, Bars, Taskbars};
 use crate::sound::Kind;
 use crate::theme;
 use crate::tracking::{self, codex::Hooks};
 use windows::core::Result;
 
-/// How many hosts the page of GitLab and GitHub lists: as many as fit on its card.
-const HOST_ROWS: usize = 3;
-
-const DISPLAY_CARD_H: f32 = 52.0;
-/// Cards on the page with the most of them (Limits): eight. 56 with seven (the
-/// "Weekly bar" card is there to try its two styles).
-const COMPACT_CARD_H: f32 = 49.0;
-/// The Extensions page's cards: ten of them.
-const EXTENSION_CARD_H: f32 = 37.0;
-/// The Providers page's cards: up to seven.
-const PROVIDERS_CARD_H: f32 = 56.0;
-/// The About page's cards: six of them, and the note below.
-const ABOUT_CARD_H: f32 = 52.0;
-/// The Taskbar page's cards: six of them, and the displays below.
-const TASKBAR_CARD_H: f32 = 48.0;
-
 /// The Notifications page's snooze buttons: label and minutes (0: until 8:00).
 const SNOOZE: [(&str, i64); 4] = [("30m", 30), ("1h", 60), ("2h", 120), ("Until 8:00", 0)];
-
-/// The Notifications page's cards: up to seven.
-const NOTIFY_CARD_H: f32 = 56.0;
-
-/// The Away page's cards: two of them above the push service, three under it, and its note.
-const AWAY_CARD_H: f32 = 56.0;
-/// The same with the push service's priorities (ntfy's, Gotify's): a card more.
-const PRIORITY_AWAY_CARD_H: f32 = 48.0;
 
 /// Who made Trayward, and where.
 const AUTHOR: &str = "Alex 'Delta' Diller";
 const AUTHOR_URL: &str = "https://github.com/TheDelta";
 
-/// Lays out the window (and draws it, with a canvas), with `form` open on its
-/// page. Returns the clickable areas and the text fields.
+/// A page as it opens: at its top.
+#[cfg(test)]
 pub(super) fn render<'a>(
     c: Option<&'a Canvas<'a>>,
     m: &Model,
     page: usize,
+    hover: Option<usize>,
+    form: Option<Form>,
+    select: Option<Select>,
+    mouse: Option<(f32, f32)>,
+) -> Result<Drawn> {
+    render_at(c, m, (page, 0.0), hover, form, select, mouse)
+}
+
+/// Lays out the window (and draws it, with a canvas), with `form` open on its
+/// page. Returns the clickable areas and the text fields.
+/// `scroll`: how far the page is scrolled; the sidebar stays.
+pub(super) fn render_at<'a>(
+    c: Option<&'a Canvas<'a>>,
+    m: &Model,
+    (page, scroll): (usize, f32),
     hover: Option<usize>,
     form: Option<Form>,
     select: Option<Select>,
@@ -80,6 +72,8 @@ pub(super) fn render<'a>(
         popup: None,
         budget_tip: None,
         card: None,
+        scroll,
+        bottom: 0.0,
     };
 
     // The first start's welcome: a page of its own, without the sidebar.
@@ -102,7 +96,7 @@ pub(super) fn render<'a>(
     let page = if page_shown(page, &m.prefs) { page } else { page::EXTENSIONS };
     // Rows 30 high, closer together when every extension is on and they wouldn't fit.
     let shown = (0..PAGES.len()).filter(|&i| page_shown(i, &m.prefs)).count().max(1) as f32;
-    let pitch = ((HEIGHT - 8.0 - 7.0 - y) / shown).min(33.0);
+    let pitch = ((view_h() - 8.0 - 7.0 - y) / shown).min(33.0);
     for (i, (name, glyph)) in PAGES.iter().enumerate().filter(|(i, _)| page_shown(*i, &m.prefs)) {
         // A newer release: a dot at About's end, in the accent colour, until it's installed
         // or skipped.
@@ -144,19 +138,21 @@ pub(super) fn render<'a>(
         y += pitch;
     }
 
-    // Page.
+    // Page: laid out where it shows, as far up as it's scrolled.
+    l.bottom = 0.0;
     let x = NAV_W + PAD;
+    let top = PAD - scroll;
     let title = l.g.text(&tr(PAGES[page].0), 22.0, SEMIBOLD, None)?;
     if let Some(c) = c {
-        c.text(&title, x, PAD - 6.0, pal.text);
+        c.text(&title, x, top - 6.0, pal.text);
     }
     // The page's "?": what's on it, and its part of the help page.
     l.card = Some((tr(PAGES[page].0), String::new()));
     if let Some(tip) = crate::help::page_tip(PAGES[page].0) {
         let url = crate::help::page_url(PAGES[page].0);
-        l.help_icon(url, tip, 14.0, x + title.width + 10.0, PAD - 6.0 + title.height / 2.0 + 1.0)?;
+        l.help_icon(url, tip, 14.0, x + title.width + 10.0, top - 6.0 + title.height / 2.0 + 1.0)?;
     }
-    let mut y = PAD + title.height + 8.0;
+    let mut y = top + title.height + 8.0;
     let p = &m.prefs;
     match page {
         page::GENERAL => {
@@ -179,21 +175,12 @@ pub(super) fn render<'a>(
                 p.animations,
                 Action::Animations,
             )?;
-            y += l.toggle_card(
-                y,
-                "Simulate a 5-hour limit",
-                "On plans without one: a day's share of the week",
-                p.simulate_five_hour,
-                Action::SimulateFiveHour,
-            )?;
+            y += simulate_card(&mut l, y, p)?;
             y += language_card(&mut l, y, CARD_H, p)?;
             let options = [("Show".to_string(), Action::ShowWelcome, false)];
             l.buttons_card(y, "Welcome", "What Trayward does, and the settings to start with", &options)?;
         }
         page::TASKBAR => {
-            // Lower cards than elsewhere: this page has the most of them, and
-            // the displays below need the room.
-            const H: f32 = TASKBAR_CARD_H;
             use settings::Place;
             let options = [
                 ("Tray".to_string(), Action::Place(Place::Tray), m.place == Place::Tray),
@@ -208,25 +195,25 @@ pub(super) fn render<'a>(
                 }
                 _ => "Widgets: on its button, apps keep away".to_string(),
             };
-            y += l.choice_card_h(y, H, "Position", &desc, &options)?;
+            y += l.choice_card_h(y, CARD_H, "Position", &desc, &options)?;
             let options = [
                 ("Normal".to_string(), Action::Slim(false), !p.slim),
                 ("Slim".to_string(), Action::Slim(true), p.slim),
             ];
-            y += l.choice_card_h(y, H, "Display mode", "Slim: sessions on top, limits below in turn", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Display mode", "Slim: sessions on top, limits below in turn", &options)?;
             let turn_label = |s: u8| if s == 0 { "Off".to_string() } else { format!("{s} s") };
             let options: Vec<_> =
                 settings::TURN_SECS.iter().map(|&s| (turn_label(s), Action::TurnSecs(s), s == p.turn_secs)).collect();
-            y += l.choice_card_h(y, H, "Take turns", "Today's limit with the 5-hour one", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Take turns", "Today's limit with the 5-hour one", &options)?;
             let options = [
                 ("Automatic".to_string(), Action::Bars(Bars::Auto), m.bars == Bars::Auto),
                 ("Always".to_string(), Action::Bars(Bars::Always), m.bars == Bars::Always),
                 ("Never".to_string(), Action::Bars(Bars::Never), m.bars == Bars::Never),
             ];
-            y += l.choice_card_h(y, H, "Usage bars", "Automatic: only when there's room", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Usage bars", "Automatic: only when there's room", &options)?;
             y += l.toggle_card_h(
                 y,
-                H,
+                CARD_H,
                 "Solid background",
                 "Cover taskbar buttons under the widget",
                 m.solid,
@@ -238,34 +225,13 @@ pub(super) fn render<'a>(
                 ("Choose".to_string(), Action::Taskbars(Taskbars::Chosen), m.taskbars == Taskbars::Chosen),
             ];
             let desc = if m.more_monitors { "Windows must show taskbars there" } else { "With several displays" };
-            y += l.choice_card_h(y, H, "Show on taskbars", desc, &options)?;
+            y += l.choice_card_h(y, CARD_H, "Show on taskbars", desc, &options)?;
             if m.taskbars == Taskbars::Chosen {
-                // With many displays the cards get lower (and lose their second
-                // line), so all of them fit: the window doesn't scroll.
-                // More than fit in one column: two or three side by side.
-                let room = HEIGHT - 10.0 - y;
-                let fits = |columns: usize| m.displays.len().div_ceil(columns) as f32 * (22.0 + 2.0) <= room;
-                let columns = (1..=3).find(|c| fits(*c)).unwrap_or(3);
-                let n = m.displays.len().div_ceil(columns) as f32;
-                let (h, gap) = if n * (DISPLAY_CARD_H + GAP) > room {
-                    ((room / n - 2.0).clamp(22.0, DISPLAY_CARD_H), 2.0)
-                } else {
-                    (DISPLAY_CARD_H, GAP)
-                };
-                let full = WIDTH - NAV_W - 2.0 * PAD;
-                let col_w = (full - GAP * (columns as f32 - 1.0)) / columns as f32;
-                let top = y;
-                for (i, (id, name, detail)) in m.displays.iter().enumerate() {
-                    let (col, row) = (i % columns, i / columns);
-                    l.column = Some((NAV_W + PAD + col as f32 * (col_w + GAP), col_w));
+                for (id, name, detail) in &m.displays {
                     let on = m.chosen.contains(id);
-                    let detail = if h < 44.0 || columns > 1 { "" } else { detail.as_str() };
-                    l.toggle_card_h(top + row as f32 * (h + gap), h, name, detail, on, Action::Display(id.clone()))?;
+                    y += l.toggle_card_h(y, CARD_H, name, detail, on, Action::Display(id.clone()))?;
                 }
-                l.column = None;
-                y = top + n * (h + gap);
             }
-            let _ = y;
         }
         page::SYSTEM_MONITOR => {
             use crate::sysmon::{CPU, DISK, GPU, NET, RAM};
@@ -278,7 +244,6 @@ pub(super) fn render<'a>(
                     (b.to_string(), Action::MonitorShow(bit, Some(true)), on && other),
                 ]
             };
-            let h = DISPLAY_CARD_H;
             let desc = match monitor_fit(m) {
                 Some(status) => {
                     l.desc_style = Some(DescStyle { color: tone_color(pal, status.tone), spin: None });
@@ -286,21 +251,28 @@ pub(super) fn render<'a>(
                 }
                 None => "Your PC's load in the taskbar".to_string(),
             };
-            y += l.toggle_card_h(y, h, "System monitor", &desc, mon.on, Action::MonitorOn)?;
+            y += l.toggle_card_h(y, CARD_H, "System monitor", &desc, mon.on, Action::MonitorOn)?;
             if !mon.on {
                 return l.finish();
             }
-            y += l.toggle_card_h(y, h, "CPU", "Processor use", mon.cpu, Action::Monitor(CPU))?;
+            y += l.toggle_card_h(y, CARD_H, "CPU", "Processor use", mon.cpu, Action::Monitor(CPU))?;
             let options = ways(RAM, mon.ram, mon.ram_gb, "%", "GB");
-            y += l.choice_card_h(y, h, "Memory (RAM)", "In use, in percent or GB", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Memory (RAM)", "In use, in percent or GB", &options)?;
             let options = ways(GPU, mon.gpu, mon.gpu_memory, "%", "GB");
-            y += l.choice_card_h(y, h, "GPU", "Busiest engine (%) or video memory (GB)", &options)?;
-            y += l.toggle_card_h(y, h, "Network", "Sent ↑ and received ↓ per second", mon.net, Action::Monitor(NET))?;
+            y += l.choice_card_h(y, CARD_H, "GPU", "Busiest engine (%) or video memory (GB)", &options)?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Network",
+                "Sent ↑ and received ↓ per second",
+                mon.net,
+                Action::Monitor(NET),
+            )?;
             let options = ways(DISK, mon.disk, mon.disk_rates, "%", "Read/write");
-            y += l.choice_card_h(y, h, "Disk", "Busy time (%) or read and write rates", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Disk", "Busy time (%) or read and write rates", &options)?;
             l.toggle_card_h(
                 y,
-                DISPLAY_CARD_H,
+                CARD_H,
                 "Graphs",
                 "The last 30 seconds behind each value",
                 mon.graphs,
@@ -308,7 +280,10 @@ pub(super) fn render<'a>(
             )?;
         }
         page::SESSIONS => {
-            y += hooks_card(&mut l, y, CARD_H, m)?;
+            // With Claude Code off only while they're installed, to take them out.
+            if p.claude || m.tracking != tracking::State::Off {
+                y += hooks_card(&mut l, y, CARD_H, m)?;
+            }
             y += l.toggle_card(
                 y,
                 "Session details",
@@ -338,26 +313,29 @@ pub(super) fn render<'a>(
             l.choice_card(y, "Check sessions every", "Less often uses less power", &options)?;
         }
         page::NOTIFICATIONS => {
-            // Up to seven cards: as high as they fit, at most the usual.
-            let n = 6 + usize::from(p.forge);
-            let h = ((HEIGHT - 10.0 - y) / n as f32 - GAP).clamp(NOTIFY_CARD_H, CARD_H);
-            y +=
-                l.toggle_card_h(y, h, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Bubble",
+                "Says which session is done or needs you",
+                p.bubbles,
+                Action::Bubbles,
+            )?;
             // With the merge and pull requests extension on.
             if p.forge {
                 y += l.toggle_card_h(
                     y,
-                    h,
+                    CARD_H,
                     "Pipeline bubbles",
                     "When a pipeline ends or a request is merged",
                     p.forge_bubbles,
                     Action::ForgeBubbles,
                 )?;
             }
-            y += l.sound_card(y, h, "Sound when a session needs you", Kind::NeedsYou, p)?;
-            y += l.sound_card(y, h, "Sound when a session is done", Kind::Done, p)?;
-            y += l.sound_card(y, h, "Sound when a cache runs out", Kind::Cache, p)?;
-            y += volume_card(&mut l, y, h, p)?;
+            y += l.sound_card(y, CARD_H, "Sound when a session needs you", Kind::NeedsYou, p)?;
+            y += l.sound_card(y, CARD_H, "Sound when a session is done", Kind::Done, p)?;
+            y += l.sound_card(y, CARD_H, "Sound when a cache runs out", Kind::Cache, p)?;
+            y += volume_card(&mut l, y, CARD_H, p)?;
             let now = trayward_core::os::now_ms() / 1000;
             match m.snoozed_until.filter(|u| *u > now) {
                 Some(until) => {
@@ -366,14 +344,20 @@ pub(super) fn render<'a>(
                         &[&crate::timefmt::local_time(until, true)],
                     );
                     l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Info), spin: None });
-                    l.buttons_card_h(y, h, "Snooze", &text, &[("Resume".to_string(), Action::Snooze(None), true)])?;
+                    l.buttons_card_h(
+                        y,
+                        CARD_H,
+                        "Snooze",
+                        &text,
+                        &[("Resume".to_string(), Action::Snooze(None), true)],
+                    )?;
                 }
                 None => {
                     let buttons: Vec<_> = SNOOZE
                         .iter()
                         .map(|(label, minutes)| (label.to_string(), Action::Snooze(Some(*minutes)), false))
                         .collect();
-                    l.buttons_card_h(y, h, "Snooze", "Pause bubbles, sounds and pushes", &buttons)?;
+                    l.buttons_card_h(y, CARD_H, "Snooze", "Pause bubbles, sounds and pushes", &buttons)?;
                 }
             }
         }
@@ -404,16 +388,7 @@ pub(super) fn render<'a>(
                 }
                 y += l.buttons_below_card(y, "Broker", &desc, &options)?;
             }
-            let note = l.g.wrapped(
-                t("Edit: the broker as Home Assistant's MQTT settings show it (host, port, user name, password). Or copy mqtt://user:password@host (mqtts:// for TLS) and Paste. The password is kept encrypted for your Windows account. Home Assistant finds the entities by itself (MQTT discovery). Only names and states go out, no prompts."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
-            // Below the form only when there's room.
-            if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-                c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-            }
+            l.note(y, t("Edit: the broker as Home Assistant's MQTT settings show it (host, port, user name, password). Or copy mqtt://user:password@host (mqtts:// for TLS) and Paste. The password is kept encrypted for your Windows account. Home Assistant finds the entities by itself (MQTT discovery). Only names and states go out, no prompts."))?;
         }
         page::MAILBOX => {
             y += l.toggle_card(
@@ -445,16 +420,7 @@ pub(super) fn render<'a>(
                     y = inbox_list(&mut l, &m.mailbox_inboxes, x, y)?;
                 }
             }
-            let note = l.g.wrapped(
-                t("For sessions that can't message each other, like one in Windows and one in WSL: they leave Markdown messages in each other's inbox folders. The flyout shows what's unread and what was handled; Trayward only reads the folder."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
-            // Below the inboxes when there's room.
-            if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-                c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-            }
+            l.note(y, t("For sessions that can't message each other, like one in Windows and one in WSL: they leave Markdown messages in each other's inbox folders. The flyout shows what's unread and what was handled; Trayward only reads the folder."))?;
         }
         page::OWN_EXTENSIONS if shown_options(m, form).is_some() => {
             if let Some((e, file)) = shown_options(m, form) {
@@ -463,7 +429,6 @@ pub(super) fn render<'a>(
         }
         page::OWN_EXTENSIONS => {
             // Switched on and off on the Extensions page only; here, what's found.
-            const H: f32 = COMPACT_CARD_H;
             let snap = &m.extensions;
             let intro = l.g.wrapped(
                 t("Programs of your own show what they do in the tooltip and the flyout: each writes a JSON file into this folder. Trayward only reads it; nothing in it is run, opened or sent anywhere."),
@@ -494,35 +459,25 @@ pub(super) fn render<'a>(
                         let button = if e.options.is_empty() { None } else { Some(l.button_w("Options", &edit)?) };
                         let (left, w) = (NAV_W + PAD, WIDTH - NAV_W - 2.0 * PAD);
                         l.column = button.map(|bw| (left, w - bw - BUTTON_SPACE));
-                        let used = l.toggle_card_h(y, H, &e.label, &desc, on, Action::Extension(e.id.clone()))?;
+                        let used = l.toggle_card_h(y, CARD_H, &e.label, &desc, on, Action::Extension(e.id.clone()))?;
                         l.column = None;
                         if button.is_some() {
-                            l.button(left + w, true, y + H / 2.0, "Options", false, edit)?;
+                            l.button(left + w, true, y + CARD_H / 2.0, "Options", false, edit)?;
                         }
                         used
                     }
                     Err(why) => {
                         l.desc_style = Some(DescStyle { color: pal.crit, spin: None });
-                        l.card(y, H, &file.name, why, false, 0.0)?;
-                        H + GAP
+                        l.card(y, CARD_H, &file.name, why, false, 0.0)?;
+                        CARD_H + GAP
                     }
                 };
             }
             if snap.files.is_empty() {
-                let note = l.g.wrapped(
-                    t("No extension files found yet. The page's \"?\" has the format, and an example."),
-                    12.0,
-                    NORMAL,
-                    WIDTH - x - PAD - 8.0,
-                )?;
-                if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-                    c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-                }
+                l.note(y, t("No extension files found yet. The page's \"?\" has the format, and an example."))?;
             }
         }
         page::ABOUT => {
-            // One card more while another copy starts with Windows: lower, so the note still fits.
-            let h = if m.installed_dir.is_some() { ABOUT_CARD_H - 8.0 } else { ABOUT_CARD_H };
             let version = crate::app::VERSION;
             // "Version … is out" (blue), or how the check went.
             l.desc_style = Some(DescStyle { color: tone_color(pal, m.update_status.tone), spin: None });
@@ -538,7 +493,7 @@ pub(super) fn render<'a>(
                 }
             }
             options.push(("Check now".to_string(), Action::CheckNow, false));
-            y += l.buttons_card_h(y, h, &format!("Trayward {version}"), &desc, &options)?;
+            y += l.buttons_card_h(y, CARD_H, &format!("Trayward {version}"), &desc, &options)?;
             let title = "Check for updates";
             y += if m.update_offered {
                 let choice = |label: &str, check: bool, install: bool| {
@@ -547,70 +502,66 @@ pub(super) fn render<'a>(
                 };
                 let options =
                     [choice("Off", false, false), choice("Tell me", true, false), choice("Install", true, true)];
-                l.choice_card_h(y, h, title, "Once a day, on GitHub", &options)?
+                l.choice_card_h(y, CARD_H, title, "Once a day, on GitHub", &options)?
             } else {
                 // Installed by something else, say: why it only tells.
                 let desc = "Once a day, asks GitHub for the newest release";
                 let desc = m.update_why_not.as_ref().map_or(t(desc).to_string(), |why| format!("{} · {why}", t(desc)));
-                l.toggle_card_h(y, h, title, &desc, p.update_check, Action::UpdateCheck)?
+                l.toggle_card_h(y, CARD_H, title, &desc, p.update_check, Action::UpdateCheck)?
             };
             // The exe's folder (a long one shows in full on hover); Open selects the exe in it.
             let options = [("Open".to_string(), Action::ShowExe, false)];
-            y += l.buttons_card_h(y, h, "Location", &m.exe_dir, &options)?;
+            y += l.buttons_card_h(y, CARD_H, "Location", &m.exe_dir, &options)?;
             // Another copy starts with Windows: this one is a build or a download that's tried out.
             if let Some(dir) = &m.installed_dir {
                 let options = [
                     ("Switch".to_string(), Action::SwitchCopy, true),
                     ("Open".to_string(), Action::ShowInstalled, false),
                 ];
-                y += l.buttons_card_h(y, h, "Starts with Windows", dir, &options)?;
+                y += l.buttons_card_h(y, CARD_H, "Starts with Windows", dir, &options)?;
             }
-            y += log_card(&mut l, y, h, m)?;
+            y += log_card(&mut l, y, CARD_H, m)?;
             let repo = crate::update::REPO_URL;
             let options = [("Open".to_string(), Action::Open(AUTHOR_URL.into()), false)];
-            y += l.buttons_card_h(y, h, &crate::i18n::f("Made by {0}", &[&AUTHOR]), "github.com/TheDelta", &options)?;
+            y += l.buttons_card_h(
+                y,
+                CARD_H,
+                &crate::i18n::f("Made by {0}", &[&AUTHOR]),
+                "github.com/TheDelta",
+                &options,
+            )?;
             let options = [
                 ("Open".to_string(), Action::Open(repo.into()), false),
                 ("Report a problem".to_string(), Action::Open(format!("{repo}/issues/new/choose")), false),
                 // The licenses of the crates this version is built from, with its release.
                 ("Licenses".to_string(), Action::Open(crate::update::licenses_url(crate::app::VERSION)), false),
             ];
-            y += l.buttons_card_h(y, h, "Source code", "On GitHub · MIT license", &options)?;
-            let note = l.g.wrapped(
-                t("Trayward is an independent project: not made by, affiliated with or endorsed by Anthropic, OpenAI, GitHub, Microsoft, GitLab or anyone else whose products it works with. Claude, Codex, Copilot and all other names and logos are trademarks of their owners."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
-            debug_assert!(y + 8.0 + note.height <= HEIGHT, "the note is cut off");
-            if let Some(c) = c {
-                c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-            }
+            y += l.buttons_card_h(y, CARD_H, "Source code", "On GitHub · MIT license", &options)?;
+            l.note(y, t("Trayward is an independent project: not made by, affiliated with or endorsed by Anthropic, OpenAI, GitHub, Microsoft, GitLab or anyone else whose products it works with. Claude, Codex, Copilot and all other names and logos are trademarks of their owners."))?;
         }
         page::FORGE => {
-            const H: f32 = COMPACT_CARD_H;
             let tools = &m.forge_tools;
             let line = forge_status(p.forge, tools);
             l.desc_style = Some(DescStyle { color: tone_color(pal, line.tone), spin: None });
-            y += l.toggle_card_h(y, H, "Merge and pull requests", &line.text, p.forge, Action::Forge)?;
+            y += l.toggle_card_h(y, CARD_H, "Merge and pull requests", &line.text, p.forge, Action::Forge)?;
             // In the flyout, as bubbles, or both.
             let shows = |label: &str, flyout: bool, bubbles: bool| {
                 let chosen = p.forge_flyout == flyout && p.forge_bubbles == bubbles;
                 (label.to_string(), Action::ForgeShows { flyout, bubbles }, chosen)
             };
             let options = [shows("Both", true, true), shows("Flyout", true, false), shows("Bubbles", false, true)];
-            y += l.choice_card_h(y, H, "Where it shows", "Merge requests and pipelines", &options)?;
+            y += l.choice_card_h(y, CARD_H, "Where it shows", "Merge requests and pipelines", &options)?;
             // The two tools: there or not.
             for (forge, tool) in [(crate::forge::Forge::GitLab, &tools.glab), (crate::forge::Forge::GitHub, &tools.gh)]
             {
                 let status = tool_status(forge, tool);
                 l.desc_style = Some(DescStyle { color: tone_color(pal, status.tone), spin: None });
-                l.card(y, H, crate::forge::program(forge), &status.text, false, 0.0)?;
-                y += H + GAP;
+                l.card(y, CARD_H, crate::forge::program(forge), &status.text, false, 0.0)?;
+                y += CARD_H + GAP;
             }
             // Each host: which login is used there, and Trayward's own token for it.
             let now = crate::win::now_ms() / 1000;
-            for (forge, host) in host_rows(tools, HOST_ROWS) {
+            for (forge, host) in host_rows(tools, usize::MAX) {
                 let status = match &m.forge_note {
                     Some((name, note)) if *name == host.name => note.clone(),
                     _ => host_status(forge, &host, tools, now),
@@ -627,17 +578,15 @@ pub(super) fn render<'a>(
                     crate::forge::Forge::GitLab => "GitLab token",
                     crate::forge::Forge::GitHub => "GitHub token",
                 });
-                y += l.buttons_card_h(y, H, &host.name, &status.text, &buttons)?;
+                y += l.buttons_card_h(y, CARD_H, &host.name, &status.text, &buttons)?;
             }
         }
         page::AWAY => {
             // The service's priorities (ntfy's, Gotify's): a card of their own while it's the saved one.
             let priorities = p.push.as_ref().map(crate::push::Config::service).filter(|s| s.priorities().is_some());
-            // Lower cards than elsewhere: six of them (seven with the priorities), and the note under them.
-            let h = if priorities.is_some() { PRIORITY_AWAY_CARD_H } else { AWAY_CARD_H };
             y += l.toggle_card_h(
                 y,
-                h,
+                CARD_H,
                 "Away mode",
                 "While you're away, notifications go to your phone too",
                 p.away,
@@ -660,7 +609,7 @@ pub(super) fn render<'a>(
                 } else {
                     "Without mouse or keyboard"
                 };
-                y += l.choice_card_h(y, h, "Away after", desc, &options)?;
+                y += l.choice_card_h(y, CARD_H, "Away after", desc, &options)?;
             }
             let target = p.push.as_ref();
             let (desc, tone) = match (&m.push_status, target) {
@@ -688,46 +637,38 @@ pub(super) fn render<'a>(
                 }
                 y += l.buttons_below_card(y, "Push service", &desc, &options)?;
             }
-            // While the service's form is open, the switches that no longer fit under it wait.
-            let room = |y: f32| form.is_none() || y + h <= HEIGHT - 8.0;
-            if let Some(service) = priorities.filter(|_| room(y)) {
-                y += priority_card(&mut l, y, h, service, p)?;
+            if let Some(service) = priorities {
+                y += priority_card(&mut l, y, CARD_H, service, p)?;
             }
-            if room(y) {
-                y += l.toggle_card_h(
-                    y,
-                    h,
-                    "Notify when done",
-                    "A session finished its turn",
-                    p.away_done,
-                    Action::AwayDone,
-                )?;
-            }
-            if room(y) {
-                y += l.toggle_card_h(
-                    y,
-                    h,
-                    "Notify when a cache runs out",
-                    "A session waiting for you, in its cache's last minutes",
-                    p.away_cache,
-                    Action::AwayCache,
-                )?;
-            }
-            if room(y) {
-                // Off: what it does. On: a warning, in yellow: what a reply can hold, and where it
-                // goes (on ntfy.sh's open topics, anyone who knows the topic reads along).
-                let desc = if !p.away_reply {
-                    "Adds what the agent wrote last to its pushes"
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Notify when done",
+                "A session finished its turn",
+                p.away_done,
+                Action::AwayDone,
+            )?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Notify when a cache runs out",
+                "A session waiting for you, in its cache's last minutes",
+                p.away_cache,
+                Action::AwayCache,
+            )?;
+            // Off: what it does. On: a warning, in yellow: what a reply can hold, and where it
+            // goes (on ntfy.sh's open topics, anyone who knows the topic reads along).
+            let desc = if !p.away_reply {
+                "Adds what the agent wrote last to its pushes"
+            } else {
+                l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
+                if target.is_some_and(crate::push::Config::public) {
+                    "Goes to ntfy.sh too: anyone who knows your topic can read it"
                 } else {
-                    l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
-                    if target.is_some_and(crate::push::Config::public) {
-                        "Goes to ntfy.sh too: anyone who knows your topic can read it"
-                    } else {
-                        "Replies can hold code, paths and secrets: they go to your push service too"
-                    }
-                };
-                y += l.toggle_card_h(y, h, "Include the last reply", desc, p.away_reply, Action::AwayReply)?;
-            }
+                    "Replies can hold code, paths and secrets: they go to your push service too"
+                }
+            };
+            y += l.toggle_card_h(y, CARD_H, "Include the last reply", desc, p.away_reply, Action::AwayReply)?;
             let note = if p.away_reply {
                 t(
                     "ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). The session's name, its state and its last reply go out.",
@@ -737,34 +678,29 @@ pub(super) fn render<'a>(
                     "ntfy, Gotify, a Discord or Slack webhook, or any https:// address that takes JSON (http:// only on a trusted local network). Only the session's name and state go out.",
                 )
             };
-            let note = l.g.wrapped(note, 12.0, NORMAL, WIDTH - x - PAD - 8.0)?;
-            if let (Some(c), true) = (c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-                c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-            }
+            l.note(y, note)?;
         }
         page::PROVIDERS => {
-            // Always on: a card without a switch.
-            // Lower cards than elsewhere: up to seven of them.
-            const H: f32 = PROVIDERS_CARD_H;
-            let desc = if m.claude_found {
-                "Always on: limits, sessions and statistics"
+            let desc = if m.claude_found || !p.claude {
+                "Anthropic's Claude Code: its limits and sessions"
             } else {
                 "Not used on this PC yet (no ~/.claude)"
             };
-            l.card(y, H, "Claude Code", desc, false, 0.0)?;
-            y += H + GAP;
-            let desc = if m.fable_found {
-                "Its own share of the weekly limit, under Weekly"
-            } else {
-                "Shown when your plan has one"
-            };
-            y += l.toggle_card_h(y, H, "Fable limit", desc, p.fable, Action::Fable)?;
+            y += l.toggle_card_h(y, CARD_H, "Claude Code", desc, p.claude, Action::Claude)?;
+            if p.claude {
+                let desc = if m.fable_found {
+                    "Its own share of the weekly limit, under Weekly"
+                } else {
+                    "Shown when your plan has one"
+                };
+                y += l.toggle_card_h(y, CARD_H, "Fable limit", desc, p.fable, Action::Fable)?;
+            }
             let desc = if m.codex_found {
                 "OpenAI's Codex CLI: its limits and sessions"
             } else {
                 "OpenAI's Codex CLI: not used on this PC yet (no ~/.codex)"
             };
-            y += l.toggle_card_h(y, H, "Codex", desc, p.codex, Action::Codex)?;
+            y += l.toggle_card_h(y, CARD_H, "Codex", desc, p.codex, Action::Codex)?;
             if p.codex {
                 let desc = match &m.codex_error {
                     Some(why) if p.codex_ask => {
@@ -773,15 +709,18 @@ pub(super) fn render<'a>(
                     }
                     _ => "Asks OpenAI through Codex, with its login",
                 };
-                y += l.toggle_card_h(y, H, "Current Codex limits", desc, p.codex_ask, Action::CodexAsk)?;
-                y += codex_hooks_card(&mut l, y, H, m)?;
+                y += l.toggle_card_h(y, CARD_H, "Current Codex limits", desc, p.codex_ask, Action::CodexAsk)?;
+                y += codex_hooks_card(&mut l, y, CARD_H, m)?;
+            }
+            // With one of them on there's nothing to choose.
+            if p.claude && p.codex {
                 use settings::Shown;
                 let options = [
                     ("All".to_string(), Action::Shows(Shown::Both), p.taskbar_shows == Shown::Both),
                     ("Claude".to_string(), Action::Shows(Shown::Claude), p.taskbar_shows == Shown::Claude),
                     ("Codex".to_string(), Action::Shows(Shown::Codex), p.taskbar_shows == Shown::Codex),
                 ];
-                y += l.choice_card_h(y, H, "In the taskbar", "Whose limits the widget shows", &options)?;
+                y += l.choice_card_h(y, CARD_H, "In the taskbar", "Whose limits the widget shows", &options)?;
             }
             let (sessions, limit) = (p.copilot, p.copilot && p.copilot_limit);
             let options = [
@@ -797,33 +736,22 @@ pub(super) fn render<'a>(
                 _ if m.copilot_found => "Its agent's sessions; the limit through gh",
                 _ => "Not used on this PC yet (no ~/.copilot)",
             };
-            y += l.choice_card_h(y, H, "Copilot", desc, &options)?;
-            let note = l.g.wrapped(
-                t("Codex and Copilot are read from their own files, without signing in. Copilot's limit and merge requests are asked through gh and glab."),
-                12.0,
-                NORMAL,
-                WIDTH - x - PAD - 8.0,
-            )?;
-            // With every card shown there's no room for it: the cards say enough.
-            if y + 8.0 + note.height <= HEIGHT - 8.0 {
-                if let Some(c) = c {
-                    c.text(&note, x + 4.0, y + 8.0, pal.text_dim);
-                }
-            }
+            y += l.choice_card_h(y, CARD_H, "Copilot", desc, &options)?;
+            l.note(y, t("Codex and Copilot are read from their own files, without signing in. Copilot's limit and merge requests are asked through gh and glab."))?;
         }
         page::EXTENSIONS => {
             // Each optional feature: its switch; while on, its page or its part of the settings.
-            const H: f32 = EXTENSION_CARD_H;
             let mon = p.monitor.on;
-            y += l.toggle_card_h(y, H, "System monitor", "Your PC's load in the taskbar", mon, Action::MonitorOn)?;
+            y +=
+                l.toggle_card_h(y, CARD_H, "System monitor", "Your PC's load in the taskbar", mon, Action::MonitorOn)?;
             // How its two tools stand: there or not, and (switched on) logged in or not.
             let tools = forge_status(p.forge, &m.forge_tools);
             l.desc_style = Some(DescStyle { color: tone_color(pal, tools.tone), spin: None });
-            y += l.toggle_card_h(y, H, "Merge and pull requests", &tools.text, p.forge, Action::Forge)?;
+            y += l.toggle_card_h(y, CARD_H, "Merge and pull requests", &tools.text, p.forge, Action::Forge)?;
             // How git and GnuPG stand: there or not, and (switched on) whether there's a key to watch.
             let gpg = gpg_status(p.gpg_timer, m.gpg_check);
             l.desc_style = Some(DescStyle { color: tone_color(pal, gpg.tone), spin: None });
-            y += l.toggle_card_h(y, H, "GPG key timer", &gpg.text, p.gpg_timer, Action::GpgTimer)?;
+            y += l.toggle_card_h(y, CARD_H, "GPG key timer", &gpg.text, p.gpg_timer, Action::GpgTimer)?;
             // It reads the transcripts: without Session details it has nothing to show.
             let desc = if p.transcripts {
                 "What a session's agent writes, as it writes it"
@@ -831,19 +759,20 @@ pub(super) fn render<'a>(
                 l.desc_style = Some(DescStyle { color: tone_color(pal, Tone::Warn), spin: None });
                 "Needs Session details on (Sessions page)"
             };
-            y += l.toggle_card_h(y, H, "Live view", desc, p.live_view, Action::LiveView)?;
+            y += l.toggle_card_h(y, CARD_H, "Live view", desc, p.live_view, Action::LiveView)?;
             y += l.toggle_card_h(
                 y,
-                H,
+                CARD_H,
                 "Away mode",
                 "While you're away, notifications go to your phone too",
                 p.away,
                 Action::Away,
             )?;
-            y += l.toggle_card_h(y, H, "MQTT", "Limits, sessions and events to your broker", p.mqtt, Action::Mqtt)?;
+            y +=
+                l.toggle_card_h(y, CARD_H, "MQTT", "Limits, sessions and events to your broker", p.mqtt, Action::Mqtt)?;
             y += l.toggle_card_h(
                 y,
-                H,
+                CARD_H,
                 "Mailbox",
                 "Mail between Claude sessions in a shared folder",
                 p.mailbox,
@@ -856,10 +785,17 @@ pub(super) fn render<'a>(
             } else {
                 "Limits, sessions and live views on your phone; early, for a secured network only"
             };
-            y += l.toggle_card_h(y, H, "Web companion (experimental)", desc, p.web_companion, Action::WebCompanion)?;
             y += l.toggle_card_h(
                 y,
-                H,
+                CARD_H,
+                "Web companion (experimental)",
+                desc,
+                p.web_companion,
+                Action::WebCompanion,
+            )?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
                 "Your custom extensions",
                 "What your own programs report, through JSON files",
                 p.own_extensions,
@@ -868,86 +804,107 @@ pub(super) fn render<'a>(
             let on = p.ci_addon && p.own_extensions;
             let ci = m.ci_addon.status(on);
             l.desc_style = Some(DescStyle { color: tone_color(pal, ci.tone), spin: None });
-            l.toggle_card_h(y, H, "CI runners and pipelines", &ci.text, on, Action::CiAddon)?;
+            l.toggle_card_h(y, CARD_H, "CI runners and pipelines", &ci.text, on, Action::CiAddon)?;
         }
         page::WEB => super::web::page(&mut l, m, y, form)?,
         page::LIMITS => {
+            let who = m.limits_of;
+            let own = p.limits(who);
+            // Whose limits: next to the page's title, the cards take all the room under it.
+            if p.claude && p.codex {
+                let options =
+                    crate::limits::AGENTS.map(|a| (a.short_name().to_string(), Action::LimitsOf(a), a == who));
+                l.segments(None, WIDTH - PAD, top - 6.0 + title.height / 2.0, &options)?;
+            }
             let label = |v: u8| if v == 0 { "Off".to_string() } else { format!("{v} %") };
-            let options: Vec<_> =
-                settings::WARN_WEEKLY.iter().map(|&v| (label(v), Action::WarnWeekly(v), v == p.warn_weekly)).collect();
-            // Lower cards than elsewhere: this page has the most of them.
-            const H: f32 = COMPACT_CARD_H;
-            y += l.choice_card_h(y, H, "Weekly limit", "A bubble at this level, and again at 95 %", &options)?;
+            let options: Vec<_> = settings::WARN_WEEKLY
+                .iter()
+                .map(|&v| (label(v), Action::WarnWeekly(who, v), v == own.warn_weekly))
+                .collect();
+            y += l.choice_card_h(y, CARD_H, "Weekly limit", "A bubble at this level, and again at 95 %", &options)?;
             let options: Vec<_> = settings::WARN_FIVE_HOUR
                 .iter()
-                .map(|&v| (label(v), Action::WarnFiveHour(v), v == p.warn_five_hour))
+                .map(|&v| (label(v), Action::WarnFiveHour(who, v), v == own.warn_five_hour))
                 .collect();
-            y += l.choice_card_h(y, H, "5-hour limit", "A bubble at this level", &options)?;
-            let editing = form == Some(Form::DayBudgets);
+            y += l.choice_card_h(y, CARD_H, "5-hour limit", "A bubble at this level", &options)?;
+            let editing = form == Some(Form::DayBudgets(who));
             if editing {
-                y += day_budgets_form(&mut l, y, p.day_budgets, m.week_plan.as_ref())?;
+                y += day_budgets_form(&mut l, y, who, own.day_budgets, m.week_plan.as_ref())?;
             } else {
-                y += daily_budget_card(&mut l, y, H, p, m.week_plan)?;
+                y += daily_budget_card(&mut l, y, CARD_H, p, who, m.week_plan)?;
             }
-            // While the sizes are edited, the cards that no longer fit under them wait.
-            let room = |y: f32| !editing || y + H <= HEIGHT - 8.0;
             use crate::flyout::WeekBar;
             let options = [
                 ("Days".to_string(), Action::WeekBar(WeekBar::Days), p.week_bar == WeekBar::Days),
                 ("Budgets".to_string(), Action::WeekBar(WeekBar::Budgets), p.week_bar == WeekBar::Budgets),
             ];
-            if room(y) {
-                y += l.choice_card_h(
-                    y,
-                    H,
-                    "Weekly bar",
-                    "Each day's use of its budget, or the budgets' sizes",
-                    &options,
-                )?;
-            }
-            if room(y) {
-                y += l.toggle_card_h(
-                    y,
-                    H,
-                    "Pace",
-                    "A bubble when your pace would use up the week before it resets",
-                    p.warn_pace,
-                    Action::WarnPace,
-                )?;
-            }
+            y += l.choice_card_h(
+                y,
+                CARD_H,
+                "Weekly bar",
+                "Each day's use of its budget, or the budgets' sizes",
+                &options,
+            )?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Pace",
+                "A bubble when your pace would use up the week before it resets",
+                own.warn_pace,
+                Action::WarnPace(who),
+            )?;
             let options: Vec<_> = settings::COUNTDOWN_AT
                 .iter()
                 .map(|&v| {
                     (if v == 100 { "Full".to_string() } else { label(v) }, Action::CountdownAt(v), v == p.countdown_at)
                 })
                 .collect();
-            if room(y) {
-                y += l.choice_card_h(y, H, "Countdown", "Time until the reset instead of %, from", &options)?;
-            }
-            if room(y) {
-                y += l.toggle_card_h(
-                    y,
-                    H,
-                    "Free again",
-                    "A bubble when a limit that was at 80 % or more resets",
-                    p.notify_free,
-                    Action::NotifyFree,
-                )?;
-            }
-            if room(y) {
-                l.toggle_card_h(
-                    y,
-                    H,
-                    "Weekly summary",
-                    "A bubble on Monday morning about last week",
-                    p.week_summary,
-                    Action::WeekSummary,
-                )?;
-            }
+            y += l.choice_card_h(y, CARD_H, "Countdown", "Time until the reset instead of %, from", &options)?;
+            y += l.toggle_card_h(
+                y,
+                CARD_H,
+                "Free again",
+                "A bubble when a limit that was at 80 % or more resets",
+                own.notify_free,
+                Action::NotifyFree(who),
+            )?;
+            l.toggle_card_h(
+                y,
+                CARD_H,
+                "Weekly summary",
+                "A bubble on Monday morning about last week",
+                p.week_summary,
+                Action::WeekSummary,
+            )?;
         }
         _ => {}
     }
     l.finish()
+}
+
+/// The card that simulates a 5-hour limit (General): a switch, or whose with both agents on.
+fn simulate_card(l: &mut Layout, y: f32, p: &Prefs) -> Result<f32> {
+    let (claude, codex) = (p.claude_limits.simulate_five_hour, p.codex_limits.simulate_five_hour);
+    let (title, desc) = ("Simulate a 5-hour limit", "On plans without one: a day's share of the week");
+    if p.claude && p.codex {
+        let option = |label: &str, claude_on, codex_on| {
+            let action = Action::SimulateFiveHour { claude: claude_on, codex: codex_on };
+            (label.to_string(), action, (claude, codex) == (claude_on, codex_on))
+        };
+        let options = [
+            option("Off", false, false),
+            option("Claude", true, false),
+            option("Codex", false, true),
+            option("Both", true, true),
+        ];
+        return l.choice_card(y, title, "On plans without one", &options);
+    }
+    let (on, action) = if p.codex {
+        (codex, Action::SimulateFiveHour { claude, codex: !codex })
+    } else {
+        (claude, Action::SimulateFiveHour { claude: !claude, codex })
+    };
+    l.toggle_card(y, title, desc, on, action)
 }
 
 /// The Claude Code hooks card (Sessions, Welcome), `h` high: the hooks, and why they
@@ -1014,11 +971,10 @@ fn shown_options(m: &Model, form: Option<Form>) -> Option<(&crate::extensions::E
 /// each, a switch or a drop-down list. All their texts are the file's: as written.
 fn extension_options(l: &mut Layout, e: &crate::extensions::Extension, file: &str, mut y: f32) -> Result<()> {
     use crate::extensions::options::{Kind, Pick};
-    const H: f32 = COMPACT_CARD_H;
     l.verbatim = true;
     y += l.buttons_card_h(
         y,
-        H,
+        CARD_H,
         &e.label,
         &format!("{} · {file}", e.id),
         &[("Back".to_string(), Action::CancelForm, false)],
@@ -1027,25 +983,17 @@ fn extension_options(l: &mut Layout, e: &crate::extensions::Extension, file: &st
         let action = |pick| Action::PickOption(e.id.clone(), o.id.clone(), pick);
         l.verbatim = true;
         y += match &o.kind {
-            Kind::Switch(on) => l.toggle_card_h(y, H, &o.label, &o.description, *on, action(Pick::On(!on)))?,
+            Kind::Switch(on) => l.toggle_card_h(y, CARD_H, &o.label, &o.description, *on, action(Pick::On(!on)))?,
             Kind::Choice { choices, value } => {
                 let list: Vec<_> = choices
                     .iter()
                     .map(|c| (c.label.clone(), action(Pick::Value(c.value.clone())), c.value == *value))
                     .collect();
-                l.select_card_h(y, H, &o.label, &o.description, Select::ExtensionOption(i), &list)?
+                l.select_card_h(y, CARD_H, &o.label, &o.description, Select::ExtensionOption(i), &list)?
             }
         };
     }
-    let note = l.g.wrapped(
-        t("Your program follows what you pick here at its next update."),
-        12.0,
-        NORMAL,
-        WIDTH - NAV_W - 2.0 * PAD - 8.0,
-    )?;
-    if let (Some(c), true) = (l.c, y + 8.0 + note.height <= HEIGHT - 8.0) {
-        c.text(&note, NAV_W + PAD + 4.0, y + 8.0, l.pal.text_dim);
-    }
+    l.note(y, t("Your program follows what you pick here at its next update."))?;
     Ok(())
 }
 
@@ -1116,6 +1064,7 @@ fn priority_label(service: Service, n: u8) -> String {
 mod tests {
     use super::*;
     use crate::i18n::{self, Choice};
+    use crate::provider::Provider;
     use crate::settings::{Prefs, SoundChoice};
     use crate::settings_window::layout::inside;
     use crate::settings_window::tests::{model, short};
@@ -1164,7 +1113,7 @@ mod tests {
             let m = Model { prefs: Prefs { transcripts, ..model().prefs }, ..model() };
             let drawn = render(None, &m, page::EXTENSIONS, None, None, None, None).unwrap();
             let hit = drawn.hits.iter().find(|h| h.action == Action::LiveView).expect("the switch is shown").clone();
-            assert!(hit.y + hit.h <= HEIGHT);
+            assert!(hit.y + hit.h <= drawn.content_h);
             (hit.desc.help, hit.desc.state)
         };
         assert_eq!(switch(true), ("What a session's agent writes, as it writes it".into(), Some(false)));
@@ -1181,7 +1130,7 @@ mod tests {
             let m = Model { prefs, ..model() };
             let drawn = render(None, &m, page::AWAY, None, None, None, None).unwrap();
             let hit = drawn.hits.iter().find(|h| h.action == Action::AwayReply).expect("the switch is shown");
-            assert!(hit.y + hit.h <= HEIGHT);
+            assert!(hit.y + hit.h <= drawn.content_h);
             hit.desc.help.clone()
         };
         assert_eq!(help("https://ntfy.sh/my-phone"), "Goes to ntfy.sh too: anyone who knows your topic can read it");
@@ -1240,7 +1189,7 @@ mod tests {
                 let drawn = draw(&m, page::AWAY, None, None, select, None);
                 assert!(gfx::take_cut().is_empty(), "{lang:?}: cut off");
                 let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
-                assert!(bottom <= HEIGHT, "{lang:?}: ends at {bottom}");
+                assert!(bottom <= drawn.content_h, "{lang:?}: ends at {bottom}");
                 // Every card is there, the priorities' card among them.
                 for a in [Action::Away, Action::AwayDone, Action::AwayCache, Action::AwayReply, Action::TestPush] {
                     assert!(drawn.hits.iter().any(|h| h.action == a), "{lang:?}: no {a:?}");
@@ -1266,7 +1215,7 @@ mod tests {
                 if let Some(Select::Priority(_, kind)) = select {
                     let items: Vec<&Hit> = drawn.hits.get(drawn.top.unwrap()..).unwrap().iter().collect();
                     assert_eq!(items.len(), options);
-                    assert!(items.iter().all(|h| h.y >= 0.0 && h.y + h.h <= HEIGHT));
+                    assert!(items.iter().all(|h| h.y >= 0.0 && h.y + h.h <= view_h()));
                     assert_eq!(items[0].action, Action::Priority(service, kind, None));
                     assert_eq!(items[1].action, Action::Priority(service, kind, Some(*range.start())));
                     assert_eq!(items[options - 1].action, Action::Priority(service, kind, Some(*range.end())));
@@ -1338,9 +1287,9 @@ mod tests {
         for n in [3, 4, 6, 8, 12] {
             let displays = (0..n).map(|i| (format!("d{i}"), format!("Display {i}"), "Somewhere · 2560 × 1440".into()));
             let m = Model { displays: displays.collect(), ..model() };
-            let hits = render(None, &m, page, None, None, None, None).unwrap().hits;
+            let Drawn { hits, content_h, .. } = render(None, &m, page, None, None, None, None).unwrap();
             let bottom = hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
-            assert!(bottom <= HEIGHT, "{n} displays end at {bottom}, the window at {HEIGHT}");
+            assert!(bottom <= content_h, "{n} displays end at {bottom}, the page at {content_h}");
             // Each display can still be switched.
             let switches = hits.iter().filter(|h| matches!(h.action, Action::Display(_))).count();
             assert_eq!(switches, n);
@@ -1376,7 +1325,7 @@ mod tests {
                     let drawn = draw(m, page::NOTIFICATIONS, None, None, select, None);
                     assert!(gfx::take_cut().is_empty(), "{lang:?}: cut off");
                     let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
-                    assert!(bottom <= HEIGHT, "{lang:?}: ends at {bottom}");
+                    assert!(bottom <= drawn.content_h, "{lang:?}: ends at {bottom}");
                     let has = |a: &Action| drawn.hits.iter().any(|h| &h.action == a);
                     assert!(has(&Action::Mute) && has(&Action::Select(Select::Sound(Kind::Cache))));
                     let snoozing = m.snoozed_until.is_some();
@@ -1468,7 +1417,7 @@ mod tests {
             let all = PAGES.iter().map(|(name, _)| *name).enumerate().chain([(page::WELCOME, "Welcome")]);
             for (page, name) in all {
                 i18n::take_untranslated();
-                let hits = render(None, &model(), page, None, None, None, None).unwrap().hits;
+                let Drawn { hits, content_h, .. } = render(None, &model(), page, None, None, None, None).unwrap();
                 let cut = gfx::take_cut();
                 assert!(cut.is_empty(), "{lang:?}, {name}: cut off: {cut:?}");
                 // Card titles, descriptions and choices aren't literals for the
@@ -1480,9 +1429,9 @@ mod tests {
                 if lang == Choice::German {
                     untranslated.extend(english.into_iter().map(|s| format!("{name}: {s}")));
                 }
-                // Every control is inside the window.
+                // Every control is on the page, which scrolls down to its end.
                 let bottom = hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
-                assert!(bottom <= HEIGHT, "{lang:?}, {name}: ends at {bottom}, the window at {HEIGHT}");
+                assert!(bottom <= content_h, "{lang:?}, {name}: ends at {bottom}, the page at {content_h}");
             }
         }
         untranslated.sort();
@@ -1528,7 +1477,7 @@ mod tests {
     ) -> Drawn {
         let laid_out = render(None, m, page, hover, form, select, mouse).unwrap();
         let mut drawn = None;
-        let pixels = gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+        let pixels = gfx::testing::offscreen(WIDTH as i32, view_h() as i32, 96.0, |c| {
             drawn = Some(render(Some(c), m, page, hover, form, select, mouse).unwrap());
         })
         .unwrap();
@@ -1634,11 +1583,11 @@ mod tests {
             // Each "?": a link to its part of the help page, its short text on hover.
             for (i, hit) in drawn.hits.iter().enumerate() {
                 if matches!(&hit.action, Action::Open(url) if url.contains('#')) {
-                    let pixels = gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+                    let pixels = gfx::testing::offscreen(WIDTH as i32, view_h() as i32, 96.0, |c| {
                         render(Some(c), &m, page, Some(i), None, None, None).unwrap();
                     })
                     .unwrap();
-                    let plain = gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+                    let plain = gfx::testing::offscreen(WIDTH as i32, view_h() as i32, 96.0, |c| {
                         render(Some(c), &m, page, None, None, None, None).unwrap();
                     })
                     .unwrap();
@@ -1765,7 +1714,7 @@ mod tests {
         m.extensions.files = vec![crate::extensions::File { name: "many.json".into(), read: Ok(e) }];
         for select in [None, Some(Select::ExtensionOption(0)), Some(Select::ExtensionOption(MAX_OPTIONS - 1))] {
             let drawn = draw(&m, page::OWN_EXTENSIONS, None, form, select, None);
-            assert!(drawn.hits.iter().all(|h| h.y >= 0.0 && h.y + h.h <= HEIGHT), "{select:?}");
+            assert!(drawn.hits.iter().all(|h| h.y >= 0.0 && h.y + h.h <= view_h()), "{select:?}");
         }
     }
 
@@ -1862,13 +1811,25 @@ mod tests {
             (
                 page::LIMITS,
                 prefs(Prefs {
-                    warn_weekly: 0,
+                    claude_limits: crate::limits::Settings {
+                        warn_weekly: 0,
+                        daily_budget: crate::forecast::Budget::Even,
+                        ..Default::default()
+                    },
                     countdown_at: 100,
-                    daily_budget: crate::forecast::Budget::Even,
                     week_bar: crate::flyout::WeekBar::Budgets,
                     ..base.prefs.clone()
                 }),
             ),
+            // Codex's, next to Claude's and alone; the 5-hour limit to simulate the same.
+            (page::LIMITS, Model { limits_of: Provider::Codex, ..model() }),
+            (
+                page::LIMITS,
+                Model { limits_of: Provider::Codex, prefs: Prefs { claude: false, ..base.prefs.clone() }, ..model() },
+            ),
+            (page::GENERAL, prefs(Prefs { claude: false, ..base.prefs.clone() })),
+            (page::GENERAL, prefs(Prefs { codex: false, ..base.prefs.clone() })),
+            (page::PROVIDERS, prefs(Prefs { claude: false, ..base.prefs.clone() })),
             // Providers: nothing found, Codex on with its choice, its limits and Copilot's failing.
             (
                 page::PROVIDERS,

@@ -4,6 +4,7 @@
 
 use crate::alerts::Week;
 use crate::forecast::{self, LimitWeek};
+use crate::provider::Provider;
 use crate::stats::{CallRow, FileRow, Overview, ProjectInfo, SessionInfo, Storage};
 use crate::timefmt::rfc3339;
 
@@ -196,14 +197,26 @@ pub fn weeks(rows: &[&Week]) -> String {
 /// The weekly limit's weeks, from reset to reset: each week's start, reset, what it used and how
 /// many days went over, then each day's start, budget and use.
 pub fn limit_weeks(rows: &[&LimitWeek]) -> String {
+    limit_weeks_csv(&rows.iter().map(|w| (None, *w)).collect::<Vec<_>>())
+}
+
+/// Several agents' in one list: the same, with whose each is in a last column.
+pub fn agents_limit_weeks(rows: &[(Provider, &LimitWeek)]) -> String {
+    limit_weeks_csv(&rows.iter().map(|(who, w)| (Some(*who), *w)).collect::<Vec<_>>())
+}
+
+fn limit_weeks_csv(rows: &[(Option<Provider>, &LimitWeek)]) -> String {
     let mut head: Vec<String> = ["week_start", "resets_at", "used_percent", "days_over"].map(String::from).to_vec();
     for d in 1..=7 {
         head.extend([format!("day{d}_start"), format!("day{d}_budget_percent"), format!("day{d}_used_percent")]);
     }
+    if rows.iter().any(|(who, _)| who.is_some()) {
+        head.push("agent".to_string());
+    }
     let head: Vec<&str> = head.iter().map(String::as_str).collect();
     csv(
         &head,
-        rows.iter().map(|w| {
+        rows.iter().map(|(who, w)| {
             let mut row = vec![
                 rfc3339(w.resets_at - forecast::WEEK),
                 rfc3339(w.resets_at),
@@ -217,6 +230,7 @@ pub fn limit_weeks(rows: &[&LimitWeek]) -> String {
                     d.used.map(|u| format!("{u:.2}")).unwrap_or_default(),
                 ]);
             }
+            row.extend(who.map(|who| who.key().to_string()));
             row
         }),
     )
@@ -327,6 +341,11 @@ mod tests {
             &|_| 0,
         );
         let rows: Vec<&LimitWeek> = weeks.iter().collect();
+        // Several agents': whose each is, at the end of its line.
+        let both: Vec<_> = rows.iter().map(|w| (Provider::Codex, *w)).collect();
+        let text = agents_limit_weeks(&both);
+        assert!(text.lines().next().is_some_and(|l| l.ends_with(",agent")));
+        assert!(text.lines().skip(1).all(|l| l.ends_with(",codex")));
         let text = limit_weeks(&rows);
         let mut lines = text.lines();
         let head = lines.next().unwrap_or_default();

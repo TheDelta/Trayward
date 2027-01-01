@@ -2,7 +2,9 @@
 
 use crate::forecast;
 use crate::i18n::{f, t};
+use crate::provider::Provider;
 use crate::stats::{self, DAY, HOUR, Overview, Period, Turn};
+use crate::theme::Color;
 use crate::timefmt;
 use crate::transcripts::tokens;
 use trayward_core::stats_text::{
@@ -17,7 +19,7 @@ use super::ui::{
     Bar, Tile, Ui, activity_lines, bucket_label, bucket_title, columns, duration, failures_card, header, list_card_h,
     num, percent, plural, tile, tiles, turn_time, turns_card, when,
 };
-use super::{Action, CHART_H, DOWNLOAD, Filter, GAP, Model, Page, View, W, X0};
+use super::{Action, AgentLimits, CHART_H, DOWNLOAD, Filter, GAP, MARK_W, Page, View, W, X0};
 
 /// The two rows of numbers of a period or a session: `first` and `last`
 /// complete the second row.
@@ -162,6 +164,7 @@ pub(super) fn overview_page(
         .collect();
     let current = o.buckets.iter().rposition(|(t, _)| *t <= v.m.now);
     ui.bars(X0 + 16.0, cy, left_w - 32.0, y + CHART_H - cy - 12.0, &bars, current)?;
+    let mut second_h = CHART_H;
     if project.is_some() {
         // The project's sessions, by what they wrote.
         let rows: Vec<(String, f64)> = o.top.iter().map(|s| (s.title.clone(), s.output as f64)).collect();
@@ -177,15 +180,16 @@ pub(super) fn overview_page(
         let go = |i: usize| o.projects.get(i).map(|p| Action::Go(Page::Project { name: p.name.clone(), period }));
         ui.ranked(right_x + 16.0, cy, right_w - 32.0, &projects, 8, |v| tokens(v as u64), go)?;
         y += CHART_H + GAP;
-        // The weekly limit over its window, against an even pace.
-        weekly_chart(ui, v.m, X0, y, left_w)?;
+        // The weekly limits over their windows, against an even pace: higher with more than one.
+        second_h = limits_h(v.m.limits.len());
+        weekly_charts(ui, v, X0, y, left_w)?;
     }
     let tools: Vec<(String, f64)> = o.tools.iter().map(|(k, v)| (k.clone(), f64::from(*v))).collect();
     let cy = ui.card(
         right_x,
         y,
         right_w,
-        CHART_H,
+        second_h,
         t("Tools"),
         "",
         all.then(|| (t("All calls"), Action::Go(Page::Calls { session: None, period, filter: Filter::All }))),
@@ -195,14 +199,15 @@ pub(super) fn overview_page(
         cy,
         right_w - 32.0,
         &tools,
-        8,
+        // As many as the card has room for.
+        8 + ((second_h - CHART_H) / 22.0) as usize,
         |v| format!("{v:.0}"),
         |i| {
             let (name, _) = tools.get(i).filter(|_| all)?;
             Some(Action::Go(Page::Calls { session: None, period, filter: Filter::Tool(name.clone()) }))
         },
     )?;
-    y += CHART_H + GAP;
+    y += second_h + GAP;
 
     // What sessions start with: the context before the first reply, and what's loaded.
     let note = median_start(o).map_or(String::new(), |m| f("median {0}", &[&tokens(m)]));
@@ -320,20 +325,72 @@ fn agents_card(ui: &Ui, y: f32, agents: &[stats::AgentUse]) -> Result<f32> {
     Ok(y + h)
 }
 
-/// The weekly limit chart.
-fn weekly_chart(ui: &Ui, m: &Model, x: f32, y: f32, w: f32) -> Result<()> {
-    let pal = ui.pal;
-    let week = WeekChart::of(&m.history, m.weekly_reset);
-    let cy = ui.card(x, y, w, CHART_H, t("Weekly limit"), &week.note(), None)?;
+/// How high the weekly limits' card is with `n` agents' charts in it.
+fn limits_h(n: usize) -> f32 {
+    if n > 1 { 46.0 + n as f32 * LIMIT_H } else { CHART_H }
+}
+
+/// An agent's chart in a card of several: its line of words, the chart, and the space after it.
+const LIMIT_H: f32 = 138.0;
+
+/// The weekly limits' card: an agent's chart, or several's under each other, each with its sign and
+/// in its colour.
+fn weekly_charts(ui: &Ui, v: &View, x: f32, y: f32, w: f32) -> Result<()> {
+    let (pal, m) = (ui.pal, v.m);
+    let h = limits_h(m.limits.len());
+    let week = |l: &AgentLimits| WeekChart::of(&l.history, l.weekly_reset);
+    let [_, _, ..] = m.limits.as_slice() else {
+        let week = m.limits.first().map(week).unwrap_or_else(|| WeekChart::of(&[], None));
+        let cy = ui.card(x, y, w, h, t("Weekly limit"), &week.note(), None)?;
+        // Whose: beside the title.
+        if let Some(l) = m.limits.first() {
+            let title = ui.text(t("Weekly limit"), 13.0, true, None)?;
+            ui.mark(l.who, x + 16.0 + title.width + 8.0, y + 12.0 + title.height / 2.0)?;
+        }
+        let area = (x + 16.0, cy, w - 32.0, y + h - cy - 26.0);
+        week_plot(ui, v, &week, area, pal.accent)?;
+        if let (Some(c), Some(_)) = (ui.c, week.reset) {
+            let legend = ui.text(week.legend(), 11.0, false, None)?;
+            c.text(&legend, area.0, area.1 + area.3 + 6.0, pal.text_dim);
+            let end = ui.text(&week.end(), 11.0, false, None)?;
+            c.text(&end, area.0 + area.2 - end.width, area.1 + area.3 + 6.0, pal.text_dim);
+        }
+        return Ok(());
+    };
+    let weeks: Vec<(Provider, WeekChart)> = m.limits.iter().map(|l| (l.who, week(l))).collect();
+    // What the lines are, once for all of them: of the chart that has the most.
+    let legend = weeks.iter().max_by_key(|(_, w)| w.earlier.len()).map_or("", |(_, w)| w.legend());
+    let mut cy = ui.card(x, y, w, h, t("Weekly limits"), legend, None)?;
+    for (who, week) in &weeks {
+        let name = ui.text(who.short_name(), 12.5, true, None)?;
+        let taken = ui.mark(*who, x + 16.0, cy + name.height / 2.0)? + name.width;
+        if let Some(c) = ui.c {
+            c.text(&name, x + 16.0 + MARK_W, cy, pal.text);
+            let said: Vec<String> = [week.note(), week.end()].into_iter().filter(|s| !s.is_empty()).collect();
+            let said = ui.text(&said.join(" · "), 12.0, false, Some(w - 32.0 - taken - 12.0))?;
+            c.text(&said, x + w - 16.0 - said.width, cy, pal.text_dim);
+        }
+        let top = cy + name.height + 6.0;
+        let (_, color) = crate::widget::mark(*who, &pal);
+        week_plot(ui, v, week, (x + 16.0, top, w - 32.0, cy + LIMIT_H - 16.0 - top), color)?;
+        cy += LIMIT_H;
+    }
+    Ok(())
+}
+
+/// A weekly limit over its window in `area` (x, y, width, height): this week in `color`, the weeks
+/// before in grey, an even pace as the diagonal.
+fn week_plot(ui: &Ui, v: &View, week: &WeekChart, area: (f32, f32, f32, f32), color: Color) -> Result<()> {
+    let (pal, m) = (ui.pal, v.m);
+    let (cx, cy, cw, ch) = area;
     let Some(reset) = week.reset else {
         if let Some(c) = ui.c {
             let t = ui.text(t("No weekly limit data yet."), 12.0, false, None)?;
-            c.text(&t, x + 16.0, cy, pal.text_dim);
+            c.text(&t, cx, cy, pal.text_dim);
         }
         return Ok(());
     };
     let start = reset - forecast::WEEK;
-    let (cx, cw, ch) = (x + 16.0, w - 32.0, y + CHART_H - cy - 26.0);
     if let Some(c) = ui.c {
         // The whole limit over the whole week: even pace is the diagonal.
         c.polyline(&[(cx, cy + ch), (cx + cw, cy)], 1.2, pal.text_dim.with_alpha(0.5));
@@ -353,25 +410,20 @@ fn weekly_chart(ui: &Ui, m: &Model, x: f32, y: f32, w: f32) -> Result<()> {
             }
         }
     }
-    ui.area_chart(cx, cy, cw, ch, &week.samples, (start, reset), 100.0, pal.accent, &|t, used| {
+    ui.area_chart(cx, cy, cw, ch, &week.samples, (start, reset), 100.0, color, &|t, used| {
         (timefmt::local_time(t, true), week.lines(t, used))
     });
     if let Some(c) = ui.c {
         if ui.mouse.is_none_or(|(mx, my)| !(mx >= cx && mx < cx + cw && my >= cy && my < cy + ch)) {
             let now_x = cx + cw * ((m.now - start) as f32 / forecast::WEEK as f32).clamp(0.0, 1.0);
             if let Some(&(_, used)) = week.samples.last() {
-                c.fill_circle(now_x, cy + ch - (used / 100.0) as f32 * ch, 4.0, pal.accent);
+                c.fill_circle(now_x, cy + ch - (used / 100.0) as f32 * ch, 4.0, color);
             }
         }
-        let legend = ui.text(week.legend(), 11.0, false, None)?;
-        c.text(&legend, cx, cy + ch + 6.0, pal.text_dim);
-        let end = ui.text(&week.end(), 11.0, false, None)?;
-        c.text(&end, cx + cw - end.width, cy + ch + 6.0, pal.text_dim);
     }
     Ok(())
 }
 
-/// A session in a list, clickable.
 /// The models of a project in a table, a chart card high: each one's share of
 /// the tokens written, the tokens it wrote and read, its replies and API value.
 pub(super) fn models_card(ui: &Ui, x: f32, y: f32, w: f32, h: f32, models: &[stats::ModelUse]) -> Result<()> {

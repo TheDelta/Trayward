@@ -180,11 +180,12 @@ impl App {
         let at = os::now_ms();
         let t = at / 1000;
         let mut limits = Vec::new();
-        if !matches!(self.problem, Some(FetchError::NotUsed)) {
-            let (u, simulated) = self.shown_usage();
+        if self.prefs.claude && !matches!(self.problem, Some(FetchError::NotUsed)) {
+            let (u, simulated) = self.shown_usage(Provider::Claude);
             limits.push(rows::claude_limits(&u, simulated, self.saved.usage.is_some(), self.saved.plan.clone(), t));
         }
-        limits.extend(self.codex_limits().map(|c| rows::codex_limits(self.codex.plan.as_deref(), &c, t)));
+        let codex = self.codex_limits();
+        limits.extend(codex.map(|(c, simulated)| rows::codex_limits(self.codex.plan.as_deref(), &c, simulated, t)));
         limits.extend(self.copilot_shown().map(|q| rows::copilot_limits(q, t)));
         // Keys go only after nobody used the PC for a while: not offered where the desktop doesn't
         // say how long it's been idle.
@@ -197,7 +198,8 @@ impl App {
             self.other_sessions().map(|(s, provider)| (s.list_place(), rows::other_session(s, provider, true))),
         );
         web::data::Status {
-            updated_at: self.saved.fetched_at,
+            // (Without Claude Code, as of Codex's own report.)
+            updated_at: if self.prefs.claude { self.saved.fetched_at } else { self.codex_limits().map(|(l, _)| l.at) },
             error: self.problem.as_ref().map(ToString::to_string),
             limits,
             sessions: sessions::in_list_order(placed),
@@ -233,9 +235,9 @@ impl App {
             })
             .collect();
         let report = mqtt::Report {
-            claude_plan: self.saved.plan.clone(),
-            claude: self.shown_usage().0,
-            codex: self.codex_limits().map(|l| (self.codex.plan.clone(), l)),
+            claude_plan: self.saved.plan.clone().filter(|_| self.prefs.claude),
+            claude: self.shown_usage(Provider::Claude).0,
+            codex: self.codex_limits().map(|(l, _)| (self.codex.plan.clone(), l)),
             copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
             ..mqtt::Report::default()
         };
@@ -245,15 +247,15 @@ impl App {
     /// Sends the state to the broker when it changed (the core's publisher keeps what went).
     pub(super) fn publish_mqtt(&mut self) {
         let read = self.saved.usage.is_some();
-        let (u, _) = self.shown_usage();
+        let (u, _) = self.shown_usage(Provider::Claude);
         // Before the first reading, a limit counts as there: its entity doesn't come and go.
         let providers = mqtt::Providers {
-            claude: !matches!(self.problem, Some(FetchError::NotUsed)),
+            claude: self.prefs.claude && !matches!(self.problem, Some(FetchError::NotUsed)),
             claude_five_hour: !read || u.five_hour.is_some(),
             claude_fable: !read || u.fable.is_some(),
             codex: self.codex_limits().is_some(),
             copilot: self.copilot_shown().is_some(),
-            codex_five_hour: self.codex_limits().is_some_and(|c| c.five_hour.is_some()),
+            codex_five_hour: self.codex_limits().is_some_and(|(c, _)| c.five_hour.is_some()),
         };
         let state = match self.mqtt.broker() {
             Some(_) => mqtt::state(&self.mqtt_report(), now()),

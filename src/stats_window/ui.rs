@@ -4,6 +4,7 @@
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::hits::Kind;
 use crate::i18n::{self, f, t};
+use crate::provider::Provider;
 use crate::stats::{DAY, Failure, HOUR, Turn};
 use crate::theme::{Color, Palette};
 use crate::timefmt;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use trayward_core::stats_text::Change;
 use windows::core::Result;
 
-use super::{Action, CHEVRON, Filter, GAP, Hit, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
+use super::{Action, CHEVRON, Filter, GAP, Hit, MARK_W, NAV_W, Page, SEARCH, View, W, WIDTH, X0, view_h};
 
 /// What kind of control an area that does `action` is, for screen readers (rows of a
 /// list say so where they're laid out).
@@ -73,6 +74,17 @@ pub(super) struct Bar {
 impl Ui<'_> {
     pub(super) fn text(&self, s: &str, size: f32, bold: bool, max: Option<f32>) -> Result<gfx::Text> {
         self.g.text(s, size, if bold { SEMIBOLD } else { NORMAL }, max)
+    }
+
+    /// `who`'s sign in its colour from `x`, centred on `cy`; returns the room it takes, with the
+    /// space after it: the same for every agent, so what follows lines up.
+    pub(super) fn mark(&self, who: Provider, x: f32, cy: f32) -> Result<f32> {
+        if let Some(c) = self.c {
+            let (sign, color) = crate::widget::mark(who, &self.pal);
+            let sign = self.text(sign, 13.0, true, None)?;
+            c.text(&sign, x + (MARK_W - 5.0 - sign.width) / 2.0, cy - sign.height / 2.0, color);
+        }
+        Ok(MARK_W)
     }
 
     /// Registers a clickable area named `name` (what it shows, translated); returns
@@ -755,6 +767,20 @@ pub(super) fn failures_card(ui: &Ui, v: &View, y: f32, list: &[Failure], page: &
         ry += 46.0;
     }
     Ok(y + h + GAP)
+}
+
+/// The title of something of `who`'s: its sign in front.
+pub(super) fn header_of(ui: &Ui, who: Provider, y: f32, w: f32, title: &str, subtitle: &str) -> Result<f32> {
+    let (sign, color) = crate::widget::mark(who, &ui.pal);
+    let sign = ui.text(sign, 20.0, true, None)?;
+    let t = ui.text(title, 22.0, true, Some(w - sign.width - 8.0))?;
+    let s = ui.text(subtitle, 13.0, false, Some(W))?;
+    if let Some(c) = ui.c {
+        c.text(&sign, X0, y + (t.height - sign.height) / 2.0, color);
+        c.text(&t, X0 + sign.width + 8.0, y, ui.pal.text);
+        c.text(&s, X0, y + 2.0 + t.height, ui.pal.text_dim);
+    }
+    Ok(y + 2.0 + t.height + s.height + 16.0)
 }
 
 /// Title and subtitle; returns the y below them.

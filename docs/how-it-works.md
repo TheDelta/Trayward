@@ -50,6 +50,10 @@ asked: no request goes to Anthropic, no error shows, and the flyout, the widget 
 Claude's limits out (the widget shows Codex's or Copilot's instead). The folder is looked for again
 with each refresh.
 
+**With Claude Code switched off** (Settings → Providers) nothing is asked either, an answer still on
+its way is dropped, and its session lists, transcripts, WSL distributions and hook messages aren't
+read. Its readings and kept statistics stay in place for when it's switched on again.
+
 Trayward only **reads** Claude Code's login (`~/.claude/.credentials.json`) and never writes it.
 Claude Code renews the login while you use it. When the saved login has expired, Trayward keeps the
 last numbers (a limit that has reset since counts as 0 %) and catches up once Claude Code has
@@ -283,10 +287,13 @@ each moment: over a range with a clock change, a day still starts at its own mid
   prompts, replies, tool calls, agents started, tokens written (subagents included), the share of
   input served from the prompt cache, failed tool calls, files changed, lines written and replaced,
   commits and web lookups; API value; turns, time working, median and longest turn; tokens
-  written per hour, day or week; the weekly limit over its window with earlier weeks in grey;
+  written per hour, day or week; the weekly limits over their windows with earlier weeks in grey (Claude's
+  and Codex's under each other, each with its sign and in its colour);
   when you work (prompts and replies by weekday and hour); projects (each opens its page), tools,
   shell commands and models (share and tokens written, subagents included) ranked; the sessions that wrote the most; the longest turns; common failures.
   With sessions of more than one agent (Claude Code, Codex, Copilot), **By agent** shows what each did.
+  Sessions, projects, limits and weeks carry the signs of their agents, the flyout's: ✻ Claude Code,
+  ⬡ Codex, ◈ Copilot.
 - **Projects:** every project (a session's folder, whichever agent worked in it) with its sessions,
   prompts, tokens written, API value, failed calls and when it was first and last used, the latest
   first, or sorted by any of these or by name. A project's page is the overview of its sessions for the chosen period, with its sessions
@@ -299,21 +306,22 @@ each moment: over a range with a clock change, a day still starts at its own mid
   week without prompts; the week it was made for is kept in `state.json` (`summary_week`). A click
   opens the weeks. When it's due and what it counts are the core's (`alerts::summary_due`,
   `count_week`); the Linux app shows it as a notification.
-- **Weeks:** every week with its sessions, prompts, tokens written, API value and the time Claude
-  worked, the latest first (or sorted by any of those numbers, whose column is marked; the CSV
+- **Weeks:** every week with its sessions, prompts, tokens written, API value and the time the
+  agents worked, and under its dates what each agent wrote (all its numbers on hover; weeks saved
+  before the agents were told apart get them as long as their sessions can still be counted), the latest first (or sorted by any of those numbers, whose column is marked; the CSV
   follows). This
   week is counted as far as it is. A week that is over is saved in `state.json` (`weeks`, up to
   520 of them) when the summary is made or the page first shows it, so it stays as it was even
   when its transcripts and kept statistics are gone. A later count replaces what was saved only
   when it found more (a WSL distribution that wasn't running the first time). A week starts at
   its own Monday midnight, also when the clocks changed during it. **Reset periods** lists the
-  weekly limit's windows instead: what each used, its busiest day, how many of its days went over
+  weekly limits' windows instead, Claude's and Codex's in one list, each with its agent's sign: what each used, its busiest day, how many of its days went over
   their budgets, and its seven days as segments, filled as the flyout's weekly bar does (pointing
   at one shows what it used of its budget). The current window comes from the readings as far as
   it is; one that is over is saved in `state.json` (`limit_weeks`, up to 520) with its days as the
   daily budget split them then (`forecast::save_limit_weeks`), so it outlives the readings, which
   are kept for eight weeks. Sorted by use, busiest day or days over too; the CSV has each day's
-  start, budget and use.
+  start, budget and use, and with both agents' weeks in it whose each is.
 - **Starting context** (overview and per session): how big the context was at the first reply,
   before any work, and what makes it up. See below.
 - **Agent map** (per session): the session and the subagents it started, as a tree; hover an agent
@@ -456,6 +464,14 @@ The flyout's title, "Usage", opens claude.ai's usage page in the browser. That p
 what the usage endpoint doesn't report, such as the limit resets that are available: the endpoint
 Trayward reads has no field for them (checked 2026-11-15), so the flyout doesn't show them.
 
+**Each agent's week is its own** (`limits.rs`): Claude's and Codex's limits each have their own
+settings (daily budget, warnings, free again, the simulated 5-hour limit), readings and saved weeks,
+and the same sums are made of each. Codex's readings are what its files say of its limits, at
+the time they say it, or what it answers when asked (Current Codex limits); a report that's only
+repeated is no reading. They start when Trayward first sees them, so in the first week the days before
+that have no use of their own. In `state.json` Claude's are `history` and `limit_weeks`, Codex's
+`codex_limits`; a warning given about Codex has `codex-` in front of its key in `warned`.
+
 **Its colour says how the week goes** (`forecast::Plan::standing`), for the bar and the percentage:
 
 - **Green:** at or under an even pace (up to 1 % over it counts as on pace).
@@ -479,7 +495,7 @@ used since it began, or since a change of plan, over the time since), where it l
 much will be used at the reset, or when 100 % is reached, in amber, if that comes first) and the
 past weeks' pace to compare with: "Prediction: 7.3%/day · ~55% at the reset (past weeks: ~6%/day)".
 In the week's first hours it goes by the past weeks instead, and says so. The pace warning
-("The weekly limit could run out early", once per window) waits for the week's own pace: the past
+("Claude's weekly limit could run out early", once per window) waits for the week's own pace: the past
 weeks' alone never set it off.
 
 **Each day's budget** (Settings → Limits → **Daily budget**), by the day's hours. _Adaptive_, the
@@ -774,7 +790,9 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   (`model_provider`) has no timer.
 - **In the taskbar:** a second block with Codex's limits (on a plan without a 5-hour limit, such as
   Pro, the plan's name is in its place), each block with a small mark (✻ Claude,
-  ⬡ Codex; plain symbols, not logos). Settings → Providers picks All, Claude or Codex.
+  ⬡ Codex; plain symbols, not logos). Its colours and today's limit go by Codex's own week, as Claude's do by
+  Claude's. With both agents on, Settings → Providers picks All, Claude or Codex; with one of them switched off,
+  the widget shows the other's.
 
 **Switching to a session:** its files don't say which terminal runs it, but Codex keeps the session's
 file and its lock (`thread-writer-locks/<id>.lock`) open while it does. Windows names the process that
@@ -2001,6 +2019,7 @@ The core, in `core/src/`:
 | `web/page.rs`           | The page as served: the shared snapshot, publishing, reading only what's followed                                                                     |
 | `web/site.rs`           | The page's files, built in, and its texts in the app's language                                                                                       |
 | `terminal/`             | Keys in a session's terminal: the checks before and after each key, tmux, screen, kitty and WezTerm panes, jobs                                       |
+| `limits.rs`             | An agent's own limit settings, and what's kept of its weekly limit: its readings and the weeks that are over                                          |
 | `alerts.rs`             | When limit warnings, "free again", the countdown and the weekly summary come                                                                          |
 | `snooze.rs`             | Notifications held back for a while: the menus' choices, until when                                                                                   |
 | `sounds.rs`             | Which notifications play a sound, one for several of a moment                                                                                         |

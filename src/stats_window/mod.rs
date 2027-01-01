@@ -14,6 +14,7 @@ use crate::forecast;
 use crate::frame::{self, scale_of};
 use crate::gfx::{self, Canvas};
 use crate::i18n::{f, t};
+use crate::provider::Provider;
 use crate::sessions::Status;
 use crate::stats::{self, CallRow, FileRow, Overview, Period, SessionData, SessionInfo, Storage};
 use crate::theme;
@@ -115,6 +116,8 @@ const X0: f32 = NAV_W + PAD;
 const W: f32 = WIDTH - X0 - PAD;
 /// Height of a chart card.
 const CHART_H: f32 = 250.0;
+/// The room an agent's sign takes in front of a text.
+const MARK_W: f32 = 19.0;
 /// One mouse-wheel notch.
 const WHEEL_STEP: f32 = 72.0;
 /// Active sessions listed in the navigation.
@@ -261,13 +264,21 @@ pub struct Model {
     pub dark: bool,
     pub now: i64,
     pub sessions: Vec<Entry>,
-    /// Weekly limit readings and the current window's reset, for the limit chart.
-    pub history: Vec<forecast::Sample>,
-    pub weekly_reset: Option<i64>,
-    /// The weekly limit's windows, the current one first, as far as it is.
-    pub limit_weeks: Vec<forecast::LimitWeek>,
+    /// The weekly limit of each agent that has one, Claude's first.
+    pub limits: Vec<AgentLimits>,
     /// The live view is on: a Claude Code session's page has a button to it.
     pub live: bool,
+}
+
+/// An agent's weekly limit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentLimits {
+    pub who: Provider,
+    /// Its readings and the current window's reset, for the limit chart.
+    pub history: Vec<forecast::Sample>,
+    pub weekly_reset: Option<i64>,
+    /// Its windows, the current one first, as far as it is.
+    pub weeks: Vec<forecast::LimitWeek>,
 }
 
 /// A list with a line saying what it covers.
@@ -319,15 +330,15 @@ pub struct Export {
     search: String,
     order: Order,
     now: i64,
-    /// The limit's weeks, when the page lists those.
-    limit_weeks: Option<Vec<forecast::LimitWeek>>,
+    /// The agents' limits' weeks, when the page lists those.
+    limit_weeks: Option<Vec<AgentLimits>>,
 }
 
 impl Export {
     /// The file's name and its text; none on a page without a list.
     pub fn csv(&self) -> Option<(String, String)> {
         match &self.limit_weeks {
-            Some(weeks) => Some(limit_csv(weeks, &self.order, self.now)),
+            Some(limits) => Some(limit_csv(limits, &self.order, self.now)),
             None => export(&self.page, &self.data, &self.search, &self.order, self.now),
         }
     }
@@ -494,14 +505,16 @@ fn nav(ui: &Ui, v: &View) -> Result<()> {
     y += header.height + 6.0;
     for e in v.m.sessions.iter().take(NAV_SESSIONS) {
         let t = ui.text(&e.title, 13.0, false, Some(nav_w - 40.0))?;
-        let s = ui.text(&e.workspace, 11.5, false, Some(nav_w - 40.0))?;
+        let s = ui.text(&e.workspace, 11.5, false, Some(nav_w - 40.0 - MARK_W))?;
         let color = pal.status(e.status);
-        let name = format!("{}, {}", e.title, e.workspace);
+        let who = Provider::of(&e.id);
+        let name = format!("{}, {} · {}", e.title, who.name(), e.workspace);
         item(y, 44.0, Page::Session(e.id.clone()), name, &|c, y, _| {
             c.fill_circle(PAD / 2.0 + 18.0, y + 13.0, 3.5, color);
             c.text(&t, PAD / 2.0 + 30.0, y + 5.0, pal.text);
-            c.text(&s, PAD / 2.0 + 30.0, y + 6.0 + t.height, pal.text_dim);
+            c.text(&s, PAD / 2.0 + 30.0 + MARK_W, y + 6.0 + t.height, pal.text_dim);
         });
+        ui.mark(who, PAD / 2.0 + 30.0, y + 6.0 + t.height + s.height / 2.0)?;
         y += 46.0;
     }
     Ok(())
@@ -688,6 +701,11 @@ impl StatsWindow {
         let content = ((HEIGHT * s).ceil() as i32 - (full - h)).max(1);
         VIEW_H.store((content as f32 / s).min(HEIGHT).to_bits(), std::sync::atomic::Ordering::Relaxed);
         (w, h)
+    }
+
+    /// Whose numbers the open window shows, to count them again.
+    pub fn shown(&self) -> Option<Page> {
+        self.visible().then(|| self.page.data_key())
     }
 
     /// The overview page for the period last shown.
@@ -954,7 +972,7 @@ impl StatsWindow {
                     search: self.search.clone(),
                     order: self.order,
                     now,
-                    limit_weeks: limits.map(|m| m.limit_weeks.clone()),
+                    limit_weeks: limits.map(|m| m.limits.clone()),
                 }))
             }
             Action::SortSessions(s) => {
@@ -1278,17 +1296,44 @@ mod tests {
         assert!(Page::Files { session: None, period: Period::Week }.under(&Page::Overview(Period::Today)));
     }
 
+    /// Every agent's limit at once, each with its sign: in the chart's card and the weeks' list,
+    /// and the CSV says whose each week is.
+    #[test]
+    fn shows_every_agents_limit() {
+        i18n::set(i18n::Choice::English);
+        let mut m = model(false);
+        let data = Data::Weeks(Vec::new());
+        let order = Order { weeks_by_reset: true, ..Order::default() };
+        let height = |m: &Model| exercise(&View { order, ..view(m, &Page::Weeks, &data) }).content_h;
+        let both = height(&m);
+        let rows = limit_rows(&m.limits, &order);
+        assert_eq!(rows.len(), m.limits.iter().map(|l| l.weeks.len()).sum::<usize>());
+        assert!(rows.iter().any(|r| r.0 == Provider::Claude) && rows.iter().any(|r| r.0 == Provider::Codex));
+        let (name, text) = limit_csv(&m.limits, &order, NOW);
+        assert!(name.starts_with("trayward-limit-weeks-"), "{name}");
+        assert!(text.contains(",claude\r\n") && text.contains(",codex\r\n"));
+        // Claude Code switched off: Codex's alone.
+        m.limits.remove(0);
+        assert!(height(&m) < both);
+        let (name, text) = limit_csv(&m.limits, &order, NOW);
+        assert!(name.contains("codex") && !text.contains("agent"));
+    }
+
     #[test]
     fn lists_the_limits_weeks() {
         let l = limit_weeks();
         assert!(l.len() >= 3, "{}", l.len());
+        let claude = |weeks: &[forecast::LimitWeek]| {
+            vec![AgentLimits { who: Provider::Claude, history: Vec::new(), weekly_reset: None, weeks: weeks.to_vec() }]
+        };
+        let l = claude(&l);
         let order = Order { weeks_by_reset: true, ..Order::default() };
         // The latest first, the current one at the top.
-        let resets: Vec<i64> = limit_rows(&l, &order).iter().map(|w| w.resets_at).collect();
+        let resets: Vec<i64> = limit_rows(&l, &order).iter().map(|(_, w)| w.resets_at).collect();
         assert!(resets.windows(2).all(|p| p[0] > p[1]) && resets[0] > NOW);
         let used = |desc: bool| {
             let order = Order { limits: LimitSort::Used, limits_desc: desc, ..order };
-            limit_rows(&l, &order).iter().map(|w| w.used).collect::<Vec<_>>()
+            limit_rows(&l, &order).iter().map(|(_, w)| w.used).collect::<Vec<_>>()
         };
         assert!(used(true).windows(2).all(|p| p[0] >= p[1]));
         assert!(used(false).windows(2).all(|p| p[0] <= p[1]));
@@ -1297,7 +1342,7 @@ mod tests {
         // Named as the other lists' files are: once it was the bare `limit-weeks`, written over
         // each time.
         assert_eq!(name, "trayward-limit-weeks-202311142213.csv");
-        assert_eq!(text.lines().count(), l.len() + 1);
+        assert_eq!(text.lines().count(), l[0].weeks.len() + 1);
         assert_eq!(text.lines().next().unwrap_or_default().split(',').count(), 4 + 7 * 3);
     }
 
@@ -1352,9 +1397,20 @@ mod tests {
                     status: status[i % 4],
                 })
                 .collect(),
-            history: crate::demo::history(NOW),
-            weekly_reset: Some(NOW + 2 * DAY + 7 * HOUR),
-            limit_weeks: limit_weeks(),
+            limits: vec![
+                AgentLimits {
+                    who: Provider::Claude,
+                    history: crate::demo::history(NOW),
+                    weekly_reset: Some(NOW + 2 * DAY + 7 * HOUR),
+                    weeks: limit_weeks(),
+                },
+                AgentLimits {
+                    who: Provider::Codex,
+                    history: crate::demo::codex_history(NOW),
+                    weekly_reset: Some(NOW + 4 * DAY + 2 * HOUR),
+                    weeks: limit_weeks().into_iter().take(1).collect(),
+                },
+            ],
             live: true,
         }
     }
@@ -1683,6 +1739,10 @@ mod tests {
                 tokens: if i == 4 { 0 } else { 50_000 * (i as u64 % 7 + 1) },
                 cost: 1.5,
                 working: 3 * HOUR,
+                agents: trayward_core::alerts::AgentWeek::of(&[
+                    stats::AgentUse { agent: Provider::Claude, sessions: 3, prompts: 20, output: 900_000, cost: 12.5 },
+                    stats::AgentUse { agent: Provider::Codex, sessions: 2, prompts: 9, output: 300_000, cost: 3.0 },
+                ]),
             })
             .collect()
     }
@@ -1855,8 +1915,9 @@ mod tests {
         // The projects card lists eight of ten; the tiles that explain themselves can be hovered.
         assert_eq!(count(&layout, |a| matches!(a, Action::Go(Page::Project { .. }))), 8);
         assert!(count(&layout, |a| *a == Action::Hover) >= 8);
-        // The charts follow the mouse: tokens per day, the weekly limit, starting context, the heatmap.
-        assert_eq!(layout.zones.len(), 4);
+        // The charts follow the mouse: tokens per day, both agents' weekly limits, starting context,
+        // the heatmap.
+        assert_eq!(layout.zones.len(), 5);
 
         // A project's page doesn't link to all sessions' lists; its sessions lead to theirs.
         let page = Page::Project { name: "shop".into(), period: Period::Month };
@@ -1871,8 +1932,7 @@ mod tests {
     fn an_empty_period_says_so() {
         i18n::set(i18n::Choice::English);
         let mut m = model(false);
-        m.weekly_reset = None;
-        m.history.clear();
+        m.limits.clear();
         m.sessions.clear();
         for page in [Page::Overview(Period::All), Page::Project { name: "shop".into(), period: Period::Week }] {
             let data = Data::Overview(Box::new(Overview { bucket: DAY, heat: vec![[0; 24]; 7], ..Default::default() }));

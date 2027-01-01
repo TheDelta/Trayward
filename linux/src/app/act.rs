@@ -3,8 +3,8 @@
 
 use super::{
     Action, App, Dot, Duration, Event, Instant, Kind, LocalConnection, Ordering, Path, Popup, Prefs, Request,
-    SETTINGS_RETRY, Sound, Status, Way, autostart, demo, f, files, hooks, keep, launch, now, open_link, os, say,
-    sessions, snooze, switch, t, tracking, vscode,
+    SETTINGS_RETRY, Sound, Status, Way, alerts, autostart, demo, f, files, hooks, keep, launch, now, open_link, os,
+    say, sessions, snooze, switch, t, tracking, vscode,
 };
 
 impl App {
@@ -15,6 +15,7 @@ impl App {
                 // Not more often than the usage API takes: a rest between two by hand.
                 if self.refresh.by_hand(os::now_ms()) {
                     self.next_fetch = os::steady();
+                    self.ask_codex();
                     self.request_snapshot(true);
                 }
             }
@@ -272,6 +273,7 @@ impl App {
 
     /// The settings as read again take effect.
     pub(super) fn apply_prefs(&mut self, prefs: Prefs) {
+        self.save_ended_weeks();
         let before = std::mem::replace(&mut self.prefs, prefs);
         let gpg_was = before.gpg_timer;
         self.mail.set(&before, &self.prefs);
@@ -284,8 +286,13 @@ impl App {
             std::thread::spawn(|| keep::delete_all().unwrap_or_else(|e| say(&e)));
         }
         self.prepare_sounds();
-        // The GPG key timer switched: looked at now, not at its next turn.
-        if self.prefs.gpg_timer != gpg_was {
+        if self.prefs.codex != before.codex {
+            self.codex_free_held = alerts::Held::default();
+        }
+        if self.prefs.claude != before.claude {
+            self.claude_switched();
+        } else if self.prefs.gpg_timer != gpg_was {
+            // The GPG key timer switched: looked at now, not at its next turn.
             self.request_snapshot(true);
         }
         self.read_secrets(false);

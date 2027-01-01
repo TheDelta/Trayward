@@ -16,7 +16,6 @@ use trayward_core::sessions::{self, Status};
 use trayward_core::tracking::codex::Hint;
 use trayward_core::transcripts::Fill;
 use trayward_core::update::{self, Release};
-use trayward_core::usage::Limit;
 use trayward_core::web::data;
 use trayward_core::{mailbox, snooze, timefmt};
 
@@ -76,10 +75,8 @@ pub struct State<'a> {
     pub busy: bool,
     pub error: Option<String>,
     pub limits: &'a [data::Limits],
-    /// The other agents' limits, by name (`Codex weekly`), for the tooltip.
-    pub others: &'a [(String, Limit)],
-    /// The weekly limit split into its days, when its reset is known.
-    pub week: Option<Plan>,
+    /// Each agent's weekly limit split into its days, when its reset is known.
+    pub weeks: Vec<(Provider, Plan)>,
     pub sessions: &'a [Session],
     pub mine: &'a [forge::Change],
     pub mailbox: Option<&'a mailbox::Snapshot>,
@@ -95,6 +92,13 @@ pub struct State<'a> {
     pub update: Option<&'a Release>,
     /// The settings and statistics windows can be opened.
     pub windows: bool,
+}
+
+impl State<'_> {
+    /// `who`'s weekly limit, day by day.
+    fn week(&self, who: Provider) -> Option<Plan> {
+        self.weeks.iter().find(|(w, _)| *w == who).map(|(_, plan)| *plan)
+    }
 }
 
 /// The clicks while the flyout is put together.
@@ -222,22 +226,23 @@ fn tip(s: &State) -> Vec<Value> {
         }
     };
     let mut rows = Vec::new();
-    for l in s.limits.iter().filter(|l| l.provider == Provider::Claude) {
+    for l in s.limits {
+        let week = s.week(l.provider);
         for (i, r) in l.rows.iter().enumerate() {
             let Some(used) = r.used else { continue };
             // The weekly one is yellow when the week (or today) is over its pace.
-            let over = i == 0 && s.week.is_some_and(|p| p.standing() > Pace::Under);
-            rows.push(row(&r.label, limit(used, r.resets_at), if over { "warn" } else { level_tone(used) }));
+            let over = i == 0 && week.is_some_and(|p| p.standing() > Pace::Under);
+            let label = tip_label(l.provider, i, r);
+            rows.push(row(&label, limit(used, r.resets_at), if over { "warn" } else { level_tone(used) }));
         }
-        if let Some(plan) = &s.week {
+        if let Some(plan) = &week {
             let (line, over) = text::day_budget(plan);
-            rows.push(row(t("Today"), line, if over { "warn" } else { "plain" }));
+            let today = if l.provider == Provider::Claude { t("Today") } else { t("Codex today") };
+            rows.push(row(today, line, if over { "warn" } else { "plain" }));
         }
-        rows.extend(l.plan.clone().map(|plan| row(t("Plan"), plan, "plain")));
-    }
-    for (name, l) in s.others {
-        let used = l.used_at(s.now);
-        rows.push(row(name, limit(used, l.resets_at), level_tone(used)));
+        if l.provider == Provider::Claude {
+            rows.extend(l.plan.clone().map(|plan| row(t("Plan"), plan, "plain")));
+        }
     }
     if let Some(mail) = s.mailbox {
         rows.push(row(t("Mailbox"), mail.summary(), if mail.unread() > 0 { "warn" } else { "plain" }));
@@ -275,6 +280,17 @@ fn tip(s: &State) -> Vec<Value> {
     rows
 }
 
+/// A limit's name in the tooltip: with whose it is, unless it's Claude's.
+fn tip_label(who: Provider, i: usize, r: &data::LimitRow) -> String {
+    match who {
+        Provider::Claude => r.label.clone(),
+        Provider::Codex if i == 0 => t("Codex weekly").to_string(),
+        Provider::Codex if r.simulated => t("Codex 5-hour (simulated)").to_string(),
+        Provider::Codex => t("Codex 5-hour").to_string(),
+        Provider::Copilot => t("Copilot monthly").to_string(),
+    }
+}
+
 /// One provider's limits: Claude's under the flyout's own heading, the others' each under theirs.
 fn provider(l: &data::Limits, s: &State) -> Value {
     let claude = l.provider == Provider::Claude;
@@ -283,8 +299,8 @@ fn provider(l: &data::Limits, s: &State) -> Value {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            // Claude's weekly limit is its first row (`web::rows::claude_limits`).
-            let week = s.week.filter(|_| claude && i == 0 && r.used.is_some());
+            // The weekly limit is the first row (`web::rows`).
+            let week = s.week(l.provider).filter(|_| i == 0 && r.used.is_some());
             // On plans without a 5-hour limit, the weekly one says so.
             let only = claude && i == 0 && s.updated_at.is_some() && l.rows.iter().all(|r| !is_five_hour(r));
             limit(r, week, only, s.now)
@@ -615,8 +631,7 @@ mod tests {
             busy: false,
             error: None,
             limits: &[],
-            others: &[],
-            week: None,
+            weeks: Vec::new(),
             sessions: &[],
             mine: &[],
             mailbox: None,
@@ -709,8 +724,8 @@ mod tests {
             fable: None,
         };
         let limits = [rows::claude_limits(&usage, false, true, Some("Max".into()), NOW)];
-        let week = Some(forecast::plan(&[], 46.0, reset, NOW));
-        let v = sent(&State { limits: &limits, week, ..empty() });
+        let weeks = vec![(Provider::Claude, forecast::plan(&[], 46.0, reset, NOW))];
+        let v = sent(&State { limits: &limits, weeks, ..empty() });
         let claude = &v["limits"][0];
         assert_eq!((claude["plan"].as_str(), claude["name"].as_str()), (Some("Max"), None));
         let weekly = &claude["rows"][0];
@@ -727,6 +742,30 @@ mod tests {
         let only = [rows::claude_limits(&Usage { five_hour: None, ..usage }, false, true, None, NOW)];
         let v = sent(&State { limits: &only, ..empty() });
         assert_eq!(v["limits"][0]["rows"][0]["lines"][1]["text"], "No 5-hour limit on this plan");
+    }
+
+    /// Codex alone: its week by day with its pace and forecast, as Claude's, under its own name.
+    #[test]
+    fn the_week_of_codex_shows_as_that_of_claude() {
+        lang::set(Choice::English);
+        let reset = NOW + 3 * 86_400;
+        let codex = trayward_core::codex::Limits {
+            weekly: Some(Limit { used: 82.0, resets_at: Some(reset) }),
+            five_hour: Some(Limit { used: 12.0, resets_at: None }),
+            at: NOW,
+        };
+        let limits = [rows::codex_limits(Some("Plus"), &codex, true, NOW)];
+        let weeks = vec![(Provider::Codex, forecast::plan(&[], 82.0, reset, NOW))];
+        let v = sent(&State { limits: &limits, weeks, ..empty() });
+        let (codex, weekly) = (&v["limits"][0], &v["limits"][0]["rows"][0]);
+        assert_eq!((codex["name"].as_str(), codex["rows"][1]["days"].is_null()), (Some("Codex"), true));
+        assert_eq!(weekly["days"].as_array().map(Vec::len), Some(7));
+        assert!(weekly["after"].as_str().is_some_and(|a| a.ends_with("% even pace")), "{weekly}");
+        assert!(weekly["lines"][1]["text"].as_str().is_some_and(|t| t.starts_with("Prediction")), "{weekly}");
+        let tip = v["tip"].as_array().unwrap();
+        let labels: Vec<&str> = tip.iter().filter_map(|r| r["label"].as_str()).collect();
+        assert_eq!(labels, ["Codex weekly", "Codex 5-hour (simulated)", "Codex today", "Sessions"]);
+        assert_eq!(tip[0]["tone"], "warn", "over its pace");
     }
 
     /// The subagents count with the sessions that work, in the heading and in the tooltip.
@@ -788,8 +827,8 @@ mod tests {
     fn a_second_later_it_says_the_same() {
         lang::set(Choice::English);
         let sessions = [row("a", Status::Working)];
-        let week = |now| Some(forecast::plan(&[], 46.0, NOW + 3 * 86_400, now));
-        let at = |now| build(&State { now, sessions: &sessions, week: week(now), ..empty() });
+        let weeks = |now| vec![(Provider::Claude, forecast::plan(&[], 46.0, NOW + 3 * 86_400, now))];
+        let at = |now| build(&State { now, sessions: &sessions, weeks: weeks(now), ..empty() });
         assert_eq!(at(NOW), at(NOW + 1));
         assert_ne!(at(NOW), at(NOW + 60));
     }
@@ -876,15 +915,22 @@ mod tests {
         lang::set(Choice::English);
         let week = Limit { used: 46.0, resets_at: Some(NOW + 3 * 86_400) };
         let usage = Usage { weekly: Some(week), five_hour: Some(Limit { used: 31.0, resets_at: None }), fable: None };
-        let limits = [rows::claude_limits(&usage, false, true, Some("Max".into()), NOW)];
+        let codex = trayward_core::codex::Limits {
+            weekly: Some(Limit { used: 96.0, resets_at: None }),
+            five_hour: None,
+            at: NOW,
+        };
+        let limits = [
+            rows::claude_limits(&usage, false, true, Some("Max".into()), NOW),
+            rows::codex_limits(Some("Plus"), &codex, false, NOW),
+        ];
         let text = r#"{"version": 1, "id": "backup", "label": "Backup",
             "tooltip": [{"label": "Photos", "type": "progress", "value": 64}]}"#;
         let backup = trayward_core::extensions::parse(text, NOW).unwrap();
         let sessions = [row("a", Status::NeedsInput), row("b", Status::Idle)];
         let v = sent(&State {
             limits: &limits,
-            week: Some(forecast::plan(&[], 46.0, NOW + 3 * 86_400, NOW)),
-            others: &[("Codex weekly".into(), Limit { used: 96.0, resets_at: None })],
+            weeks: vec![(Provider::Claude, forecast::plan(&[], 46.0, NOW + 3 * 86_400, NOW))],
             sessions: &sessions,
             extensions: &[&backup],
             monitor: vec![("CPU".into(), "24 %".into())],

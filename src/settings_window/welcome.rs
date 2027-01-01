@@ -7,19 +7,18 @@
 use super::layout::{BUTTON_SPACE, Layout};
 use super::pages::{hooks_card, language_card, volume_card};
 use super::status::tone_color;
-use super::{Action, HEIGHT, Model, PAD, WIDTH};
+use super::{Action, CARD_H, GAP, Model, PAD, WIDTH, view_h};
 use crate::gfx::{NORMAL, SEMIBOLD};
 use crate::hits::{Desc, Kind};
 use crate::i18n::t;
 use crate::welcome::agents_line;
 use windows::core::Result;
 
-/// The cards here: lower than elsewhere, so the intro fits above them.
+/// The cards here on a low display: lower than elsewhere, so the intro fits above them.
 const WELCOME_CARD_H: f32 = 50.0;
 
 /// Lays the page out (and draws it, with a canvas) into `l`.
 pub(super) fn render(l: &mut Layout, m: &Model) -> Result<()> {
-    const H: f32 = WELCOME_CARD_H;
     let pal = l.pal;
     let (x, w) = (PAD, WIDTH - 2.0 * PAD);
     let title_text = t("Welcome to Trayward");
@@ -64,20 +63,30 @@ pub(super) fn render(l: &mut Layout, m: &Model) -> Result<()> {
     // The cards take the whole width: there's no sidebar.
     l.column = Some((x, w));
     let p = &m.prefs;
-    y +=
-        l.toggle_card_h(y, H, "Start with Windows", "Start the app when you sign in", m.autostart, Action::Autostart)?;
+    let cy = view_h() - PAD - 15.0;
     // Hooks only mean something where Claude Code is used.
-    if m.agents.is_some_and(|a| a.claude) {
-        y += hooks_card(l, y, H, m)?;
+    let hooks = p.claude && m.agents.is_some_and(|a| a.claude);
+    // As high as they fit over the buttons, at most the usual.
+    let n = if hooks { 5.0 } else { 4.0 };
+    let card_h = ((cy - 15.0 - GAP - y) / n - GAP).clamp(WELCOME_CARD_H, CARD_H);
+    y += l.toggle_card_h(
+        y,
+        card_h,
+        "Start with Windows",
+        "Start the app when you sign in",
+        m.autostart,
+        Action::Autostart,
+    )?;
+    if hooks {
+        y += hooks_card(l, y, card_h, m)?;
     }
-    y += l.toggle_card_h(y, H, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
-    y += volume_card(l, y, H, p)?;
-    language_card(l, y, H, p)?;
+    y += l.toggle_card_h(y, card_h, "Bubble", "Says which session is done or needs you", p.bubbles, Action::Bubbles)?;
+    y += volume_card(l, y, card_h, p)?;
+    language_card(l, y, card_h, p)?;
     l.column = None;
 
     // Done: on to the rest of the settings, or straight to work. Right-aligned, laid
     // out left to right: Tab reaches Get started last.
-    let cy = HEIGHT - PAD - 15.0;
     let start_w = l.button_w("Get started", &Action::WelcomeDone)?;
     l.button(x + w - start_w - BUTTON_SPACE, true, cy, "All settings", false, Action::AllSettings)?;
     l.button(x + w, true, cy, "Get started", true, Action::WelcomeDone)?;
@@ -133,7 +142,7 @@ mod tests {
         let cards = d.hits.iter().filter(|h| !matches!(h.action, Action::WelcomeDone | Action::AllSettings));
         let cards_end = cards.map(|h| h.y + h.h).fold(0.0, f32::max);
         assert!(cards_end < top, "the cards run into the buttons: {cards_end} > {top}");
-        assert!(d.hits.iter().all(|h| h.y + h.h <= HEIGHT && h.x + h.w <= WIDTH));
+        assert!(d.hits.iter().all(|h| h.y + h.h <= view_h() && h.x + h.w <= WIDTH));
         assert!(d.hits.iter().all(|h| !h.desc.name.is_empty()));
     }
 
@@ -162,7 +171,7 @@ mod tests {
             let m = Model { dark, ..model() };
             let expected = actions(&laid_out(&m));
             let mut drawn = None;
-            let pixels = crate::gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+            let pixels = crate::gfx::testing::offscreen(WIDTH as i32, view_h() as i32, 96.0, |c| {
                 drawn = Some(page(Some(c), &m, page::WELCOME, Some(0), None, None, None).unwrap());
             })
             .unwrap();

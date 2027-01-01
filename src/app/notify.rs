@@ -7,8 +7,9 @@ use crate::provider::Provider;
 use crate::sessions::{Session, Status, news};
 use crate::settings::Away;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
-use crate::{bubble, codex, forge, i18n, settings, settings_window, sound, taskbars, timefmt};
+use crate::{bubble, codex, forge, settings, settings_window, sound, taskbars, timefmt};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use trayward_core::away::Words;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -268,26 +269,29 @@ impl App {
     /// limit at the chosen level and 95 %, the 5-hour limit at its level, and
     /// a pace that would use up the weekly limit before it resets (Settings →
     /// Limits). While it's quiet (presenting, Do not disturb) it waits.
-    pub(super) fn warn_limits(&mut self) {
+    /// Each agent's by its own levels.
+    pub(super) fn warn_limits(&mut self, who: Provider) {
         // Right after start, wait for the next reading rather than lose the warning.
         if self.started.elapsed() < STARTUP_QUIET {
             return;
         }
-        let Some(u) = self.usage else { return };
+        // Another bubble shows (the other agent's, say): this one would replace it, and that one
+        // never comes again. The next tick looks again.
+        if self.bubble.visible() {
+            return;
+        }
+        let Some(u) = self.usage_of(who) else { return };
         let t = now();
         // Windows that have reset are forgotten.
         crate::alerts::forget_reset(&mut self.warned, t);
-        let levels = crate::alerts::Levels {
-            weekly: self.prefs.warn_weekly,
-            five_hour: self.prefs.warn_five_hour,
-            pace: self.prefs.warn_pace,
-        };
-        let due = crate::alerts::warnings(&u, levels, &self.history, t);
+        let due = crate::alerts::warnings(who, &u, self.prefs.limits(who).levels(), self.history_of(who), t);
         // Shown later rather than lost.
         if due.is_empty() || self.quiet() {
             return;
         }
         let Some(w) = crate::alerts::take_fresh(due, &mut self.warned) else { return };
+        // Remembered across restarts.
+        self.save();
         self.mqtt_event("limit_warning", None, &w.headline);
         if self.prefs.bubbles {
             self.show_bubble(bubble::Model {
@@ -305,13 +309,14 @@ impl App {
     /// A bubble when Copilot's monthly limit reaches the weekly limit's
     /// warning level (Settings → Limits), and again at 95 %; once per month each.
     pub(super) fn warn_copilot(&mut self) {
-        if self.started.elapsed() < STARTUP_QUIET || self.quiet() {
+        if self.started.elapsed() < STARTUP_QUIET || self.quiet() || self.bubble.visible() {
             return;
         }
         let Some((limit, reset)) = self.copilot_shown().and_then(|q| Some((q.limit, q.limit.resets_at?))) else {
             return;
         };
-        let due = crate::alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
+        let due =
+            crate::alerts::copilot_warnings(limit, reset, self.prefs.limits(Provider::Copilot).warn_weekly, now());
         let Some(w) = crate::alerts::take_fresh(due, &mut self.warned) else { return };
         // Remembered across restarts, like the other warnings.
         self.save();
@@ -332,27 +337,33 @@ impl App {
     /// A bubble when a limit that was nearly used up resets (Settings → Limits),
     /// once per window; then fresh numbers.
     pub(super) fn announce_resets(&mut self) {
-        if self.announce_freed() {
+        if self.announce_freed(Provider::Claude) {
             self.start_fetch();
+        }
+        if self.announce_freed(Provider::Codex) {
+            self.codex_ask.now.store(true, Ordering::Relaxed);
         }
     }
 
     /// The bubble of `announce_resets`, from the numbers shown now; whether it came.
-    pub(super) fn announce_freed(&mut self) -> bool {
-        let Some(u) = self.usage else { return false };
-        if !self.prefs.notify_free || self.started.elapsed() < STARTUP_QUIET {
+    pub(super) fn announce_freed(&mut self, who: Provider) -> bool {
+        let Some(u) = self.usage_of(who) else { return false };
+        if !self.prefs.limits(who).notify_free || self.started.elapsed() < STARTUP_QUIET {
             return false;
         }
         let t = now();
-        let free = crate::alerts::freed(&u, &self.warned, t);
+        let free = crate::alerts::freed(who, &u, &self.warned, t);
         // While it's quiet it's kept, and told afterwards if the limit is still free.
-        let quiet = self.quiet();
-        let free = self.free_held.due(free, &u, quiet, t);
+        // So it is while another bubble shows: both agents' can come at the same moment.
+        let quiet = self.quiet() || self.bubble.visible();
+        let held = if who == Provider::Codex { &mut self.codex_free_held } else { &mut self.free_held };
+        let free = held.due(free, &u, quiet, t);
         if free.is_empty() {
             return false;
         }
         crate::alerts::mark_freed(&mut self.warned, &free);
-        self.mqtt_event("free_again", None, crate::alerts::freed_headline(&free));
+        let (headline, detail) = crate::alerts::freed_text(who, &free);
+        self.mqtt_event("free_again", None, &headline);
         self.play(sound::Kind::Done);
         if self.prefs.bubbles {
             self.show_bubble(bubble::Model {
@@ -360,8 +371,8 @@ impl App {
                 session_id: String::new(),
                 status: Status::Done,
                 urgent: false,
-                headline: crate::alerts::freed_headline(&free).to_string(),
-                detail: i18n::t("Back to work, Claude is ready.").into(),
+                headline,
+                detail,
                 badge: None,
             });
         }
@@ -411,7 +422,7 @@ impl App {
     /// What MQTT's state tells (the core's `mqtt::state`): limits, plan and sessions, names and
     /// states only.
     fn mqtt_report(&self) -> crate::mqtt::Report {
-        let (claude, _) = self.shown_usage();
+        let (claude, _) = self.shown_usage(Provider::Claude);
         let listed: Vec<&Session> = self.sessions.iter().filter(|s| self.listed(s)).collect();
         // Every provider's sessions, each with whose it is.
         let others = self
@@ -424,9 +435,9 @@ impl App {
             })
             .collect();
         let report = crate::mqtt::Report {
-            claude_plan: self.plan.clone(),
+            claude_plan: self.claude_plan().map(str::to_string),
             claude,
-            codex: self.codex.limits.filter(|_| self.codex_shown()).map(|l| (self.codex.plan.clone(), l)),
+            codex: self.codex_shown().map(|(l, _)| (self.codex.plan.clone(), l)),
             copilot: self.copilot_shown().map(|q| (q.plan.clone(), q.limit)),
             ..Default::default()
         };
@@ -438,16 +449,16 @@ impl App {
     pub(super) fn publish_mqtt_state(&mut self) {
         // Home Assistant's entities follow whose limits are shown.
         // Before the first reading, a limit counts as there: its entity doesn't come and go.
-        let (u, _) = self.shown_usage();
+        let (u, _) = self.shown_usage(Provider::Claude);
         let read = self.usage.is_some();
-        let codex = self.codex.limits.filter(|_| self.codex_shown());
+        let codex = self.codex_shown();
         let providers = crate::mqtt::Providers {
-            claude: !self.claude_absent,
-            codex: self.codex_shown(),
+            claude: self.prefs.claude && !self.claude_absent,
+            codex: codex.is_some(),
             copilot: self.copilot_shown().is_some(),
             claude_five_hour: !read || u.five_hour.is_some(),
             claude_fable: !read || u.fable.is_some(),
-            codex_five_hour: codex.is_some_and(|c| c.five_hour.is_some()),
+            codex_five_hour: codex.is_some_and(|(c, _)| c.five_hour.is_some()),
         };
         // Made only for a broker.
         let state = match self.mqtt.broker() {

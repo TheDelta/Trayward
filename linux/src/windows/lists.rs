@@ -4,6 +4,7 @@
 //! search finds the rest).
 
 use super::format::count;
+use super::signs;
 use super::statistics::{self, row};
 use crate::i18n::{f, t};
 use adw::prelude::*;
@@ -13,6 +14,7 @@ use std::path::Path;
 use std::rc::Rc;
 use trayward_core::export as csv;
 use trayward_core::lists::{CallSort, FileSort, Order, SessionSort};
+use trayward_core::provider::Provider;
 use trayward_core::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, Turn};
 use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
@@ -370,6 +372,7 @@ pub fn calls_page(calls: Vec<CallRow>, title: &str, filter: &CallFilter, nav: &a
     page(calls, list, move |c| {
         let row = call_row(c);
         let Some((id, title)) = c.session.clone() else { return row };
+        row.add_prefix(&signs::sign(Provider::of(&id)));
         let nav = nav.clone();
         statistics::opens(row, move || {
             if let Some(nav) = nav.upgrade() {
@@ -500,15 +503,20 @@ fn session_row(s: &SessionInfo) -> adw::ActionRow {
     if s.kept {
         about.push(t("transcript gone").to_string());
     }
-    row(&s.title, Some(&about.join(" · ")), &tokens(s.output))
+    let row = row(&s.title, Some(&about.join(" · ")), &tokens(s.output));
+    row.add_prefix(&signs::sign(Provider::of(&s.id)));
+    row
 }
 
-/// A project: its name, its sessions and prompts, when it was last worked in.
+/// A project: its name, its sessions and prompts, when it was last worked in, the agents that did.
 pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
     let (sessions, prompts) = (super::format::sessions(p.sessions), super::format::prompts(p.prompts));
     let mut about = vec![sessions, prompts];
     about.extend(p.last_at.map(super::format::when));
-    row(&p.name, Some(&about.join(" · ")), &tokens(p.output))
+    let row = row(&p.name, Some(&about.join(" · ")), "");
+    row.add_suffix(&signs::signs(p.agents.iter().copied()));
+    row.add_suffix(&statistics::number(&tokens(p.output)));
+    row
 }
 
 // ---------- turns and failures ----------

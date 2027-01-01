@@ -11,11 +11,11 @@ use crate::web_companion;
 use windows::core::Result;
 
 /// The page's cards with a control on the right.
-const H: f32 = 56.0;
+const H: f32 = super::CARD_H;
 /// A paired device's row.
 const ROW_H: f32 = 38.0;
 /// Rows on a page of the list; Older and Newer show the others.
-pub(super) const DEVICE_ROWS: usize = 2;
+pub(super) const DEVICE_ROWS: usize = 5;
 /// An entry of the activity log.
 const ACTIVITY_ROW_H: f32 = 34.0;
 /// The activity log's entries on a page of it.
@@ -199,6 +199,7 @@ fn devices(l: &mut Layout, rows: &[DeviceRow], at: usize, sending: bool, listeni
     let slots = if pages > 1 { DEVICE_ROWS } else { page.len().max(1) };
     let foot_h = if pages > 1 { 34.0 } else { 0.0 };
     let card_h = head_h + slots as f32 * ROW_H + foot_h + 6.0;
+    l.reach(y + card_h);
     if let Some(c) = l.c {
         c.fill_round_rect(x, y, w, card_h, 6.0, pal.card);
         c.line(x + 12.0, y + head_h, x + w - 12.0, y + head_h, 1.0, pal.divider.with_alpha(2.5));
@@ -298,6 +299,7 @@ fn activity(l: &mut Layout, rows: &[ActivityRow], at: usize, y: f32) -> Result<(
     let shown: Vec<&ActivityRow> = rows.iter().skip(at * ACTIVITY_ROWS).take(ACTIVITY_ROWS).collect();
     let (head_h, foot_h) = (36.0, 36.0);
     let card_h = head_h + 3.0 + ACTIVITY_ROWS as f32 * ACTIVITY_ROW_H + foot_h;
+    l.reach(y + card_h);
     if let Some(c) = l.c {
         c.fill_round_rect(x, y, w, card_h, 6.0, pal.card);
         c.line(x + 12.0, y + head_h, x + w - 12.0, y + head_h, 1.0, pal.divider.with_alpha(2.5));
@@ -445,7 +447,7 @@ mod tests {
             assert_eq!(at(&drawn.unwrap()), at(&laid));
         }
         let bottom = laid.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
-        assert!(bottom <= HEIGHT, "ends at {bottom}");
+        assert!(bottom <= laid.content_h, "ends at {bottom}");
         let cut = gfx::take_cut();
         assert!(cut.is_empty(), "cut off: {cut:?}");
         laid
@@ -487,7 +489,7 @@ mod tests {
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
             let prefs = crate::settings::Prefs { web_send: true, ..model().prefs };
-            let m = Model { prefs, web: Web { devices: rows(5), ..model().web }, ..model() };
+            let m = Model { prefs, web: Web { devices: rows(2 * DEVICE_ROWS + 1), ..model().web }, ..model() };
             let mut reached = Vec::new();
             for at in 0..3 {
                 let d = draw(&m, Some(Form::WebDevices(at)));
@@ -510,10 +512,12 @@ mod tests {
                 // The rest of the page as without paging.
                 assert!(has(&d, &Action::PairPhone) && has(&d, &Action::RenewCertificate));
             }
-            assert_eq!(reached, ["d0", "d1", "d2", "d3", "d4"]);
+            assert_eq!(reached, (0..=2 * DEVICE_ROWS).map(|i| format!("d{i}")).collect::<Vec<_>>());
             // A page past the last (phones removed meanwhile) shows the last.
             let d = draw(&m, Some(Form::WebDevices(9)));
-            assert!(has(&d, &Action::RemoveDevice("d4".into())) && !has(&d, &Action::ShowDevices(3)));
+            assert!(
+                has(&d, &Action::RemoveDevice(format!("d{}", 2 * DEVICE_ROWS))) && !has(&d, &Action::ShowDevices(3))
+            );
             if lang == Choice::English {
                 let older = d.hits.iter().find(|h| h.action == Action::ShowDevices(1)).unwrap();
                 assert_eq!(older.desc.name, "Newer (Paired devices)");
@@ -591,10 +595,10 @@ mod tests {
         i18n::set(Choice::English);
     }
 
-    /// The whole page fits the window (it doesn't scroll), at its fullest: listening, sending
+    /// The whole page can be scrolled to, at its fullest: listening, sending
     /// and answering on, more phones than the list shows, the PIN or the port being typed.
     #[test]
-    fn the_page_fits_the_window() {
+    fn the_page_goes_down_to_its_last_control() {
         for lang in [Choice::English, Choice::German] {
             i18n::set(lang);
             for form in [None, Some(Form::WebPin), Some(Form::WebPort), Some(Form::WebDevices(1))] {
@@ -603,7 +607,7 @@ mod tests {
                 let web = Web { devices: rows(DEVICE_ROWS + 2), pin_set: true, state, ..model().web };
                 let d = draw(&Model { prefs, web, ..model() }, form);
                 let bottom = d.hits.iter().map(|h| h.y + h.h).fold(0.0f32, f32::max);
-                assert!(bottom <= HEIGHT - 8.0, "{lang:?} {form:?}: down to {bottom}");
+                assert!(bottom <= d.content_h - 8.0, "{lang:?} {form:?}: down to {bottom}");
             }
         }
         i18n::set(Choice::English);
@@ -664,7 +668,6 @@ mod tests {
         assert_eq!((on_hit.desc.state, off_hit.desc.state), (Some(true), Some(false)));
         assert!(on_hit.desc.help.starts_with("On: "));
         assert!(off_hit.desc.help.starts_with("Limits, sessions"));
-        assert!(on_hit.y + on_hit.h <= HEIGHT);
         // The certificate's buttons are red, Remove-like.
         assert!(destructive(&Action::RenewCertificate) && destructive(&Action::ForgetWeb));
         assert!(!destructive(&Action::PairPhone));
@@ -681,7 +684,7 @@ mod tests {
     }
 
     /// The log, ten entries a page: Back and Clear log at its top, Newer and Older below, as
-    /// far as there are more; none: no Clear log, no pages. It fits the window.
+    /// far as there are more; none: no Clear log, no pages.
     #[test]
     fn the_activity_log_shows_a_page_at_a_time() {
         let entries = model().web.activity;

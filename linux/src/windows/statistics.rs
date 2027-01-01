@@ -9,7 +9,9 @@
 //! meanwhile.
 
 use super::format::{count, duration};
+use super::signs;
 use crate::i18n::{f, t};
+use crate::prefs::Prefs;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
@@ -17,6 +19,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
 use trayward_core::lists::ProjectSort;
+use trayward_core::provider::Provider;
 use trayward_core::registry::Source;
 use trayward_core::stats::{self, Overview, Period, SessionInfo, Summary};
 use trayward_core::stats_text::{self, CallFilter, Change};
@@ -127,12 +130,12 @@ fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &
     let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
     glib::spawn_future_local(async move {
         let work = move || (count_period(period, None), count_week());
-        let Ok((o, week)) = gio::spawn_blocking(work).await else { return };
+        let Ok((o, weeks)) = gio::spawn_blocking(work).await else { return };
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
         let kind = format!("overview-{}", kind_of(period.label()));
-        scroll.set_child(Some(&page(&o, period, Of::All(&week), kind, &nav)));
+        scroll.set_child(Some(&page(&o, period, Of::All(&weeks), kind, &nav)));
         stack.set_visible_child_name("shown");
     });
 }
@@ -181,15 +184,23 @@ fn count_period(period: Period, project: Option<&str>) -> Overview {
     stats::overview_compared(&roots(), period, os::now_ms() / 1000, &timefmt::offsets(), &archived(), project)
 }
 
-/// The weekly limit over its week, from the readings the tray kept. A week that's over (the tray
-/// hasn't run since) isn't shown as the one under way.
-fn count_week() -> WeekChart {
-    let saved = store::read();
-    let reset = saved.usage.and_then(|u| u.weekly).and_then(|w| w.resets_at);
-    match reset.filter(|r| *r > os::now_ms() / 1000) {
-        Some(reset) => WeekChart::of(&saved.history, Some(reset)),
-        None => WeekChart::default(),
-    }
+/// Each agent's weekly limit over its week (of those switched on), from the readings the tray kept.
+/// A week that's over (the tray hasn't run since) isn't shown as the one under way.
+fn count_week() -> Vec<(Provider, WeekChart)> {
+    weeks_under_way(&store::read(), &Prefs::load(), os::now_ms() / 1000)
+}
+
+pub(super) fn weeks_under_way(saved: &store::Saved, prefs: &Prefs, now: i64) -> Vec<(Provider, WeekChart)> {
+    let codex = saved.codex_limits.latest();
+    let claude = saved.usage.and_then(|u| u.weekly);
+    [(Provider::Claude, claude, &saved.history), (Provider::Codex, codex, &saved.codex_limits.history)]
+        .into_iter()
+        .filter(|(who, _, _)| prefs.reads(*who))
+        .filter_map(|(who, weekly, readings)| {
+            let reset = weekly?.resets_at.filter(|r| *r > now)?;
+            Some((who, WeekChart::of(readings, Some(reset))))
+        })
+        .collect()
 }
 
 /// The sessions archived in VS Code.
@@ -209,7 +220,7 @@ pub(super) fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::Acti
 }
 
 /// A row's number, its digits all as wide.
-fn number(value: &str) -> gtk::Label {
+pub(super) fn number(value: &str) -> gtk::Label {
     let label = gtk::Label::builder().label(value).xalign(1.0).build();
     label.add_css_class("numeric");
     label
@@ -262,8 +273,8 @@ pub(super) fn clamped(content: &gtk::Box) -> gtk::Widget {
 /// Whose overview a page is.
 #[derive(Clone, Copy)]
 enum Of<'a> {
-    /// All projects', with the weekly limit's week (the limit isn't a project's).
-    All(&'a WeekChart),
+    /// All projects', with each agent's weekly limit's week (the limit isn't a project's).
+    All(&'a [(Provider, WeekChart)]),
     Project(&'a str),
 }
 
@@ -365,8 +376,8 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         let (from, to, nav) = (o.from, o.to, nav.clone());
         opens(files, move || open_files(&nav, from, to))
     }));
-    if let Of::All(week) = of {
-        content.append(&weekly(week));
+    if let Of::All(weeks) = of {
+        content.append(&weekly(weeks));
     }
     content.append(&activity(o));
     if o.heat.iter().flatten().any(|n| *n > 0) {
@@ -411,7 +422,9 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         for session in o.top.iter().take(TOP) {
             let (id, title, nav) = (session.id.clone(), session.title.clone(), nav.clone());
             let open = move || super::session::open_session(&nav, &id, &title);
-            top.add(&opens(row(&session.title, Some(&session.project), &tokens(session.output)), open));
+            let row = row(&session.title, Some(&session.project), &tokens(session.output));
+            row.add_prefix(&signs::sign(Provider::of(&session.id)));
+            top.add(&opens(row, open));
         }
         content.append(&top);
     }
@@ -427,7 +440,9 @@ fn by_agent(agents: &[stats::AgentUse]) -> adw::PreferencesGroup {
             stats_text::plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
             stats::dollars(a.cost),
         ];
-        list.add(&row(a.agent.name(), Some(&about.join(" · ")), &tokens(a.output)));
+        let row = row(a.agent.name(), Some(&about.join(" · ")), &tokens(a.output));
+        row.add_prefix(&signs::sign(a.agent));
+        list.add(&row);
     }
     list
 }
@@ -516,15 +531,32 @@ pub(super) fn models(models: &[stats::ModelUse]) -> adw::PreferencesGroup {
     group
 }
 
-/// The weekly limit drawn over its week.
-fn weekly(week: &WeekChart) -> adw::PreferencesGroup {
-    let group = group(t("Weekly limit"));
-    let Some(reset) = week.reset else {
+/// The weekly limits drawn over their weeks: each agent's under its sign, in its colour when there's
+/// more than one's.
+fn weekly(weeks: &[(Provider, WeekChart)]) -> adw::PreferencesGroup {
+    let several = weeks.len() > 1;
+    let group = group(if several { t("Weekly limits") } else { t("Weekly limit") });
+    if weeks.is_empty() {
         group.add(&row(t("No weekly limit data yet."), None, ""));
         return group;
-    };
-    group.set_description(Some(&week.note()));
-    group.add(&card(&super::charts::week(week, reset, os::now_ms() / 1000)));
+    }
+    let charts = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    for (who, week) in weeks {
+        let Some(reset) = week.reset else { continue };
+        let name = gtk::Label::new(Some(who.short_name()));
+        name.add_css_class("heading");
+        let note = gtk::Label::builder().label(week.note()).wrap(true).xalign(1.0).hexpand(true).build();
+        note.add_css_class("dim-label");
+        let over = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        over.append(&signs::sign(*who));
+        over.append(&name);
+        over.append(&note);
+        let one = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        one.append(&over);
+        one.append(&card(&super::charts::week(week, reset, os::now_ms() / 1000, several.then_some(*who))));
+        charts.append(&one);
+    }
+    group.add(&charts);
     group
 }
 
@@ -590,9 +622,9 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
                 let over = nav.clone();
                 let list = lists::page(longest.clone(), lists::List::searched(found::turn_matches), move |r| {
                     let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
-                    opens(lists::turn_row(&r.turn, Some(&r.title)), move || {
-                        super::session::open_session(&nav, &id, &title)
-                    })
+                    let row = lists::turn_row(&r.turn, Some(&r.title));
+                    row.add_prefix(&signs::sign(Provider::of(&r.id)));
+                    opens(row, move || super::session::open_session(&nav, &id, &title))
                 });
                 show(&nav, t("Longest turns"), &scrolled(&list));
             }

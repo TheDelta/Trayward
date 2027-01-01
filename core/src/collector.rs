@@ -315,8 +315,10 @@ impl Collector {
         vscode_exe: Option<PathBuf>,
         archived: Option<std::collections::HashSet<String>>,
     ) -> Snapshot {
-        let known = &req.known;
-        let here = self.config_dir.clone().map(|config_dir| Source { distro: None, config_dir });
+        // (Claude Code switched off: the sessions the app still has are let go of.)
+        let known = if req.claude { req.known.as_slice() } else { &[] };
+        let here = self.config_dir.clone().filter(|_| req.claude);
+        let here = here.map(|config_dir| Source { distro: None, config_dir });
         let listed_at_ms = crate::os::now_ms();
         let mut listed = here.and_then(|s| registry::list(&s)).unwrap_or_default();
         let mut scanned: Vec<String> = Vec::new();
@@ -358,7 +360,7 @@ impl Collector {
             }
         }
         self.scanner.retain(|id| targets.iter().any(|(t, _, _)| t == id));
-        let stats = if req.transcripts {
+        let stats = if req.transcripts && req.claude {
             self.scanner.scan(&with_config)
         } else {
             // Switched off: the app dropped what it had, so everything read so far is
@@ -379,7 +381,7 @@ impl Collector {
         }
         self.reported_names.retain(|id, _| targets.iter().any(|(t, _, _)| t == id));
 
-        let (gpg, gpg_check) = if self.config_dir.is_some() { self.gpg_pass(req, known) } else { (None, None) };
+        let (gpg, gpg_check) = if self.config_dir.is_some() { self.gpg_pass(req, &req.known) } else { (None, None) };
         Snapshot {
             listed,
             listed_at_ms,
@@ -485,6 +487,8 @@ impl Wsl {
 /// look for WSL distributions right away (manual refresh).
 #[derive(Clone)]
 pub struct Request {
+    /// Read Claude Code's sessions: off, nothing of its files is (the GPG key's cache still is).
+    pub claude: bool,
     pub known: Vec<Known>,
     pub force: bool,
     /// Read transcripts (titles, tokens, cache timers).
@@ -496,13 +500,14 @@ pub struct Request {
 }
 
 /// Of the requests waiting (`first` and those after it), what the next pass does: only the
-/// newest matters, but a forced one stays forced. And whether transcripts were switched off in
-/// any of them: the app dropped what it had of them then, so all of it is read anew.
+/// newest matters, but a forced one stays forced. And whether transcripts (or Claude Code) were
+/// switched off in any of them: the app dropped what it had of them then, so all of it is read anew.
 fn newest(first: Request, waiting: impl Iterator<Item = Request>) -> (Request, bool) {
-    let forget = !first.transcripts;
+    let off = |r: &Request| !(r.transcripts && r.claude);
+    let forget = off(&first);
     waiting.fold((first, forget), |(req, forget), newer| {
         let force = req.force || newer.force;
-        let forget = forget || !newer.transcripts;
+        let forget = forget || off(&newer);
         (Request { force, ..newer }, forget)
     })
 }
@@ -516,6 +521,8 @@ pub fn spawn(config_dir: &Path, send: impl Fn(Snapshot) + Send + 'static) -> Sen
         let mut wsl: Option<Wsl> = None;
         while let Ok(first) = rx.recv() {
             let (req, forget) = newest(first, rx.try_iter());
+            // Only Claude Code's sessions are looked for in WSL.
+            let req = Request { wsl: req.wsl && req.claude, ..req };
             if req.wsl && wsl.is_none() {
                 let mut there = Collector::new(None);
                 wsl = Some(Wsl::spawn(move |req, forget| there.pass_anew(req, forget)));
@@ -664,7 +671,7 @@ mod tests {
     #[test]
     fn asks_about_the_gpg_key_only_when_due() {
         let mut c = Collector::new(Some(Path::new("nowhere")));
-        let req = |gpg, force| Request { known: Vec::new(), force, transcripts: false, wsl: false, gpg };
+        let req = |gpg, force| Request { claude: true, known: Vec::new(), force, transcripts: false, wsl: false, gpg };
         // Off, looked up a moment ago.
         c.gpg_found = Some(Instant::now());
         c.gpg_checked = Some(Instant::now());
@@ -678,7 +685,7 @@ mod tests {
     }
 
     fn request(known: Vec<Known>, transcripts: bool) -> Request {
-        Request { known, force: false, transcripts, wsl: false, gpg: false }
+        Request { claude: true, known, force: false, transcripts, wsl: false, gpg: false }
     }
 
     /// This PC's session list with one session that runs (this test's process), a
@@ -908,7 +915,7 @@ mod tests {
         let mut c = Collector::new(Some(Path::new("nowhere")));
         // The setup was looked up a moment ago: git doesn't sign.
         c.gpg_setup = Some((Instant::now(), Err(Missing::NotSigning)));
-        let on = Request { known: Vec::new(), force: false, transcripts: false, wsl: false, gpg: true };
+        let on = Request { claude: true, known: Vec::new(), force: false, transcripts: false, wsl: false, gpg: true };
         assert_eq!(c.gpg_pass(&on, &[]), (None, Some(Check::Missing(Missing::NotSigning))));
         assert!(c.gpg_checked.is_some());
         // Off: looked up, not run.
@@ -927,7 +934,7 @@ mod tests {
         // No Windows sessions: a folder that doesn't exist.
         let nowhere = std::env::temp_dir().join(format!("trayward-collector-{}", std::process::id()));
         let mut c = Collector::new(Some(&nowhere));
-        let req = Request { known: Vec::new(), force: false, transcripts: false, wsl: true, gpg: false };
+        let req = Request { claude: true, known: Vec::new(), force: false, transcripts: false, wsl: true, gpg: false };
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(90) {
             let s = c.pass(&req);

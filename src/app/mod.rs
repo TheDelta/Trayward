@@ -274,6 +274,10 @@ pub enum Event {
     StatsEscape,
     StatsBack,
     /// Scroll by DIPs, or by mouse-wheel delta.
+    SettingsScroll(f32),
+    SettingsWheel(i16),
+    /// A step of the settings window's smooth scrolling.
+    SettingsTick,
     StatsScroll(f32),
     StatsWheel(i16),
     /// A step of smooth scrolling.
@@ -285,6 +289,8 @@ pub enum Event {
     SettingsPage(usize),
     /// Open a setting's text fields, or close them.
     SettingsForm(Option<settings_window::Form>),
+    /// Whose limits the settings' Limits page shows.
+    SettingsAgent(Provider),
     /// Put text into the settings' fields.
     SettingsFill(Vec<(settings_window::Field, String)>),
     SettingsMouse(Option<(i32, i32)>),
@@ -395,8 +401,12 @@ struct App {
     summary_week: Option<i64>,
     /// The weeks that are over, as they were summed up (`alerts::save_weeks`), the latest first.
     weeks: Vec<crate::alerts::Week>,
-    /// The weekly limit's windows that are over, with their days (`forecast::save_limit_weeks`).
+    /// Claude's weekly limit's windows that are over, with their days (`forecast::save_limit_weeks`).
     limit_weeks: Vec<forecast::LimitWeek>,
+    /// Codex's weekly limit: its readings, and its windows that are over.
+    codex_limits: crate::limits::Kept,
+    /// Whose limits the settings' Limits page shows, as picked there.
+    settings_agent: Provider,
     /// A weekly summary waiting for a quiet moment to end.
     week_bubble: Option<bubble::Model>,
     /// The week (its Monday) whose summary is being counted or waits to show; it
@@ -432,8 +442,9 @@ struct App {
     /// Updating itself; and the version that was installed but didn't start.
     updater: crate::updater::State,
     update_failed: Option<String>,
-    /// Limits free again while it was quiet, told afterwards.
+    /// Limits free again while it was quiet, told afterwards: Claude's, and Codex's.
     free_held: crate::alerts::Held,
+    codex_free_held: crate::alerts::Held,
     /// Codex's limits and sessions, while Codex is on.
     codex: codex::Snapshot,
     /// The Codex reader looks only while this is set.
@@ -589,7 +600,8 @@ const MQTT_GOODBYE: Duration = Duration::from_millis(300);
 /// on the UI thread.
 fn running_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source> {
     let mut roots = vec![crate::registry::Source { distro: None, config_dir }];
-    if wsl {
+    // (Only Claude Code's sessions are read there.)
+    if wsl && crate::stats::claude_on() {
         for d in crate::registry::wsl_running().unwrap_or_default() {
             roots.extend(crate::registry::wsl_sources(&d));
         }
@@ -602,7 +614,7 @@ fn running_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source>
 /// aren't running. Asks `wsl.exe`: never on the UI thread.
 fn stats_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source> {
     let mut roots = running_roots(config_dir, wsl);
-    if wsl {
+    if wsl && crate::stats::claude_on() {
         let stopped = crate::keep::stopped(&roots);
         roots.extend(stopped);
     }
@@ -621,6 +633,7 @@ impl App {
                 self.send_away(None);
                 self.announce_update();
                 self.update_by_itself();
+                crate::limits::AGENTS.into_iter().for_each(|who| self.warn_limits(who));
                 self.warn_copilot();
                 self.keep_stats();
                 self.forget_forge_note();
@@ -644,6 +657,8 @@ impl App {
             Event::Hook(_) if crate::demo::active() => {}
             // The thread that reads Codex's files makes of it what it is.
             Event::Hook(m) if m.of_codex() => self.codex_heard.tell(&m),
+            // Claude Code switched off: its hooks may still be installed.
+            Event::Hook(_) if !self.prefs.claude => {}
             Event::Hook(m) => {
                 let before = self.statuses();
                 if self.sessions.apply(&m) {
@@ -795,7 +810,10 @@ impl App {
             Event::Codex(snap) => {
                 let before = std::mem::take(&mut self.codex.sessions);
                 self.announce_other(Provider::Codex, &before, &snap.sessions);
+                // As with Claude's: a window that reset is told of from the old numbers.
+                self.announce_freed(Provider::Codex);
                 self.codex = *snap;
+                self.note_codex();
                 self.refresh_views();
             }
             Event::Copilot(sessions) => {
@@ -1107,6 +1125,9 @@ impl App {
                     self.stats_closed_at = Some(now_ms());
                 }
             }
+            Event::SettingsScroll(dy) => self.settings.scroll_by(dy),
+            Event::SettingsWheel(delta) => self.settings.wheel(delta),
+            Event::SettingsTick => self.settings.tick(),
             Event::StatsScroll(dy) => self.stats.scroll_by(dy),
             Event::StatsTick => self.stats.tick(),
             Event::StatsWheel(delta) => self.stats.wheel(delta),
@@ -1145,6 +1166,12 @@ impl App {
             }
             Event::SettingsPage(i) => self.settings.set_page(i),
             Event::SettingsForm(form) => self.settings.set_form(form),
+            Event::SettingsAgent(who) => {
+                self.settings_agent = who;
+                // A form that's open is the other agent's.
+                self.settings.set_form(None);
+                self.refresh_settings();
+            }
             Event::SettingsFill(values) => self.settings.fill(&values),
             Event::SettingsMouse(pos) => self.settings.set_mouse(pos),
             Event::SettingsFocus(step, tab) => self.settings.move_focus(step, tab),
@@ -1326,14 +1353,15 @@ impl App {
                 }
                 settings::Hush::None => {}
             },
-            Some(flyout::Action::Day(_) | flyout::Action::Note) | None => {}
+            Some(flyout::Action::Day(..) | flyout::Action::Note) | None => {}
         }
     }
 
     // ---------- usage ----------
 
     fn start_fetch(&mut self) {
-        if self.fetching {
+        // Claude Code switched off: nothing is asked of Anthropic.
+        if self.fetching || !self.prefs.claude {
             return;
         }
         // The server asked to wait (Retry-After): not before then, whoever asks.
@@ -1371,6 +1399,15 @@ impl App {
 
     fn on_fetched(&mut self, r: Fetched) {
         self.fetching = false;
+        // Asked just before Claude Code was switched off: let go of, but for how long the server
+        // asked to wait, in case it's switched on again.
+        if !self.prefs.claude {
+            if r.usage.is_err() {
+                let asked = refresh::Plan::NotAsked;
+                self.refresh.fetched(&r.usage, asked, &mut self.plan, &mut self.history, self.interval, now());
+            }
+            return;
+        }
         let why = match &r.usage {
             // Not used on this PC: nothing is wrong.
             Ok(_) | Err(FetchError::NotUsed) => None,
@@ -1390,7 +1427,7 @@ impl App {
             Ok(u) => {
                 // A window that just ended: saved with its days, as they were split.
                 if u.weekly.is_some() && !crate::demo::active() {
-                    let split = (self.prefs.daily_budget, self.prefs.day_budgets);
+                    let split = self.prefs.limits(Provider::Claude).split();
                     forecast::save_limit_weeks(
                         &mut self.limit_weeks,
                         &self.history,
@@ -1401,12 +1438,12 @@ impl App {
                 }
                 // A window that reset since the last tick: said now, while the old
                 // numbers still show it was nearly used up (the new ones are at 0).
-                self.announce_freed();
+                self.announce_freed(Provider::Claude);
                 self.usage = Some(u);
                 self.fetched_at = Some(now());
                 self.error = None;
                 self.claude_absent = false;
-                self.warn_limits();
+                self.warn_limits(Provider::Claude);
                 self.save();
             }
             // Not used here: no limits, and nothing wrong. Looked for again with each refresh.
@@ -1422,6 +1459,47 @@ impl App {
         }
         self.schedule_fetch(wait);
         self.refresh_views();
+    }
+
+    /// Takes in what Codex said of its limits, for its forecast and the weeks saved.
+    fn note_codex(&mut self) {
+        let Some(limits) = self.codex.limits.filter(|_| self.prefs.codex) else { return };
+        let split = self.prefs.limits(Provider::Codex).split();
+        let plan = self.codex.plan.as_deref();
+        if self.codex_limits.note_codex(&limits, plan, now(), split, &timefmt::utc_offset) {
+            self.save();
+        }
+    }
+
+    /// Saves both agents' windows that are over with their days as the settings split them, before
+    /// those change.
+    pub(super) fn save_ended_weeks(&mut self) {
+        if crate::demo::active() {
+            return;
+        }
+        let (t, prefs) = (now(), &self.prefs);
+        let split = prefs.limits(Provider::Claude).split();
+        let mut saved =
+            forecast::save_limit_weeks(&mut self.limit_weeks, &self.history, t, split, &timefmt::utc_offset);
+        saved |= self.codex_limits.save_ended(t, prefs.limits(Provider::Codex).split(), &timefmt::utc_offset);
+        if saved {
+            self.save();
+        }
+    }
+
+    /// Claude Code was switched on or off. Off, its numbers and sessions are let go of; on, they're
+    /// read at once.
+    fn claude_switched(&mut self) {
+        self.free_held = crate::alerts::Held::default();
+        if self.prefs.claude {
+            self.start_fetch();
+            return;
+        }
+        (self.usage, self.fetched_at, self.error) = (None, None, None);
+        self.claude_absent = false;
+        crate::log::forget("usage");
+        self.sessions.retain_alive(|_| false);
+        self.save();
     }
 
     fn stale(&self) -> bool {
@@ -1469,6 +1547,7 @@ impl App {
             .map(|s| collector::Known { id: s.id.clone(), cwd: s.cwd.clone(), distro: s.distro.clone() })
             .collect();
         let _ = self.collector.send(collector::Request {
+            claude: self.prefs.claude,
             known,
             force,
             transcripts: self.prefs.transcripts,
@@ -1482,6 +1561,8 @@ impl App {
         let at = if snap.listed_at_ms > 0 { snap.listed_at_ms } else { now_ms() };
         self.awaiting_snapshot = false;
         let before = self.statuses();
+        // (A pass that began before Claude Code was switched off still has its sessions.)
+        let snap = if self.prefs.claude { snap } else { Snapshot { listed: Vec::new(), ..snap } };
         let mut changed = self.sessions.sync(&snap.listed, at);
         changed |= self.sessions.retain_wsl(&snap.wsl_running, &snap.wsl_scanned, &snap.listed);
         // (A pass that began before session details were switched off still has them.)
@@ -1592,7 +1673,8 @@ impl App {
     /// of transcripts that changed are saved (`keep`), on a background thread.
     fn keep_stats(&mut self) {
         crate::keep::set_enabled(self.prefs.keep_stats);
-        if !self.prefs.keep_stats || self.started.elapsed() < KEEP_AFTER {
+        // (Claude Code's transcripts only: switched off, they aren't read.)
+        if !self.prefs.keep_stats || !self.prefs.claude || self.started.elapsed() < KEEP_AFTER {
             return;
         }
         if self.kept_at.is_some_and(|t| t.elapsed() < KEEP_EVERY) || self.keeping.load(Ordering::Relaxed) {
@@ -1680,7 +1762,7 @@ impl App {
     /// widget, or the flyout open.
     fn shining(&self) -> bool {
         self.prefs.animations
-            && self.plan.as_deref().is_some_and(|p| crate::plan::tier(p) == crate::plan::Tier::Ultra)
+            && self.claude_plan().is_some_and(|p| crate::plan::tier(p) == crate::plan::Tier::Ultra)
             && ((self.widgets.hovered().is_some() && !self.prefs.slim) || self.flyout.visible())
     }
 
@@ -1866,6 +1948,7 @@ impl App {
             summary_week: self.summary_week,
             weeks: self.weeks.clone(),
             limit_weeks: self.limit_weeks.clone(),
+            codex_limits: self.codex_limits.clone(),
             update_checked: self.update_checked,
             update_announced: self.update_announced.clone(),
             update: self.update.clone(),

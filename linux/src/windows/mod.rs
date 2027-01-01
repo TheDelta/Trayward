@@ -27,6 +27,7 @@ mod plot;
 mod reveal;
 mod session;
 mod settings;
+mod signs;
 mod statistics;
 mod web;
 mod weeks;
@@ -56,10 +57,9 @@ pub fn main() -> i32 {
     }
     let prefs = Prefs::load();
     trayward_core::i18n::set(prefs.language.choice());
-    // The statistics count what was kept, too, and the other agents' sessions.
+    // The statistics count what was kept, too.
     trayward_core::keep::set_enabled(prefs.keep_stats);
-    trayward_core::codex_stats::set_on(prefs.codex);
-    trayward_core::copilot::set_on(prefs.copilot);
+    count_agents(&prefs);
     let app = adw::Application::builder()
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -79,6 +79,13 @@ pub fn main() -> i32 {
     forwarded.extend(id.as_deref().filter(|_| which == LIVE));
     let code = app.run_with_args(&forwarded);
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
+}
+
+/// The statistics count the agents that are switched on.
+fn count_agents(prefs: &Prefs) {
+    trayward_core::stats::set_claude_on(prefs.claude);
+    trayward_core::codex_stats::set_on(prefs.codex);
+    trayward_core::copilot::set_on(prefs.copilot);
 }
 
 /// Shows session `id`'s live view: the one that's open, or a new one.

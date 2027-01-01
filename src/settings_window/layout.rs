@@ -2,7 +2,7 @@
 //! drop-down lists and text fields, laid out (and drawn, with a canvas) by `Layout`.
 
 use super::forms::budget_tip;
-use super::{Action, CARD_H, Field, GAP, HEIGHT, NAV_W, PAD, SAME_SOUND, Select, WIDTH, destructive};
+use super::{Action, CARD_H, Field, GAP, NAV_W, PAD, SAME_SOUND, Select, WIDTH, destructive, thumb, view_h};
 use crate::gfx::{self, Canvas, NORMAL};
 use crate::hits::{self, Desc};
 use crate::i18n::{t, tr};
@@ -68,6 +68,8 @@ pub(super) struct Drawn {
     pub(super) top: Option<usize>,
     /// Its chosen option's hit.
     pub(super) chosen: Option<usize>,
+    /// How high the whole page is, with what's scrolled out of view.
+    pub(super) content_h: f32,
 }
 
 /// x, y, width, height (DIPs).
@@ -130,6 +132,10 @@ pub(super) struct Layout<'a> {
     /// The card laid out last: its title and description, translated. Screen readers
     /// say the title with the name of each of its controls, and the description after.
     pub(super) card: Option<CardText>,
+    /// How far the page is scrolled: what's laid out is where it shows in the window.
+    pub(super) scroll: f32,
+    /// Where what's laid out ends so far (in the window).
+    pub(super) bottom: f32,
 }
 
 #[cfg(test)]
@@ -143,7 +149,24 @@ impl Layout<'_> {
         self.hover == Some(self.hits.len())
     }
 
+    /// The page goes down to `y` at least.
+    pub(super) fn reach(&mut self, y: f32) {
+        self.bottom = self.bottom.max(y);
+    }
+
+    /// Words under the cards, from `y`, across the page.
+    pub(super) fn note(&mut self, y: f32, text: &str) -> Result<()> {
+        let x = NAV_W + PAD;
+        let note = self.g.wrapped(text, 12.0, NORMAL, WIDTH - x - PAD - 8.0)?;
+        if let Some(c) = self.c {
+            c.text(&note, x + 4.0, y + 8.0, self.pal.text_dim);
+        }
+        self.reach(y + 8.0 + note.height);
+        Ok(())
+    }
+
     pub(super) fn push(&mut self, x: f32, y: f32, w: f32, h: f32, action: Action, desc: Desc) {
+        self.reach(y + h);
         self.hits.push(Hit { desc, ..Hit::new(x, y, w, h, action, ()) });
     }
 
@@ -262,16 +285,21 @@ impl Layout<'_> {
     /// box on top of everything.
     pub(super) fn finish(mut self) -> Result<Drawn> {
         let (mut top, mut chosen_at) = (None, None);
+        // (Without what lies over the page: the lists and tips below.)
+        let content_h = (self.bottom + self.scroll + PAD).max(view_h());
+        if let (Some(c), Some((top, h))) = (self.c, thumb(content_h, self.scroll)) {
+            c.fill_round_rect(WIDTH - 9.0, top, 5.0, h, 2.5, self.pal.text_dim.with_alpha(0.45));
+        }
         if let Some(((bx, by, bw, bh), options, card)) = self.popup.take() {
             let pad = 4.0;
             // Rows 30 high, lower when a long list wouldn't fit under or over its box.
             let rows = options.len() as f32;
-            let space = (HEIGHT - 8.0 - (by + bh + 4.0)).max(by - 4.0 - 8.0);
+            let space = (view_h() - 8.0 - (by + bh + 4.0)).max(by - 4.0 - 8.0);
             let ih =
                 if rows * 30.0 + 2.0 * pad <= space { 30.0 } else { ((space - 2.0 * pad) / rows).clamp(20.0, 30.0) };
             let h = rows * ih + 2.0 * pad;
             // Under the box, or above it when there's no room.
-            let ly = if by + bh + 4.0 + h <= HEIGHT - 8.0 { by + bh + 4.0 } else { (by - 4.0 - h).max(8.0) };
+            let ly = if by + bh + 4.0 + h <= view_h() - 8.0 { by + bh + 4.0 } else { (by - 4.0 - h).max(8.0) };
             let pal = self.pal;
             if let Some(c) = self.c {
                 c.fill_round_rect(bx, ly, bw, h, 6.0, pal.window);
@@ -309,7 +337,7 @@ impl Layout<'_> {
             let h = 12.0 + text.height + 6.0 + more.height + 10.0;
             // Below the "?", or above it when there's no room; inside the window.
             let bx = (x - 12.0).clamp(8.0, WIDTH - HELP_TIP_W - 8.0);
-            let by = if y + 14.0 + h <= HEIGHT - 8.0 { y + 14.0 } else { (y - 10.0 - h).max(8.0) };
+            let by = if y + 14.0 + h <= view_h() - 8.0 { y + 14.0 } else { (y - 10.0 - h).max(8.0) };
             c.fill_round_rect(bx, by, HELP_TIP_W, h, 6.0, pal.window);
             c.stroke_round_rect(bx + 0.5, by + 0.5, HELP_TIP_W - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
             c.text(&text, bx + 12.0, by + 12.0, pal.text);
@@ -328,7 +356,7 @@ impl Layout<'_> {
                 let (fx, fy, fw, fh) = f.rect;
                 fx < bx + w && bx < fx + fw && fy - 8.0 < below + h && below < fy + fh + 8.0
             });
-            let by = if below + h <= HEIGHT - 8.0 && !covered { below } else { (ay - 6.0 - h).max(8.0) };
+            let by = if below + h <= view_h() - 8.0 && !covered { below } else { (ay - 6.0 - h).max(8.0) };
             c.fill_round_rect(bx, by, w, h, 6.0, pal.window);
             c.stroke_round_rect(bx + 0.5, by + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
             c.text(&text, bx + 12.0, by + 10.0, *color);
@@ -340,6 +368,7 @@ impl Layout<'_> {
             tips: self.tips,
             top,
             chosen: chosen_at,
+            content_h,
         })
     }
 
@@ -358,6 +387,7 @@ impl Layout<'_> {
         let text_w = w - 36.0 - control_w;
         // The user's own text (an extension's label): as written, without help.
         let verbatim = std::mem::take(&mut self.verbatim);
+        self.reach(y + h);
         let tr = |s: &str| if verbatim { s.to_string() } else { tr(s) };
         let topic = self.help_topic.take();
         let help = match topic {

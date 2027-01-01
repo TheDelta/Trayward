@@ -163,6 +163,13 @@ pub fn state(data: &[u8]) {
     }
     let split = (Budget::Adaptive, None);
     let _ = forecast::all_limit_weeks(&saved.limit_weeks, current, &saved.history, now, split, &offset);
+    // Codex's, from its own readings, and with one more of them.
+    let mut codex = saved.codex_limits;
+    let weekly = codex.latest();
+    let report = crate::codex::Limits { five_hour: None, weekly, at: now };
+    let _ = codex.note_codex(&report, None, now, split, &offset);
+    let current = forecast::current_limit_week(&codex.history, weekly, now, split, &offset);
+    let _ = forecast::all_limit_weeks(&codex.weeks, current, &codex.history, now, split, &offset);
 }
 
 /// What other programs' files and tools say: git's configuration and reflog, `gh`'s and `glab`'s

@@ -1457,9 +1457,27 @@ fn transcripts_in(source: &Source, since: i64) -> Vec<(i64, PathBuf)> {
 /// A session can have copies in several project folders (when its project
 /// moved, Claude Code keeps the old one): only the latest written counts.
 fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
+    transcripts_of(roots, since, claude_on())
+}
+
+/// Whether Claude Code's sessions are counted.
+static CLAUDE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Counts Claude Code's sessions, or (switched off) leaves them and what was kept of them out.
+pub fn set_claude_on(on: bool) {
+    CLAUDE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Claude Code's sessions are counted ([`set_claude_on`]).
+pub fn claude_on() -> bool {
+    CLAUDE_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`transcripts`], with Claude Code's own or without.
+fn transcripts_of(roots: &[Source], since: i64, claude: bool) -> Vec<Found<'_>> {
     // By place (Windows, or a distribution, whose users share what's kept) and id.
     let mut by_id: HashMap<(Option<&str>, String), (i64, Found<'_>)> = HashMap::new();
-    for source in roots {
+    for source in roots.iter().filter(|_| claude) {
         for (written, path) in transcripts_in(source, since) {
             let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let key = (source.distro.as_deref(), id.clone());
@@ -1471,7 +1489,7 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
     // Sessions whose transcript Claude Code deleted (or whose distribution isn't
     // running), from what was kept: after all transcripts, which come first.
     let mut places = HashSet::new();
-    for source in roots.iter().filter(|s| places.insert(s.distro.as_deref())) {
+    for source in roots.iter().filter(|s| claude && places.insert(s.distro.as_deref())) {
         for (id, path, written) in crate::keep::list(source) {
             if since == 0 || written >= since {
                 let key = (source.distro.as_deref(), id.clone());
@@ -1889,6 +1907,22 @@ pub struct AgentUse {
     pub cost: f64,
 }
 
+impl AgentUse {
+    /// Adds a session of `agent` to its part of `all`.
+    fn count(all: &mut Vec<AgentUse>, agent: Provider, sum: &Summary) {
+        let i = all.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
+            all.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
+            all.len() - 1
+        });
+        if let Some(a) = all.get_mut(i) {
+            a.sessions += 1;
+            a.prompts += sum.prompts;
+            a.output += sum.output();
+            a.cost += sum.total_cost();
+        }
+    }
+}
+
 /// All sessions in a period.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
@@ -2113,7 +2147,7 @@ impl<'a> Tally<'a> {
     fn session(&mut self, s: &Stats, agents: &[Arc<Stats>], sum: &Summary, id: &str) {
         self.o.sessions += 1;
         self.o.summary.add(sum);
-        self.agent(Provider::of(id), sum);
+        AgentUse::count(&mut self.o.agents, Provider::of(id), sum);
         self.start(s);
         let inside = self.inside();
         for p in s.prompts.iter().filter(|p| inside(p.at)) {
@@ -2130,19 +2164,6 @@ impl<'a> Tally<'a> {
         let p = self.projects.entry(name).or_default();
         p.0 += sum.output();
         p.1 += 1;
-    }
-
-    fn agent(&mut self, agent: Provider, sum: &Summary) {
-        let i = self.o.agents.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
-            self.o.agents.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
-            self.o.agents.len() - 1
-        });
-        if let Some(a) = self.o.agents.get_mut(i) {
-            a.sessions += 1;
-            a.prompts += sum.prompts;
-            a.output += sum.output();
-            a.cost += sum.total_cost();
-        }
     }
 
     /// A session that started in the period: its starting context, and what it
@@ -2307,7 +2328,7 @@ const WEEKS_FROM: i64 = 1_577_836_800;
 
 /// [`weeks`], none that starts after `until`.
 fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alerts::Week> {
-    let mut by: HashMap<i64, (u32, Summary)> = HashMap::new();
+    let mut by: HashMap<i64, (u32, Summary, Vec<AgentUse>)> = HashMap::new();
     for found in transcripts(roots, 0) {
         let Some(s) = found.stats() else { continue };
         let (Some(first), Some(last)) = (s.first_at, s.last_at) else { continue };
@@ -2318,22 +2339,24 @@ fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alert
             let mut sum = s.summary(start, end);
             (sum.agent_output, sum.agent_cost) = agent_work(&agents, start, end);
             if sum.prompts > 0 || sum.replies > 0 {
-                let (sessions, all) = by.entry(start).or_default();
+                let (sessions, all, parts) = by.entry(start).or_default();
                 *sessions += 1;
                 all.add(&sum);
+                AgentUse::count(parts, Provider::of(&found.id), &sum);
             }
             start = end;
         }
     }
     let mut weeks: Vec<crate::alerts::Week> = by
         .into_iter()
-        .map(|(start, (sessions, s))| crate::alerts::Week {
+        .map(|(start, (sessions, s, parts))| crate::alerts::Week {
             start,
             sessions,
             prompts: s.prompts,
             tokens: s.output(),
             cost: s.total_cost(),
             working: s.working_secs(),
+            agents: crate::alerts::AgentWeek::of(&parts),
         })
         .collect();
     weeks.sort_by_key(|w| std::cmp::Reverse(w.start));
@@ -2506,8 +2529,13 @@ fn this_system() -> String {
     crate::os::system::name()
 }
 
-/// How much space the agents' files take: Claude Code's in each of `roots`, and Codex's.
+/// How much space the agents' files take: Claude Code's in each of `roots` (while it's on), and
+/// Codex's.
 pub fn storage(roots: &[Source]) -> Vec<Storage> {
+    storage_of(if claude_on() { roots } else { &[] })
+}
+
+fn storage_of(roots: &[Source]) -> Vec<Storage> {
     let codex = crate::codex_stats::home().and_then(|dir| {
         let entries = std::fs::read_dir(&dir).ok()?.flatten().map(|e| {
             let size = size_of(&e.path());
@@ -2575,6 +2603,20 @@ mod tests {
         format!(
             r#"{{"type":"assistant","cwd":"C:\\p\\proj","timestamp":"{at}","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1,"cache_read_input_tokens":{ctx},"cache_creation_input_tokens":0,"output_tokens":{out},"output_tokens_details":{{"thinking_tokens":5}}}},"content":[{tools}]}}}}"#
         )
+    }
+
+    /// With Claude Code switched off, neither its transcripts nor what was kept of them count.
+    #[test]
+    fn claude_switched_off_leaves_its_transcripts_out() {
+        let dir = std::env::temp_dir().join(format!("trayward-stats-off-{}", std::process::id()));
+        let project = dir.join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+        let roots = [Source { distro: Some("trayward-test-off".into()), config_dir: dir.clone() }];
+        let on: Vec<String> = transcripts_of(&roots, 0, true).into_iter().map(|f| f.id).collect();
+        let off = transcripts_of(&roots, 0, false).len();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((on, off), (vec!["s1".to_string()], 0));
     }
 
     fn sample() -> Stats {

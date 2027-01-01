@@ -158,7 +158,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ),
     (
         "Claude Code",
-        "Read with the login Claude Code saved: usage from Anthropic, sessions from your PC. Without ~/.claude nothing is asked.",
+        "Read with the login Claude Code saved: usage from Anthropic, sessions from your PC. Off: nothing is asked or read, and the other agents' limits take its place.",
     ),
     (
         "Fable limit",

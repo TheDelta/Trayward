@@ -148,7 +148,7 @@ fn weekday_of(t: i64, offset: Offset) -> usize {
 
 /// Whether two reset times belong to the same weekly window. The API's
 /// reset time wobbles by a second or so between requests.
-fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
+pub(crate) fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => (a - b).abs() < 3600,
         (a, b) => a == b,
@@ -403,6 +403,12 @@ fn ended(history: &[Sample], now: i64) -> Vec<(i64, f64)> {
             None => out.push((r, s.used)),
         }
     }
+    // Before it's first used, a window can be told as starting now each time: one nothing was used
+    // of, with another ending within the week after it, never was one.
+    out.retain(|(r, used)| {
+        let overlaps = |o: i64| o - r >= 3600 && o - r < WEEK - 3600;
+        *used > 0.0 || !history.iter().filter_map(|s| s.resets_at).any(overlaps)
+    });
     out
 }
 
@@ -470,9 +476,8 @@ pub fn current_limit_week(
     split: (Budget, Option<DayBudgets>),
     offset: Offset,
 ) -> Option<LimitWeek> {
-    let w = weekly?;
-    let reset = w.resets_at.filter(|r| *r > now)?;
-    Some(LimitWeek::of(&plan_with(history, w.used_at(now), reset, now, split, offset)))
+    let s = crate::limits::Settings { daily_budget: split.0, day_budgets: split.1, ..Default::default() };
+    crate::limits::week_plan(history, weekly, &s, now, offset).as_ref().map(LimitWeek::of)
 }
 
 /// Average percent per day over the history: the rise within each window,

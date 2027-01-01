@@ -35,8 +35,8 @@ use trayward_core::terminal::jobs;
 use trayward_core::update::{self, Release};
 use trayward_core::usage::{self, FetchError, Usage};
 use trayward_core::{
-    alerts, codex, collector, copilot, demo, forecast, forge, gpg, keep, os, snooze, status, store, timefmt, tracking,
-    vscode, vscode_state, web,
+    alerts, codex, collector, copilot, demo, forecast, forge, gpg, keep, limits, os, snooze, stats, status, store,
+    timefmt, tracking, vscode, vscode_state, web,
 };
 
 mod act;
@@ -54,6 +54,9 @@ const KEEP_AFTER: Duration = Duration::from_secs(60);
 const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The view is made again at least this often: its times (resets, "now") move on.
 const VIEW_EVERY: Duration = Duration::from_secs(1);
+/// Codex's limits are looked at for a warning when it reported new ones, then this often: the next
+/// one that's due, and one held back by a snooze.
+const CODEX_WARN_EVERY: Duration = Duration::from_secs(60);
 
 /// Unix seconds now.
 fn now() -> i64 {
@@ -194,6 +197,7 @@ impl Readers {
         self.quota.store(quota, Ordering::Relaxed);
         copilot::set_on(prefs.copilot);
         trayward_core::codex_stats::set_on(prefs.codex);
+        stats::set_claude_on(prefs.claude);
     }
 }
 
@@ -310,8 +314,11 @@ struct App {
     /// When the statistics were last kept, and whether that's under way.
     kept_at: Option<Instant>,
     keeping: Arc<AtomicBool>,
-    /// Limits free again during a snooze, told afterwards.
+    /// Limits free again during a snooze, told afterwards: Claude's, and Codex's.
     free_held: alerts::Held,
+    codex_free_held: alerts::Held,
+    /// When Codex's limits are next looked at for a warning.
+    codex_warn_at: Instant,
     /// Something changed since the view was made.
     changed: bool,
     view_at: Instant,
@@ -459,7 +466,7 @@ impl App {
     /// The app at its start, from its `parts`.
     fn of(parts: Parts) -> App {
         let now = Instant::now();
-        App {
+        let mut app = App {
             config_dir: parts.config_dir,
             gpg: gpg::Timer::new(parts.saved.gpg_unlocked),
             saved: parts.saved,
@@ -520,11 +527,58 @@ impl App {
             kept_at: None,
             keeping: Arc::default(),
             free_held: alerts::Held::default(),
+            codex_free_held: alerts::Held::default(),
+            codex_warn_at: now,
             changed: true,
             view_at: now,
             quit: false,
             settings: SettingsFile::default(),
+        };
+        // Switched off while the tray didn't run: what was saved of it isn't shown.
+        if !app.prefs.claude {
+            app.forget_claude();
         }
+        app
+    }
+
+    /// Claude Code is switched off: its sessions and the numbers it's at go (the weekly limit's
+    /// readings stay, for when it's on again).
+    fn forget_claude(&mut self) {
+        self.saved.sessions.retain_alive(|_| false);
+        (self.saved.usage, self.saved.fetched_at, self.problem) = (None, None, None);
+        self.free_held = alerts::Held::default();
+    }
+
+    /// Saves both agents' windows that are over with their days as the settings split them, before
+    /// those change.
+    fn save_ended_weeks(&mut self) {
+        if demo::active() {
+            return;
+        }
+        let split = |who| self.prefs.limits(who).split();
+        let (claude, codex) = (split(Provider::Claude), split(Provider::Codex));
+        let (t, s) = (now(), &mut self.saved);
+        let mut saved = forecast::save_limit_weeks(&mut s.limit_weeks, &s.history, t, claude, &timefmt::utc_offset);
+        saved |= s.codex_limits.save_ended(t, codex, &timefmt::utc_offset);
+        if saved {
+            self.save();
+        }
+    }
+
+    /// Claude Code was switched on or off in the settings: read at once, or let go of.
+    fn claude_switched(&mut self) {
+        if self.prefs.claude {
+            // At once, but not before the time the server asked to wait.
+            let held = self.refresh.held_for().unwrap_or(0);
+            self.next_fetch = os::steady() + Duration::from_secs(u64::from(held));
+            // What its first pass finds was there before: no news.
+            self.sessions_read = false;
+        } else {
+            self.forget_claude();
+            self.forges.set_folders(self.forge_folders());
+        }
+        self.request_snapshot(true);
+        self.save();
     }
 
     /// GitLab's and GitHub's news, as on Windows: one notification, for the most urgent change (a
@@ -575,6 +629,8 @@ impl App {
             Event::Snapshot(snap) => self.on_snapshot(*snap, conn),
             // The thread that reads Codex's files makes of it what it is.
             Event::Hook(m) if m.of_codex() => self.readers.codex_heard.tell(&m),
+            // Switched off: nothing of Claude Code's is taken in.
+            Event::Hook(_) if !self.prefs.claude => {}
             Event::Hook(m) => {
                 let before = self.saved.sessions.states();
                 if self.saved.sessions.apply(&m) {
@@ -588,16 +644,7 @@ impl App {
                 self.changed |= self.keyring_locked != locked;
                 self.keyring_locked = locked;
             }
-            Event::Codex(snap) => {
-                let before = std::mem::take(&mut self.codex.sessions);
-                self.announce_other(conn, Provider::Codex.name(), &before, &snap.sessions);
-                // Said once to whoever started it from a terminal; the limits stay as they were.
-                // Not why: what Codex says can name the account.
-                if snap.ask_error.is_some() && self.codex.ask_error.is_none() {
-                    say(t("Codex gave no limits"));
-                }
-                self.codex = *snap;
-            }
+            Event::Codex(snap) => self.on_codex(*snap, conn),
             Event::Copilot(next) => {
                 let before = std::mem::take(&mut self.copilot);
                 self.announce_other(conn, Provider::Copilot.name(), &before, &next);
@@ -656,6 +703,40 @@ impl App {
         }
     }
 
+    /// What Codex's files say now.
+    fn on_codex(&mut self, snap: codex::Snapshot, conn: &LocalConnection) {
+        let before = std::mem::take(&mut self.codex.sessions);
+        self.announce_other(conn, Provider::Codex.name(), &before, &snap.sessions);
+        // Said once to whoever started it from a terminal; the limits stay as they were.
+        // Not why: what Codex says can name the account.
+        if snap.ask_error.is_some() && self.codex.ask_error.is_none() {
+            say(t("Codex gave no limits"));
+        }
+        // A window that reset: said while the old numbers still show it was nearly used up.
+        self.announce_freed(conn);
+        let newer = snap.limits != self.codex.limits;
+        self.codex = snap;
+        if !newer {
+            return;
+        }
+        self.codex_warn_at = Instant::now();
+        // The demo has its readings already.
+        if let Some(l) = self.codex.limits.filter(|_| self.prefs.codex && !demo::active()) {
+            let split = self.prefs.limits(Provider::Codex).split();
+            let plan = self.codex.plan.as_deref();
+            if self.saved.codex_limits.note_codex(&l, plan, now(), split, &timefmt::utc_offset) {
+                self.save();
+            }
+        }
+    }
+
+    /// Asks Codex for its limits now, if it's asked at all.
+    fn ask_codex(&self) {
+        if self.prefs.codex && self.prefs.codex_ask {
+            self.readers.codex_ask.now.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Listens for Claude Code's hooks, and points them at this program if they were set up
     /// for one that moved. Without the socket there are no hooks to offer.
     fn listen(&mut self, events: Sender<Event>) -> Option<hooks::Listener> {
@@ -680,7 +761,7 @@ impl App {
     /// The timers: the next refresh, the next reading of the sessions, a limit that reset.
     fn tick(&mut self, conn: &LocalConnection) {
         let at = Instant::now();
-        if !self.fetching && os::steady() >= self.next_fetch {
+        if self.prefs.claude && !self.fetching && os::steady() >= self.next_fetch {
             match self.refresh.held_for() {
                 // The server asked to wait (Retry-After): not before then, whoever asks.
                 Some(wait) => self.next_fetch = os::steady() + Duration::from_secs(u64::from(wait)),
@@ -692,6 +773,10 @@ impl App {
         }
         self.end_snooze();
         self.announce_freed(conn);
+        if at >= self.codex_warn_at {
+            self.codex_warn_at = at + CODEX_WARN_EVERY;
+            self.warn_limits(Provider::Codex, conn);
+        }
         self.check_update(false);
         self.announce_update(conn);
         // The activity log's old entries go also while no phone does anything (as on Windows).
@@ -712,7 +797,9 @@ impl App {
     /// that changed are saved (the core's `keep`), on a thread of its own. The demo keeps nothing.
     fn keep_stats(&mut self) {
         let due = self.kept_at.is_none_or(|at| at.elapsed() >= KEEP_EVERY);
-        if !self.prefs.keep_stats || demo::active() || !due || self.started.elapsed() < KEEP_AFTER {
+        // (Claude Code's transcripts only: switched off, they aren't read.)
+        if !self.prefs.keep_stats || !self.prefs.claude || demo::active() || !due || self.started.elapsed() < KEEP_AFTER
+        {
             return;
         }
         if self.keeping.swap(true, Ordering::Relaxed) {
@@ -750,16 +837,26 @@ impl App {
 
     fn on_fetched(&mut self, result: Result<Usage, FetchError>, plan: refresh::Plan, conn: &LocalConnection) {
         self.fetching = false;
+        let off = !self.prefs.claude;
+        // Switched off while it was asked: let go of, but for how long the server asked to wait, in
+        // case it's switched on again.
+        if off && result.is_ok() {
+            return;
+        }
+        let plan = if off { refresh::Plan::NotAsked } else { plan };
         let saved = &mut self.saved;
         let interval = self.prefs.interval_secs;
         let wait = self.refresh.fetched(&result, plan, &mut saved.plan, &mut saved.history, interval, now());
         self.next_fetch = os::steady() + Duration::from_secs(u64::from(wait));
+        if off {
+            return;
+        }
         match result {
             Ok(u) => {
                 // A window that just ended: kept with its days, for the statistics' weeks from reset
                 // to reset (the days split as the settings say).
                 if u.weekly.is_some() && !demo::active() {
-                    let split = self.prefs.split();
+                    let split = self.prefs.limits(Provider::Claude).split();
                     let saved = &mut self.saved;
                     forecast::save_limit_weeks(
                         &mut saved.limit_weeks,
@@ -774,7 +871,7 @@ impl App {
                 self.saved.usage = Some(u);
                 self.saved.fetched_at = Some(now());
                 self.problem = None;
-                self.warn_limits(conn);
+                self.warn_limits(Provider::Claude, conn);
                 self.save();
             }
             Err(e) => {
@@ -795,26 +892,34 @@ impl App {
             .iter()
             .map(|s| collector::Known { id: s.id.clone(), cwd: s.cwd.clone(), distro: s.distro.clone() })
             .collect();
-        let gpg = self.prefs.gpg_timer;
-        let _ = self.collector.send(collector::Request { known, force, transcripts: true, wsl: false, gpg });
+        let (claude, gpg) = (self.prefs.claude, self.prefs.gpg_timer);
+        let request = collector::Request { claude, known, force, transcripts: true, wsl: false, gpg };
+        let _ = self.collector.send(request);
     }
 
-    fn on_snapshot(&mut self, snap: collector::Snapshot, conn: &LocalConnection) {
-        let at = if snap.listed_at_ms > 0 { snap.listed_at_ms } else { os::now_ms() };
+    /// The sessions as the collector found them, at `at` (unix ms); whether anything changed.
+    fn take_sessions(&mut self, snap: &mut collector::Snapshot, at: i64) -> bool {
         let sessions = &mut self.saved.sessions;
-        let before = sessions.states();
         let mut changed = sessions.sync(&snap.listed, at);
         // Those whose Claude Code ended are gone from the menu.
         changed |= sessions.drop_ended(at);
-        for (id, stats) in snap.stats {
+        for (id, stats) in std::mem::take(&mut snap.stats) {
             changed |= sessions.set_stats(&id, stats);
         }
-        for (id, name) in snap.workspaces {
+        for (id, name) in std::mem::take(&mut snap.workspaces) {
             changed |= sessions.set_workspace(&id, name);
         }
         if let Some(archived) = &snap.archived {
             changed |= sessions.set_archived(archived);
         }
+        changed
+    }
+
+    fn on_snapshot(&mut self, mut snap: collector::Snapshot, conn: &LocalConnection) {
+        let at = if snap.listed_at_ms > 0 { snap.listed_at_ms } else { os::now_ms() };
+        let before = self.saved.sessions.states();
+        // (A pass from before Claude Code was switched off still has its sessions.)
+        let mut changed = self.prefs.claude && self.take_sessions(&mut snap, at);
         if let Some(reading) = snap.gpg {
             if self.gpg.update(reading, now()) {
                 self.saved.gpg_unlocked = self.gpg.saved();
@@ -827,7 +932,7 @@ impl App {
         // Its transcripts were read in this pass: a push about a change it shows can carry the reply.
         self.read_at = Some(at);
         // (The first pass may take longer than the quiet after the start.)
-        if std::mem::replace(&mut self.sessions_read, true) {
+        if self.prefs.claude && std::mem::replace(&mut self.sessions_read, true) {
             self.announce(&before, conn);
         }
         self.read_at = None;

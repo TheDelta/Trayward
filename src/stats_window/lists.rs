@@ -3,6 +3,7 @@
 
 use crate::hits::Kind;
 use crate::i18n::{f, t};
+use crate::provider::Provider;
 use crate::stats::{self, CallRow, FileRow, Period, SessionInfo, Storage};
 use crate::timefmt;
 use crate::transcripts::tokens;
@@ -10,7 +11,8 @@ use windows::core::Result;
 
 use super::ui::{Ui, duration, failure_row, file_name, header, local_path, num, parent, plural, when};
 use super::{
-    Action, DOWNLOAD, FOLDER, FileSort, Filter, GAP, Listing, Order, Page, ProjectSort, SessionSort, View, W, X0, memo,
+    Action, DOWNLOAD, FOLDER, FileSort, Filter, GAP, Listing, MARK_W, Order, Page, ProjectSort, SessionSort, View, W,
+    X0, memo,
 };
 
 /// What a folder or file of Claude Code's own is for, if it's a known one (the core's).
@@ -45,7 +47,8 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     let h = 48.0;
     let hovered =
         ui.hit(x, y, w, h, Action::Go(Page::Project { name: p.name.clone(), period: Period::All }), p.name.as_str());
-    ui.describe(|d| d.kind = Kind::Row);
+    let agents = || p.agents.iter().map(|a| a.name()).collect::<Vec<_>>().join(" + ");
+    ui.describe(|d| (d.kind, d.help) = (Kind::Row, agents()));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -65,10 +68,6 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     let title = ui.text(&p.name, 13.0, true, Some(text_w))?;
     c.text(&title, x + 10.0, y + 7.0, if hovered { pal.accent } else { pal.text });
     let mut sub = Vec::new();
-    // Which agents worked in it, unless it's Claude Code alone.
-    if p.agents.iter().any(|a| *a != crate::provider::Provider::Claude) {
-        sub.push(p.agents.iter().map(|a| a.name()).collect::<Vec<_>>().join(" + "));
-    }
     if let Some(last) = p.last_at {
         sub.push(f("last used {0}", &[&when(last, now)]));
     }
@@ -78,8 +77,15 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     if p.errors > 0 {
         sub.push(plural(p.errors.into(), "{0} failed call", "{0} failed calls"));
     }
-    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w))?;
-    c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
+    // The signs of the agents that worked in it, then the rest.
+    let marks_w = p.agents.len() as f32 * MARK_W;
+    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w - marks_w))?;
+    let sub_y = y + 9.0 + title.height;
+    let mut mx = x + 10.0;
+    for who in &p.agents {
+        mx += ui.mark(*who, mx, sub_y + sub.height / 2.0)?;
+    }
+    c.text(&sub, mx, sub_y, pal.text_dim);
     for (i, (label, value)) in cols.iter().enumerate() {
         let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;
         let vt = ui.text(value, 13.0, true, None)?;
@@ -93,6 +99,7 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
 pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &SessionInfo) -> Result<()> {
     let h = 48.0;
     let hovered = ui.hit(x, y, w, h, Action::Go(Page::Session(s.id.clone())), s.title.as_str());
+    let who = Provider::of(&s.id);
     ui.describe(|d| (d.kind, d.help) = (Kind::Row, s.project.clone()));
     if !ui.shown(y, h) {
         return Ok(());
@@ -120,8 +127,9 @@ pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &Session
         c.fill_round_rect(tx, y + 8.0, tag.width + 10.0, tag.height + 2.0, 4.0, pal.wash(pal.track, 0.6));
         c.text(&tag, tx + 5.0, y + 9.0, pal.text_dim);
     }
-    let title = ui.text(&s.title, 13.0, true, Some(text_w - tag_w))?;
-    c.text(&title, x + 10.0, y + 7.0, if hovered { pal.accent } else { pal.text });
+    let title = ui.text(&s.title, 13.0, true, Some(text_w - tag_w - MARK_W))?;
+    ui.mark(who, x + 10.0, y + 7.0 + title.height / 2.0)?;
+    c.text(&title, x + 10.0 + MARK_W, y + 7.0, if hovered { pal.accent } else { pal.text });
     let mut sub = vec![s.project.clone()];
     if let Some(d) = &s.distro {
         sub.push(format!("WSL {d}"));
@@ -132,8 +140,8 @@ pub(super) fn session_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, s: &Session
     if s.errors > 0 {
         sub.push(plural(s.errors.into(), "{0} failed call", "{0} failed calls"));
     }
-    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w))?;
-    c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
+    let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w - MARK_W))?;
+    c.text(&sub, x + 10.0 + MARK_W, y + 9.0 + title.height, pal.text_dim);
     for (i, (label, value)) in cols.iter().take(ncols as usize).enumerate() {
         let right = x + w - 10.0 - (ncols as usize - 1 - i) as f32 * col_w;
         let vt = ui.text(value, 13.0, true, None)?;

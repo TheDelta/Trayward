@@ -30,6 +30,7 @@ pub mod hook;
 pub mod i18n;
 pub mod jsonl;
 pub mod keep;
+pub mod limits;
 pub mod lists;
 pub mod live;
 pub mod log;

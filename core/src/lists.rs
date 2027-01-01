@@ -6,6 +6,7 @@
 use crate::alerts::Week;
 use crate::forecast::LimitWeek;
 use crate::i18n::{self, f, t};
+use crate::provider::Provider;
 use crate::stats::{CallRow, Failure, FileRow, ProjectInfo, SessionInfo, TurnRow};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -310,8 +311,18 @@ pub fn sort_weeks(rows: &mut [&Week], by: WeekSort, desc: bool) {
 /// Sorts the limit's weeks by `by`, the most first when `desc`; equal ones the latest first,
 /// whichever way the sort goes.
 pub fn sort_limit_weeks(rows: &mut [&LimitWeek], by: LimitSort, desc: bool) {
+    sort_weeks_of(rows, |w| w, by, desc);
+}
+
+/// The same for several agents' weeks in one list.
+pub fn sort_agents_limit_weeks(rows: &mut [(Provider, &LimitWeek)], by: LimitSort, desc: bool) {
+    sort_weeks_of(rows, |(_, w)| w, by, desc);
+}
+
+fn sort_weeks_of<T>(rows: &mut [T], week: impl Fn(&T) -> &LimitWeek, by: LimitSort, desc: bool) {
     let busiest = |w: &LimitWeek| w.busiest().and_then(|d| d.used).unwrap_or(0.0);
     rows.sort_by(|a, b| {
+        let (a, b) = (week(a), week(b));
         let o = match by {
             LimitSort::Recent => a.resets_at.cmp(&b.resets_at),
             LimitSort::Used => a.used.total_cmp(&b.used),
