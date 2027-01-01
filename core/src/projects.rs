@@ -39,27 +39,42 @@ pub enum Change {
 }
 
 /// A folder as it's compared. They come from this PC and from WSL, so the path itself says by
-/// whose rules; WSL's `/mnt/c/dev` is `C:\dev`, and `\\wsl$\Ubuntu\home` is WSL's `/home`.
+/// whose rules; WSL's `/mnt/c/dev` is `C:\dev`, and its own files go by their distribution
+/// (`\\wsl$\Ubuntu\home`), as another may have the same path.
 pub fn key(path: &str) -> String {
-    if !path.starts_with('/') {
-        return in_wsl(path).map_or_else(|| PathRules::WINDOWS.normalize(path), |inside| key(&inside));
+    if let Some((distro, inside)) = in_wsl(path) {
+        return drive(&inside)
+            .unwrap_or_else(|| format!("//wsl/{}{}", distro.to_lowercase(), PathRules::UNIX.normalize(&inside)));
     }
-    let drive = path.strip_prefix("/mnt/").filter(|_| cfg!(windows)).and_then(|rest| {
-        let (letter, rest) = rest.split_once('/').unwrap_or((rest, ""));
-        let one = letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic());
-        one.then(|| PathRules::WINDOWS.normalize(&format!("{letter}:/{rest}")))
-    });
-    drive.unwrap_or_else(|| PathRules::UNIX.normalize(path))
+    if !path.starts_with('/') {
+        return PathRules::WINDOWS.normalize(path);
+    }
+    drive(path).unwrap_or_else(|| PathRules::UNIX.normalize(path))
 }
 
-/// The Linux path a share of WSL's files names (`\\wsl$\Ubuntu\home\me`, `\\wsl.localhost\…`).
-fn in_wsl(path: &str) -> Option<String> {
+/// The folder of Windows that WSL's `path` names (`/mnt/c/dev`), as it's compared.
+fn drive(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/mnt/").filter(|_| cfg!(windows))?;
+    let (letter, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let one = letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic());
+    one.then(|| PathRules::WINDOWS.normalize(&format!("{letter}:/{rest}")))
+}
+
+/// Whether the Linux path `path` is in a distribution's own files, not on a drive of Windows.
+pub fn only_in_wsl(path: &str) -> bool {
+    path.starts_with('/') && drive(path).is_none()
+}
+
+/// The distribution and the Linux path a share of WSL's files names (`\\wsl$\Ubuntu\home\me`,
+/// `\\wsl.localhost\…`).
+fn in_wsl(path: &str) -> Option<(String, String)> {
     let path = path.replace('\\', "/");
     let (host, rest) = path.strip_prefix("//")?.split_once('/')?;
     if !["wsl$", "wsl.localhost"].iter().any(|share| host.eq_ignore_ascii_case(share)) {
         return None;
     }
-    Some(format!("/{}", rest.split_once('/').map_or("", |(_distro, inside)| inside)))
+    let (distro, inside) = rest.split_once('/').unwrap_or((rest, ""));
+    Some((distro.to_string(), format!("/{inside}")))
 }
 
 /// Whether two paths are the same project's folder.
@@ -206,10 +221,13 @@ mod tests {
         assert_eq!(same("/mnt/c/dev/shop", r"C:\dev\shop"), cfg!(windows));
         assert!(same("/mnt/data/shop", "/mnt/data/shop/"));
         // WSL's files through its share.
-        assert!(same(r"\\wsl$\Ubuntu\home\me\shop", "/home/me/shop"));
-        assert!(same(r"\\wsl.localhost\Ubuntu\home\me\shop\", "/home/me/shop"));
-        assert!(!same(r"\\nas\Ubuntu\home\me\shop", "/home/me/shop"));
-        assert_eq!(key(r"\\wsl$\Ubuntu"), "/");
+        let shop = r"\\wsl$\Ubuntu\home\me\shop";
+        assert!(same(shop, r"\\wsl.localhost\ubuntu\home\me\shop\"));
+        assert!(!same(shop, r"\\wsl$\Debian\home\me\shop") && !same(shop, r"\\wsl$\Ubuntu\home\me\Shop"));
+        assert!(!same(shop, r"\\nas\Ubuntu\home\me\shop"));
+        assert_eq!(same(r"\\wsl$\Ubuntu\mnt\c\dev", r"C:\dev"), cfg!(windows));
+        assert!(inside(r"\\wsl$\Ubuntu", shop) && inside(r"\\wsl$\Ubuntu\home\me", shop));
+        assert!(!inside(r"\\wsl$\Debian", shop));
         assert!(inside(r"C:\dev\shop", r"c:\dev\shop\api") && !inside(r"C:\dev\shop", r"C:\dev\shop2"));
         assert!(!inside("/home/me/shop", "/home/me/shop"));
     }

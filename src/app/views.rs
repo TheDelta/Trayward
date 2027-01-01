@@ -1043,7 +1043,9 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
             Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(path))))
         }
         Page::Storage => Data::Storage(stats::storage(&roots)),
-        Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),
+        Page::Weeks => {
+            Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset), stats::agent_on))
+        }
     }
 }
 

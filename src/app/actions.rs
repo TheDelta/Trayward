@@ -91,6 +91,7 @@ impl App {
         let language_changed = p.language != self.prefs.language;
         let claude_switched = p.claude != self.prefs.claude;
         let codex_switched = p.codex != self.prefs.codex;
+        let agents_switched = claude_switched || codex_switched || p.copilot != self.prefs.copilot;
         self.save_ended_weeks();
         let transcripts_off = self.prefs.transcripts && !p.transcripts;
         let web_changed = (p.web_companion, p.web_port, p.web_send, p.web_answer)
@@ -106,7 +107,7 @@ impl App {
             self.codex_free_held = crate::alerts::Held::default();
         }
         // The statistics that show count with the agents that are on now.
-        if let Some(page) = self.stats.shown().filter(|_| claude_switched || codex_switched) {
+        if let Some(page) = self.stats.shown().filter(|_| agents_switched) {
             self.compute_stats(page);
         }
         // Codex switched on again: its last reading may be one it was off for.

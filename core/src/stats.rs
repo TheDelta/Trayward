@@ -1474,6 +1474,15 @@ pub fn claude_on() -> bool {
     CLAUDE_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether `who`'s sessions are counted: it's switched on.
+pub fn agent_on(who: Provider) -> bool {
+    match who {
+        Provider::Claude => claude_on(),
+        Provider::Codex => crate::codex_stats::is_on(),
+        Provider::Copilot => crate::copilot::is_on(),
+    }
+}
+
 /// [`transcripts`], with Claude Code's own or without.
 fn transcripts_of(roots: &[Source], since: i64, claude: bool) -> Vec<Found<'_>> {
     // By place (Windows, or a distribution, whose users share what's kept) and id.
@@ -1525,12 +1534,20 @@ pub fn transcript_files(source: &Source) -> Vec<(String, PathBuf)> {
     transcripts(std::slice::from_ref(source), 0).into_iter().filter(claude).map(|f| (f.id, f.path)).collect()
 }
 
-/// Where the transcript of session `id` is.
+/// Where the transcript of session `id` is; `None` too while its agent is switched off.
 pub fn locate(roots: &[Source], id: &str) -> Option<(Source, PathBuf)> {
+    locate_of(roots, id, claude_on())
+}
+
+/// [`locate`], with Claude Code's own or without.
+fn locate_of(roots: &[Source], id: &str, claude: bool) -> Option<(Source, PathBuf)> {
     let agent = Provider::of(id);
     if agent != Provider::Claude {
         let source = roots.iter().find(|s| s.distro.is_none())?;
         return Some((source.clone(), agent.file_of(id)?));
+    }
+    if !claude {
+        return None;
     }
     let name = format!("{id}.jsonl");
     for source in roots {
@@ -1603,9 +1620,17 @@ pub struct SessionData {
 }
 
 /// Statistics of session `id`, including what its subagents wrote and the
-/// space its files take.
+/// space its files take. None while its agent is switched off: nothing of it is read then.
 pub fn session(roots: &[Source], id: &str) -> Option<SessionData> {
-    let Some((source, path)) = locate(roots, id) else { return kept_session(roots, id) };
+    session_of(roots, id, claude_on())
+}
+
+/// [`session`], with Claude Code's own or without.
+fn session_of(roots: &[Source], id: &str, claude: bool) -> Option<SessionData> {
+    if !claude && Provider::of(id) == Provider::Claude {
+        return None;
+    }
+    let Some((source, path)) = locate_of(roots, id, claude) else { return kept_session(roots, id) };
     // Its numbers, and its subagents' replies.
     let (stats, replies) = session_stats(&source, id, &path)?;
     let mut summary = stats.summary(i64::MIN, i64::MAX);
@@ -1865,9 +1890,16 @@ fn tell_apart(projects: &mut [Project]) {
     }
 }
 
-/// The folder a session worked in, as projects are told apart by it.
-fn project_path(s: &Stats) -> String {
-    s.cwd.clone().unwrap_or_else(|| crate::projects::UNKNOWN.into())
+/// The folder a session from `source` worked in, as projects are told apart by it: one in WSL's own
+/// files with its distribution, as Windows opens it (another may have the same path).
+fn project_path(source: &Source, s: &Stats) -> String {
+    let cwd = s.cwd.clone().unwrap_or_else(|| crate::projects::UNKNOWN.into());
+    match &source.distro {
+        Some(distro) if crate::projects::only_in_wsl(&cwd) => {
+            crate::registry::wsl_path(distro, &cwd).display().to_string()
+        }
+        _ => cwd,
+    }
 }
 
 /// A session in lists.
@@ -1967,13 +1999,15 @@ pub struct AgentUse {
     pub output: u64,
     /// At API prices (dollars).
     pub cost: f64,
+    /// How long it worked (seconds).
+    pub working: i64,
 }
 
 impl AgentUse {
     /// Adds a session of `agent` to its part of `all`.
     fn count(all: &mut Vec<AgentUse>, agent: Provider, sum: &Summary) {
         let i = all.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
-            all.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
+            all.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0, working: 0 });
             all.len() - 1
         });
         if let Some(a) = all.get_mut(i) {
@@ -1981,6 +2015,7 @@ impl AgentUse {
             a.prompts += sum.prompts;
             a.output += sum.output();
             a.cost += sum.total_cost();
+            a.working += sum.working_secs();
         }
     }
 }
@@ -2082,7 +2117,7 @@ pub fn overview_of(
         if s.last_at.is_none_or(|t| t < from) || s.first_at.is_some_and(|t| t >= to) {
             continue;
         }
-        let path = project_path(&s);
+        let path = project_path(found.source, &s);
         let main = groups.main_of(&path);
         if only.as_ref().is_some_and(|p| *p != crate::projects::key(main)) {
             continue;
@@ -2564,11 +2599,12 @@ fn sessions_of(roots: &[Source], range: Option<(i64, i64)>, archived: &HashSet<S
                 size.add(size_of(&found.path.with_extension("")));
             }
             let (agent_output, agent_cost) = agent_work(&found.agents(), from, to);
+            let path = project_path(found.source, &s);
             Some(SessionInfo {
                 title: s.display_title(),
                 // Told apart in the list of all sessions.
-                project: format!("{}{}", project_name(&project_path(&s)), Provider::of(&found.id).tag()),
-                path: project_path(&s),
+                project: format!("{}{}", project_name(&path), Provider::of(&found.id).tag()),
+                path,
                 distro: found.source.distro.clone(),
                 first_at: s.first_at,
                 last_at: s.last_at,
@@ -2691,8 +2727,35 @@ mod tests {
         let roots = [Source { distro: Some("trayward-test-off".into()), config_dir: dir.clone() }];
         let on: Vec<String> = transcripts_of(&roots, 0, true).into_iter().map(|f| f.id).collect();
         let off = transcripts_of(&roots, 0, false).len();
+        // Nor is one of them found, or its page counted, by its id.
+        let by_id = [true, false]
+            .map(|claude| (locate_of(&roots, "s1", claude).is_some(), session_of(&roots, "s1", claude).is_some()));
+        assert_eq!(by_id, [(true, true), (false, false)]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((on, off), (vec!["s1".to_string()], 0));
+    }
+
+    /// The same path in two distributions is two projects; the same folder of Windows, one.
+    #[cfg(windows)]
+    #[test]
+    fn distributions_have_projects_of_their_own() {
+        let path = |distro: Option<&str>, cwd: &str| {
+            let source = Source { distro: distro.map(Into::into), config_dir: PathBuf::new() };
+            project_path(&source, &Stats { cwd: Some(cwd.into()), ..Stats::default() })
+        };
+        let (ubuntu, debian) = (path(Some("Ubuntu"), "/home/me/app"), path(Some("Debian"), "/home/me/app"));
+        assert_eq!(ubuntu, r"\\wsl.localhost\Ubuntu\home\me\app");
+        assert!(!crate::projects::same(&ubuntu, &debian));
+        assert_eq!(project_name(&ubuntu), "app");
+        // Opened from Windows through its share: the same.
+        assert!(crate::projects::same(&ubuntu, &path(None, r"\\wsl$\ubuntu\home\me\app")));
+        assert!(crate::projects::same(
+            &path(Some("Ubuntu"), "/mnt/c/dev/app"),
+            &path(Some("Debian"), "/mnt/c/dev/app")
+        ));
+        assert_eq!(path(Some("Ubuntu"), "/mnt/c/dev/app"), "/mnt/c/dev/app");
+        let unknown = Source { distro: Some("Ubuntu".into()), config_dir: PathBuf::new() };
+        assert_eq!(project_path(&unknown, &Stats::default()), crate::projects::UNKNOWN);
     }
 
     fn sample() -> Stats {

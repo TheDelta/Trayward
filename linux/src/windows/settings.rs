@@ -121,7 +121,7 @@ impl Settings {
         let row = self.switch(title, subtitle, get, set);
         let me = self.clone();
         row.connect_active_notify(move |_| {
-            super::count_agents(&me.get());
+            super::agents_switched(&me.get());
             me.show_switches();
         });
         row

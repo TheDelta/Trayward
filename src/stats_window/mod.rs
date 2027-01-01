@@ -1697,7 +1697,14 @@ mod tests {
             models: models_used(),
             commands: named(&["git", "cargo", "npm", "python", "rg", "ls", "cd", "node", "gh"]),
             agents: [crate::provider::Provider::Claude, crate::provider::Provider::Codex]
-                .map(|agent| stats::AgentUse { agent, sessions: 6, prompts: 40, output: 90_000, cost: 2.5 })
+                .map(|agent| stats::AgentUse {
+                    agent,
+                    sessions: 6,
+                    prompts: 40,
+                    output: 90_000,
+                    cost: 2.5,
+                    working: 3600,
+                })
                 .into(),
             top: session_list(5),
             longest: (0..4)
@@ -1794,8 +1801,22 @@ mod tests {
                 cost: 1.5,
                 working: 3 * HOUR,
                 agents: trayward_core::alerts::AgentWeek::of(&[
-                    stats::AgentUse { agent: Provider::Claude, sessions: 3, prompts: 20, output: 900_000, cost: 12.5 },
-                    stats::AgentUse { agent: Provider::Codex, sessions: 2, prompts: 9, output: 300_000, cost: 3.0 },
+                    stats::AgentUse {
+                        agent: Provider::Claude,
+                        sessions: 3,
+                        prompts: 20,
+                        output: 900_000,
+                        cost: 12.5,
+                        working: 3600,
+                    },
+                    stats::AgentUse {
+                        agent: Provider::Codex,
+                        sessions: 2,
+                        prompts: 9,
+                        output: 300_000,
+                        cost: 3.0,
+                        working: 3600,
+                    },
                 ]),
             })
             .collect()

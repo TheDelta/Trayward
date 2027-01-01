@@ -103,6 +103,10 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+pub fn is_on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 /// The prefix of a Copilot session's id in Trayward.
 pub const ID_PREFIX: &str = "copilot:";
 

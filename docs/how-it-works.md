@@ -300,7 +300,7 @@ each moment: over a range with a clock change, a day still starts at its own mid
   where the projects are and, where the weekly limit is (the limit isn't a project's), its models:
   each one's share of the tokens written, tokens written and read (input and cache), replies and
   API value, subagents included. Its numbers don't open the lists of all sessions' calls and files.
-  Folders are told apart by their whole path. **Combine…** on a project's page counts other projects as part of
+  Folders are told apart by their whole path, those in WSL's own files by their distribution too. **Combine…** on a project's page counts other projects as part of
   it: one that was renamed or moved, or its own subfolders (those come first in the list). The project keeps
   its name and path; **Unlink** on the same page makes a folder a project of its own again. Only the statistics
   change, none of the agents' files: which folders belong together is in `projects.json` in

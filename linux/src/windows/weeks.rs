@@ -32,7 +32,11 @@ pub fn count_weeks() -> Weeks {
     let saved = store::read();
     let now = os::now_ms() / 1000;
     Weeks {
-        weeks: alerts::all_weeks(&saved.weeks, stats::weeks(&statistics::roots(), &timefmt::offsets())),
+        weeks: alerts::all_weeks(
+            &saved.weeks,
+            stats::weeks(&statistics::roots(), &timefmt::offsets()),
+            stats::agent_on,
+        ),
         limits: weeks_of_limits(&saved, &Prefs::load(), now),
         now,
     }

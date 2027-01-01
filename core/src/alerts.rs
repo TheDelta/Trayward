@@ -70,6 +70,7 @@ pub struct AgentWeek {
     pub prompts: u32,
     pub tokens: u64,
     pub cost: f64,
+    pub working: i64,
 }
 
 impl AgentWeek {
@@ -83,6 +84,7 @@ impl AgentWeek {
                 prompts: u.prompts,
                 tokens: u.output,
                 cost: u.cost,
+                working: u.working,
             })
             .collect();
         parts.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.agent.cmp(&b.agent)));
@@ -96,6 +98,27 @@ impl AgentWeek {
 }
 
 impl Week {
+    /// What the agents that are `on` did of it; `None` if that's nothing. In weeks saved before the
+    /// agents were told apart, most is Claude Code's: they're whole, or left out while it's off.
+    fn only(&self, on: impl Fn(Provider) -> bool) -> Option<Week> {
+        if self.agents.is_empty() {
+            return on(Provider::Claude).then(|| self.clone());
+        }
+        let agents: Vec<AgentWeek> = self.agents.iter().filter(|a| a.who().is_none_or(&on)).cloned().collect();
+        if agents.len() == self.agents.len() {
+            return Some(self.clone());
+        }
+        (!agents.is_empty()).then(|| Week {
+            start: self.start,
+            sessions: agents.iter().map(|a| a.sessions).sum(),
+            prompts: agents.iter().map(|a| a.prompts).sum(),
+            tokens: agents.iter().map(|a| a.tokens).sum(),
+            cost: agents.iter().map(|a| a.cost).sum(),
+            working: agents.iter().map(|a| a.working).sum(),
+            agents,
+        })
+    }
+
     /// Whether this count of a week found more than `other` did: a later count
     /// can (a WSL distribution that wasn't running then), and one made after
     /// transcripts were deleted finds less. The same numbers with the agents told apart are
@@ -161,14 +184,14 @@ fn merge_same(saved: &mut Vec<Week>) -> bool {
 
 /// What the statistics list: every week that was counted now or saved before,
 /// the latest first. Of a week that is both, the count that found more, from where the
-/// week starts now.
-pub fn all_weeks(saved: &[Week], counted: Vec<Week>) -> Vec<Week> {
+/// week starts now. Only what the agents that are `on` did, as the count has it too.
+pub fn all_weeks(saved: &[Week], counted: Vec<Week>, on: impl Fn(Provider) -> bool) -> Vec<Week> {
     let mut all = counted;
-    for s in saved {
+    for s in saved.iter().filter_map(|s| s.only(&on)) {
         match all.iter_mut().find(|w| same_week(w.start, s.start)) {
-            Some(w) if w.more_than(s) => {}
-            Some(w) => *w = Week { start: w.start, ..s.clone() },
-            None => all.push(s.clone()),
+            Some(w) if w.more_than(&s) => {}
+            Some(w) => *w = Week { start: w.start, ..s },
+            None => all.push(s),
         }
     }
     all.sort_by_key(|w| std::cmp::Reverse(w.start));
@@ -693,9 +716,9 @@ mod tests {
         assert!(save_weeks(&mut saved, &[week(200, 6, 500), week(100, 1, 10)], 300));
         assert_eq!(saved, [week(200, 6, 500), week(100, 1, 10)]);
         // The list: this week as counted, the others whichever found more, the latest first.
-        let all = all_weeks(&saved, vec![week(300, 9, 900), week(200, 2, 100), week(50, 4, 40)]);
+        let all = all_weeks(&saved, vec![week(300, 9, 900), week(200, 2, 100), week(50, 4, 40)], |_| true);
         assert_eq!(all, [week(300, 9, 900), week(200, 6, 500), week(100, 1, 10), week(50, 4, 40)]);
-        assert_eq!(all_weeks(&saved, vec![week(200, 6, 700)])[0], week(200, 6, 700));
+        assert_eq!(all_weeks(&saved, vec![week(200, 6, 700)], |_| true)[0], week(200, 6, 700));
         // Read from a state file of a version that saved less of a week.
         let old: Week = serde_json::from_str(r#"{"start":200,"prompts":5}"#).unwrap();
         assert_eq!(old, Week { start: 200, prompts: 5, ..Week::default() });
@@ -706,7 +729,7 @@ mod tests {
     #[test]
     fn a_saved_week_learns_which_agent_did_what() {
         use crate::stats::AgentUse;
-        let part = |agent, output| AgentUse { agent, sessions: 1, prompts: 2, output, cost: 0.5 };
+        let part = |agent, output| AgentUse { agent, sessions: 1, prompts: 2, output, cost: 0.5, working: 60 };
         let agents = AgentWeek::of(&[part(Provider::Claude, 100), part(Provider::Codex, 400)]);
         assert_eq!(
             agents.iter().map(AgentWeek::who).collect::<Vec<_>>(),
@@ -725,6 +748,33 @@ mod tests {
         assert_eq!(AgentWeek { agent: "other".into(), ..AgentWeek::default() }.who(), None);
     }
 
+    /// A saved week shows only what the agents that are on did, and stays saved whole.
+    #[test]
+    fn saved_weeks_leave_out_agents_that_are_off() {
+        use crate::stats::AgentUse;
+        let part = |agent, prompts| AgentUse { agent, sessions: 1, prompts, output: 100, cost: 0.5, working: 60 };
+        let claude = Week { start: 0, sessions: 1, prompts: 8, tokens: 100, cost: 0.5, working: 60, ..Week::default() };
+        let both = Week {
+            sessions: 2,
+            prompts: 10,
+            tokens: 200,
+            cost: 1.0,
+            working: 120,
+            agents: AgentWeek::of(&[part(Provider::Claude, 8), part(Provider::Codex, 2)]),
+            ..claude.clone()
+        };
+        let codex_only = |who| who == Provider::Codex;
+        // The count, without Claude too, doesn't bring its numbers back.
+        let codex = Week { prompts: 2, agents: AgentWeek::of(&[part(Provider::Codex, 2)]), ..claude.clone() };
+        for counted in [vec![], vec![codex.clone()]] {
+            assert_eq!(all_weeks(std::slice::from_ref(&both), counted, codex_only), std::slice::from_ref(&codex));
+        }
+        assert_eq!(all_weeks(std::slice::from_ref(&both), vec![], |_| true), [both]);
+        // From before they were told apart: Claude Code's, mostly.
+        assert!(all_weeks(std::slice::from_ref(&claude), vec![], codex_only).is_empty());
+        assert_eq!(all_weeks(std::slice::from_ref(&claude), vec![], |w| w == Provider::Claude), [claude]);
+    }
+
     /// After a trip to another time zone every week's Monday starts at another time: still the
     /// same weeks, listed, saved and summed up once.
     #[test]
@@ -736,7 +786,7 @@ mod tests {
         assert!(!save_weeks(&mut saved, &[week(moved, 5)], monday + 7 * 86_400));
         assert_eq!(saved, [week(monday, 5)]);
         // Listed from where it starts now, with the count that found more.
-        assert_eq!(all_weeks(&saved, vec![week(moved, 3)]), [week(moved, 5)]);
+        assert_eq!(all_weeks(&saved, vec![week(moved, 3)], |_| true), [week(moved, 5)]);
         // Saved twice by an earlier version: once from now on.
         let mut twice = vec![week(monday, 5), week(moved, 6), week(monday - 7 * 86_400, 1)];
         assert!(save_weeks(&mut twice, &[], monday));

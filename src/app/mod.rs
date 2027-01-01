@@ -1911,8 +1911,9 @@ impl App {
             self.stats.set_model(model);
         }
         if self.live.visible() {
-            // Switched off: closed. A session that ended keeps what it showed last.
-            match (self.live_on(), self.live_model()) {
+            // Switched off, or its agent is: closed. A session that ended keeps what it showed last.
+            let agent_on = self.live.session().is_none_or(|id| self.prefs.agent_on(Provider::of(id)));
+            match (self.live_on() && agent_on, self.live_model()) {
                 (false, _) => {
                     let closed = self.live.input(live_window::Input::Close);
                     self.live_command(closed);

@@ -41,6 +41,7 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::demo;
+use trayward_core::provider::Provider;
 use trayward_core::status::{Status, Tone};
 
 const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
@@ -87,6 +88,19 @@ fn count_agents(prefs: &Prefs) {
     trayward_core::stats::set_claude_on(prefs.claude);
     trayward_core::codex_stats::set_on(prefs.codex);
     trayward_core::copilot::set_on(prefs.copilot);
+}
+
+/// An agent was switched on or off: the statistics count as `prefs` say from now on, and the live
+/// views of those that are off close, which ends their reading.
+fn agents_switched(prefs: &Prefs) {
+    count_agents(prefs);
+    let Some(app) = gio::Application::default().and_downcast::<adw::Application>() else { return };
+    for window in app.windows() {
+        let name = window.widget_name();
+        if name.strip_prefix("live:").is_some_and(|id| !prefs.reads(Provider::of(id))) {
+            window.close();
+        }
+    }
 }
 
 /// Shows session `id`'s live view: the one that's open, or a new one.
