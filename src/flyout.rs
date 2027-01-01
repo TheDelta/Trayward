@@ -348,6 +348,8 @@ pub struct Model {
     pub tracking: tracking::State,
     /// With the hooks off: the line that turns them on, until its × put it away.
     pub hooks_tip: bool,
+    /// The line about Codex's hooks, if there's something to say of them.
+    pub codex_hint: Option<tracking::codex::Hint>,
     /// The sessions in a column of their own, where the screen has room.
     pub wide: bool,
     /// The sections collapsed to one line ([`section`]).
@@ -414,6 +416,9 @@ pub enum Action {
     SkipUpdate(String),
     /// Put the line that turns the hooks on away, for good.
     HideHooksTip,
+    /// Codex's hooks in the settings, and the line about them put away.
+    CodexHooks,
+    HideCodexHint,
     /// One column, or the sessions in one of their own.
     Wide,
     /// Collapse a section ([`section`]) to one line, or expand it again.
@@ -972,6 +977,16 @@ pub fn render<'a>(
             m.now,
             y,
         )?;
+    }
+    if let Some(hint) = m.codex_hint {
+        let h = link(&g, &mut hits, pal, hint.text(), None, y - 4.0, Action::CodexHooks)?;
+        hits.help(t("Opens the Codex hooks in the settings"));
+        // What's off can stay off; what doesn't work stays until it does.
+        if hint == tracking::codex::Hint::Off {
+            dismiss(&g, &mut hits, pal, y - 4.0, h, Action::HideCodexHint, t("Don't show again"))?;
+            hits.help(t("Codex hooks stay in Settings → Providers"));
+        }
+        y += h + 6.0;
     }
     if let Some(cp) = &m.copilot {
         let rows = [(cp.label.clone(), Some(cp.limit))];
@@ -2769,6 +2784,7 @@ mod tests {
             error: Some("Rate limited, retrying later.".into()),
             tracking: tracking::State::Outdated,
             hooks_tip: true,
+            codex_hint: None,
             wide: false,
             collapsed: Vec::new(),
             sessions: [Status::NeedsInput, Status::Working, Status::Done, Status::Done, Status::Idle, Status::Working]
@@ -3743,6 +3759,23 @@ mod tests {
                 .iter()
                 .any(|h| matches!(h.action, Action::EnableTracking | Action::UnhideAll))
         );
+    }
+
+    /// What's off can be put away; what doesn't work can't.
+    #[test]
+    fn says_what_the_codex_hooks_need() {
+        use tracking::codex::Hint;
+        for hint in [Hint::Off, Hint::Trust, Hint::Repair] {
+            for codex in [model().codex, None] {
+                let l = drawn_hovering_each(&Model { codex_hint: Some(hint), codex, ..model() }, &View::default());
+                let line = l.hits.iter().find(|h| h.action == Action::CodexHooks).unwrap();
+                assert_eq!(line.desc.name, hint.text());
+                let hide = l.hits.iter().find(|h| h.action == Action::HideCodexHint);
+                assert_eq!(hide.is_some(), hint == Hint::Off);
+                let end = hide.map_or(WIDTH - PAD, |h| h.x);
+                assert!(line.x + line.w <= end + 6.0, "{hint:?}: it fits");
+            }
+        }
     }
 
     #[test]

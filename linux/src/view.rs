@@ -75,6 +75,8 @@ pub enum Action {
     Link(String),
     /// Doesn't point at this newer version again.
     SkipUpdate(String),
+    /// Puts the flyout's line about Codex's hooks away, for good.
+    HideCodexHint,
     /// Holds notifications back for so many minutes (0: until the morning).
     Snooze(i64),
     /// Ends a snooze.

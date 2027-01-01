@@ -452,6 +452,10 @@ pub const DE: Table = &[
     // From terminal/tmux.rs:
     ("Claude Code isn't the program in front in its terminal (suspended with Ctrl+Z, or another one runs there)", "Claude Code ist in seinem Terminal nicht das Programm im Vordergrund (mit Strg+Z angehalten, oder dort läuft ein anderes)"),
     ("its terminal wasn't found", "sein Terminal wurde nicht gefunden"),
+    // From tracking/codex.rs, the flyout's line about Codex's hooks:
+    ("See when Codex needs your approval", "Sehen, wann Codex deine Zustimmung braucht"),
+    ("Enter /hooks in Codex to trust the hooks", "In Codex /hooks eingeben, um den Hooks zu vertrauen"),
+    ("Repair Codex hooks", "Codex-Hooks reparieren"),
     // From tracking.rs:
     ("Can't read {0}: {1}", "{0} lässt sich nicht lesen: {1}"),
     ("Can't write {0}: {1}", "{0} lässt sich nicht schreiben: {1}"),

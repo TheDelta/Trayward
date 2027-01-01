@@ -101,6 +101,8 @@ Vom Handy antworten einschalten?"),
     ("Back to one column", "Zurück zu einer Spalte"),
     ("Opens your usage on claude.ai", "Öffnet deine Nutzung auf claude.ai"),
     ("Don't show again", "Nicht mehr anzeigen"),
+    ("Codex hooks stay in Settings → Providers", "Codex-Hooks bleiben unter Einstellungen → Anbieter"),
+    ("Opens the Codex hooks in the settings", "Öffnet die Codex-Hooks in den Einstellungen"),
     ("Claude Code hooks stay in Settings → Sessions", "Die Claude-Code-Hooks bleiben unter Einstellungen → Sitzungen"),
     (
         "Hides it until a newer one is out; Settings → About still has it",
