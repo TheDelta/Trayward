@@ -33,6 +33,9 @@ pub struct Refresh {
     /// forward or back (a time sync after sleep, another system booted) neither ends the wait
     /// before the server's time nor holds the usage longer, and sleep counts.
     held: Option<Duration>,
+    /// After a rate limit, when the next request is due by the back-off (on the steady clock too):
+    /// what starts on its own waits for it, a refresh by hand doesn't.
+    backoff: Option<Duration>,
     /// When the plan's name was last asked for (or when a failed check counts from).
     plan_checked: Option<i64>,
     /// When a refresh by hand last started (unix milliseconds).
@@ -61,9 +64,13 @@ impl Refresh {
     }
 
     fn held_for_at(&self, at: Duration) -> Option<u32> {
-        let left = self.held?.saturating_sub(at);
-        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-        (secs > 0).then(|| u32::try_from(secs).unwrap_or(u32::MAX))
+        left(self.held, at)
+    }
+
+    /// How long after rate limits the next request waits still (seconds, rounded up), when the app
+    /// wants one before its time: Claude Code was switched on again. `None` when it may go now.
+    pub fn backs_off_for(&self) -> Option<u32> {
+        left(self.held.max(self.backoff), os::steady())
     }
 
     /// Whether a refresh by hand may start now (`now_ms`), and if so, notes it.
@@ -120,8 +127,17 @@ impl Refresh {
         }
         let at = os::steady();
         self.held = retry_after.map(|s| at + Duration::from_secs(u64::from(s.min(usage::MAX_RETRY_AFTER_SECS))));
-        usage::fetch_wait(interval, self.rate_limited, retry_after)
+        let wait = usage::fetch_wait(interval, self.rate_limited, retry_after);
+        self.backoff = (self.rate_limited > 0).then(|| at + Duration::from_secs(u64::from(wait)));
+        wait
     }
+}
+
+/// The seconds left at `at` until `until`, rounded up; `None` once it's over.
+fn left(until: Option<Duration>, at: Duration) -> Option<u32> {
+    let left = until?.saturating_sub(at);
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    (secs > 0).then(|| u32::try_from(secs).unwrap_or(u32::MAX))
 }
 
 /// How often a limit that another program is asked for (Codex's, Copilot's) is asked again.
@@ -175,9 +191,12 @@ mod tests {
             480
         );
         assert_eq!(r.held_for(), None);
+        // The server named no time: a refresh by hand may go, what starts on its own waits.
+        assert!(r.backs_off_for().is_some_and(|s| (470..=480).contains(&s)));
         // A reading ends it.
         assert_eq!(r.fetched(&Ok(usage(10.0)), Plan::NotAsked, &mut plan, &mut history, 120, 3000), 120);
         assert_eq!(history.len(), 1);
+        assert_eq!(r.backs_off_for(), None);
     }
 
     #[test]

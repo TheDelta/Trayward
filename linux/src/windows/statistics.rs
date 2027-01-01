@@ -65,6 +65,18 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
         });
     }
     window.add_action(&again);
+    // The pages over it show what an agent that's off now did, too: they go.
+    let afresh = gio::SimpleAction::new(AFRESH, None);
+    {
+        let (nav, root, again) = (nav.downgrade(), overview.downgrade(), again.clone());
+        afresh.connect_activate(move |_, _| {
+            if let (Some(nav), Some(root)) = (nav.upgrade(), root.upgrade()) {
+                nav.pop_to_page(&root);
+            }
+            again.activate(None);
+        });
+    }
+    window.add_action(&afresh);
     // Gone back to, and projects were combined meanwhile.
     let counted = Cell::new(projects::changes());
     overview.connect_showing(move |_| {
@@ -103,6 +115,17 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
 /// The window's action that counts the period shown again.
 const COUNT_AGAIN: &str = "count-again";
 
+/// The window's action that goes back to the overview and counts it again.
+const AFRESH: &str = "afresh";
+
+/// An agent was switched on or off: the open statistics `window` goes back to its overview, which is
+/// counted again with the agents that are on.
+pub fn start_afresh(window: &gtk::Window) {
+    if let Some(window) = window.downcast_ref::<adw::ApplicationWindow>() {
+        gio::prelude::ActionGroupExt::activate_action(window, AFRESH, None);
+    }
+}
+
 /// Counts the period the open statistics `window` shows again.
 pub fn count_again(window: &gtk::Window) {
     if let Some(window) = window.downcast_ref::<adw::ApplicationWindow>() {
@@ -131,6 +154,7 @@ thread_local! {
 /// Counts `period` on a thread and shows it, unless another period was asked for meanwhile.
 fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &adw::NavigationView) {
     stack.set_visible_child_name("waiting");
+    scroll.set_child(gtk::Widget::NONE);
     let asked = ASKED.with(|a| {
         a.set(a.get() + 1);
         a.get()

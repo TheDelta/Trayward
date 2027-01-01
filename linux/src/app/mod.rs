@@ -568,8 +568,8 @@ impl App {
     /// Claude Code was switched on or off in the settings: read at once, or let go of.
     fn claude_switched(&mut self) {
         if self.prefs.claude {
-            // At once, but not before the time the server asked to wait.
-            let held = self.refresh.held_for().unwrap_or(0);
+            // At once, but not before a rate limit's wait is over.
+            let held = self.refresh.backs_off_for().unwrap_or(0);
             self.next_fetch = os::steady() + Duration::from_secs(u64::from(held));
             // What its first pass finds was there before: no news.
             self.sessions_read = false;

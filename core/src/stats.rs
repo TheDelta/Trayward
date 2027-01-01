@@ -2059,7 +2059,7 @@ pub struct Overview {
     /// What the latest of them loaded, and its starting context.
     pub setup: Option<(crate::setup::Setup, u64)>,
     /// Memory files over all projects.
-    pub memory_files: u32,
+    pub memory_files: Option<u32>,
 }
 
 fn sorted<K: Clone + Ord, V: Copy + Ord>(map: &HashMap<K, V>) -> Vec<(K, V)> {
@@ -2148,7 +2148,7 @@ pub fn overview_of(
         });
     }
     let mut o = tally.finish();
-    o.memory_files = memory_files(roots);
+    o.memory_files = claude_on().then(|| memory_files(roots));
     o.combined = project.map(|p| groups.others(p).to_vec()).unwrap_or_default();
     o
 }

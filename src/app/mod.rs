@@ -1492,7 +1492,11 @@ impl App {
     fn claude_switched(&mut self) {
         self.free_held = crate::alerts::Held::default();
         if self.prefs.claude {
-            self.start_fetch();
+            // At once, but not before a rate limit's wait is over.
+            match self.refresh.backs_off_for() {
+                Some(wait) => self.schedule_fetch(wait),
+                None => self.start_fetch(),
+            }
             return;
         }
         (self.usage, self.fetched_at, self.error) = (None, None, None);

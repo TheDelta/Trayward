@@ -106,6 +106,7 @@ fn calendar_weeks(weeks: &[Week]) -> gtk::Widget {
             about = format!("{about}\n{}", wrote.join(" · "));
         }
         let row = statistics::row(&title, Some(&about), "");
+        row.set_tooltip_text(w.mixed(stats::agent_on));
         row.set_subtitle_lines(3);
         row.add_suffix(&signs::signs(by_agent(w).into_iter().map(|(who, _)| who)));
         row.add_suffix(&statistics::number(&tokens(w.tokens)));

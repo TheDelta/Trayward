@@ -1321,6 +1321,21 @@ fn switched_on_again_waits_as_long_as_the_server_asked() {
     assert!(!t.app.fetching, "not asked yet");
 }
 
+/// The same when the server named no time: the back-off goes on, however often it's switched.
+#[test]
+fn switched_on_again_keeps_backing_off() {
+    let Some(mut t) = Test::new(Prefs::default()) else { return };
+    t.app.handle(Event::Fetched(Err(FetchError::RateLimited(None)), refresh::Plan::NotAsked), &t.conn);
+    let wait = Duration::from_secs(u64::from(Prefs::default().interval_secs));
+    for _ in 0..3 {
+        t.app.apply_prefs(Prefs { claude: false, ..Prefs::default() });
+        t.app.apply_prefs(Prefs::default());
+        assert!(t.app.next_fetch > os::steady() + wait);
+        t.app.tick(&t.conn);
+        assert!(!t.app.fetching, "not asked yet");
+    }
+}
+
 #[test]
 fn the_top_bar_shows_the_agents_picked() {
     let Some(mut t) = Test::new(Prefs { top_bar: TopBar::All, ..Prefs::default() }) else { return };

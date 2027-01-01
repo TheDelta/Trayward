@@ -261,6 +261,8 @@ fn week_row(
             )
         };
         ui.tip(x + 10.0, y + h, t("By agent").to_string(), parts.iter().map(line).collect());
+    } else if let Some(note) = week.mixed(stats::agent_on).filter(|_| mouse.is_some()) {
+        ui.tip(x + 10.0, y + h, note.to_string(), Vec::new());
     }
     for (i, (by, label, value)) in cols.iter().enumerate() {
         let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;

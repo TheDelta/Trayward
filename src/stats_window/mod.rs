@@ -1714,7 +1714,7 @@ mod tests {
             previous: Some(previous),
             starts: (0..12).map(|i| (NOW - (12 - i) * DAY, 20_000 + i as u64 * 1_000)).collect(),
             setup: Some((t.setup.clone(), 51_000)),
-            memory_files: 6,
+            memory_files: Some(6),
         }
     }
 

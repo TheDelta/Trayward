@@ -98,8 +98,9 @@ impl AgentWeek {
 }
 
 impl Week {
-    /// What the agents that are `on` did of it; `None` if that's nothing. In weeks saved before the
-    /// agents were told apart, most is Claude Code's: they're whole, or left out while it's off.
+    /// What the agents that are `on` did of it; `None` if that's nothing. A week saved
+    /// before the agents were told apart can't be split any more: most of it is Claude Code's, so
+    /// it's left out while that's off, else whole ([`Week::mixed`] says so).
     fn only(&self, on: impl Fn(Provider) -> bool) -> Option<Week> {
         if self.agents.is_empty() {
             return on(Provider::Claude).then(|| self.clone());
@@ -128,6 +129,16 @@ impl Week {
         self.tokens > other.tokens
             || self.prompts > other.prompts
             || (split && (self.tokens, self.prompts) == (other.tokens, other.prompts))
+    }
+}
+
+impl Week {
+    /// What to say of a week that may count agents that aren't `on`: it was saved before they were
+    /// told apart.
+    pub fn mixed(&self, on: impl Fn(Provider) -> bool) -> Option<&'static str> {
+        let all_on = [Provider::Claude, Provider::Codex, Provider::Copilot].into_iter().all(on);
+        (self.agents.is_empty() && self.prompts > 0 && !all_on)
+            .then(|| i18n::t("Saved before agents were counted apart: may include one that's off now"))
     }
 }
 
@@ -772,6 +783,8 @@ mod tests {
         assert_eq!(all_weeks(std::slice::from_ref(&both), vec![], |_| true), [both]);
         // From before they were told apart: Claude Code's, mostly.
         assert!(all_weeks(std::slice::from_ref(&claude), vec![], codex_only).is_empty());
+        let told = |w: &Week, codex| w.mixed(|who| who != Provider::Codex || codex).is_some();
+        assert!(told(&claude, false) && !told(&claude, true) && !told(&codex, false));
         assert_eq!(all_weeks(std::slice::from_ref(&claude), vec![], |w| w == Provider::Claude), [claude]);
     }
 

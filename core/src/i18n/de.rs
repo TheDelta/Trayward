@@ -64,6 +64,10 @@ pub const DE: Table = &[
     ("Session environment", "Sitzungsumgebung"),
     ("Kept statistics", "Behaltene Statistik"),
     // From alerts.rs:
+    (
+        "Saved before agents were counted apart: may include one that's off now",
+        "Gespeichert, bevor Agenten getrennt gezählt wurden: evtl. mit einem, der jetzt aus ist",
+    ),
     ("Copilot's monthly limit at {0} %", "Monatslimit von Copilot bei {0} %"),
     ("Your week: {0} prompts, {1} tokens", "Deine Woche: {0} Prompts, {1} Token"),
     ("Your week: 1 prompt, {0} tokens", "Deine Woche: 1 Prompt, {0} Token"),

@@ -90,8 +90,8 @@ fn count_agents(prefs: &Prefs) {
     trayward_core::copilot::set_on(prefs.copilot);
 }
 
-/// An agent was switched on or off: the statistics count as `prefs` say from now on, and the live
-/// views of those that are off close, which ends their reading.
+/// An agent was switched on or off: the statistics count as `prefs` say from now on, those that are
+/// open too, and the live views of agents that are off close, which ends their reading.
 fn agents_switched(prefs: &Prefs) {
     count_agents(prefs);
     let Some(app) = gio::Application::default().and_downcast::<adw::Application>() else { return };
@@ -99,6 +99,9 @@ fn agents_switched(prefs: &Prefs) {
         let name = window.widget_name();
         if name.strip_prefix("live:").is_some_and(|id| !prefs.reads(Provider::of(id))) {
             window.close();
+        }
+        if name == STATISTICS {
+            statistics::start_afresh(&window);
         }
     }
 }
