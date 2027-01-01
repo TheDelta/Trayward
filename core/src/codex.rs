@@ -133,6 +133,8 @@ pub struct Snapshot {
     pub ask_error: Option<String>,
     /// How Trayward's hooks stand in Codex's file.
     pub hooks: crate::tracking::codex::Hooks,
+    /// The user answers the approvals of a session that isn't idle, not Codex's own reviewer.
+    pub asks: bool,
 }
 
 impl Snapshot {
@@ -291,6 +293,7 @@ impl Reader {
             if let Some(told) = heard.get(id) {
                 hear(&mut s, &parsed, told, &agents, now);
             }
+            snap.asks |= s.status != Status::Idle && parsed.reviewed != Some(true);
             snap.sessions.push(s);
         }
         snap.sessions.sort_by_key(|s| std::cmp::Reverse(s.since));
@@ -898,8 +901,9 @@ mod tests {
         let heard = Heard::default();
         let mut reader = Reader { heard: heard.clone(), ..Reader::default() };
         let mut status = || {
-            let sessions = reader.read(&home, now).sessions;
+            let Snapshot { sessions, asks, .. } = reader.read(&home, now);
             assert_eq!(sessions.len(), 1, "a subagent isn't a session of the user's");
+            assert!(asks, "its user answers");
             sessions[0].status
         };
         assert_eq!(status(), Status::Working);

@@ -552,6 +552,9 @@ impl App {
             error: self.error.as_ref().map(ToString::to_string),
             tracking: self.tracking,
             hooks_tip: self.prefs.hooks_tip,
+            // As administrator, hooks can't reach this app.
+            codex_hint: crate::tracking::codex::Hint::of(&self.codex, self.prefs.codex_hint)
+                .filter(|_| self.prefs.codex && !win::elevated()),
             wide: self.prefs.flyout_wide,
             collapsed: self.prefs.flyout_collapsed.clone(),
             sessions: self.session_rows(at),

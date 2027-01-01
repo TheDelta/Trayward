@@ -1283,6 +1283,14 @@ impl App {
                 self.set_prefs(settings::Prefs { hooks_tip: false, ..self.prefs.clone() });
                 self.refresh_views();
             }
+            Some(flyout::Action::CodexHooks) => {
+                dispatch(Event::OpenSettings);
+                dispatch(Event::SettingsPage(crate::settings_window::page::PROVIDERS));
+            }
+            Some(flyout::Action::HideCodexHint) => {
+                self.set_prefs(settings::Prefs { codex_hint: false, ..self.prefs.clone() });
+                self.refresh_views();
+            }
             Some(flyout::Action::EnableTracking) => {
                 self.flyout.hide();
                 // Asks for confirmation (a modal dialog), so it runs outside event handling.

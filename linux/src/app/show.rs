@@ -5,6 +5,7 @@ use super::{
     App, Flyout, HashMap, Provider, Row, Status, Usage, View, alerts, codex, copilot, flyout, forecast, forge, now, os,
     sessions, state, status, t, timefmt, tracking, update, usage, view,
 };
+use trayward_core::tracking::codex::Hint;
 
 impl App {
     /// What the tray shows now.
@@ -128,6 +129,7 @@ impl App {
             monitor: monitor.unwrap_or_default(),
             gpg: if self.prefs.gpg_timer { self.gpg.view(at / 1000) } else { None },
             snoozed_until: self.snoozed(),
+            codex_hint: Hint::of(&self.codex, self.prefs.codex_hint).filter(|_| self.prefs.codex),
             update: self.new_update(),
             windows: live,
         })

@@ -610,6 +610,8 @@ pub struct Prefs {
     /// The flyout's "Turn on hooks for instant feedback" while they're off; its × puts it
     /// away for good (the switch stays in Settings → Sessions).
     pub hooks_tip: bool,
+    /// The flyout says what Codex's hooks are good for while they're off, until its × put it away.
+    pub codex_hint: bool,
     /// The flyout is wide: the sessions in a column of their own (its header's button).
     pub flyout_wide: bool,
     /// The flyout's sections collapsed to one line, by id (`flyout::section`).
@@ -816,6 +818,7 @@ impl Prefs {
             update_install: false,
             log: crate::log::Level::default(),
             hooks_tip: true,
+            codex_hint: true,
             flyout_wide: false,
             flyout_collapsed: Vec::new(),
             keep_stats: true,
@@ -924,6 +927,7 @@ pub fn prefs() -> Prefs {
         update_install: read_dword("UpdateInstall") == Some(1),
         log: read_dword("LogLevel").map(crate::log::Level::from_number).unwrap_or_default(),
         hooks_tip: on("HooksTip"),
+        codex_hint: on("CodexHooksTip"),
         flyout_wide: read_dword("FlyoutWide") == Some(1),
         flyout_collapsed: private_list("FlyoutCollapsed"),
         keep_stats: on("KeepStats"),
@@ -1037,6 +1041,7 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("UpdateInstall", u32::from(p.update_install));
     write_dword("LogLevel", u32::from(p.log.number()));
     write_dword("HooksTip", u32::from(p.hooks_tip));
+    write_dword("CodexHooksTip", u32::from(p.codex_hint));
     write_dword("FlyoutWide", u32::from(p.flyout_wide));
     // Extensions' ids are in it: they have no commas (`extensions::parse`).
     write_string("FlyoutCollapsed", &p.flyout_collapsed.join(","));

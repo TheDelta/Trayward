@@ -13,6 +13,7 @@ use trayward_core::forge::{self, Checks};
 use trayward_core::gpg::Countdown;
 use trayward_core::provider::Provider;
 use trayward_core::sessions::{self, Status};
+use trayward_core::tracking::codex::Hint;
 use trayward_core::transcripts::Fill;
 use trayward_core::update::{self, Release};
 use trayward_core::usage::Limit;
@@ -88,6 +89,8 @@ pub struct State<'a> {
     pub gpg: Option<Countdown>,
     /// Until when notifications are snoozed, while they are.
     pub snoozed_until: Option<i64>,
+    /// What to say of Codex's hooks, if anything.
+    pub codex_hint: Option<Hint>,
     /// A newer release to point at.
     pub update: Option<&'a Release>,
     /// The settings and statistics windows can be opened.
@@ -170,6 +173,14 @@ pub fn build(s: &State) -> Flyout {
     sections.extend(s.mailbox.filter(|m| m.root.is_some()).map(|m| inboxes(m, s.now, &mut clicks)));
     sections.extend(own(extensions::Position::Last).map(|e| extension(e, s.now)));
     sections.extend(s.gpg.as_ref().map(gpg));
+    // Only with the settings window there, where the switch is.
+    if let Some(hint) = s.codex_hint.filter(|_| s.windows) {
+        let mut rows = vec![json!({ "label": hint.text(), CLICK: clicks.add(Action::Settings) })];
+        if hint == Hint::Off {
+            rows.push(json!({ "about": t("Don't show again"), CLICK: clicks.add(Action::HideCodexHint) }));
+        }
+        sections.push(json!({ "rows": rows }));
+    }
     // As on Windows a newer release comes last: what's new, and the way to pass it over.
     if let Some(release) = s.update {
         let new = json!({
@@ -612,6 +623,7 @@ mod tests {
             extensions: &[],
             monitor: Vec::new(),
             snoozed_until: None,
+            codex_hint: None,
             update: None,
             gpg: None,
             windows: true,
@@ -665,6 +677,26 @@ mod tests {
         assert_eq!(last[0]["label"], "Trayward 0.5.0 is out: what's new");
         assert_eq!((&last[1]["about"], &last[1]["id"]), (&"Skip this version".into(), &7.into()));
         assert!(v["tip"].as_array().unwrap().iter().any(|r| r["value"] == "Version 0.5.0 is out"));
+    }
+
+    /// The line about Codex's hooks opens the settings; only what's off can be put away.
+    #[test]
+    fn says_what_the_codex_hooks_need() {
+        lang::set(Choice::English);
+        let rows = |hint, windows| {
+            let flyout = build(&State { codex_hint: Some(hint), windows, ..empty() });
+            let v = flyout.json(|a| match a {
+                Action::HideCodexHint => Some(7),
+                Action::Settings => Some(8),
+                _ => Some(1),
+            });
+            v["sections"].as_array().and_then(|s| s.last()).map(|s| s["rows"].clone())
+        };
+        let off = rows(Hint::Off, true).unwrap();
+        assert_eq!((&off[0]["label"], &off[0]["id"]), (&"See when Codex needs your approval".into(), &8.into()));
+        assert_eq!((&off[1]["about"], &off[1]["id"]), (&"Don't show again".into(), &7.into()));
+        assert_eq!(rows(Hint::Trust, true).unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(rows(Hint::Off, false), None, "no settings window to switch them on");
     }
 
     #[test]

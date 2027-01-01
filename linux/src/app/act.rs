@@ -57,6 +57,14 @@ impl App {
                 self.saved.update_skipped = Some(version);
                 self.save();
             }
+            Action::HideCodexHint => {
+                let before = self.prefs.clone();
+                self.prefs.codex_hint = false;
+                // The demo changes nothing of the user's.
+                if !demo::active() {
+                    self.save_prefs(before);
+                }
+            }
             Action::Snooze(minutes) => {
                 self.saved.snoozed_until = Some(snooze::until(minutes, now()));
                 self.save();

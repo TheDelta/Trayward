@@ -419,6 +419,8 @@ approve something, which Codex's own files don't say. Off by default.
 Codex runs no hook before you trust it: after switching this on, start Codex and trust the hooks when
 it asks, or enter `/hooks` there. Until then the card says so. Trayward never does that for you.
 
+- While a Codex session goes on, the flyout has a line when the hooks are off (its × puts it away for
+  good; it doesn't show when Codex's reviewer answers), aren't trusted yet or need repair.
 - When Codex's automatic reviewer answers approvals (`auto_review`), a session doesn't show as needing
   you: nothing waits for you then.
 - After you approve, it shows as needing you until that command is through or Codex goes on: no

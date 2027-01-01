@@ -121,6 +121,8 @@ pub struct Prefs {
     pub codex: bool,
     /// Codex is asked for its limits as they are now (it asks OpenAI).
     pub codex_ask: bool,
+    /// The flyout says what Codex's hooks are good for while they're off, until it's put away.
+    pub codex_hint: bool,
     /// Copilot's agent's sessions (from `~/.copilot`).
     pub copilot: bool,
     /// Copilot's monthly limit, asked through `gh` with its own login.
@@ -197,6 +199,7 @@ impl Default for Prefs {
             priorities: trayward_core::away::Priorities::default(),
             codex: true,
             codex_ask: false,
+            codex_hint: true,
             copilot: true,
             copilot_limit: false,
             web: false,

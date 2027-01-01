@@ -4,6 +4,7 @@
 
 use super::{Agent, State};
 use crate::hook;
+use crate::i18n::t;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,38 @@ pub struct Hooks {
     pub state: State,
     /// The user trusted them in Codex: without that, Codex doesn't run them.
     pub trusted: bool,
+}
+
+/// What the flyout says of the hooks while a Codex session goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// They're off, and the session asks the user for approvals: until the user puts it away.
+    Off,
+    /// They're on, but Codex doesn't run them yet.
+    Trust,
+    Repair,
+}
+
+impl Hint {
+    /// `hint`: the user didn't put [`Hint::Off`] away.
+    pub fn of(codex: &crate::codex::Snapshot, hint: bool) -> Option<Hint> {
+        if codex.sessions.iter().all(|s| s.status == crate::sessions::Status::Idle) {
+            return None;
+        }
+        match codex.hooks {
+            Hooks { state: State::Off, .. } => (hint && codex.asks).then_some(Hint::Off),
+            Hooks { state: State::Outdated, .. } => Some(Hint::Repair),
+            Hooks { trusted, .. } => (!trusted).then_some(Hint::Trust),
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Hint::Off => t("See when Codex needs your approval"),
+            Hint::Trust => t("Enter /hooks in Codex to trust the hooks"),
+            Hint::Repair => t("Repair Codex hooks"),
+        }
+    }
 }
 
 pub fn path(home: &Path) -> PathBuf {
@@ -261,6 +294,38 @@ mod tests {
             trust_hash("Stop", &hook).unwrap(),
             "sha256:d554e15d0d32f5010200278e7c033de04785e3f4e54947f26b934feafd780f38"
         );
+    }
+
+    #[test]
+    fn hints_at_hooks_only_while_codex_is_used() {
+        use crate::sessions::Status;
+        let snap = |state, trusted, status, asks| {
+            let session = crate::codex::Session {
+                id: "codex:a".into(),
+                cwd: String::new(),
+                title: String::new(),
+                status,
+                since: 0,
+                model: None,
+                context_tokens: 0,
+                cache_until: None,
+                reply: None,
+            };
+            crate::codex::Snapshot {
+                sessions: vec![session],
+                hooks: Hooks { state, trusted },
+                asks,
+                ..Default::default()
+            }
+        };
+        let off = snap(State::Off, false, Status::Working, true);
+        assert_eq!((Hint::of(&off, true), Hint::of(&off, false)), (Some(Hint::Off), None), "until it's put away");
+        assert_eq!(Hint::of(&snap(State::Off, false, Status::Working, false), true), None, "its reviewer answers");
+        assert_eq!(Hint::of(&snap(State::Off, false, Status::Idle, true), true), None);
+        assert_eq!(Hint::of(&crate::codex::Snapshot::default(), true), None);
+        assert_eq!(Hint::of(&snap(State::On, false, Status::Done, false), false), Some(Hint::Trust));
+        assert_eq!(Hint::of(&snap(State::On, true, Status::Done, true), true), None);
+        assert_eq!(Hint::of(&snap(State::Outdated, false, Status::Done, false), false), Some(Hint::Repair));
     }
 
     /// A copy that's gone is replaced; one that's still there keeps its hooks, and the user's own
