@@ -853,8 +853,13 @@ pub fn render<'a>(
         }];
         // Fable's limit under the weekly one, with how much of the week it may use.
         if let Some(fable) = m.fable {
-            let note = fable.share.map(crate::web::rows::share_note);
-            parts.push(Part { note, section: section(section::FABLE), ..Part::of("Fable", Some(fable.limit)) });
+            let u = crate::usage::Usage { weekly: m.weekly, five_hour: None, fable: m.fable };
+            parts.push(Part {
+                note: crate::web::rows::fable_note(&u, m.now),
+                left: u.fable_left(m.now),
+                section: section(section::FABLE),
+                ..Part::of("Fable", Some(fable.limit))
+            });
         }
         if !no_five_hour {
             let five = Part::five_hour(m.five_hour, m.five_hour_simulated);
@@ -2257,6 +2262,9 @@ struct Part<'a> {
     limit: Option<Limit>,
     /// Said in front of its reset.
     note: Option<String>,
+    /// What can still be used of it (percent), when another limit ends first: the rest shows as
+    /// switched off.
+    left: Option<f64>,
     /// It's simulated: it starts with the next use.
     simulated: bool,
     /// The weekly limit split into its days, whose it is, and how its bar shows them.
@@ -2359,7 +2367,12 @@ fn limit_part(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, part: &Part, now: i6
     let bar_y = y + label.height + 5.0;
     let Some((who, plan, style)) = week else {
         if let Some(c) = c {
-            c.fill_round_rect(PAD, bar_y, inner, 6.0, 3.0, pal.track);
+            // Up to where it can be used; what's out of reach is only a thin line.
+            let reach = part.left.map_or(1.0, |left| ((level + left) / 100.0).clamp(0.0, 1.0)) as f32;
+            if reach < 1.0 {
+                c.fill_round_rect(PAD, bar_y + 2.0, inner, 2.0, 1.0, pal.track);
+            }
+            c.fill_round_rect(PAD, bar_y, (inner * reach).max(6.0), 6.0, 3.0, pal.track);
             if level > 0.0 {
                 let fill = (inner * (level as f32) / 100.0).max(6.0);
                 c.fill_round_rect(PAD, bar_y, fill, 6.0, 3.0, pal.level(level));

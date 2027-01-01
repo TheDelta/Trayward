@@ -630,6 +630,7 @@ pub const DE: Table = &[
     ("5-hour (simulated)", "5 Stunden (simuliert)"),
     ("Up to {0}% of your weekly limit", "Bis zu {0}% deines Wochenlimits"),
     ("Fable", "Fable"),
+    ("Only {0}% left: the weekly limit ends first", "Nur noch {0}% wegen des Wochenlimits"),
     // From week_chart.rs:
     ("{0}% now", "jetzt {0}%"),
     ("last week", "letzte Woche"),

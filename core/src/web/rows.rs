@@ -18,9 +18,17 @@ fn row(label: &str, l: Option<Limit>, now: i64) -> LimitRow {
 }
 
 /// Fable's share of the weekly limit, as the line under it says it.
-pub fn share_note(share: f64) -> String {
+fn share_note(share: f64) -> String {
     let share = format!("{share:.1}");
     f("Up to {0}% of your weekly limit", &[&share.strip_suffix(".0").unwrap_or(&share)])
+}
+
+/// The line under Fable's limit: how much of it is left where the week ends first, else its share.
+pub fn fable_note(u: &Usage, now: i64) -> Option<String> {
+    match u.fable_left(now) {
+        Some(left) => Some(f("Only {0}% left: the weekly limit ends first", &[&format!("{left:.0}")])),
+        None => u.fable?.share.map(share_note),
+    }
 }
 
 /// Claude Code's limits: the weekly one, Fable's under it with its share, and the 5-hour one
@@ -28,7 +36,7 @@ pub fn share_note(share: f64) -> String {
 pub fn claude_limits(u: &Usage, simulated: bool, read: bool, plan: Option<String>, now: i64) -> Limits {
     let mut rows = vec![row(t("Weekly"), u.weekly, now)];
     if let Some(fable) = u.fable {
-        rows.push(LimitRow { note: fable.share.map(share_note), ..row(t("Fable"), Some(fable.limit), now) });
+        rows.push(LimitRow { note: fable_note(u, now), ..row(t("Fable"), Some(fable.limit), now) });
     }
     if u.five_hour.is_some() || !read {
         let label = if simulated { t("5-hour (simulated)") } else { t("5-hour") };
