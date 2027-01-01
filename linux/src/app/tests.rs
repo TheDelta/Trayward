@@ -374,6 +374,15 @@ fn waiting_pushes_never_pile_up() {
     t.app.push = service("mine");
     t.app.idle = idle::Watch::spawn();
     t.app.idle.set_secs(Some(3600));
+    // More than that wait for their session's reply already: the newest stay once nothing is known.
+    for _ in 0..60 {
+        t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    }
+    assert_eq!(t.app.away.len(), 60);
+    t.app.distrust_secrets();
+    assert_eq!((t.app.held.iter().count(), t.app.away.len()), (0, 50));
+    t.app.secrets_pending = false;
+    t.app.away = away::Waiting::default();
     // Some wait for their session's reply from before that: they count too, and go first.
     for _ in 0..30 {
         t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));

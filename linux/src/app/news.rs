@@ -209,8 +209,7 @@ impl App {
         // Where this goes, or what may go along, isn't known yet.
         if self.pushes_wait() {
             self.held.add(Held::new(text, kind, words, os::now_ms()));
-            // Those that wait for a reply are older: they make room first.
-            self.away.keep_newest(MOST_HELD.saturating_sub(self.held.0.len()));
+            self.cap_waiting();
             return;
         }
         let Some(config) = self.push.clone() else { return };
@@ -230,6 +229,12 @@ impl App {
                 }
             }
         }
+    }
+
+    /// [`MOST_HELD`] at most wait from here on, as the settings or the push service aren't known.
+    /// Those that wait for a reply are older than the held ones: they make room first.
+    pub(super) fn cap_waiting(&mut self) {
+        self.away.keep_newest(MOST_HELD.saturating_sub(self.held.0.len()));
     }
 
     /// Whether the settings or the push service changed and aren't read yet: pushes wait.

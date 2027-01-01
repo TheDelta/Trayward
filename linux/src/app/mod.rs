@@ -883,6 +883,7 @@ impl App {
     fn distrust_secrets(&mut self) {
         self.secrets_asked += 1;
         self.secrets_pending = true;
+        self.cap_waiting();
     }
 
     /// The secrets as reading `asked` found them. One that a later reading overtook says nothing:
