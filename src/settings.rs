@@ -141,9 +141,14 @@ pub fn repair_autostart() {
     let read = || reg_string(RUN_KEY, &HSTRING::from("Trayward"));
     let Some(entry) = read() else { return };
     // Looking can take a while on a slow drive: only if it's still the same entry then.
-    if run_entry_exe(&entry).is_none_or(|exe| trayward_core::os::gone(&exe)) && read().as_ref() == Some(&entry) {
+    if entry_gone(&entry) && read().as_ref() == Some(&entry) {
         let _ = set_autostart(true);
     }
+}
+
+/// Whether the Run entry `entry` starts nothing any more: its exe is gone, or it names none.
+fn entry_gone(entry: &str) -> bool {
+    run_entry_exe(entry).is_none_or(|exe| trayward_core::os::gone(&exe))
 }
 
 /// The Trayward that starts with Windows, when that's another copy than this one (a build or a
@@ -1133,6 +1138,19 @@ mod tests {
         assert_eq!((found(&foreign, &mine), found(&dir.join("trayward-gone.exe"), &mine)), (None, None));
         assert_eq!(other_copy(" ", &mine), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_start_entry_is_taken_over_only_once_its_exe_is_gone() {
+        let here = std::env::current_exe().unwrap();
+        let entry = |exe: &std::path::Path| format!("\"{}\"", exe.display());
+        assert!(!entry_gone(&entry(&here)));
+        assert!(entry_gone(&entry(&here.with_file_name("trayward-moved.exe"))));
+        assert!(entry_gone(" "), "it names no exe");
+        // On a drive that isn't there now: it can come back.
+        if let Some(free) = ('D'..='Z').map(|d| format!("{d}:\\")).find(|d| !std::path::Path::new(d).is_dir()) {
+            assert!(!entry_gone(&format!("\"{free}trayward.exe\"")));
+        }
     }
 
     #[test]
