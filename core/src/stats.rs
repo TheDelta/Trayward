@@ -1249,7 +1249,8 @@ fn agent_runs(path: &Path, now: i64) -> Vec<AgentRun> {
                 let (name, of) = crate::codex_stats::helper_name(p);
                 (description, kind, finished) = (name, Some(of), !stats.codex.turn);
             }
-            let written = std::fs::metadata(p).ok().map(|m| modified(&m)).unwrap_or(0);
+            // (The time of a file Codex keeps open may be an old one.)
+            let written = std::fs::metadata(p).ok().map(|m| modified(&m)).unwrap_or(0).max(stats.last_at.unwrap_or(0));
             let sum = stats.summary(i64::MIN, i64::MAX);
             Some(AgentRun {
                 description: description.unwrap_or_else(|| stats.display_title()),
@@ -1500,7 +1501,11 @@ fn transcripts_of(roots: &[Source], since: i64, claude: bool) -> Vec<Found<'_>> 
     // Codex's and Copilot's sessions (while they're switched on), with the Windows ones.
     if let Some(source) = roots.iter().find(|s| s.distro.is_none()) {
         for (id, path) in crate::codex_stats::files().into_iter().chain(crate::copilot::event_files()) {
-            let written = std::fs::metadata(&path).map_or(0, |m| modified(&m));
+            let mut written = std::fs::metadata(&path).map_or(0, |m| modified(&m));
+            // The time of a file Codex keeps open may be an old one: then its latest line says it.
+            if written < since && Provider::of(&id) == Provider::Codex {
+                written = written.max(crate::codex::last_line_at(&path).unwrap_or(0));
+            }
             if since == 0 || written >= since {
                 by_id.insert((None, id.clone()), (written, Found::new(source, path, id, false)));
             }

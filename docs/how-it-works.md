@@ -754,7 +754,8 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   30 minutes. The answer counts while it's newer than what the files say.
 - **Sessions:** files changed within a day. Codex records when a turn starts and ends
   (`task_started`, `task_complete`, `turn_aborted`): working in between, however long a command
-  takes, then done, and idle after an hour. A turn that's quiet while no process has the file open
+  takes, then done, and idle after an hour. While Codex keeps a file open, Windows may leave the
+  file's time as it was, so the time in its latest line counts too. A turn that's quiet while no process has the file open
   any more ended with its Codex. Older versions don't record turns: written to in the last 15
   seconds or a tool at work counts as working, a reply after the last prompt as done.
 - **"Needs you" only with hooks:** Codex doesn't record that it waits for an approval, and Trayward
