@@ -314,6 +314,7 @@ pub fn run() {
             mqtt: crate::mqtt::Publisher::new(crate::mqtt::spawn(move |s| post_boxed(mqtt_ctl, POSTED_MQTT, s))),
             mqtt_status: None,
             mqtt_note: None,
+            mqtt_stopped: None,
             keeping: Arc::new(AtomicBool::new(false)),
             update_checked: saved.update_checked,
             update_announced: saved.update_announced,
@@ -465,6 +466,9 @@ pub fn run() {
         if let Some(app) = APP.with(|cell| cell.borrow_mut().take()) {
             app.save();
             app.writer.flush();
+            if let Some(at) = app.mqtt_stopped {
+                std::thread::sleep(super::MQTT_GOODBYE.saturating_sub(at.elapsed()));
+            }
         }
         log::end();
     }

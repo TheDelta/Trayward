@@ -415,6 +415,8 @@ struct App {
     mqtt: crate::mqtt::Publisher,
     mqtt_status: Option<crate::mqtt::Status>,
     mqtt_note: Option<String>,
+    /// When the broker was told that Trayward ends: it gets [`MQTT_GOODBYE`] to go out.
+    mqtt_stopped: Option<Instant>,
     /// When kept statistics were last saved, and whether that's running now.
     kept_at: Option<Instant>,
     keeping: Arc<AtomicBool>,
@@ -580,15 +582,27 @@ fn now() -> i64 {
     now_ms() / 1000
 }
 
-/// Where the statistics read sessions from: Windows, with `wsl` the running
-/// distributions, and (from what was kept of their sessions) the ones that
-/// aren't running. Asks `wsl.exe`: never on the UI thread.
-fn stats_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source> {
+/// How long "offline" has to reach the MQTT broker when Trayward ends.
+const MQTT_GOODBYE: Duration = Duration::from_millis(300);
+
+/// Where sessions run now: Windows, and with `wsl` the running distributions. Asks `wsl.exe`: never
+/// on the UI thread.
+fn running_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source> {
     let mut roots = vec![crate::registry::Source { distro: None, config_dir }];
     if wsl {
         for d in crate::registry::wsl_running().unwrap_or_default() {
             roots.extend(crate::registry::wsl_sources(&d));
         }
+    }
+    roots
+}
+
+/// Where the statistics read sessions from: Windows, with `wsl` the running
+/// distributions, and (from what was kept of their sessions) the ones that
+/// aren't running. Asks `wsl.exe`: never on the UI thread.
+fn stats_roots(config_dir: PathBuf, wsl: bool) -> Vec<crate::registry::Source> {
+    let mut roots = running_roots(config_dir, wsl);
+    if wsl {
         let stopped = crate::keep::stopped(&roots);
         roots.extend(stopped);
     }
@@ -1204,14 +1218,13 @@ impl App {
                 self.refresh_views();
             }
             Event::Exit => {
-                self.save();
-                self.writer.flush();
+                // (Saved once the message loop ended.)
                 // The web companion stops listening (its thread waits for the server's).
                 self.send_web(crate::web::companion::Command::Stop);
                 // Say offline and disconnect (the broker's last will covers it otherwise).
                 if self.mqtt.broker().is_some() {
                     self.mqtt.send(crate::mqtt::Command::Stop);
-                    std::thread::sleep(Duration::from_millis(300));
+                    self.mqtt_stopped = Some(Instant::now());
                 }
                 // SAFETY: destroying our own windows; WM_DESTROY handlers don't touch app state.
                 unsafe {
@@ -1592,12 +1605,7 @@ impl App {
         let wsl = self.prefs.wsl && !crate::demo::active();
         std::thread::spawn(move || {
             win::background_thread();
-            let mut roots = vec![crate::registry::Source { distro: None, config_dir }];
-            if wsl {
-                for d in crate::registry::wsl_running().unwrap_or_default() {
-                    roots.extend(crate::registry::wsl_sources(&d));
-                }
-            }
+            let roots = running_roots(config_dir, wsl);
             if crate::keep::keep_all(&roots, now()) > 0 {
                 // Reading transcripts took memory the app no longer needs.
                 win::trim_heap();
