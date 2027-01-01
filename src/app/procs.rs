@@ -4,12 +4,12 @@ use super::actions::{set_tracking, settings_click};
 use super::views::spawn_stats;
 use super::{
     APP, APP_NAME, App, Event, POSTED_BUTTONS, POSTED_CI_ADDON, POSTED_CODEX, POSTED_COPILOT, POSTED_COPILOT_QUOTA,
-    POSTED_DOWNLOADED, POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_LIVE, POSTED_LIVE_ANSWERED,
-    POSTED_LIVE_DIALOG, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS, POSTED_PUSH,
-    POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE, POSTED_WEB,
-    POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS, STATE_WRITER,
-    T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING, WM_APP_HIDE_FLYOUT,
-    control_class, dispatch, now, with,
+    POSTED_DOWNLOADED, POSTED_EXTENSIONS, POSTED_FETCHED, POSTED_FORGE, POSTED_INSTALLED, POSTED_LIVE,
+    POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_MAILBOX, POSTED_MAILBOX_DIR, POSTED_MQTT, POSTED_PROVIDERS,
+    POSTED_PUSH, POSTED_SNAPSHOT, POSTED_STATS, POSTED_SWITCHED, POSTED_SYSMON, POSTED_TRACKING, POSTED_UPDATE,
+    POSTED_WEB, POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_SENT, POSTED_WEB_TYPED, POSTED_WEEK, SETTINGS_FOCUS,
+    STATE_WRITER, T_ANIMATION, T_BUBBLE, T_FETCH, T_HOUSEKEEPING, T_LAYOUT, T_TIP, WM_APP_ENABLE_TRACKING,
+    WM_APP_HIDE_FLYOUT, control_class, dispatch, now, with,
 };
 use crate::a11y;
 use crate::bubble::{self, Bubble};
@@ -74,18 +74,26 @@ static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 /// The copy of Trayward to start once this one is done.
 static NEXT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Ends this Trayward and starts the copy that starts with Windows, after asking. Runs outside event handling.
+/// Looks for the copy that starts with Windows on a thread (it can be on a slow drive).
+pub(super) fn find_installed(ctl: HWND) {
+    let ctl = SendHwnd::new(ctl);
+    std::thread::spawn(move || win::post_boxed(ctl, POSTED_INSTALLED, settings::installed_copy()));
+}
+
+/// Ends this Trayward and starts the copy that starts with Windows, after asking: on a thread, as
+/// that copy can be on a slow drive.
 pub fn switch_to_installed() {
-    let Some(exe) = with(|a| a.installed.clone()).flatten() else { return };
-    if !exe.is_file() {
-        super::actions::not_started(&exe, crate::i18n::t("the file isn't there any more"));
-        return;
-    }
-    if !super::actions::confirm_switch(&exe) {
-        return;
-    }
-    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(exe);
-    dispatch(Event::Exit);
+    let Some((ctl, Some(exe))) = with(|a| (SendHwnd::new(a.ctl), a.installed.clone())) else { return };
+    std::thread::spawn(move || {
+        if !exe.is_file() {
+            super::actions::not_started(&exe, crate::i18n::t("the file isn't there any more"));
+        } else if super::actions::confirm_switch(&exe) {
+            *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(exe);
+            // The same as Exit.
+            // SAFETY: a plain message to our own window; gone meanwhile, it just fails.
+            let _ = unsafe { PostMessageW(Some(ctl.get()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+    });
 }
 
 /// Starts the copy that takes over, if one was picked ([`switch_to_installed`]); this one again
@@ -345,7 +353,7 @@ pub fn run() {
             mailbox_search: None,
             mailbox_found: mailbox_found.clone(),
             autostart: false,
-            installed: settings::installed_copy(),
+            installed: None,
             writer: {
                 let w = store::Writer::spawn();
                 STATE_WRITER.with(|s| *s.borrow_mut() = Some(w.clone()));
@@ -404,6 +412,7 @@ pub fn run() {
             cache_warned: HashMap::new(),
         };
         uia::spawn(SendHwnd::new(ctl), POSTED_BUTTONS, uia_active);
+        find_installed(ctl);
         codex::spawn(
             win::poster(SendHwnd::new(ctl), POSTED_CODEX),
             codex_on,
@@ -639,6 +648,7 @@ fn posted(kind: u32, value: Box<dyn std::any::Any + Send>) {
         POSTED_CODEX => boxed(value).map(Event::Codex),
         POSTED_BUTTONS => boxed(value).map(|e| Event::Edges(*e)),
         POSTED_PROVIDERS => boxed::<crate::settings_window::Agents>(value).map(|a| Event::ProvidersFound(*a)),
+        POSTED_INSTALLED => boxed(value).map(|exe| Event::Installed(*exe)),
         POSTED_TRACKING => boxed(value).map(|s| Event::TrackingChanged(*s)),
         POSTED_SWITCHED => boxed::<Result<(), String>>(value).and_then(|r| r.err()).map(Event::NotSwitched),
         _ => None,

@@ -108,6 +108,7 @@ const POSTED_LIVE_ANSWERED: u32 = 26;
 const POSTED_WEB_DIALOG: u32 = 27;
 const POSTED_DOWNLOADED: u32 = 28;
 const POSTED_CI_ADDON: u32 = 29;
+const POSTED_INSTALLED: u32 = 30;
 /// Kept statistics are saved this long after start, then this often.
 const KEEP_AFTER: Duration = Duration::from_secs(60);
 const KEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -300,6 +301,8 @@ pub enum Event {
     SettingsClose,
     /// "Start with Windows" was switched: how it is now.
     AutostartChanged(bool),
+    /// The Trayward that starts with Windows, when that's another copy than this one.
+    Installed(Option<std::path::PathBuf>),
     /// Session tracking was switched: how the hooks are now.
     TrackingChanged(tracking::State),
     /// What the web companion's thread reports.
@@ -1147,9 +1150,13 @@ impl App {
                     self.settings.close();
                 }
             }
+            Event::Installed(exe) => {
+                self.installed = exe;
+                self.refresh_settings();
+            }
             Event::AutostartChanged(on) => {
                 self.autostart = on;
-                self.installed = settings::installed_copy();
+                procs::find_installed(self.ctl);
                 self.refresh_views();
             }
             Event::Web(report) => self.on_web(*report),
