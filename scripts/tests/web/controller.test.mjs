@@ -360,18 +360,28 @@ test("a session that starts needing you: a buzz and a beep, unless alerts are of
       },
     ],
   ]);
+  // Several at once: each has its notification, with one buzz for all.
+  const [notes, buzzes] = [h.notes.length, h.buzzes.length];
+  stream.send(now(quiet));
+  stream.send(now(["needs_you", "needs_you"]));
+  stream.send(now(["needs_you", "needs_you"]));
+  assert.deepEqual(
+    h.notes.slice(notes).map(([, options]) => options.data.session),
+    STATUS.sessions.slice(0, 2).map((s) => s.id),
+  );
+  assert.equal(h.buzzes.length, buzzes + 1);
   // One that can't be shown, or a page without notifications: the buzz all the same.
   h.allowed.fail = true;
   stream.send(now(quiet));
   stream.send(now(["needs_you"]));
   await new Promise((r) => setImmediate(r));
-  assert.equal(h.buzzes.length, 6);
+  assert.equal(h.buzzes.length, 7);
   h.env.notify = () => {
     throw new Error("gone");
   };
   stream.send(now(quiet));
   stream.send(now(["needs_you"]));
-  assert.equal(h.buzzes.length, 7);
+  assert.equal(h.buzzes.length, 8);
 });
 
 test("alerts on a live view too: the status follows beside it, the list isn't drawn", async () => {

@@ -954,7 +954,7 @@ on the phone (in the browser's storage), nothing of your sessions. With the page
 to Home Screen**). It needs the CA certificate installed (see [Pair a phone](#pair-a-phone)): a
 page with a certificate warning can't be installed. Then **Allow notifications** at the top asks
 the phone for them, and while the app (or page) is open in the background, a session that starts
-needing you shows a notification; tapped, it opens that session's live view. They come from the
+needing you shows a notification (each its own, if several do at once); tapped, it opens that session's live view. They come from the
 page itself, not from a service on the internet: once the phone closes the app, none come (that's
 [Away mode](#away-mode)'s). The app belongs to the page's address: if this PC gets another address
 on your network, install it again, or give the PC a fixed address in your router. On an iPhone,
