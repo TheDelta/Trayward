@@ -197,6 +197,8 @@ pub struct Extension {
     pub options: Vec<options::Setting>,
     /// Whether its program was told that it's switched on ([`Snapshot::tell`]).
     pub told: Option<bool>,
+    /// Its program has a file with the user's picks: it offered options once, if it doesn't now.
+    pub has_file: bool,
     /// After this many seconds without a change to the file, it's shown as out of date.
     pub stale_after: Option<i64>,
     /// When the file last changed (unix seconds).
@@ -448,6 +450,7 @@ pub fn parse(text: &str, changed: i64) -> Result<Extension, String> {
         flyout: rows(&v, "flyout", MAX_FLYOUT_ROWS)?,
         options: options::parse(&v["options"])?,
         told: None,
+        has_file: false,
         stale_after,
         changed,
     })
@@ -501,9 +504,12 @@ fn read(dir: &Path, known: &mut HashMap<PathBuf, Known>) -> Snapshot {
             }
         }
         // What was picked for it, in a file of its own beside it.
-        if let Some(e) = read.as_mut().ok().filter(|e| !e.options.is_empty()) {
+        if let Ok(e) = &mut read {
             // One that can't be read now says nothing (and is written into, not over: `options`).
-            e.told = options::load(&options::path(dir, &e.id), &mut e.options).unwrap_or(None);
+            let stored = options::load(&options::path(dir, &e.id), &mut e.options).unwrap_or_default();
+            // One with a pick that isn't offered any more is written again, as if nothing was told.
+            e.told = stored.on.filter(|_| stored.current);
+            e.has_file = stored.there;
         }
         files.push(File { name, read });
     }

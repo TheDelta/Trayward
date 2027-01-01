@@ -92,7 +92,7 @@ pub fn usage(data: &[u8]) {
 pub fn extension(data: &[u8]) {
     let text = text(data);
     let _ = crate::extensions::parse(&text, 0);
-    let _ = crate::extensions::options::apply(&text, &mut options());
+    let _ = crate::extensions::options::take(&serde_json::from_str(&text).unwrap_or_default(), &mut options());
 }
 
 /// Options to pick: one of each kind.
@@ -437,7 +437,10 @@ mod tests {
             match (target.as_str(), name.as_str()) {
                 ("extension", "picks.json") => {
                     let mut picked = options();
-                    assert_eq!(crate::extensions::options::apply(&text, &mut picked), Some(true));
+                    assert_eq!(
+                        crate::extensions::options::take(&serde_json::from_str(&text).unwrap_or_default(), &mut picked),
+                        Some(true)
+                    );
                     assert!(picked.iter().zip(options()).all(|(now, before)| now.kind != before.kind));
                 }
                 ("extension", _) => drop(crate::extensions::parse(&text, 0).unwrap()),

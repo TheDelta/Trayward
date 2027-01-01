@@ -188,7 +188,7 @@ extension's file, as `<id>.options`, whole and at once:
 - `on` says whether the user switched the extension on. While it's `false`, its rows show nowhere, so the
   program can save itself the work.
 - It holds one of the values the file offers, never anything else. A value that's no longer offered is as if
-  never picked.
+  never picked: the default takes its place in the file.
 - Trayward doesn't tell the program: read the file at each update. Without one (Trayward isn't running yet, or
   is older than this), go by your defaults.
 - Never offer passwords or tokens as options: the file is plain text.
