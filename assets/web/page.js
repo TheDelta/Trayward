@@ -762,6 +762,44 @@ export function placeChildren(parent, nodes) {
   }
 }
 
+/** What a node of the status is among its siblings: a session by its id, a button by what it
+ * picks, anything else by its tag and class. */
+function nodeKey(n) {
+  const { session, filter, sort } = n.dataset ?? {};
+  const own = session ?? filter ?? sort ?? n.children[0]?.dataset?.session;
+  return own === undefined ? `${n.tagName}.${n.className}` : `=${own}`;
+}
+
+/** Whether `a` and `b` are the same but for their children, which are elements only. */
+function sameShell(a, b) {
+  const names = a.getAttributeNames();
+  return (
+    a.tagName === b.tagName &&
+    names.length === b.getAttributeNames().length &&
+    names.every((name) => a.getAttribute(name) === b.getAttribute(name)) &&
+    [a, b].every((n) => n.childNodes.length === n.children.length)
+  );
+}
+
+/** Makes `old` what `fresh` is, with new nodes only for what changed: the rest stays in the page,
+ * so a swipe goes on, a tap isn't lost, and the view stays where it's scrolled to. Returns the
+ * node that's to be in `old`'s place (`fresh`, when `old` itself changed). */
+export function updated(old, fresh) {
+  if (old.isEqualNode(fresh)) return old;
+  if (!sameShell(old, fresh)) return fresh;
+  const had = new Map();
+  for (const child of old.children) {
+    const key = nodeKey(child);
+    had.set(key, [...(had.get(key) ?? []), child]);
+  }
+  const nodes = Array.from(fresh.children, (child) => {
+    const before = had.get(nodeKey(child))?.shift();
+    return before ? updated(before, child) : child;
+  });
+  placeChildren(old, nodes);
+  return old;
+}
+
 /** The first node in `root`'s tree that `test` likes. */
 export function findBy(root, test) {
   if (test(root)) return root;
@@ -1381,13 +1419,16 @@ export class Page {
   showStatus(status) {
     const had = this.d.activeElement?.dataset ?? {};
     const focused = ["session", "filter", "sort"].find((k) => had[k]);
-    const node = renderStatus(this.d, status, this.now(), this.texts, this.list);
+    const fresh = renderStatus(this.d, status, this.now(), this.texts, this.list);
     this.d.title = "Trayward";
-    // Nothing changed that shows (the times go on by the minute): the list stays, and a tap on
-    // one of its buttons isn't lost to a new one put in its place.
-    if (this.main().children[0]?.isEqualNode(node)) return;
-    this.main().replaceChildren(node);
-    if (focused) findBy(node, (n) => n.dataset?.[focused] === had[focused])?.focus();
+    const old = this.main().children[0];
+    const node = old ? updated(old, fresh) : fresh;
+    if (node !== old) this.main().replaceChildren(node);
+    if (!focused) return;
+    // The focus's button was replaced or moved: back to it, without scrolling there. The user may
+    // have tapped it long ago and be reading further down.
+    const button = findBy(node, (n) => n.dataset?.[focused] === had[focused]);
+    if (button && button !== this.d.activeElement) button.focus({ preventScroll: true });
   }
 
   /** Keeps what was picked here for the next time (`readPicks`). */

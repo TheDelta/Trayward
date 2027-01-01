@@ -60,7 +60,22 @@ export class Element {
   }
 
   getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
+    return this.allAttributes().get(name) ?? null;
+  }
+
+  getAttributeNames() {
+    return [...this.allAttributes().keys()];
+  }
+
+  /** Its attributes with those the page sets as properties, as a browser has them. */
+  allAttributes() {
+    const all = new Map(this.attributes);
+    if (this.className) all.set("class", this.className);
+    for (const [key, value] of Object.entries(this.dataset)) all.set(`data-${key}`, String(value));
+    const style = Object.entries(this.style);
+    if (style.length) all.set("style", sorted(style));
+    for (const flag of ["hidden", "disabled"]) if (this[flag]) all.set(flag, "");
+    return all;
   }
 
   append(...nodes) {
@@ -82,6 +97,10 @@ export class Element {
     this.childNodes = this.childNodes.filter((n) => n !== node);
     this.children = this.children.filter((n) => n !== node);
     node.parentNode = null;
+    // A node taken out loses the focus, with any in it.
+    for (let n = this.ownerDocument.activeElement; n; n = n.parentNode) {
+      if (n === node) this.ownerDocument.activeElement = null;
+    }
   }
 
   /** As the browser's: `node` (taken from where it was) before `ref`, at the end without one. */
@@ -157,8 +176,9 @@ export class Element {
     return this.dispatch("click");
   }
 
-  focus() {
+  focus(options) {
     this.ownerDocument.activeElement = this;
+    this.ownerDocument.focused.push(options ?? {});
   }
 }
 
@@ -170,6 +190,8 @@ export class Document {
     this.title = "";
     this.hidden = false;
     this.activeElement = null;
+    /** How the focus was set each time (`focus`'s options). */
+    this.focused = [];
     this.scrollingElement = { scrollTop: 0, clientHeight: 800, scrollHeight: 800 };
     this.body = new Element(this, "body");
   }

@@ -214,13 +214,42 @@ test("shows the status, follows its events, and its texts", async () => {
   es.send(next);
   assert.equal(main(h.d).children[0], shown);
   assert.equal(first(), button);
-  // The focused session stays focused when the status changes.
+  // Another session changes: only its row is new, so the page isn't moved under a finger, and
+  // the focused one stays.
   button.focus();
+  const rows = () => tags(main(h.d), "li");
+  const oldRows = rows();
+  const titles = () => tags(main(h.d), "span").filter((n) => n.className === "title");
+  const limits = main(h.d).children[0].children[0];
+  const focused = h.d.focused.length;
   next.sessions[1].title = "Renamed";
   es.send(next);
-  assert.notEqual(main(h.d).children[0], shown);
-  assert.equal(h.d.activeElement.dataset.session, "demo-1");
-  assert.notEqual(h.d.activeElement, button, "a new node, focused again");
+  assert.equal(main(h.d).children[0], shown);
+  assert.equal(shown.children[0], limits);
+  assert.deepEqual(
+    rows().map((row, i) => row === oldRows[i]),
+    oldRows.map(() => true),
+  );
+  assert.ok(titles().some((n) => n.textContent === "Renamed"));
+  assert.equal(h.d.activeElement, button);
+  assert.equal(h.d.focused.length, focused, "not focused again");
+  // The focused button itself is replaced: focused again, without scrolling up to it.
+  const asked = next.sessions.find((s) => s.id === "demo-1");
+  button.setAttribute("aria-label", "an old one");
+  asked.title = "Another title";
+  es.send(next);
+  assert.notEqual(first(), button);
+  assert.equal(h.d.activeElement, first());
+  assert.deepEqual(h.d.focused.at(-1), { preventScroll: true });
+  // A session that goes takes only its row along; one that comes back gets a new one.
+  const [gone] = next.sessions.splice(1, 1);
+  const stay = rows();
+  es.send(next);
+  assert.equal(rows().length, stay.length - 1);
+  assert.ok(rows().every((row) => stay.includes(row)));
+  next.sessions.splice(1, 0, gone);
+  es.send(next);
+  assert.equal(rows().length, stay.length);
   // The buttons above the list pick states and the order; they stay picked with the next status,
   // and focused.
   const tool = (key, value) => tags(main(h.d), "button").find((b) => b.dataset[key] === value);
