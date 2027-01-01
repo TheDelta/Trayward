@@ -6,6 +6,34 @@ use super::{
     VERSION, alerts, away, codex, demo, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
 };
 
+/// A push that waits until the push service was read, as [`App::push_away`] was given it.
+pub(super) struct Held {
+    text: String,
+    kind: away::Kind,
+    /// The session whose last reply goes along, or that reply.
+    session: Option<String>,
+    reply: Option<String>,
+}
+
+impl Held {
+    fn new(text: &str, kind: away::Kind, words: away::Words) -> Held {
+        let (session, reply) = match words {
+            away::Words::None => (None, None),
+            away::Words::Of(id) => (Some(id.to_string()), None),
+            away::Words::Read(reply) => (None, Some(reply.to_string())),
+        };
+        Held { text: text.to_string(), kind, session, reply }
+    }
+
+    pub(super) fn words(&self) -> away::Words<'_> {
+        match (&self.session, &self.reply) {
+            (Some(id), _) => away::Words::Of(id),
+            (None, Some(reply)) => away::Words::Read(reply),
+            (None, None) => away::Words::None,
+        }
+    }
+}
+
 impl App {
     /// A notification, with a sound, when a session of another agent (`name`: Codex,
     /// Copilot) comes to need the user or gets done; to the phone in away mode and to MQTT
@@ -136,10 +164,12 @@ impl App {
     pub(super) fn push_away(&mut self, text: &str, kind: away::Kind, words: away::Words) {
         let settings = self.prefs.away();
         // (How long it's been idle comes from the idle watch's thread: nothing waits here.)
-        if !settings.on
-            || self.push.is_none()
-            || !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs())
-        {
+        if !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs()) {
+            return;
+        }
+        // The push service is being read: where this goes isn't known yet.
+        if self.secrets_pending {
+            self.held.push(Held::new(text, kind, words));
             return;
         }
         let Some(config) = self.push.clone() else { return };
@@ -159,10 +189,18 @@ impl App {
         }
     }
 
+    /// The push service is known again: what waited for it goes, if it still may.
+    pub(super) fn push_held(&mut self) {
+        for held in std::mem::take(&mut self.held) {
+            self.push_away(&held.text, held.kind, held.words());
+        }
+        self.send_away(None);
+    }
+
     /// Sends the pushes waiting for their reply: those whose transcript a reading that
     /// started at `read_ms` has read, and any that waited too long (the core's).
     pub(super) fn send_away(&mut self, read_ms: Option<i64>) {
-        if self.away.is_empty() {
+        if self.away.is_empty() || self.secrets_pending {
             return;
         }
         let snoozed = self.snoozed().is_some();

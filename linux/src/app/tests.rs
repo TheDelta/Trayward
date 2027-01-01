@@ -328,6 +328,45 @@ fn a_push_waits_for_the_last_reply() {
     assert!(t.app.away.is_empty());
 }
 
+/// After a settings change the push service is read again: until the last reading's answer is
+/// there, no push goes to the one from before, and an overtaken answer changes nothing.
+#[test]
+fn pushes_wait_for_the_push_service() {
+    let prefs = Prefs { away: true, away_reply: true, away_done: true, away_cache: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs.clone()) else { return };
+    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
+    let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
+    t.app.push = service("old");
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
+    // Two changes, one right after the other.
+    t.app.apply_prefs(prefs.clone());
+    let first = t.app.secrets_asked;
+    t.app.apply_prefs(prefs);
+    t.app.idle.set_secs(Some(3600));
+    // Neither its transcript read nor the time up sends the one that waits for its reply.
+    t.app.send_away(Some(i64::MAX));
+    t.app.send_away(None);
+    assert!(!t.app.away.is_empty());
+    // What comes now waits too, with the words it had.
+    t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::Of("x"));
+    t.app.push_away("y needs you", away::Kind::NeedsYou, away::Words::Read("Which one?"));
+    t.app.push_away("z: cache expires", away::Kind::Cache, away::Words::None);
+    let words: Vec<_> = t.app.held.iter().map(news::Held::words).collect();
+    assert_eq!(words, [away::Words::Of("x"), away::Words::Read("Which one?"), away::Words::None]);
+    t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
+    assert!(t.app.secrets_pending && t.app.held.len() == 3, "overtaken");
+    // The service was removed meanwhile: nothing goes anywhere.
+    t.app.handle(Event::Secrets(first + 1, answer(None)), &t.conn);
+    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.is_empty());
+    t.app.send_away(Some(i64::MAX));
+    assert!(t.app.away.is_empty());
+    // And the overtaken answer, come late, doesn't bring the old one back.
+    t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
+    assert!(t.app.push.is_none());
+}
+
 #[test]
 fn a_limit_free_again_and_the_week_are_told() {
     let Some(mut t) = Test::new(Prefs::default()) else { return };
@@ -700,7 +739,7 @@ fn a_phones_job_that_cant_be_done_is_refused_and_said() {
     t.app.handle(Event::WebTyped(Box::new((job, trayward_core::terminal::Typed::Sent))), &t.conn);
     assert!(!t.app.sending.pressing("a"));
     // The PIN gone: phones may type no more.
-    t.app.handle(Event::WebPin(None), &t.conn);
+    t.app.handle(Event::Secrets(t.app.secrets_asked, Box::default()), &t.conn);
     t.app.handle(Event::WebFeed("a".into(), 1, serde_json::Value::Null), &t.conn);
     assert!(!t.app.web_sending());
     t.app.publish_web(&Item::start(&t.conn, t.app.view()).unwrap().0, &t.conn);
@@ -784,8 +823,8 @@ fn what_phones_did_is_logged() {
 #[test]
 fn the_readers_answers_are_kept() {
     let Some(mut t) = Test::new(Prefs::default()) else { return };
-    t.app.handle(Event::Push(None), &t.conn);
-    t.app.handle(Event::MqttPassword(Some("secret".into())), &t.conn);
+    let secrets = Secrets { mqtt_password: Some("secret".into()), ..Secrets::default() };
+    t.app.handle(Event::Secrets(t.app.secrets_asked, Box::new(secrets)), &t.conn);
     assert_eq!(t.app.mqtt_password.as_deref(), Some("secret"));
     assert!(!t.app.window_state().keyring_locked);
     t.app.handle(Event::KeyringLocked(true), &t.conn);
