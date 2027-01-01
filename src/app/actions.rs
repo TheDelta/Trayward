@@ -260,6 +260,23 @@ fn shell_open(url: HSTRING) {
     });
 }
 
+/// Says what switching to the copy `exe` does, and asks whether to.
+pub(super) fn confirm_switch(exe: &std::path::Path) -> bool {
+    let folder = |p: Option<&std::path::Path>| p.map(|d| d.display().to_string()).unwrap_or_default();
+    let mine = std::env::current_exe().ok();
+    let text = i18n::f(
+        "This Trayward closes, and the one that starts with Windows starts in its place:\n{0}\n\nYour settings and statistics stay: both use the same ones. To come back to this one, start it again from its folder:\n{1}\n\nSwitch now?",
+        &[&folder(exe.parent()), &folder(mine.as_deref().and_then(std::path::Path::parent))],
+    );
+    message(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES
+}
+
+/// Says that another copy of Trayward, `exe`, didn't start.
+pub(super) fn not_started(exe: &std::path::Path, why: &str) {
+    let text = i18n::f("Couldn't start the other Trayward:\n{0}\n\n{1}", &[&exe.display(), &why]);
+    message(&text, MB_OK | MB_ICONWARNING);
+}
+
 /// Turns Claude Code hooks on or off after asking. Runs outside event handling.
 pub fn set_tracking(on: bool) {
     let dir = usage::config_dir();
@@ -972,6 +989,12 @@ Switch on answering from the phone?",
                 stats_window::explore(&exe, true);
             }
         }
+        Action::ShowInstalled => {
+            if let Some(exe) = with(|a| a.installed.clone()).flatten() {
+                stats_window::explore(&exe, true);
+            }
+        }
+        Action::SwitchCopy => super::procs::switch_to_installed(),
         Action::PasteMailbox => {
             // A path as Explorer copies it ("Copy as path" puts quotes around it).
             let path = mailbox::pasted(&win::clipboard_text().unwrap_or_default());

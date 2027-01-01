@@ -160,6 +160,8 @@ pub struct Model {
     /// Trayward runs as administrator: hooks of sessions that don't can't reach it.
     pub elevated: bool,
     pub autostart: bool,
+    /// The folder of the Trayward that starts with Windows, when that's another copy than this one.
+    pub installed_dir: Option<String>,
     /// How the last test push went, or why a paste didn't take.
     pub push_status: Option<Status>,
     /// The broker and whether it's connected, or why a paste didn't take.
@@ -343,6 +345,9 @@ pub enum Action {
     ExtensionsFolder,
     /// Show trayward.exe in its folder (About → Location).
     ShowExe,
+    /// The same for the copy that starts with Windows, and to end this one and start that.
+    ShowInstalled,
+    SwitchCopy,
     PasteMailbox,
     FindMailbox,
     /// Display mode: slim or normal.
@@ -1058,6 +1063,7 @@ mod tests {
             codex_hooks: tracking::codex::Hooks::default(),
             elevated: false,
             autostart: true,
+            installed_dir: None,
             push_status: Some(Status::bad("Not sent: The server answered 404")),
             update: Some(crate::update::Release { version: "0.12.0".into(), url: "https://example.com".into() }),
             mqtt_line: Some(Status::bad("Not connected: wrong user name or password")),

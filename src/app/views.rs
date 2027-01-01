@@ -783,6 +783,7 @@ impl App {
             codex_hooks: self.codex.hooks,
             elevated: win::elevated(),
             autostart: self.autostart,
+            installed_dir: self.installed.as_deref().and_then(std::path::Path::parent).map(|d| d.display().to_string()),
             push_status: self.push_status.clone(),
             update: self.shown_update().cloned(),
             update_new: self.new_update().is_some(),

@@ -26,6 +26,8 @@ const ID_BUBBLES: usize = 6;
 const ID_RESUME: usize = 7;
 const ID_UPDATE: usize = 8;
 const ID_ABOUT: usize = 9;
+/// The copy that starts with Windows, in this one's place.
+const ID_SWITCH: usize = 11;
 /// Snooze choices, from this id on (`snooze::CHOICES`).
 const ID_SNOOZE: usize = 20;
 
@@ -59,8 +61,14 @@ fn align(edge: Edge) -> TRACK_POPUP_MENU_FLAGS {
 }
 
 /// Shows the menu at the mouse. `snoozed_until`: notifications are snoozed until then (unix
-/// seconds). `update`: a newer release.
-pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Option<&crate::update::Release>) {
+/// seconds). `update`: a newer release. `other`: another copy than this one starts with Windows.
+pub fn show(
+    owner: HWND,
+    prefs: &Prefs,
+    snoozed_until: Option<i64>,
+    update: Option<&crate::update::Release>,
+    other: bool,
+) {
     let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     // SAFETY: the menu is created and destroyed here; TrackPopupMenu runs modally.
     let cmd = unsafe {
@@ -95,6 +103,9 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
         if let Some(u) = update {
             let text = if crate::updater::offered() { u.update_line() } else { u.menu_line() };
             let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, &HSTRING::from(text));
+        }
+        if other {
+            let _ = AppendMenuW(menu, MF_STRING, ID_SWITCH, &HSTRING::from(t("Switch to the installed Trayward…")));
         }
         // The demo can show every plan, to see how each looks.
         if crate::demo::active() {
@@ -145,6 +156,7 @@ pub fn show(owner: HWND, prefs: &Prefs, snoozed_until: Option<i64>, update: Opti
                 app::open_url(&u.url);
             }
         }
+        ID_SWITCH => app::switch_to_installed(),
         ID_EXIT => app::dispatch(Event::Exit),
         ID_MUTE => app::dispatch(Event::SetPrefs(Box::new(Prefs { muted: !prefs.muted, ..prefs.clone() }))),
         ID_BUBBLES => app::dispatch(Event::SetPrefs(Box::new(Prefs { bubbles: !prefs.bubbles, ..prefs.clone() }))),

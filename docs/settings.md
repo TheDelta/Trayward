@@ -1261,6 +1261,18 @@ The folder `trayward.exe` is in. **Open** shows it there in Explorer, for moving
 it by hand (exit Trayward first: right-click → Exit). Moved, it only needs to be
 started once from its new place: "Start with Windows" and the hooks then point there by themselves.
 
+### Starts with Windows
+
+Shown only while the Trayward that runs isn't the one that starts with Windows: a build
+(`npm start`) or a download you try out. It names that copy's folder.
+
+- **Switch** ends this one and starts that, after saying so and asking; the widget's right-click menu
+  has it too, as **Switch to the installed Trayward…**. If Windows doesn't start it, this one comes back.
+- **Open** shows it in Explorer.
+
+Both use the same settings and statistics. To have this copy start with Windows instead, switch
+[Start with Windows](#start-with-windows) off and on again.
+
 ### Log
 
 How much Trayward writes to its log file, `trayward.log`, for finding out what went wrong:

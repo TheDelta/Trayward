@@ -76,6 +76,7 @@ fn main() {
         demo::start();
     }
     app::run();
+    app::start_next();
     // The state is on disk (run flushed it). Ending the process the usual way
     // lets every loaded system library clean up first, which took about 4
     // seconds; there's nothing left that needs it.

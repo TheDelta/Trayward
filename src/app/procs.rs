@@ -27,11 +27,13 @@ use crate::{
     codex, collector, copilot, extensions, forge, log, mailbox, menu, settings, store, theme, tip, tracking, uia, usage,
 };
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -64,14 +66,61 @@ fn repair_codex_hooks() {
 }
 
 /// Whether this is the only Trayward (or the only demo: the demo may run
-/// next to the real app). Holds a mutex until the process ends.
+/// next to the real app). Holds a mutex until the process ends, or another copy takes over
+/// ([`start_next`]).
 pub fn single_instance(demo: bool) -> bool {
     let name = if demo { w!("Local\\Trayward.Demo") } else { w!("Local\\Trayward.Singleton") };
-    // SAFETY: a plain call; the handle is kept for the life of the process on purpose.
+    // SAFETY: a plain call; the handle is kept on purpose, not closed here.
     unsafe {
         let mutex = CreateMutexW(None, false, name);
-        mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+        let only = mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS;
+        INSTANCE.store(mutex.map_or(0, |m| m.0 as isize), Ordering::Relaxed);
+        only
     }
+}
+
+/// The handle of [`single_instance`]'s mutex.
+static INSTANCE: AtomicIsize = AtomicIsize::new(0);
+/// The copy of Trayward to start once this one is done.
+static NEXT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Ends this Trayward and starts the copy that starts with Windows, after asking. Runs outside event handling.
+pub fn switch_to_installed() {
+    let Some(exe) = with(|a| a.installed.clone()).flatten() else { return };
+    if !exe.is_file() {
+        super::actions::not_started(&exe, crate::i18n::t("the file isn't there any more"));
+        return;
+    }
+    if !super::actions::confirm_switch(&exe) {
+        return;
+    }
+    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(exe);
+    dispatch(Event::Exit);
+}
+
+/// Starts the copy that takes over, if one was picked ([`switch_to_installed`]); this one again
+/// when Windows won't start it. Called when nothing of this one runs any more.
+pub fn start_next() {
+    let Some(exe) = NEXT.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    let mutex = INSTANCE.swap(0, Ordering::Relaxed);
+    if mutex != 0 {
+        // SAFETY: our own handle, closed once: the next one finds no Trayward running.
+        let _ = unsafe { CloseHandle(HANDLE(mutex as *mut _)) };
+    }
+    if let Err(e) = start_copy(&exe) {
+        super::actions::not_started(&exe, &e.to_string());
+        let _ = std::env::current_exe().and_then(|mine| start_copy(&mine));
+    }
+}
+
+/// Starts `exe` in its own folder: this one's may be a build's, which it would keep in use.
+fn start_copy(exe: &Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(exe);
+    if let Some(dir) = exe.parent() {
+        command.current_dir(dir);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
 /// The processes with the control window of a running Trayward (or of a demo).
@@ -307,6 +356,7 @@ pub fn run() {
             mailbox_search: None,
             mailbox_found: mailbox_found.clone(),
             autostart: false,
+            installed: settings::installed_copy(),
             writer: {
                 let w = store::Writer::spawn();
                 STATE_WRITER.with(|s| *s.borrow_mut() = Some(w.clone()));
@@ -631,7 +681,8 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if let Some((ctl, prefs, snoozed, update)) =
                 with(|a| (a.ctl, a.prefs.clone(), a.snoozed_until.filter(|u| *u > now()), a.shown_update().cloned()))
             {
-                menu::show(ctl, &prefs, snoozed, update.as_ref());
+                let other = with(|a| a.installed.is_some()).unwrap_or_default();
+                menu::show(ctl, &prefs, snoozed, update.as_ref(), other);
             }
             LRESULT(0)
         }

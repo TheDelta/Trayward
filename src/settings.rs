@@ -143,6 +143,26 @@ pub fn repair_autostart() {
     }
 }
 
+/// The Trayward that starts with Windows, when that's another copy than this one (a build or a
+/// download that's tried out). Looks at the disk.
+pub fn installed_copy() -> Option<std::path::PathBuf> {
+    if crate::demo::active() {
+        return None;
+    }
+    let entry = reg_string(RUN_KEY, &HSTRING::from("Trayward"))?;
+    other_copy(&entry, &std::env::current_exe().ok()?)
+}
+
+/// The exe the Run entry `entry` starts, when it's there, a Trayward by its name, and not `mine`.
+fn other_copy(entry: &str, mine: &std::path::Path) -> Option<std::path::PathBuf> {
+    let exe = run_entry_exe(entry)?;
+    let named = exe.file_name()?.to_string_lossy().to_lowercase();
+    // Links and short names followed, so the same file isn't taken for another.
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let other = named.starts_with("trayward") && named.ends_with(".exe") && exe.is_file() && real(&exe) != real(mine);
+    other.then_some(exe)
+}
+
 /// The exe a Run entry starts: the quoted path, or the text up to its first space.
 fn run_entry_exe(entry: &str) -> Option<std::path::PathBuf> {
     let entry = entry.trim();
@@ -1087,6 +1107,24 @@ mod tests {
         assert_eq!(exe(r#""C:\a.exe" --flag"#).as_deref(), Some(r"C:\a.exe"));
         assert_eq!(exe(r"C:\a.exe --flag").as_deref(), Some(r"C:\a.exe"));
         assert_eq!(exe("  "), None);
+    }
+
+    #[test]
+    fn finds_the_copy_that_starts_with_windows() {
+        let dir = std::env::temp_dir().join(format!("trayward-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, "x").unwrap();
+            path
+        };
+        let (mine, other, foreign) = (file("mine.exe"), file("Trayward.exe"), file("other.exe"));
+        let found = |exe: &std::path::Path, mine: &std::path::Path| other_copy(&format!("\"{}\"", exe.display()), mine);
+        assert_eq!(found(&other, &mine), Some(other.clone()));
+        assert_eq!(found(&dir.join("trayward.exe"), &other), None, "the same file, written otherwise");
+        assert_eq!((found(&foreign, &mine), found(&dir.join("trayward-gone.exe"), &mine)), (None, None));
+        assert_eq!(other_copy(" ", &mine), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
