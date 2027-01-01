@@ -374,7 +374,7 @@ impl Stats {
             "task_started" => self.codex.turn = true,
             "task_complete" | "turn_aborted" => self.codex.turn = false,
             "user_message" => self.codex_prompt(v, p["message"].as_str().unwrap_or_default()),
-            "patch_apply_end" => self.codex_patch(v, p),
+            "patch_apply_end" => patch_steps(p).into_iter().for_each(|step| self.codex_step(v, step)),
             "mcp_tool_call_end" => {
                 let call = &p["invocation"];
                 let tool = mcp_name(&call["server"], &call["tool"]);
@@ -395,75 +395,18 @@ impl Stats {
         if item["id"].as_str().is_some_and(|id| !self.counted.insert(once_key(b'c', id))) {
             return;
         }
-        let text = |k: &str| item[k].as_str().unwrap_or_default().to_string();
-        match item["type"].as_str().unwrap_or_default() {
-            "UserMessage" => {
-                let said = item["content"].as_array().and_then(|c| c.iter().find_map(|c| c["text"].as_str()));
-                self.codex_prompt(v, said.unwrap_or_default());
-            }
-            "CommandExecution" => {
-                let error = match item["status"].as_str() {
-                    Some("declined") => Some(DECLINED.to_string()),
-                    Some("failed") => {
-                        let code = item["exit_code"].as_i64().map_or(String::new(), |c| format!("Exit code {c}\n"));
-                        Some(format!("{code}{}", start_of(item["aggregated_output"].as_str().unwrap_or_default())))
-                    }
-                    _ => None,
-                };
-                self.codex_push(v, SHELL.into(), script(&item["command"]), None, error);
-            }
-            "FileChange" => self.codex_patch(v, item),
-            "McpToolCall" => {
-                let failed = item["status"] == "failed";
-                let error = failed.then(|| item["error"]["message"].as_str().unwrap_or("failed").to_string());
-                let tool = mcp_name(&item["server"], &item["tool"]);
-                self.codex_push(v, tool, first_text(&item["arguments"]), None, error);
-            }
-            "DynamicToolCall" => {
-                let failed = item["success"] == false;
-                let error = failed.then(|| item["error"].as_str().unwrap_or("failed").to_string());
-                self.codex_push(v, text("tool"), first_text(&item["arguments"]), None, error);
-            }
-            "CollabAgentToolCall" if item["tool"] == "spawn_agent" => {
-                self.codex_push(v, "Agent".into(), text("prompt"), None, None);
-            }
-            "WebSearch" => self.codex_push(v, WEB_SEARCH.into(), text("query"), None, None),
-            // A tool of an extension, by its kind: `web.search`, `clock.sleep`.
-            "Extension" => match item["kind"].as_str() {
-                Some("web.search") => self.codex_push(v, WEB_SEARCH.into(), text("query"), None, None),
-                Some(kind) => self.codex_push(v, kind.replace('.', "_"), String::new(), None, None),
-                None => {}
-            },
-            "ImageView" => {
-                let path = local(&text("path"));
-                self.codex_push(v, "view_image".into(), path.clone(), Some(path), None);
-            }
-            _ => {}
+        if item["type"] == "UserMessage" {
+            let said = item["content"].as_array().and_then(|c| c.iter().find_map(|c| c["text"].as_str()));
+            self.codex_prompt(v, said.unwrap_or_default());
         }
+        steps_of(item).into_iter().for_each(|step| self.codex_step(v, step));
     }
 
-    /// A change of files, one call for each.
-    fn codex_patch(&mut self, v: &Value, patch: &Value) {
-        let error = match patch["status"].as_str() {
-            Some("declined") => Some(DECLINED.to_string()),
-            Some("failed") => Some(start_of(patch["stderr"].as_str().unwrap_or("failed")).to_string()),
-            _ if patch["success"] == false => Some(start_of(patch["stderr"].as_str().unwrap_or("failed")).to_string()),
-            _ => None,
-        };
-        for (path, change) in patch["changes"].as_object().into_iter().flatten() {
-            // `{"type": "add", …}`, before that `{"add": {…}}`.
-            let kind = change["type"].as_str().or(change.as_object().and_then(|c| c.keys().next().map(String::as_str)));
-            let of = |k: &str| change[k].as_str().or(kind.and_then(|n| change[n][k].as_str())).unwrap_or_default();
-            let (added, removed) = match kind {
-                Some("add") => (of("content").lines().count(), 0),
-                Some("delete") => (0, of("content").lines().count()),
-                _ => changed(of("unified_diff")),
-            };
-            let path = local(path);
-            self.codex_push(v, PATCH.into(), path.clone(), Some(path), error.clone());
-            if let Some(call) = self.calls.last_mut() {
-                (call.added, call.removed) = (added as u32, removed as u32);
-            }
+    fn codex_step(&mut self, v: &Value, step: Step) {
+        let error = step.error();
+        self.codex_push(v, step.tool, step.about, step.path, error);
+        if let Some(call) = self.calls.last_mut() {
+            (call.added, call.removed) = step.lines;
         }
     }
 
@@ -502,6 +445,118 @@ impl Stats {
         let error = error.map(|e| crate::stats::error_text(&e));
         self.calls.push(Call { at, tool, detail, path, added: 0, removed: 0, error });
     }
+}
+
+/// What one step ran, as the statistics count it and the live view shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Step {
+    pub tool: String,
+    /// What it's about: the command, the file, the query.
+    pub about: String,
+    path: Option<String>,
+    /// Lines added and removed.
+    lines: (u32, u32),
+    pub declined: bool,
+    pub failed: bool,
+    exit_code: Option<i64>,
+    /// What came of it, or why it failed.
+    pub text: String,
+}
+
+impl Step {
+    fn of(tool: &str, about: String) -> Step {
+        Step { tool: tool.to_string(), about, ..Step::default() }
+    }
+
+    /// The same, failed for `why` if it did.
+    fn failing(self, failed: bool, why: &Value) -> Step {
+        let text = if failed { why.as_str().unwrap_or("failed").to_string() } else { String::new() };
+        Step { failed, text, ..self }
+    }
+
+    /// Why it didn't go well.
+    fn error(&self) -> Option<String> {
+        let code = self.exit_code.map_or(String::new(), |c| format!("Exit code {c}\n"));
+        match (self.declined, self.failed) {
+            (true, _) => Some(DECLINED.to_string()),
+            (_, true) => Some(format!("{code}{}", self.text)),
+            _ => None,
+        }
+    }
+}
+
+/// The tools a finished item ran; none for a prompt, a reply and what isn't understood.
+pub(crate) fn steps_of(item: &Value) -> Vec<Step> {
+    let text = |k: &str| item[k].as_str().unwrap_or_default().to_string();
+    let step = match item["type"].as_str().unwrap_or_default() {
+        "CommandExecution" => Step {
+            declined: item["status"] == "declined",
+            failed: item["status"] == "failed",
+            exit_code: item["exit_code"].as_i64(),
+            text: start_of(item["aggregated_output"].as_str().unwrap_or_default()).to_string(),
+            ..Step::of(SHELL, script(&item["command"]))
+        },
+        "FileChange" => return patch_steps(item),
+        "McpToolCall" => {
+            let step = Step::of(&mcp_name(&item["server"], &item["tool"]), first_text(&item["arguments"]));
+            match item["status"] == "failed" {
+                true => step.failing(true, &item["error"]["message"]),
+                false => Step { text: texts(&item["result"]["content"]), ..step },
+            }
+        }
+        "DynamicToolCall" => {
+            Step::of(&text("tool"), first_text(&item["arguments"])).failing(item["success"] == false, &item["error"])
+        }
+        "CollabAgentToolCall" if item["tool"] == "spawn_agent" => Step::of("Agent", text("prompt")),
+        "WebSearch" => Step::of(WEB_SEARCH, text("query")),
+        // A tool of an extension, by its kind: `web.search`, `clock.sleep`.
+        "Extension" => match item["kind"].as_str() {
+            Some("web.search") => Step::of(WEB_SEARCH, text("query")),
+            Some(kind) => Step::of(&kind.replace('.', "_"), String::new()),
+            None => return Vec::new(),
+        },
+        "ImageView" => {
+            let path = local(&text("path"));
+            Step { path: Some(path.clone()), ..Step::of("view_image", path) }
+        }
+        _ => return Vec::new(),
+    };
+    vec![step]
+}
+
+/// A change of files, one step for each.
+fn patch_steps(patch: &Value) -> Vec<Step> {
+    let declined = patch["status"] == "declined";
+    let failed = !declined && (patch["status"] == "failed" || patch["success"] == false);
+    let why = if failed { start_of(patch["stderr"].as_str().unwrap_or("failed")) } else { "" };
+    let changes = patch["changes"].as_object().into_iter().flatten();
+    changes
+        .map(|(path, change)| {
+            // `{"type": "add", …}`, before that `{"add": {…}}`.
+            let kind = change["type"].as_str().or(change.as_object().and_then(|c| c.keys().next().map(String::as_str)));
+            let of = |k: &str| change[k].as_str().or(kind.and_then(|n| change[n][k].as_str())).unwrap_or_default();
+            let (added, removed) = match kind {
+                Some("add") => (of("content").lines().count(), 0),
+                Some("delete") => (0, of("content").lines().count()),
+                _ => changed(of("unified_diff")),
+            };
+            let path = local(path);
+            Step {
+                path: Some(path.clone()),
+                lines: (added as u32, removed as u32),
+                declined,
+                failed,
+                text: why.to_string(),
+                ..Step::of(PATCH, path)
+            }
+        })
+        .collect()
+}
+
+/// The texts of a prompt's, a reply's or a result's content, joined.
+pub(crate) fn texts(content: &Value) -> String {
+    let parts = content.as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    parts.map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// A command as it was meant: what a shell was given to run, without the shell.

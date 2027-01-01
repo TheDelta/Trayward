@@ -6,19 +6,13 @@
 
 use super::{Done, Feed, SUMMARY_MAX, TEXT_MAX, What, clip, result_lines};
 use crate::codex_stats::{
-    DECLINED, PATCH, SHELL, WEB_SEARCH, exit_code, first_text, has_kind, local, mcp_name, output_text, script, start_of,
+    DECLINED, PATCH, SHELL, Step, exit_code, first_text, has_kind, output_text, script, steps_of, texts,
 };
 use crate::transcripts::once_key;
 use serde_json::Value;
 
 /// Calls that only wait for another one.
 const WAITS: [&str; 3] = ["wait", "sleep", "write_stdin"];
-
-/// The texts of a prompt's or a reply's content, joined.
-fn texts(content: &Value) -> String {
-    let parts = content.as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
-    parts.map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
-}
 
 /// The files a patch as the model writes it changes.
 fn patched(patch: &str) -> String {
@@ -121,75 +115,53 @@ impl Feed {
 
     /// A step that's done, as [`crate::stats::Stats`] counts it.
     fn codex_item(&mut self, item: &Value, at: Option<i64>) {
-        if item["id"].as_str().is_some_and(|id| !self.seen.insert(once_key(b'i', id))) {
+        let id = item["id"].as_str();
+        if id.is_some_and(|id| !self.seen.insert(once_key(b'i', id))) {
             return;
         }
-        let text = |k: &str| item[k].as_str().unwrap_or_default().to_string();
-        let ok = || (false, String::new());
-        let failed = |why: &Value| (true, why.as_str().unwrap_or("failed").to_string());
-        let status = item["status"].as_str().unwrap_or_default();
-        let declined = status == "declined";
+        let said = || texts(&item["content"]);
         match item["type"].as_str().unwrap_or_default() {
+            // A picture alone has no text, but it is a prompt.
             "UserMessage" => {
-                let said = texts(&item["content"]);
-                // A picture alone has no text, but it is a prompt.
+                let said = said();
                 self.codex_said(Some(if said.is_empty() { "…" } else { &said }), at, What::Prompt);
             }
-            "AgentMessage" => self.codex_said(Some(&texts(&item["content"])), at, What::Reply),
-            "CommandExecution" => {
-                let output = item["aggregated_output"].as_str().unwrap_or_default();
-                let said = if declined { DECLINED } else { start_of(output) };
-                let done = (declined || status == "failed", said.to_string());
-                self.codex_step(at, SHELL, &script(&item["command"]), done);
-            }
-            "FileChange" => {
-                for path in item["changes"].as_object().into_iter().flat_map(|c| c.keys()) {
-                    let done = match status {
-                        "declined" => (true, DECLINED.to_string()),
-                        "failed" => failed(&item["stderr"]),
-                        _ => ok(),
-                    };
-                    self.codex_step(at, PATCH, &local(path), done);
+            "AgentMessage" => self.codex_said(Some(&said()), at, What::Reply),
+            _ => {
+                let mut steps = steps_of(item).into_iter().filter(|s| !s.tool.is_empty());
+                if let Some(step) = steps.next() {
+                    let call = self.waiting_for(id);
+                    self.codex_step(at, step, call);
                 }
+                steps.for_each(|step| self.codex_step(at, step, None));
             }
-            "McpToolCall" => {
-                let done = match status {
-                    "failed" => failed(&item["error"]["message"]),
-                    _ => (false, texts(&item["result"]["content"])),
-                };
-                self.codex_step(at, &mcp_name(&item["server"], &item["tool"]), &first_text(&item["arguments"]), done);
-            }
-            "DynamicToolCall" => {
-                let done = if item["success"] == false { failed(&item["error"]) } else { ok() };
-                self.codex_step(at, &text("tool"), &first_text(&item["arguments"]), done);
-            }
-            "CollabAgentToolCall" if item["tool"] == "spawn_agent" => {
-                self.codex_step(at, "Agent", &text("prompt"), ok());
-            }
-            "WebSearch" => self.codex_step(at, WEB_SEARCH, &text("query"), ok()),
-            "Extension" => match item["kind"].as_str() {
-                Some("web.search") => self.codex_step(at, WEB_SEARCH, &text("query"), ok()),
-                Some(kind) => self.codex_step(at, &kind.replace('.', "_"), "", ok()),
-                None => {}
-            },
-            "ImageView" => self.codex_step(at, "view_image", &local(&text("path")), ok()),
-            _ => {}
         }
     }
 
-    /// A tool's step with what came of it: in the place of the call that ran it, if that still
-    /// waits, else an entry of its own.
-    fn codex_step(&mut self, at: Option<i64>, tool: &str, about: &str, (error, text): (bool, String)) {
-        if tool.is_empty() {
-            return;
+    /// The entry of the call that ran the step `id`, taken from the waiting ones: the call of that
+    /// id, or the oldest that runs other tools (a script), whose steps have ids of their own.
+    /// Another command that runs at the same time keeps its entry.
+    fn waiting_for(&mut self, id: Option<&str>) -> Option<u64> {
+        if let Some(seq) = id.and_then(|id| self.calls.remove(id)) {
+            return Some(seq);
         }
-        let what = codex_entry(tool, about, Some(Done { error, text: result_lines(&text) }));
-        let first = self.calls.iter().min_by_key(|(_, seq)| **seq).map(|(id, seq)| (id.clone(), *seq));
-        match first {
-            Some((id, seq)) => {
-                self.calls.remove(&id);
-                self.codex_put(seq, |old| *old = what);
-            }
+        let command = |seq: u64| {
+            let entry = self.entries.iter().rev().find(|e| e.seq == seq);
+            entry.is_some_and(|e| matches!(&e.what, What::Call { tool, .. } if tool == SHELL))
+        };
+        let oldest = self.calls.iter().filter(|(_, seq)| !command(**seq)).min_by_key(|(_, seq)| **seq);
+        let id = oldest.map(|(id, _)| id.clone())?;
+        self.calls.remove(&id)
+    }
+
+    /// A tool's step with what came of it: in the place of the `call` that ran it, else an entry of
+    /// its own.
+    fn codex_step(&mut self, at: Option<i64>, step: Step, call: Option<u64>) {
+        let text = if step.declined { DECLINED } else { &step.text };
+        let done = Done { error: step.declined || step.failed, text: result_lines(text) };
+        let what = codex_entry(&step.tool, &step.about, Some(done));
+        match call {
+            Some(seq) => self.codex_put(seq, |old| *old = what),
             None => {
                 self.push(at, what);
             }
@@ -310,6 +282,26 @@ mod tests {
         let wait = json!({"type": "function_call", "name": "wait", "call_id": "w", "arguments": "{}"});
         lines.extend([line("response_item", wait), out("w", "x"), run("c2", "1 + 1"), out("c2", "2")]);
         assert_eq!(feed(&lines), [ran.clone(), ran, call("exec", "1 + 1", Some((false, "2")))]);
+    }
+
+    /// Commands that run at the same time each keep their row, whichever is through first.
+    #[test]
+    fn parallel_calls_keep_their_rows() {
+        let run = |id: &str, command: &str| {
+            let arguments = json!({"cmd": command}).to_string();
+            let call = json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": arguments});
+            line("response_item", call)
+        };
+        let step = |id: &str, command: &str| {
+            item(json!({"type": "CommandExecution", "id": id, "command": command, "status": "completed"}))
+        };
+        let changes = json!({"type": "FileChange", "id": "p", "status": "completed", "changes": {"/a": {}, "/b": {}}});
+        let mut lines = vec![run("1", "slow"), run("2", "fast"), step("2", "fast"), item(changes)];
+        let done = |tool: &str, about: &str| call(tool, about, Some((false, "")));
+        let rest = [done("shell", "fast"), done("apply_patch", "/a"), done("apply_patch", "/b")];
+        assert_eq!(feed(&lines), [&[call("shell", "slow", None)][..], &rest].concat());
+        lines.push(step("1", "slow"));
+        assert_eq!(feed(&lines), [&[done("shell", "slow")][..], &rest].concat());
     }
 
     #[test]
