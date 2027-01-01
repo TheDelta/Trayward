@@ -86,12 +86,13 @@ both Claude Code and Codex switched on, you pick whose: **Claude**, **Codex** or
 ### Welcome
 
 **Show** opens the Welcome page again: what Trayward greets you with on its first start. It says
-in a few lines what Trayward does and which AI coding agents it found on your PC, and has the
-settings worth a look on day one: **Start with Windows**, **Claude Code hooks** (where Claude Code is
-used), **Bubble**, **Volume** and **Language**. They're the same settings as on their own pages,
+in a few lines what Trayward does and which AI coding agents it found on your PC, and has a switch
+for each of them (**Claude Code**, **Codex**, **Copilot**), with **Claude Code hooks** and **Codex
+hooks** beside it where that agent is used and switched on. Below are the other settings worth a look
+on day one: **Start with Windows**, **Bubble**, **Volume** and **Language**. They're the same settings as on their own pages,
 and nothing on the Welcome page is switched on unless you click it. **Get started** closes the
 window, **All settings** goes on to the General page. It shows on its own once: on the first start,
-and after an update from a Trayward that didn't have it yet. `trayward.exe --welcome` opens it on
+and after an update that brought something new to it (last: the agents' switches). `trayward.exe --welcome` opens it on
 start whenever you like (with `--demo` too: `npm run demo -- --welcome`).
 
 ## Taskbar page

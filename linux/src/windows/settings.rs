@@ -90,7 +90,7 @@ impl Settings {
         self.show_switches();
     }
 
-    fn show_switches(&self) {
+    pub(super) fn show_switches(&self) {
         let p = self.get();
         for show in self.switches.borrow().iter() {
             show(&p);
@@ -600,13 +600,8 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
         .title(t("Agents"))
         .description(t("Read from their own files, without signing in."))
         .build();
-    agents.add(&s.agent(
-        "Claude Code",
-        t("Anthropic's Claude Code: its limits and sessions"),
-        |p| p.claude,
-        |p, v| p.claude = v,
-    ));
-    let codex = s.agent("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v);
+    agents.add(&claude_code(s));
+    let codex = codex(s);
     agents.add(&codex);
     let ask = s.switch(
         t("Current Codex limits"),
@@ -619,7 +614,7 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
     let hooks = codex_hooks(s);
     codex.bind_property("active", &hooks, "visible").sync_create().build();
     agents.add(&hooks);
-    let copilot = s.agent("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v);
+    let copilot = copilot(s);
     agents.add(&copilot);
     let limit = s.switch(
         t("Copilot's monthly limit"),
@@ -706,6 +701,21 @@ fn gpg_timer(s: &Settings) -> adw::SwitchRow {
     row
 }
 
+/// Claude Code's switch.
+pub(super) fn claude_code(s: &Settings) -> adw::SwitchRow {
+    s.agent("Claude Code", t("Anthropic's Claude Code: its limits and sessions"), |p| p.claude, |p, v| p.claude = v)
+}
+
+/// Codex's switch.
+pub(super) fn codex(s: &Settings) -> adw::SwitchRow {
+    s.agent("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v)
+}
+
+/// Copilot's switch.
+pub(super) fn copilot(s: &Settings) -> adw::SwitchRow {
+    s.agent("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v)
+}
+
 /// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
 pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
     outside_switch(
@@ -722,7 +732,7 @@ pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
 }
 
 /// Codex hooks: Trayward's hooks in Codex's hooks file, added or removed.
-fn codex_hooks(s: &Settings) -> adw::SwitchRow {
+pub(super) fn codex_hooks(s: &Settings) -> adw::SwitchRow {
     fn home() -> Result<std::path::PathBuf, String> {
         trayward_core::codex::home().ok_or_else(|| t("Codex isn't used on this PC yet").to_string())
     }

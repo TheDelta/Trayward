@@ -419,10 +419,10 @@ extension, GNOME's own notification comes instead.
 
 ### The Welcome window
 
-On its first start, and once after an update from a Trayward without it, Trayward opens its Welcome
-window, as on Windows: what it does, which AI coding agents it found on your PC, and the settings
-worth a look on day one: **Start at login**, **Claude Code hooks** (where Claude Code is used),
-**Notifications**, **Sounds** and **Language**. They're the same settings as on the General page, and
+On its first start, and once after an update that brought something new to it, Trayward opens its Welcome
+window, as on Windows: what it does, which AI coding agents it found on your PC, a switch for
+each of them (with its **hooks** where it's used and switched on), and the settings
+worth a look on day one: **Start at login**, **Notifications**, **Sounds** and **Language**. They're the same settings as on the General page, and
 nothing is switched on unless you click it. **Get started** closes the window, **All settings** goes
 on to the settings. **Show** under Welcome on the General page opens it again, and so does
 `trayward --welcome` on start (with `--demo` too). It needs `trayward-gtk`, as every window does.

@@ -681,12 +681,7 @@ pub(super) fn render_at<'a>(
             l.note(y, note)?;
         }
         page::PROVIDERS => {
-            let desc = if m.claude_found || !p.claude {
-                "Anthropic's Claude Code: its limits and sessions"
-            } else {
-                "Not used on this PC yet (no ~/.claude)"
-            };
-            y += l.toggle_card_h(y, CARD_H, "Claude Code", desc, p.claude, Action::Claude)?;
+            y += claude_card(&mut l, y, CARD_H, m)?;
             if p.claude {
                 let desc = if m.fable_found {
                     "Its own share of the weekly limit, under Weekly"
@@ -695,12 +690,7 @@ pub(super) fn render_at<'a>(
                 };
                 y += l.toggle_card_h(y, CARD_H, "Fable limit", desc, p.fable, Action::Fable)?;
             }
-            let desc = if m.codex_found {
-                "OpenAI's Codex CLI: its limits and sessions"
-            } else {
-                "OpenAI's Codex CLI: not used on this PC yet (no ~/.codex)"
-            };
-            y += l.toggle_card_h(y, CARD_H, "Codex", desc, p.codex, Action::Codex)?;
+            y += codex_card(&mut l, y, CARD_H, m)?;
             if p.codex {
                 let desc = match &m.codex_error {
                     Some(why) if p.codex_ask => {
@@ -722,21 +712,7 @@ pub(super) fn render_at<'a>(
                 ];
                 y += l.choice_card_h(y, CARD_H, "In the taskbar", "Whose limits the widget shows", &options)?;
             }
-            let (sessions, limit) = (p.copilot, p.copilot && p.copilot_limit);
-            let options = [
-                ("Off".to_string(), Action::Copilot(false, false), !sessions),
-                ("Sessions".to_string(), Action::Copilot(true, false), sessions && !limit),
-                ("With limit".to_string(), Action::Copilot(true, true), limit),
-            ];
-            let desc = match &m.copilot_error {
-                Some(why) if limit => {
-                    l.desc_style = Some(DescStyle { color: pal.crit, spin: None });
-                    why.as_str()
-                }
-                _ if m.copilot_found => "Its agent's sessions; the limit through gh",
-                _ => "Not used on this PC yet (no ~/.copilot)",
-            };
-            y += l.choice_card_h(y, CARD_H, "Copilot", desc, &options)?;
+            y += copilot_card(&mut l, y, CARD_H, m)?;
             l.note(y, t("Codex and Copilot are read from their own files, without signing in. Copilot's limit and merge requests are asked through gh and glab."))?;
         }
         page::EXTENSIONS => {
@@ -921,17 +897,68 @@ pub(super) fn hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f3
             l.desc_style = Some(DescStyle { color: warn, spin: None });
             "Can't arrive: Trayward runs as administrator"
         }
+        _ if narrow(l) => "Says at once when it needs you",
         _ => "Instant feedback: session changes, agent counts",
     };
     l.toggle_card_h(y, h, "Claude Code hooks", desc, m.tracking == tracking::State::On, Action::Hooks)
 }
 
-/// The Codex hooks card (Providers), `h` high: the hooks, and what they still need.
-fn codex_hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+/// Whether the cards are half the page wide (Welcome, beside each other): shorter descriptions.
+fn narrow(l: &Layout) -> bool {
+    l.column.is_some_and(|(_, w)| w < WIDTH / 2.0)
+}
+
+/// Claude Code's card (Providers, Welcome), `h` high: its switch.
+pub(super) fn claude_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    let desc = if narrow(l) {
+        "Its limits and sessions"
+    } else if m.claude_found || !m.prefs.claude {
+        "Anthropic's Claude Code: its limits and sessions"
+    } else {
+        "Not used on this PC yet (no ~/.claude)"
+    };
+    l.toggle_card_h(y, h, "Claude Code", desc, m.prefs.claude, Action::Claude)
+}
+
+/// Codex's card (Providers, Welcome), `h` high: its switch.
+pub(super) fn codex_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    let desc = if narrow(l) {
+        "Its limits and sessions"
+    } else if m.codex_found {
+        "OpenAI's Codex CLI: its limits and sessions"
+    } else {
+        "OpenAI's Codex CLI: not used on this PC yet (no ~/.codex)"
+    };
+    l.toggle_card_h(y, h, "Codex", desc, m.prefs.codex, Action::Codex)
+}
+
+/// Copilot's card (Providers, Welcome), `h` high: off, its sessions, or its limit too.
+pub(super) fn copilot_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
+    let (sessions, limit) = (m.prefs.copilot, m.prefs.copilot && m.prefs.copilot_limit);
+    let options = [
+        ("Off".to_string(), Action::Copilot(false, false), !sessions),
+        ("Sessions".to_string(), Action::Copilot(true, false), sessions && !limit),
+        ("With limit".to_string(), Action::Copilot(true, true), limit),
+    ];
+    let desc = match &m.copilot_error {
+        Some(why) if limit => {
+            l.desc_style = Some(DescStyle { color: l.pal.crit, spin: None });
+            why.as_str()
+        }
+        _ if m.copilot_found => "Its agent's sessions; the limit through gh",
+        _ => "Not used on this PC yet (no ~/.copilot)",
+    };
+    l.choice_card_h(y, h, "Copilot", desc, &options)
+}
+
+/// The Codex hooks card (Providers, Welcome), `h` high: the hooks, and what they still need.
+pub(super) fn codex_hooks_card(l: &mut Layout, y: f32, h: f32, m: &Model) -> Result<f32> {
     let desc = match m.codex_hooks {
         Hooks { state: tracking::State::Outdated, .. } => Err("Needs repair: switch on to fix"),
         Hooks { state: tracking::State::On, .. } if m.elevated => Err("Can't arrive: Trayward runs as administrator"),
+        Hooks { state: tracking::State::On, trusted: false } if narrow(l) => Err("Now enter /hooks in Codex"),
         Hooks { state: tracking::State::On, trusted: false } => Err("Enter /hooks in Codex and trust them"),
+        _ if narrow(l) => Ok("Says when it needs your approval"),
         _ => Ok("Instant feedback, and when it needs your approval"),
     };
     if desc.is_err() {
