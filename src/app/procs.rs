@@ -19,6 +19,7 @@ use crate::hits::Step;
 use crate::hook::{self, HookMessage};
 use crate::live_window::{self, LiveWindow};
 use crate::pair_window::{self, PairWindow};
+use crate::provider::Provider;
 use crate::settings_window::{self, SettingsWindow};
 use crate::stats_window::{self, StatsWindow};
 use crate::widget::{self, Widgets};
@@ -244,6 +245,7 @@ pub fn run() {
         let extensions_poke = Arc::new(AtomicBool::new(false));
         let ci_addon_on = Arc::new(AtomicBool::new(prefs.own_extensions && prefs.ci_addon));
         copilot::set_on(prefs.copilot);
+        crate::stats::set_claude_on(prefs.claude);
         trayward_core::codex_stats::set_on(prefs.codex);
         let copilot_quota_on = Arc::new(AtomicBool::new(prefs.copilot && prefs.copilot_limit));
         let copilot_poke = Arc::new(AtomicBool::new(false));
@@ -299,6 +301,8 @@ pub fn run() {
             summary_week: saved.summary_week,
             weeks: saved.weeks,
             limit_weeks: saved.limit_weeks,
+            codex_limits: saved.codex_limits,
+            settings_agent: Provider::Claude,
             week_bubble: None,
             week_pending: None,
             push_status: None,
@@ -327,6 +331,7 @@ pub fn run() {
             },
             update_failed: came_back.or(saved.update_failed),
             free_held: Default::default(),
+            codex_free_held: Default::default(),
             codex: codex::Snapshot::default(),
             codex_on: codex_on.clone(),
             codex_ask: codex_ask.clone(),
@@ -1244,6 +1249,24 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             if let Some(Some(action)) = with(|a| a.settings.release(x, y)) {
                 settings_click(hwnd, action);
             }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            dispatch(Event::SettingsWheel((wp.0 >> 16) as u16 as i16));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == settings_window::SCROLL_TIMER => {
+            dispatch(Event::SettingsTick);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if key_in(wp, &[VK_PRIOR, VK_NEXT, VK_HOME, VK_END]) => {
+            let page = settings_window::SettingsWindow::page_height();
+            dispatch(Event::SettingsScroll(match VIRTUAL_KEY(wp.0 as u16) {
+                VK_PRIOR => -page,
+                VK_NEXT => page,
+                VK_HOME => -1e6,
+                _ => 1e6,
+            }));
             LRESULT(0)
         }
         WM_KEYDOWN if key_in(wp, &[VK_TAB, VK_UP, VK_DOWN]) => {

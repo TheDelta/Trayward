@@ -1,9 +1,10 @@
 //! The weeks page: every week from Monday to Sunday, or the weekly limit's weeks
 //! from reset to reset.
 
-use crate::alerts::Week;
+use crate::alerts::{AgentWeek, Week};
 use crate::forecast;
 use crate::i18n::{f, t};
+use crate::provider::Provider;
 use crate::stats;
 use crate::timefmt;
 use crate::transcripts::tokens;
@@ -11,7 +12,7 @@ use windows::core::Result;
 
 use super::lists::{indices, sort_items};
 use super::ui::{Ui, duration, header, num, plural};
-use super::{Action, DOWNLOAD, LimitSort, Order, View, W, WeekSort, X0, memo};
+use super::{Action, AgentLimits, DOWNLOAD, LimitSort, MARK_W, Order, View, W, WeekSort, X0, memo};
 use trayward_core::lists;
 use trayward_core::lists::Order as _;
 
@@ -19,11 +20,12 @@ use trayward_core::lists::Order as _;
 /// is counted as far as it is; weeks that are over show as they were saved.
 pub(super) fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
     let by_reset = v.order.weeks_by_reset;
+    let weeks: usize = v.m.limits.iter().map(|l| l.weeks.len()).sum();
     let subtitle = if by_reset {
         f(
             "{0} · {1}",
             &[
-                &plural(v.m.limit_weeks.len() as u64, "{0} week", "{0} weeks"),
+                &plural(weeks as u64, "{0} week", "{0} weeks"),
                 &t("from reset to reset: the weekly limit's use, day by day"),
             ],
         )
@@ -60,30 +62,31 @@ pub(super) fn weeks_page(ui: &Ui, v: &View, l: &[Week], y: f32) -> Result<f32> {
 }
 
 /// The limit's weeks, from reset to reset: what each used, its busiest day, how
-/// many of its days went over their budgets, and its days as segments.
+/// many of its days went over their budgets, and its days as segments. Every agent's in one
+/// list, each with its agent's sign.
 fn limit_weeks_list(ui: &Ui, v: &View, mut y: f32) -> Result<f32> {
-    let l = &v.m.limit_weeks;
     let o = v.order;
     let sorts = sort_items(LimitSort::ORDERS, o.limits, o.limits_desc, LimitSort::label, Action::SortLimits);
     y = ui.sort_row(y, t("Sort by"), &sorts)?;
-    if l.is_empty() {
+    let rows = limit_rows(&v.m.limits, &o);
+    if rows.is_empty() {
         let note = ui.text(t("No weekly limit data yet."), 12.0, false, None)?;
         if let Some(c) = ui.c {
             c.text(&note, X0 + 10.0, y + 8.0, ui.pal.text_dim);
         }
         return Ok(y + 8.0 + note.height);
     }
-    for w in limit_rows(l, &o) {
-        limit_week_row(ui, (X0, y, W), w, v.m.now, o.limits)?;
+    for (who, w) in rows {
+        limit_week_row(ui, (X0, y, W), (who, w), v.m.now, o.limits)?;
         y += 50.0;
     }
     Ok(y)
 }
 
 /// The limit's weeks in the order the list shows them (and the CSV has them).
-pub(super) fn limit_rows<'a>(l: &'a [forecast::LimitWeek], order: &Order) -> Vec<&'a forecast::LimitWeek> {
-    let mut rows: Vec<&forecast::LimitWeek> = l.iter().collect();
-    lists::sort_limit_weeks(&mut rows, order.limits, order.limits_desc);
+pub(super) fn limit_rows<'a>(l: &'a [AgentLimits], order: &Order) -> Vec<(Provider, &'a forecast::LimitWeek)> {
+    let mut rows: Vec<_> = l.iter().flat_map(|l| l.weeks.iter().map(|w| (l.who, w))).collect();
+    lists::sort_agents_limit_weeks(&mut rows, order.limits, order.limits_desc);
     rows
 }
 
@@ -93,7 +96,7 @@ pub(super) fn limit_rows<'a>(l: &'a [forecast::LimitWeek], order: &Order) -> Vec
 fn limit_week_row(
     ui: &Ui,
     (x, y, w): (f32, f32, f32),
-    week: &forecast::LimitWeek,
+    (who, week): (Provider, &forecast::LimitWeek),
     now: i64,
     sort: LimitSort,
 ) -> Result<()> {
@@ -115,10 +118,11 @@ fn limit_week_row(
         (LimitSort::Busiest, t("busiest day"), lists::busiest_day(week)),
         (LimitSort::DaysOver, t("days over"), week.days_over().to_string()),
     ];
-    let title = ui.text(&lists::limit_week_dates(week), 13.0, true, Some(text_w))?;
-    c.text(&title, x + 10.0, y + 7.0, pal.text);
-    let sub = ui.text(&lists::limit_week_note(week, now), 12.0, false, Some(text_w))?;
-    c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
+    let title = ui.text(&lists::limit_week_dates(week), 13.0, true, Some(text_w - MARK_W))?;
+    ui.mark(who, x + 10.0, y + 7.0 + title.height / 2.0)?;
+    c.text(&title, x + 10.0 + MARK_W, y + 7.0, pal.text);
+    let sub = ui.text(&lists::limit_week_note(week, now), 12.0, false, Some(text_w - MARK_W))?;
+    c.text(&sub, x + 10.0 + MARK_W, y + 9.0 + title.height, pal.text_dim);
     // The days: a segment each, its weekday's letter under it; today outlined.
     let seg_y = y + 14.0;
     for (i, d) in week.days.iter().enumerate() {
@@ -164,11 +168,17 @@ fn limit_week_row(
     Ok(())
 }
 
-/// The limit's weeks as CSV, in the list's order (the core's `export::limit_weeks`), and the
-/// file's name, made as every list's is.
-pub(super) fn limit_csv(l: &[forecast::LimitWeek], order: &Order, now: i64) -> (String, String) {
-    let name = trayward_core::export::file_name("limit-weeks", now);
-    (name, trayward_core::export::limit_weeks(&limit_rows(l, order)))
+/// The limits' weeks as CSV, in the list's order (the core's `export`), and the file's name, made as
+/// every list's is. Of several agents, each line says whose it is.
+pub(super) fn limit_csv(l: &[AgentLimits], order: &Order, now: i64) -> (String, String) {
+    use trayward_core::export as csv;
+    let rows = limit_rows(l, order);
+    let text = match l {
+        [_, _, ..] => csv::agents_limit_weeks(&rows),
+        _ => csv::limit_weeks(&rows.iter().map(|(_, w)| *w).collect::<Vec<_>>()),
+    };
+    let list = if matches!(l, [one] if one.who == Provider::Codex) { "codex-limit-weeks" } else { "limit-weeks" };
+    (csv::file_name(list, now), text)
 }
 
 /// The weeks in the order the list shows them (and the CSV has them).
@@ -199,6 +209,7 @@ fn week_row(
     offsets: &dyn Fn(i64) -> i64,
 ) -> Result<()> {
     let h = 48.0;
+    let mouse = ui.zone(x, y, w, h);
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -222,8 +233,37 @@ fn week_row(
     } else {
         ""
     };
-    let sub = ui.text(sub, 12.0, false, Some(text_w))?;
-    c.text(&sub, x + 10.0, y + 9.0 + title.height, pal.text_dim);
+    let sub = ui.text(sub, 12.0, false, None)?;
+    let sub_y = y + 9.0 + title.height;
+    c.text(&sub, x + 10.0, sub_y, pal.text_dim);
+    // Each agent's sign and, of several, the tokens it wrote.
+    let mut ax = x + 10.0 + if sub.width > 0.0 { sub.width + 10.0 } else { 0.0 };
+    let parts: Vec<_> = week.agents.iter().filter_map(|a| Some((a.who()?, a))).collect();
+    for (who, a) in &parts {
+        let wrote = if parts.len() > 1 { tokens(a.tokens) } else { String::new() };
+        let wrote = ui.text(&wrote, 12.0, false, None)?;
+        // (As many as there's room for: pointing at the week tells all of them.)
+        if ax + MARK_W + wrote.width > x + 10.0 + text_w {
+            break;
+        }
+        ax += ui.mark(*who, ax, sub_y + sub.height / 2.0)?;
+        c.text(&wrote, ax, sub_y, pal.text_dim);
+        ax += wrote.width + 10.0;
+    }
+    if mouse.is_some() && !parts.is_empty() {
+        let line = |(who, a): &(Provider, &AgentWeek)| {
+            let prompts = plural(a.prompts.into(), "{0} prompt", "{0} prompts");
+            format!(
+                "{}: {prompts} · {} · {}",
+                who.name(),
+                f("{0} tokens", &[&tokens(a.tokens)]),
+                stats::dollars(a.cost)
+            )
+        };
+        ui.tip(x + 10.0, y + h, t("By agent").to_string(), parts.iter().map(line).collect());
+    } else if let Some(note) = week.mixed(stats::agent_on).filter(|_| mouse.is_some()) {
+        ui.tip(x + 10.0, y + h, note.to_string(), Vec::new());
+    }
     for (i, (by, label, value)) in cols.iter().enumerate() {
         let right = x + w - 10.0 - (cols.len() - 1 - i) as f32 * col_w;
         let vt = ui.text(value, 13.0, true, None)?;

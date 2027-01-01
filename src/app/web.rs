@@ -19,6 +19,7 @@ use super::{
     App, POSTED_LIVE_ANSWERED, POSTED_LIVE_DIALOG, POSTED_WEB_DIALOG, POSTED_WEB_FEED, POSTED_WEB_TYPED, open_url,
 };
 use crate::pair_window::{self, Input};
+use crate::provider::Provider;
 use crate::sessions::Status;
 use crate::terminal::{Place, Press, Typed};
 use crate::web::activity::{self, Entry};
@@ -470,13 +471,13 @@ impl App {
     fn web_status(&self) -> data::Status {
         let at = now_ms();
         let t = at / 1000;
-        let (u, simulated) = self.shown_usage();
+        let (u, simulated) = self.shown_usage(Provider::Claude);
         let mut limits = Vec::new();
-        if !self.claude_absent {
+        if self.prefs.claude && !self.claude_absent {
             limits.push(rows::claude_limits(&u, simulated, self.fetched_at.is_some(), self.plan.clone(), t));
         }
-        let codex = self.codex.limits.filter(|_| self.prefs.codex);
-        limits.extend(codex.map(|c| rows::codex_limits(self.codex.plan.as_deref(), &c, t)));
+        let codex = self.codex_shown();
+        limits.extend(codex.map(|(c, sim)| rows::codex_limits(self.codex.plan.as_deref(), &c, sim, t)));
         limits.extend(self.copilot_shown().map(|q| rows::copilot_limits(q, t)));
         // A phone shows no more than the PC: live views only with the Live view extension on.
         let live = self.prefs.transcripts && self.prefs.live_view;

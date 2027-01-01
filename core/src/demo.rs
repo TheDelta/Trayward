@@ -78,6 +78,10 @@ pub fn usage(now: i64) -> Usage {
     Usage { weekly: Some(weekly), five_hour, fable }
 }
 
+/// What Codex's weekly limit is at, and when it resets.
+const CODEX_USED: f64 = 41.0;
+const CODEX_RESETS_IN: i64 = 4 * DAY + 2 * HOUR;
+
 /// The plans the demo can show (right-click → Demo plan), as the usage service names them.
 pub const PLANS: [&str; 2] = ["Max", "Ultra"];
 static PLAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -91,11 +95,21 @@ pub fn set_plan(i: usize) {
     PLAN.store(i.min(PLANS.len() - 1), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Weekly usage readings: this week so far and the two weeks before.
+/// Claude's weekly usage readings: this week so far and the two weeks before.
 pub fn history(now: i64) -> Vec<Sample> {
-    let reset = now + WEEKLY_RESETS_IN;
+    readings(now, now + WEEKLY_RESETS_IN, [88.0, 71.0, WEEKLY_USED])
+}
+
+/// Codex's, up to what its sessions' files say (`codex`).
+pub fn codex_history(now: i64) -> Vec<Sample> {
+    readings(now, now + CODEX_RESETS_IN, [52.0, 67.0, CODEX_USED])
+}
+
+/// Readings of a weekly limit that resets at `reset`: what the two weeks before it ended at, and
+/// what this one is at (`ends`, the oldest first).
+fn readings(now: i64, reset: i64, [before_last, last, this]: [f64; 3]) -> Vec<Sample> {
     let mut out = Vec::new();
-    for (weeks_ago, end) in [(2, 88.0), (1, 71.0), (0, WEEKLY_USED)] {
+    for (weeks_ago, end) in [(2, before_last), (1, last), (0, this)] {
         let r = reset - weeks_ago * forecast::WEEK;
         let start = r - forecast::WEEK;
         let last = if weeks_ago == 0 { now } else { r - HOUR };
@@ -1044,7 +1058,7 @@ pub fn copilot_quota(now: i64) -> crate::copilot::Quota {
 fn codex(home: &Path, now: i64) {
     let limits = json!({
         "primary": {"used_percent": 18.0, "window_minutes": 300, "resets_at": now + 3 * HOUR + 20 * MINUTE},
-        "secondary": {"used_percent": 41.0, "window_minutes": 10080, "resets_at": now + 4 * DAY + 2 * HOUR},
+        "secondary": {"used_percent": CODEX_USED, "window_minutes": 10080, "resets_at": now + CODEX_RESETS_IN},
         "plan_type": "plus",
     });
     let sessions = [

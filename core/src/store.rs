@@ -30,6 +30,9 @@ pub struct Saved {
     pub weeks: Vec<crate::alerts::Week>,
     /// The weekly limit's windows that are over, with their days, the latest first.
     pub limit_weeks: Vec<crate::forecast::LimitWeek>,
+    /// Codex's weekly limit: its readings and its windows that are over (Claude's are `history` and
+    /// `limit_weeks`, from before there were others).
+    pub codex_limits: crate::limits::Kept,
     /// When the update check last asked GitHub (unix seconds).
     pub update_checked: Option<i64>,
     /// The newer version a bubble already told about.
@@ -67,13 +70,18 @@ pub fn use_dir(dir: &std::path::Path) {
 }
 
 fn path() -> Option<PathBuf> {
+    Some(dir()?.join("state.json"))
+}
+
+/// The folder Trayward keeps its state in: none in a test that didn't set its own.
+pub(crate) fn dir() -> Option<PathBuf> {
     #[cfg(any(test, feature = "testing"))]
     {
-        TEST_DIR.with(|d| d.borrow().as_ref().map(|d| d.join("state.json")))
+        TEST_DIR.with(|d| d.borrow().clone())
     }
     #[cfg(not(any(test, feature = "testing")))]
     {
-        Some(crate::os::data_dir()?.join("state.json"))
+        crate::os::data_dir()
     }
 }
 
@@ -100,6 +108,7 @@ pub fn load() -> Saved {
         return Saved {
             history: crate::demo::history(now),
             plan: Some(crate::demo::plan().into()),
+            codex_limits: crate::limits::Kept { history: crate::demo::codex_history(now), weeks: Vec::new() },
             ..Default::default()
         };
     }
@@ -142,6 +151,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<(Saved, bool)> {
         summary_week: field(&v, "summary_week"),
         weeks: items(&v["weeks"]),
         limit_weeks: items(&v["limit_weeks"]),
+        codex_limits: crate::limits::Kept::readable(&v["codex_limits"]),
         update_checked: field(&v, "update_checked"),
         update_announced: field(&v, "update_announced"),
         update: field(&v, "update"),

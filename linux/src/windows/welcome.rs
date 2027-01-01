@@ -1,6 +1,6 @@
 //! The Welcome window: what Trayward opens on its first start (and again from General →
-//! Welcome), as on Windows: a few words on what Trayward does, which agents it found, and the
-//! settings worth a look on day one. They're the same rows as on the General page
+//! Welcome), as on Windows: a few words on what Trayward does, which agents it found, each
+//! agent's switch and hooks, and the settings worth a look on day one. They're the same rows as on the General page
 //! (`settings.rs` makes both); nothing is switched on here that the user didn't click.
 
 use super::settings::{self, Settings};
@@ -9,6 +9,8 @@ use crate::hooks;
 use crate::i18n::t;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::cell::Cell;
+use std::rc::Rc;
 use trayward_core::demo;
 use trayward_core::status::Tone;
 use trayward_core::welcome::{Agents, agents_line};
@@ -47,17 +49,31 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
     words.add(&says);
     page.add(&words);
 
+    // Each agent's switch, and its hooks: they only mean something where it's used and switched on,
+    // and where the tray can listen for them.
+    let used = Rc::new(Cell::new(Agents::default()));
+    let listens = hooks::socket().is_some();
+    let agents = adw::PreferencesGroup::new();
+    agents.add(&settings::claude_code(&s));
+    let claude_hooks = settings::claude_code_hooks(&s);
+    let of = used.clone();
+    s.visible_while(&claude_hooks, move |p| p.claude && of.get().claude && listens);
+    agents.add(&claude_hooks);
+    agents.add(&settings::codex(&s));
+    let codex_hooks = settings::codex_hooks(&s);
+    let of = used.clone();
+    s.visible_while(&codex_hooks, move |p| p.codex && of.get().codex && listens);
+    agents.add(&codex_hooks);
+    agents.add(&settings::copilot(&s));
+    page.add(&agents);
+
     let first = adw::PreferencesGroup::new();
     first.add(&settings::start_at_login(&s));
-    // Hooks only mean something where Claude Code is used, and where the tray can listen for them.
-    let hooks = settings::claude_code_hooks(&s);
-    hooks.set_visible(false);
-    first.add(&hooks);
     first.add(&settings::notifications(&s));
     first.add(&settings::sounds(&s));
     first.add(&settings::language_choice(&s));
     page.add(&first);
-    look_for_agents(&found, &hooks);
+    look_for_agents(&found, &s, used);
 
     // Done: on to the rest of the settings, or straight to work.
     let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::End).build();
@@ -97,20 +113,21 @@ fn line(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-/// Says in `found` which agents are on this PC, and shows `hooks` where Claude Code is: looked up
-/// on a thread, the folders may be on a slow drive. The demo reads nothing of the user's: its
+/// Says in `found` which agents are on this PC, and keeps them in `used`, for which hooks show:
+/// looked up on a thread, the folders may be on a slow drive. The demo reads nothing of the user's: its
 /// agents are the ones it shows.
-fn look_for_agents(found: &gtk::Label, hooks: &adw::SwitchRow) {
+fn look_for_agents(found: &gtk::Label, s: &Settings, used: Rc<Cell<Agents>>) {
     say(found, None);
-    let (found, hooks) = (found.downgrade(), hooks.downgrade());
+    let (found, s) = (found.downgrade(), s.clone());
     glib::spawn_future_local(async move {
         let agents = match demo::active() {
             true => Agents { claude: true, codex: true, copilot: true },
             false => gio::spawn_blocking(Agents::find).await.unwrap_or_default(),
         };
-        if let (Some(found), Some(hooks)) = (found.upgrade(), hooks.upgrade()) {
+        if let Some(found) = found.upgrade() {
             say(&found, Some(agents));
-            hooks.set_visible(agents.claude && hooks::socket().is_some());
+            used.set(agents);
+            s.show_switches();
         }
     });
 }

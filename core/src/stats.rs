@@ -1249,7 +1249,8 @@ fn agent_runs(path: &Path, now: i64) -> Vec<AgentRun> {
                 let (name, of) = crate::codex_stats::helper_name(p);
                 (description, kind, finished) = (name, Some(of), !stats.codex.turn);
             }
-            let written = std::fs::metadata(p).ok().map(|m| modified(&m)).unwrap_or(0);
+            // (The time of a file Codex keeps open may be an old one.)
+            let written = std::fs::metadata(p).ok().map(|m| modified(&m)).unwrap_or(0).max(stats.last_at.unwrap_or(0));
             let sum = stats.summary(i64::MIN, i64::MAX);
             Some(AgentRun {
                 description: description.unwrap_or_else(|| stats.display_title()),
@@ -1457,9 +1458,36 @@ fn transcripts_in(source: &Source, since: i64) -> Vec<(i64, PathBuf)> {
 /// A session can have copies in several project folders (when its project
 /// moved, Claude Code keeps the old one): only the latest written counts.
 fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
+    transcripts_of(roots, since, claude_on())
+}
+
+/// Whether Claude Code's sessions are counted.
+static CLAUDE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Counts Claude Code's sessions, or (switched off) leaves them and what was kept of them out.
+pub fn set_claude_on(on: bool) {
+    CLAUDE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Claude Code's sessions are counted ([`set_claude_on`]).
+pub fn claude_on() -> bool {
+    CLAUDE_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `who`'s sessions are counted: it's switched on.
+pub fn agent_on(who: Provider) -> bool {
+    match who {
+        Provider::Claude => claude_on(),
+        Provider::Codex => crate::codex_stats::is_on(),
+        Provider::Copilot => crate::copilot::is_on(),
+    }
+}
+
+/// [`transcripts`], with Claude Code's own or without.
+fn transcripts_of(roots: &[Source], since: i64, claude: bool) -> Vec<Found<'_>> {
     // By place (Windows, or a distribution, whose users share what's kept) and id.
     let mut by_id: HashMap<(Option<&str>, String), (i64, Found<'_>)> = HashMap::new();
-    for source in roots {
+    for source in roots.iter().filter(|_| claude) {
         for (written, path) in transcripts_in(source, since) {
             let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let key = (source.distro.as_deref(), id.clone());
@@ -1471,7 +1499,7 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
     // Sessions whose transcript Claude Code deleted (or whose distribution isn't
     // running), from what was kept: after all transcripts, which come first.
     let mut places = HashSet::new();
-    for source in roots.iter().filter(|s| places.insert(s.distro.as_deref())) {
+    for source in roots.iter().filter(|s| claude && places.insert(s.distro.as_deref())) {
         for (id, path, written) in crate::keep::list(source) {
             if since == 0 || written >= since {
                 let key = (source.distro.as_deref(), id.clone());
@@ -1482,7 +1510,11 @@ fn transcripts(roots: &[Source], since: i64) -> Vec<Found<'_>> {
     // Codex's and Copilot's sessions (while they're switched on), with the Windows ones.
     if let Some(source) = roots.iter().find(|s| s.distro.is_none()) {
         for (id, path) in crate::codex_stats::files().into_iter().chain(crate::copilot::event_files()) {
-            let written = std::fs::metadata(&path).map_or(0, |m| modified(&m));
+            let mut written = std::fs::metadata(&path).map_or(0, |m| modified(&m));
+            // The time of a file Codex keeps open may be an old one: then its latest line says it.
+            if written < since && Provider::of(&id) == Provider::Codex {
+                written = written.max(crate::codex::last_line_at(&path).unwrap_or(0));
+            }
             if since == 0 || written >= since {
                 by_id.insert((None, id.clone()), (written, Found::new(source, path, id, false)));
             }
@@ -1502,12 +1534,20 @@ pub fn transcript_files(source: &Source) -> Vec<(String, PathBuf)> {
     transcripts(std::slice::from_ref(source), 0).into_iter().filter(claude).map(|f| (f.id, f.path)).collect()
 }
 
-/// Where the transcript of session `id` is.
+/// Where the transcript of session `id` is; `None` too while its agent is switched off.
 pub fn locate(roots: &[Source], id: &str) -> Option<(Source, PathBuf)> {
+    locate_of(roots, id, claude_on())
+}
+
+/// [`locate`], with Claude Code's own or without.
+fn locate_of(roots: &[Source], id: &str, claude: bool) -> Option<(Source, PathBuf)> {
     let agent = Provider::of(id);
     if agent != Provider::Claude {
         let source = roots.iter().find(|s| s.distro.is_none())?;
         return Some((source.clone(), agent.file_of(id)?));
+    }
+    if !claude {
+        return None;
     }
     let name = format!("{id}.jsonl");
     for source in roots {
@@ -1580,9 +1620,17 @@ pub struct SessionData {
 }
 
 /// Statistics of session `id`, including what its subagents wrote and the
-/// space its files take.
+/// space its files take. None while its agent is switched off: nothing of it is read then.
 pub fn session(roots: &[Source], id: &str) -> Option<SessionData> {
-    let Some((source, path)) = locate(roots, id) else { return kept_session(roots, id) };
+    session_of(roots, id, claude_on())
+}
+
+/// [`session`], with Claude Code's own or without.
+fn session_of(roots: &[Source], id: &str, claude: bool) -> Option<SessionData> {
+    if !claude && Provider::of(id) == Provider::Claude {
+        return None;
+    }
+    let Some((source, path)) = locate_of(roots, id, claude) else { return kept_session(roots, id) };
     // Its numbers, and its subagents' replies.
     let (stats, replies) = session_stats(&source, id, &path)?;
     let mut summary = stats.summary(i64::MIN, i64::MAX);
@@ -1705,7 +1753,9 @@ pub struct Activity {
 /// One project's share.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
+    /// Its folder's name, with the folder that one is in where two are called the same.
     pub name: String,
+    pub path: String,
     pub output: u64,
     pub sessions: u32,
 }
@@ -1757,6 +1807,8 @@ fn models_of(s: &Stats, agents: &[Arc<Stats>]) -> Vec<ModelUse> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectInfo {
     pub name: String,
+    /// Its folder: which project it is.
+    pub path: String,
     pub sessions: u32,
     pub prompts: u32,
     pub output: u64,
@@ -1766,15 +1818,39 @@ pub struct ProjectInfo {
     pub last_at: Option<i64>,
     /// The agents that worked in it.
     pub agents: Vec<Provider>,
+    /// Its folders, its own first: more than one once the user combined it with others.
+    pub parts: Vec<ProjectPart>,
 }
 
-/// The projects of these sessions, the latest used first. A project is its
-/// folder, whichever agent worked in it.
+/// One folder of a project.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectPart {
+    pub path: String,
+    pub sessions: u32,
+    pub last_at: Option<i64>,
+}
+
+/// The projects of these sessions, the latest used first. A project is its folder, whichever agent
+/// worked in it, with those the user combined with it ([`crate::projects`]).
 pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
-    let mut by_name: HashMap<&str, ProjectInfo> = HashMap::new();
+    let groups = crate::projects::load();
+    let mut by_path: HashMap<String, ProjectInfo> = HashMap::new();
     for s in sessions {
-        let name = s.project.strip_suffix(Provider::of(&s.id).tag()).unwrap_or(&s.project);
-        let p = by_name.entry(name).or_insert_with(|| ProjectInfo { name: name.to_string(), ..Default::default() });
+        let main = groups.main_of(&s.path);
+        let p = by_path.entry(crate::projects::key(main)).or_insert_with(|| {
+            // With every folder combined, also one no session is left of.
+            let parts = std::iter::once(main).chain(groups.others(main).iter().map(String::as_str));
+            ProjectInfo {
+                name: project_name(main),
+                path: main.to_string(),
+                parts: parts.map(|p| ProjectPart { path: p.to_string(), ..Default::default() }).collect(),
+                ..Default::default()
+            }
+        });
+        if let Some(part) = p.parts.iter_mut().find(|part| crate::projects::same(&part.path, &s.path)) {
+            part.sessions += 1;
+            part.last_at = part.last_at.max(s.last_at);
+        }
         p.sessions += 1;
         let agent = Provider::of(&s.id);
         if !p.agents.contains(&agent) {
@@ -1788,9 +1864,42 @@ pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
         p.first_at = p.first_at.into_iter().chain(s.first_at).min();
         p.last_at = p.last_at.into_iter().chain(s.last_at).max();
     }
-    let mut list: Vec<ProjectInfo> = by_name.into_values().collect();
-    list.sort_by(|a, b| b.last_at.cmp(&a.last_at).then(a.name.cmp(&b.name)));
+    let mut list: Vec<ProjectInfo> = by_path.into_values().collect();
+    list.sort_by(|a, b| b.last_at.cmp(&a.last_at).then(a.name.cmp(&b.name)).then(a.path.cmp(&b.path)));
     list
+}
+
+/// Names the projects that are called the same with the folder each is in ("api · shop"), or by
+/// their whole path where that's called the same too.
+fn tell_apart(projects: &mut [Project]) {
+    let with_parent = |p: &Project| {
+        let (folder, _) = p.path.trim_end_matches(['\\', '/']).rsplit_once(['\\', '/'])?;
+        let folder = project_name(folder);
+        (!folder.is_empty()).then(|| format!("{} · {folder}", p.name))
+    };
+    for whole in [false, true] {
+        let mut names: HashMap<String, u32> = HashMap::new();
+        for p in projects.iter() {
+            *names.entry(p.name.clone()).or_default() += 1;
+        }
+        for p in projects.iter_mut().filter(|p| names.get(&p.name).is_some_and(|n| *n > 1)) {
+            if let Some(name) = if whole { Some(p.path.clone()) } else { with_parent(p) } {
+                p.name = name;
+            }
+        }
+    }
+}
+
+/// The folder a session from `source` worked in, as projects are told apart by it: one in WSL's own
+/// files with its distribution, as Windows opens it (another may have the same path).
+fn project_path(source: &Source, s: &Stats) -> String {
+    let cwd = s.cwd.clone().unwrap_or_else(|| crate::projects::UNKNOWN.into());
+    match &source.distro {
+        Some(distro) if crate::projects::only_in_wsl(&cwd) => {
+            crate::registry::wsl_path(distro, &cwd).display().to_string()
+        }
+        _ => cwd,
+    }
 }
 
 /// A session in lists.
@@ -1798,7 +1907,10 @@ pub fn projects(sessions: &[SessionInfo]) -> Vec<ProjectInfo> {
 pub struct SessionInfo {
     pub id: String,
     pub title: String,
+    /// Its folder's name, and its agent's.
     pub project: String,
+    /// The folder it worked in.
+    pub path: String,
     pub distro: Option<String>,
     pub first_at: Option<i64>,
     pub last_at: Option<i64>,
@@ -1887,6 +1999,25 @@ pub struct AgentUse {
     pub output: u64,
     /// At API prices (dollars).
     pub cost: f64,
+    /// How long it worked (seconds).
+    pub working: i64,
+}
+
+impl AgentUse {
+    /// Adds a session of `agent` to its part of `all`.
+    fn count(all: &mut Vec<AgentUse>, agent: Provider, sum: &Summary) {
+        let i = all.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
+            all.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0, working: 0 });
+            all.len() - 1
+        });
+        if let Some(a) = all.get_mut(i) {
+            a.sessions += 1;
+            a.prompts += sum.prompts;
+            a.output += sum.output();
+            a.cost += sum.total_cost();
+            a.working += sum.working_secs();
+        }
+    }
 }
 
 /// All sessions in a period.
@@ -1907,6 +2038,8 @@ pub struct Overview {
     /// Prompts and replies by local weekday (Monday first) and hour.
     pub heat: Vec<[u32; 24]>,
     pub projects: Vec<Project>,
+    /// One project's overview: the folders combined with it.
+    pub combined: Vec<String>,
     pub tools: Vec<(String, u32)>,
     /// By tokens written, the most first; subagents included.
     pub models: Vec<ModelUse>,
@@ -1926,7 +2059,7 @@ pub struct Overview {
     /// What the latest of them loaded, and its starting context.
     pub setup: Option<(crate::setup::Setup, u64)>,
     /// Memory files over all projects.
-    pub memory_files: u32,
+    pub memory_files: Option<u32>,
 }
 
 fn sorted<K: Clone + Ord, V: Copy + Ord>(map: &HashMap<K, V>) -> Vec<(K, V)> {
@@ -1967,7 +2100,7 @@ pub fn overview(roots: &[Source], from: i64, to: i64, offset: Offset, archived: 
     overview_of(roots, from, to, offset, archived, None)
 }
 
-/// [`overview`] of one project's sessions (by [`project_name`]), or of all.
+/// [`overview`] of one project's sessions (by its folder, with those combined with it), or of all.
 pub fn overview_of(
     roots: &[Source],
     from: i64,
@@ -1976,14 +2109,17 @@ pub fn overview_of(
     archived: &HashSet<String>,
     project: Option<&str>,
 ) -> Overview {
+    let groups = crate::projects::load();
+    let only = project.map(|p| crate::projects::key(groups.main_of(p)));
     let mut tally = Tally::new(from, to, offset);
     for found in transcripts(roots, from) {
         let Some(s) = found.stats() else { continue };
         if s.last_at.is_none_or(|t| t < from) || s.first_at.is_some_and(|t| t >= to) {
             continue;
         }
-        let name = s.cwd.as_deref().map(project_name).unwrap_or_else(|| "?".into());
-        if project.is_some_and(|p| p != name) {
+        let path = project_path(found.source, &s);
+        let main = groups.main_of(&path);
+        if only.as_ref().is_some_and(|p| *p != crate::projects::key(main)) {
             continue;
         }
         let agents = found.agents();
@@ -1993,10 +2129,12 @@ pub fn overview_of(
             continue;
         }
         tally.session(&s, &agents, &sum, &found.id);
+        tally.project(main, &sum);
         tally.top.push(SessionInfo {
             id: found.id.clone(),
             title: s.display_title(),
-            project: format!("{name}{}", Provider::of(&found.id).tag()),
+            project: format!("{}{}", project_name(&path), Provider::of(&found.id).tag()),
+            path,
             distro: found.source.distro.clone(),
             first_at: s.first_at,
             last_at: s.last_at,
@@ -2010,7 +2148,8 @@ pub fn overview_of(
         });
     }
     let mut o = tally.finish();
-    o.memory_files = memory_files(roots);
+    o.memory_files = claude_on().then(|| memory_files(roots));
+    o.combined = project.map(|p| groups.others(p).to_vec()).unwrap_or_default();
     o
 }
 
@@ -2046,8 +2185,8 @@ struct Tally<'a> {
     to: i64,
     offset: Offset<'a>,
     o: Overview,
-    /// By name: tokens written and sessions.
-    projects: HashMap<String, (u64, u32)>,
+    /// By folder, as it's compared.
+    projects: HashMap<String, Project>,
     tools: HashMap<String, u32>,
     models: HashMap<String, ModelUse>,
     commands: HashMap<String, u32>,
@@ -2113,7 +2252,7 @@ impl<'a> Tally<'a> {
     fn session(&mut self, s: &Stats, agents: &[Arc<Stats>], sum: &Summary, id: &str) {
         self.o.sessions += 1;
         self.o.summary.add(sum);
-        self.agent(Provider::of(id), sum);
+        AgentUse::count(&mut self.o.agents, Provider::of(id), sum);
         self.start(s);
         let inside = self.inside();
         for p in s.prompts.iter().filter(|p| inside(p.at)) {
@@ -2126,23 +2265,18 @@ impl<'a> Tally<'a> {
         for c in s.calls.iter().filter(|c| inside(c.at)) {
             self.call(c);
         }
-        let name = s.cwd.as_deref().map(project_name).unwrap_or_else(|| "?".into());
-        let p = self.projects.entry(name).or_default();
-        p.0 += sum.output();
-        p.1 += 1;
     }
 
-    fn agent(&mut self, agent: Provider, sum: &Summary) {
-        let i = self.o.agents.iter().position(|a| a.agent == agent).unwrap_or_else(|| {
-            self.o.agents.push(AgentUse { agent, sessions: 0, prompts: 0, output: 0, cost: 0.0 });
-            self.o.agents.len() - 1
+    /// The same session for its project, the one of the folder `main`.
+    fn project(&mut self, main: &str, sum: &Summary) {
+        let p = self.projects.entry(crate::projects::key(main)).or_insert_with(|| Project {
+            name: project_name(main),
+            path: main.to_string(),
+            output: 0,
+            sessions: 0,
         });
-        if let Some(a) = self.o.agents.get_mut(i) {
-            a.sessions += 1;
-            a.prompts += sum.prompts;
-            a.output += sum.output();
-            a.cost += sum.total_cost();
-        }
+        p.output += sum.output();
+        p.sessions += 1;
     }
 
     /// A session that started in the period: its starting context, and what it
@@ -2228,9 +2362,9 @@ impl<'a> Tally<'a> {
         o.tools = sorted(&tools);
         o.models = ModelUse::ranked(models);
         o.commands = sorted(&commands);
-        let mut p: Vec<Project> =
-            projects.into_iter().map(|(name, (output, sessions))| Project { name, output, sessions }).collect();
-        p.sort_by(|a, b| b.output.cmp(&a.output).then(a.name.cmp(&b.name)));
+        let mut p: Vec<Project> = projects.into_values().collect();
+        tell_apart(&mut p);
+        p.sort_by(|a, b| b.output.cmp(&a.output).then(a.name.cmp(&b.name)).then(a.path.cmp(&b.path)));
         o.projects = p;
         let mut top = self.top;
         top.sort_by_key(|s| std::cmp::Reverse(s.output));
@@ -2307,7 +2441,7 @@ const WEEKS_FROM: i64 = 1_577_836_800;
 
 /// [`weeks`], none that starts after `until`.
 fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alerts::Week> {
-    let mut by: HashMap<i64, (u32, Summary)> = HashMap::new();
+    let mut by: HashMap<i64, (u32, Summary, Vec<AgentUse>)> = HashMap::new();
     for found in transcripts(roots, 0) {
         let Some(s) = found.stats() else { continue };
         let (Some(first), Some(last)) = (s.first_at, s.last_at) else { continue };
@@ -2318,22 +2452,24 @@ fn weeks_until(roots: &[Source], offset: Offset, until: i64) -> Vec<crate::alert
             let mut sum = s.summary(start, end);
             (sum.agent_output, sum.agent_cost) = agent_work(&agents, start, end);
             if sum.prompts > 0 || sum.replies > 0 {
-                let (sessions, all) = by.entry(start).or_default();
+                let (sessions, all, parts) = by.entry(start).or_default();
                 *sessions += 1;
                 all.add(&sum);
+                AgentUse::count(parts, Provider::of(&found.id), &sum);
             }
             start = end;
         }
     }
     let mut weeks: Vec<crate::alerts::Week> = by
         .into_iter()
-        .map(|(start, (sessions, s))| crate::alerts::Week {
+        .map(|(start, (sessions, s, parts))| crate::alerts::Week {
             start,
             sessions,
             prompts: s.prompts,
             tokens: s.output(),
             cost: s.total_cost(),
             working: s.working_secs(),
+            agents: crate::alerts::AgentWeek::of(&parts),
         })
         .collect();
     weeks.sort_by_key(|w| std::cmp::Reverse(w.start));
@@ -2463,13 +2599,12 @@ fn sessions_of(roots: &[Source], range: Option<(i64, i64)>, archived: &HashSet<S
                 size.add(size_of(&found.path.with_extension("")));
             }
             let (agent_output, agent_cost) = agent_work(&found.agents(), from, to);
+            let path = project_path(found.source, &s);
             Some(SessionInfo {
                 title: s.display_title(),
-                project: {
-                    let project = s.cwd.as_deref().map(project_name).unwrap_or_else(|| "?".into());
-                    // Told apart in the list of all sessions.
-                    format!("{project}{}", Provider::of(&found.id).tag())
-                },
+                // Told apart in the list of all sessions.
+                project: format!("{}{}", project_name(&path), Provider::of(&found.id).tag()),
+                path,
                 distro: found.source.distro.clone(),
                 first_at: s.first_at,
                 last_at: s.last_at,
@@ -2506,8 +2641,13 @@ fn this_system() -> String {
     crate::os::system::name()
 }
 
-/// How much space the agents' files take: Claude Code's in each of `roots`, and Codex's.
+/// How much space the agents' files take: Claude Code's in each of `roots` (while it's on), and
+/// Codex's.
 pub fn storage(roots: &[Source]) -> Vec<Storage> {
+    storage_of(if claude_on() { roots } else { &[] })
+}
+
+fn storage_of(roots: &[Source]) -> Vec<Storage> {
     let codex = crate::codex_stats::home().and_then(|dir| {
         let entries = std::fs::read_dir(&dir).ok()?.flatten().map(|e| {
             let size = size_of(&e.path());
@@ -2575,6 +2715,47 @@ mod tests {
         format!(
             r#"{{"type":"assistant","cwd":"C:\\p\\proj","timestamp":"{at}","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1,"cache_read_input_tokens":{ctx},"cache_creation_input_tokens":0,"output_tokens":{out},"output_tokens_details":{{"thinking_tokens":5}}}},"content":[{tools}]}}}}"#
         )
+    }
+
+    /// With Claude Code switched off, neither its transcripts nor what was kept of them count.
+    #[test]
+    fn claude_switched_off_leaves_its_transcripts_out() {
+        let dir = std::env::temp_dir().join(format!("trayward-stats-off-{}", std::process::id()));
+        let project = dir.join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+        let roots = [Source { distro: Some("trayward-test-off".into()), config_dir: dir.clone() }];
+        let on: Vec<String> = transcripts_of(&roots, 0, true).into_iter().map(|f| f.id).collect();
+        let off = transcripts_of(&roots, 0, false).len();
+        // Nor is one of them found, or its page counted, by its id.
+        let by_id = [true, false]
+            .map(|claude| (locate_of(&roots, "s1", claude).is_some(), session_of(&roots, "s1", claude).is_some()));
+        assert_eq!(by_id, [(true, true), (false, false)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((on, off), (vec!["s1".to_string()], 0));
+    }
+
+    /// The same path in two distributions is two projects; the same folder of Windows, one.
+    #[cfg(windows)]
+    #[test]
+    fn distributions_have_projects_of_their_own() {
+        let path = |distro: Option<&str>, cwd: &str| {
+            let source = Source { distro: distro.map(Into::into), config_dir: PathBuf::new() };
+            project_path(&source, &Stats { cwd: Some(cwd.into()), ..Stats::default() })
+        };
+        let (ubuntu, debian) = (path(Some("Ubuntu"), "/home/me/app"), path(Some("Debian"), "/home/me/app"));
+        assert_eq!(ubuntu, r"\\wsl.localhost\Ubuntu\home\me\app");
+        assert!(!crate::projects::same(&ubuntu, &debian));
+        assert_eq!(project_name(&ubuntu), "app");
+        // Opened from Windows through its share: the same.
+        assert!(crate::projects::same(&ubuntu, &path(None, r"\\wsl$\ubuntu\home\me\app")));
+        assert!(crate::projects::same(
+            &path(Some("Ubuntu"), "/mnt/c/dev/app"),
+            &path(Some("Debian"), "/mnt/c/dev/app")
+        ));
+        assert_eq!(path(Some("Ubuntu"), "/mnt/c/dev/app"), "/mnt/c/dev/app");
+        let unknown = Source { distro: Some("Ubuntu".into()), config_dir: PathBuf::new() };
+        assert_eq!(project_path(&unknown, &Stats::default()), crate::projects::UNKNOWN);
     }
 
     fn sample() -> Stats {
@@ -2867,6 +3048,7 @@ mod tests {
             id: if project.contains("Copilot") { "copilot:c".into() } else { format!("{project}{last}") },
             title: String::new(),
             project: project.into(),
+            path: format!("/work/{}", project.trim_end_matches(" · Copilot")),
             distro: None,
             first_at: Some(last - 100),
             last_at: Some(last),
@@ -2888,6 +3070,53 @@ mod tests {
             (&[Provider::Claude][..], &[Provider::Claude, Provider::Copilot][..])
         );
         assert!((shop.cost - 1.0).abs() < 1e-9);
+        assert_eq!((shop.path.as_str(), shop.parts.len()), ("/work/shop", 1));
+    }
+
+    #[test]
+    fn projects_called_the_same_are_told_apart() {
+        let p = |path: &str| Project { name: project_name(path), path: path.into(), output: 0, sessions: 1 };
+        let mut list = [p("/a/src/api"), p("/b/src/api"), p("/shop/api"), p("/docs")];
+        tell_apart(&mut list);
+        assert_eq!(list.map(|p| p.name), ["/a/src/api", "/b/src/api", "api · shop", "docs"]);
+    }
+
+    /// Folders of the same name are projects of their own, until the user combines them.
+    #[test]
+    fn combined_folders_are_one_project() {
+        let dir = std::env::temp_dir().join(format!("trayward-combined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::store::use_dir(&dir);
+        let roots = [Source { distro: None, config_dir: dir.join("claude") }];
+        for (i, cwd) in ["/work/shop", "/old/shop", "/work/shop/api"].iter().enumerate() {
+            let folder = dir.join("claude").join("projects").join(format!("p{i}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let prompt = format!(
+                r#"{{"type":"user","timestamp":"2026-11-11T1{i}:00:00Z","cwd":"{cwd}","message":{{"content":"hi"}}}}"#
+            );
+            let reply = assistant(&format!("m{i}"), &format!("2026-11-11T1{i}:00:05Z"), 100, 10, "");
+            std::fs::write(folder.join(format!("s{i}.jsonl")), format!("{prompt}\n{reply}\n")).unwrap();
+        }
+        let of = |project| overview_of(&roots, 0, i64::MAX / 2, &|_| 0, &HashSet::new(), project);
+        let names = |o: &Overview| o.projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&of(None)), ["api", "shop · old", "shop · work"]);
+        assert_eq!(of(Some("/work/shop")).sessions, 1);
+
+        let others = vec!["/old/shop".to_string(), "/gone".into(), "/work/shop/api".into()];
+        crate::projects::change(&crate::projects::Change::Combine { main: "/work/shop".into(), others }).unwrap();
+        assert_eq!(names(&of(None)), ["shop"]);
+        let shop = of(Some("/work/shop"));
+        assert_eq!((shop.sessions, shop.combined.len()), (3, 3));
+        // Asked for by a part: the whole project.
+        assert_eq!(of(Some("/old/shop")).sessions, 3);
+        let list = projects(&sessions(&roots, &HashSet::new()));
+        let parts: Vec<(&str, u32)> = list[0].parts.iter().map(|p| (p.path.as_str(), p.sessions)).collect();
+        assert_eq!(parts, [("/work/shop", 1), ("/old/shop", 1), ("/gone", 0), ("/work/shop/api", 1)]);
+        assert_eq!((list.len(), list[0].sessions), (1, 3));
+
+        crate::projects::change(&crate::projects::Change::Unlink("/old/shop".into())).unwrap();
+        assert_eq!(projects(&sessions(&roots, &HashSet::new())).len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Calls answered on a line with a failed one, or on one too big to read, aren't
@@ -3004,7 +3233,7 @@ mod tests {
         assert!(!o.models.is_empty() && o.models.iter().map(|m| m.output).sum::<u64>() >= 100);
         // One project's overview: this one, or none of another.
         let week = Period::Week.start(today, &|_| 0);
-        assert_eq!(overview_of(&roots, week, now, &|_| 0, &HashSet::new(), Some("proj")).sessions, 1);
+        assert_eq!(overview_of(&roots, week, now, &|_| 0, &HashSet::new(), Some("C:\\p\\proj")).sessions, 1);
         assert_eq!(overview_of(&roots, week, now, &|_| 0, &HashSet::new(), Some("other")).sessions, 0);
         let today_view = overview(&roots, Period::Today.start(today, &|_| 0), now, &|_| 0, &HashSet::new());
         assert_eq!(today_view.bucket, HOUR);
@@ -3014,7 +3243,7 @@ mod tests {
         let next = compared(now + DAY, Period::Today, None);
         assert_eq!((next.sessions, next.previous.as_ref().map(|s| (s.prompts, s.output()))), (0, Some((1, 140))));
         assert_eq!(compared(now + DAY, Period::Today, Some("other")).previous, Some(Summary::default()));
-        assert_eq!(compared(now, Period::Week, Some("proj")).summary, o.summary);
+        assert_eq!(compared(now, Period::Week, Some(r"C:\p\proj")).summary, o.summary);
         // All time has nothing before it.
         assert_eq!(compared(now, Period::All, None).previous, None);
         let list = sessions(&roots, &HashSet::from(["abc".to_string()]));

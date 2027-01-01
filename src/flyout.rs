@@ -36,6 +36,8 @@ const WIDTH: f32 = 420.0;
 const SESSIONS_W: f32 = 500.0;
 /// Claude's usage page, which the flyout's title opens.
 const USAGE_PAGE: &str = "https://claude.ai/settings/usage";
+/// Codex's, where its CLI's `/status` leads to as well.
+const CODEX_USAGE_PAGE: &str = "https://chatgpt.com/codex/settings/usage";
 const PAD: f32 = 16.0;
 /// The marked shape of whatever is pointed at: its distance to the column's edges, and its corners.
 const INSET: f32 = 5.0;
@@ -287,7 +289,11 @@ pub struct Codex {
     /// e.g. "Plus".
     pub plan: Option<String>,
     pub weekly: Option<Limit>,
+    /// Its week split into days, as Claude's.
+    pub weekly_plan: Option<forecast::Plan>,
     pub five_hour: Option<Limit>,
+    /// `five_hour` is simulated.
+    pub five_hour_simulated: bool,
     /// When Codex reported them (unix seconds).
     pub at: i64,
 }
@@ -334,7 +340,7 @@ pub struct Model {
     pub five_hour: Option<Limit>,
     /// Fable's own limit within the weekly one, when the plan has one and it's shown.
     pub fable: Option<crate::usage::ModelLimit>,
-    /// Claude Code is used on this PC: without it, its limits are left out.
+    /// Claude Code is on and used on this PC: without it, its limits are left out.
     pub claude: bool,
     pub plan: Option<String>,
     /// The week split into days, the budget left and the pace, if known.
@@ -404,8 +410,8 @@ pub enum Action {
     /// Show all sessions, or only the first few again.
     MoreSessions,
     FewerSessions,
-    /// A day of the weekly bar (0 to 6): pointing at it shows its numbers; no click.
-    Day(usize),
+    /// A day of an agent's weekly bar (0 to 6): pointing at it shows its numbers; no click.
+    Day(Provider, usize),
     /// Something that only shows a tooltip (a branch's pipeline); no click.
     Note,
     /// Open a folder in Explorer (a mailbox inbox).
@@ -563,7 +569,7 @@ fn kind_of(action: &Action) -> hits::Kind {
     match action {
         Action::Session(_) => hits::Kind::Row,
         Action::Open(_) | Action::Folder(_) => hits::Kind::Link,
-        Action::Day(_) | Action::Note => hits::Kind::Info,
+        Action::Day(..) | Action::Note => hits::Kind::Info,
         Action::Pin(_) => hits::Kind::Switch,
         _ => hits::Kind::Button,
     }
@@ -659,6 +665,8 @@ pub fn render<'a>(
         (Refresh::Busy(_), _) => t("Updating…").to_string(),
         (Refresh::Resting, true) => t("Just updated").to_string(),
         (Refresh::Ready, true) => t("Update now").to_string(),
+        // Without Claude's numbers: the others' sections say how old theirs are.
+        _ if !m.claude => String::new(),
         _ => match m.updated_at {
             Some(at) => f("Updated {0}", &[&timefmt::local_time(at, false)]),
             None => t("Not updated yet").into(),
@@ -744,15 +752,20 @@ pub fn render<'a>(
         hits.push(x, top_y, TOP_BUTTON, TOP_BUTTON, group, action, name);
     }
     // The title opens the usage page on claude.ai (it also has what Trayward
-    // can't read, such as limit resets).
+    // can't read, such as limit resets), or Codex's without Claude's limits.
+    let page = match (m.claude, &m.codex) {
+        (true, _) => Some((USAGE_PAGE, t("Opens your usage on claude.ai"))),
+        (false, Some(_)) => Some((CODEX_USAGE_PAGE, t("Opens your Codex usage on chatgpt.com"))),
+        (false, None) => None,
+    };
     let (tx, tw) = (PAD - 6.0, title.width + 12.0);
-    let title_hovered = hits.next_hovered();
-    if title_hovered {
+    let title_hovered = page.is_some() && hits.next_hovered();
+    if let Some((_, tip)) = page.filter(|_| title_hovered) {
         hits.tip = Some(Tip {
             x: tx + tw / 2.0,
             y: y + rh,
             above: y - 3.0,
-            title: t("Opens your usage on claude.ai").to_string(),
+            title: tip.to_string(),
             note: String::new(),
             lines: Vec::new(),
             ..Tip::default()
@@ -773,8 +786,10 @@ pub fn render<'a>(
         Some(p) => format!("{} · {}", t("Usage"), p.trim()),
         None => t("Usage").to_string(),
     };
-    hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(USAGE_PAGE.to_string()), usage);
-    hits.help(t("Opens your usage on claude.ai"));
+    if let Some((url, tip)) = page {
+        hits.push(tx, y - 3.0, tw, rh, 1999, Action::Open(url.to_string()), usage);
+        hits.help(tip);
+    }
     // The sign: a click ends it.
     if let Some(sign) = sign {
         let (hw, hx) = (sign_w, plan_end);
@@ -827,144 +842,41 @@ pub fn render<'a>(
 
     // Limits. Plans without a 5-hour limit (e.g. Ultra) show only the weekly
     // one, unless a 5-hour limit is simulated.
-    let no_five_hour = m.five_hour.is_none() && m.updated_at.is_some();
-    let five_label = if m.five_hour_simulated { "5-hour (simulated)" } else { "5-hour" };
-    // Fable's limit under the weekly one, with how much of the week it may use.
-    let mut limits: Vec<(&str, Option<Limit>, Option<String>)> = vec![("Weekly", m.weekly, None)];
-    if let Some(fable) = m.fable {
-        let share = fable.share.map(crate::web::rows::share_note);
-        limits.push(("Fable", Some(fable.limit), share));
-    }
-    if !no_five_hour {
-        limits.push((five_label, m.five_hour, None));
-    }
-    if !m.claude {
-        limits.clear();
-    }
-    for (label, limit, note) in limits {
-        let used = limit.map(|l| l.used_at(m.now));
-        let simulated = m.five_hour_simulated && label == five_label;
-        let is_weekly = label == "Weekly" && m.weekly.is_some();
-        let id = match label {
-            "Weekly" => section::WEEKLY,
-            "Fable" => section::FABLE,
-            _ => section::FIVE_HOUR,
-        };
-        let short = collapsed(id);
-        let name = t(label);
-        let label = g.text(t(label), 13.0, NORMAL, None)?;
-        let value = g.text(&used.map_or("–".into(), |u| format!("{}%", u.round())), 13.0, SEMIBOLD, None)?;
-        let reset = match limit.and_then(|l| l.resets_at) {
-            Some(t) if t > m.now => f(
-                "Resets in {0} · {1}",
-                &[&timefmt::countdown(t - m.now), &timefmt::local_time(t, t - m.now > 20 * 3600)],
-            ),
-            Some(_) => t("Reset, nothing used since").into(),
-            None if simulated => t("Starts with your next use · a day's share of the week").into(),
-            None if limit.is_some() => t("No reset scheduled").into(),
-            None => t("No data yet").into(),
-        };
-        let reset = match note {
-            Some(n) => format!("{n} · {reset}"),
-            None => reset,
-        };
-        let reset = g.text(&reset, 12.0, NORMAL, Some(inner))?;
-        let level = used.unwrap_or(0.0);
-        let week = (is_weekly, m.weekly_plan, limit.and_then(|l| l.resets_at));
-        let weekly_plan = match week {
-            (true, Some(plan), Some(_)) => Some(plan),
-            _ => None,
-        };
-        // The weekly limit in the colour of its pace; the others from 80 % used.
-        let value_color = match weekly_plan {
-            Some(plan) => ink(pal, pace_tone(plan.standing())),
-            None if level >= 80.0 => pal.level(level),
-            None => pal.text,
-        };
-        // The weekly limit: with one decimal, next to where an even pace would be
-        // now ("14.5% of 15% even pace"), and today's use next to its name.
-        let value = match (weekly_plan, used) {
-            (Some(_), Some(u)) => g.text(&format!("{}%", dec(u)), 13.0, SEMIBOLD, None)?,
-            _ => value,
-        };
-        let even = weekly_plan
-            .map(|p| g.text(&f("of {0}% even pace", &[&dec(p.elapsed * 100.0)]), 12.0, NORMAL, None))
-            .transpose()?;
-        let today = match weekly_plan.and_then(|p| p.today_used.map(|u| (p, u))) {
-            Some((p, u)) => {
-                Some((g.text(&f("(Today: {0})", &[&pct(u)]), 12.0, NORMAL, None)?, ink(pal, today_tone(&p))))
-            }
-            None => None,
-        };
-        let said = format!("{name} {}", used.map_or("–".into(), |u| format!("{}%", u.round())));
-        hits.section(&g, pal, id.to_string(), &said, short, (y, label.height))?;
-        if short {
-            // One line: how much, and how long until the reset.
-            let left = limit.and_then(|l| l.resets_at).filter(|r| *r > m.now);
-            let left = left
-                .map(|r| g.text(&f("Resets in {0}", &[&timefmt::countdown(r - m.now)]), 12.0, NORMAL, None))
-                .transpose()?;
-            if let Some(c) = c {
-                c.text(&label, PAD, y, pal.text);
-                if let Some((t, color)) = &today {
-                    c.text(t, PAD + label.width + 6.0, y + (label.height - t.height) / 2.0, *color);
-                }
-                let x = WIDTH - PAD - value.width;
-                c.text(&value, x, y, value_color);
-                if let Some(t) = &left {
-                    c.text(t, x - 8.0 - t.width, y + (label.height - t.height) / 2.0, pal.text_dim);
-                }
-            }
-            y += label.height + 10.0;
-            continue;
+    if m.claude {
+        let no_five_hour = m.five_hour.is_none() && m.updated_at.is_some();
+        let section = |id| Some((id, collapsed(id)));
+        let mut parts = vec![Part {
+            plan: m.weekly_plan.map(|p| (Provider::Claude, p, m.week_bar)),
+            aside: no_five_hour.then(|| t("No 5-hour limit on this plan")),
+            section: section(section::WEEKLY),
+            ..Part::of(t("Weekly"), m.weekly)
+        }];
+        // Fable's limit under the weekly one, with how much of the week it may use.
+        if let Some(fable) = m.fable {
+            let u = crate::usage::Usage { weekly: m.weekly, five_hour: None, fable: m.fable };
+            parts.push(Part {
+                note: crate::web::rows::fable_note(&u, m.now),
+                left: u.fable_left(m.now),
+                section: section(section::FABLE),
+                ..Part::of("Fable", Some(fable.limit))
+            });
         }
-        if let Some(c) = c {
-            c.text(&label, PAD, y, pal.text);
-            if let Some((t, color)) = &today {
-                c.text(t, PAD + label.width + 6.0, y + (label.height - t.height) / 2.0, *color);
-            }
-            let mut right = WIDTH - PAD;
-            if let Some(e) = &even {
-                right -= e.width;
-                c.text(e, right, y + (label.height - e.height) / 2.0, pal.text_dim);
-                right -= 5.0;
-            }
-            c.text(&value, right - value.width, y, value_color);
+        if !no_five_hour {
+            let five = Part::five_hour(m.five_hour, m.five_hour_simulated);
+            parts.push(Part { section: section(section::FIVE_HOUR), ..five });
         }
-        let bar_y = y + label.height + 5.0;
-        if let Some(plan) = weekly_plan {
-            y = week_bar(&g, &mut hits, pal, &plan, level, m.week_bar, bar_y)?;
-            // On plans without a 5-hour limit, say so at the end of this line.
-            let note =
-                no_five_hour.then(|| g.text(t("No 5-hour limit on this plan"), 12.0, NORMAL, None)).transpose()?;
-            if let Some(c) = c {
-                c.text(&reset, PAD, y, pal.text_dim);
-                if let Some(n) = &note {
-                    c.text(n, WIDTH - PAD - n.width, y, pal.text_dim);
-                }
-            }
-            y += reset.height + 2.0;
-            let (line, tone) = prediction(&plan);
-            let t = g.text(&line, 12.0, NORMAL, Some(inner))?;
-            if let Some(c) = c {
-                c.text(&t, PAD, y, tone.map_or(pal.text_dim, |p| ink(pal, pace_tone(p))));
-            }
-            y += t.height + 2.0 + 10.0;
-        } else {
-            if let Some(c) = c {
-                c.fill_round_rect(PAD, bar_y, inner, 6.0, 3.0, pal.track);
-                if level > 0.0 {
-                    let fill = (inner * (level as f32) / 100.0).max(6.0);
-                    c.fill_round_rect(PAD, bar_y, fill, 6.0, 3.0, pal.level(level));
-                }
-                c.text(&reset, PAD, bar_y + 10.0, pal.text_dim);
-            }
-            y += label.height + 5.0 + 6.0 + 4.0 + reset.height + 12.0;
+        for part in &parts {
+            y = limit_part(&g, &mut hits, pal, part, m.now, y)?;
         }
     }
     if let Some(cx) = &m.codex {
         let plan = cx.plan.as_deref().map(|p| format!("ChatGPT {p}"));
-        let rows = [(t("Weekly").to_string(), cx.weekly), (t("5-hour").to_string(), cx.five_hour)];
+        let weekly = Part {
+            plan: cx.weekly_plan.map(|p| (Provider::Codex, p, m.week_bar)),
+            aside: cx.five_hour.is_none().then(|| t("No 5-hour limit on this plan")),
+            ..Part::of(t("Weekly"), cx.weekly)
+        };
+        let rows = [weekly, Part::five_hour(cx.five_hour, cx.five_hour_simulated)];
         y = other_limits(
             &g,
             &mut hits,
@@ -989,7 +901,7 @@ pub fn render<'a>(
         y += h + 6.0;
     }
     if let Some(cp) = &m.copilot {
-        let rows = [(cp.label.clone(), Some(cp.limit))];
+        let rows = [Part::of(&cp.label, Some(cp.limit))];
         y = other_limits(
             &g,
             &mut hits,
@@ -1491,14 +1403,10 @@ fn session_row(
 
     // "archived" tag after the window name for sessions archived in the extension.
     let tag = row.archived.then_some(t("archived"));
-    // Another agent's session: its mark, under the status dot; in a row of one line before the name.
-    let mark = row.other.map(|p| crate::widget::mark(p, pal));
-    let mark = mark.map(|(sign, color)| g.text(sign, 12.0, NORMAL, None).map(|t| (t, color))).transpose()?;
-    let draw_mark = |c: &Canvas, x: f32, mid: f32| {
-        if let Some((t, color)) = &mark {
-            c.text(t, x, mid - t.height / 2.0, *color);
-        }
-    };
+    // Its agent's mark, under the status dot; in a row of one line before the name.
+    let (sign, mark_color) = crate::widget::mark(row.other.unwrap_or(Provider::Claude), pal);
+    let mark = g.text(sign, 12.0, NORMAL, None)?;
+    let draw_mark = |c: &Canvas, x: f32, mid: f32| c.text(&mark, x, mid - mark.height / 2.0, mark_color);
     let tag = tag.map(|t| g.text(t, 11.0, NORMAL, None)).transpose()?;
     let tag_w = tag.as_ref().map_or(0.0, |t| t.width + 14.0);
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
@@ -1511,7 +1419,7 @@ fn session_row(
 
     if compact {
         let mark_x = text_x + icon_w;
-        let icon_w = icon_w + mark.as_ref().map_or(0.0, |(t, _)| t.width + 5.0);
+        let icon_w = icon_w + mark.width + 5.0;
         let name = g.text(
             &row.workspace,
             13.0,
@@ -1562,7 +1470,7 @@ fn session_row(
                 c.text(t, text_x + (ICON - t.width) / 2.0, second_y + (name.height - t.height) / 2.0, pal.text_dim);
             }
             c.text(&name, text_x + icon_w, second_y, pal.text_dim);
-            let under_dot = col.left() + 4.0 - mark.as_ref().map_or(0.0, |(t, _)| t.width / 2.0);
+            let under_dot = col.left() + 4.0 - mark.width / 2.0;
             draw_mark(c, under_dot, second_y + name.height / 2.0);
             draw_tag(c, text_x + icon_w + name.width + 6.0, second_y + name.height / 2.0);
             if let Some(d) = &details {
@@ -1632,10 +1540,12 @@ type BarLayout = (Vec<(f32, f32)>, Vec<f32>, Vec<f32>, f32);
 /// [`WeekBar`] says. Pointing at a day shows its budget and use; a day that
 /// used more than its budget is yellow (today: its part of the bar and its
 /// outline; days before: their name). Returns the y below it.
+#[allow(clippy::too_many_arguments, reason = "whose week it is, how it's shown and where")]
 fn week_bar(
     g: &gfx::Gfx,
     hits: &mut Hits,
     pal: &Palette,
+    who: Provider,
     plan: &forecast::Plan,
     used: f64,
     style: WeekBar,
@@ -1695,7 +1605,9 @@ fn week_bar(
             for i in plan.today + 1..7 {
                 bounds[i + 1] = bounds[i] + plan.days[i].budget.max(0.0) * squeeze;
             }
-            let total = bounds[7].max(used).max(1e-9);
+            // Without what was used before its first day is known to begin (the plan changed since):
+            // no day shows that, and the bar fills its width.
+            let total = (bounds[7].max(used) - bounds[0]).max(1e-9);
             let shown = |i: usize| bounds[i + 1] - bounds[i] > total * 1e-3;
             let gaps = ((0..7).filter(|&i| shown(i)).count().max(1) - 1) as f32 * GAP;
             let scale = (inner - gaps) / total as f32;
@@ -1717,6 +1629,7 @@ fn week_bar(
             (places, fills, ghosts, x + w * part(due, plan.today) as f32)
         }
     };
+    let group = if who == Provider::Claude { 2000 } else { 2100 };
     for (i, name) in names.iter().enumerate() {
         let (x, w) = places[i];
         let today = i == plan.today;
@@ -1732,7 +1645,15 @@ fn week_bar(
         let (title, note, lines) = day_tip(plan, i, name);
         let said = [note.clone()].into_iter().chain(lines.iter().map(|(l, _)| l.clone()));
         let said: Vec<String> = said.filter(|l| !l.is_empty()).collect();
-        hits.push(x - GAP / 2.0, y - 5.0, w + GAP, H + 8.0 + label_h + 2.0, 2000 + i, Action::Day(i), title.clone());
+        hits.push(
+            x - GAP / 2.0,
+            y - 5.0,
+            w + GAP,
+            H + 8.0 + label_h + 2.0,
+            group + i,
+            Action::Day(who, i),
+            title.clone(),
+        );
         hits.help(said.join(". "));
         if hovered {
             hits.tip = Some(Tip {
@@ -2290,7 +2211,7 @@ fn other_limits(
     (id, short): (&str, bool),
     plan: Option<&str>,
     at: i64,
-    rows: &[(String, Option<Limit>)],
+    rows: &[Part],
     now: i64,
     mut y: f32,
 ) -> Result<f32> {
@@ -2301,8 +2222,7 @@ fn other_limits(
     let plan = plan.map(|p| g.text(p, 13.0, SEMIBOLD, None)).transpose()?;
     // On the right: how fresh the numbers are, or, collapsed, the numbers.
     let (as_of, as_of_color) = if short {
-        let used: Vec<(&str, f64)> =
-            rows.iter().filter_map(|(label, l)| Some((label.as_str(), l.as_ref()?.used_at(now)))).collect();
+        let used: Vec<(&str, f64)> = rows.iter().filter_map(|p| Some((p.name, p.limit?.used_at(now)))).collect();
         let (line, most) = limits_line(&used);
         (line, if most >= 80.0 { pal.level(most) } else { pal.text })
     } else {
@@ -2327,34 +2247,154 @@ fn other_limits(
     if short {
         return Ok(y);
     }
-    for (label, limit) in rows {
-        let Some(limit) = limit else { continue };
-        let used = limit.used_at(now);
-        let label = g.text(label, 13.0, NORMAL, None)?;
-        let value = g.text(&format!("{}%", used.round()), 13.0, SEMIBOLD, None)?;
-        let reset = match limit.resets_at {
-            Some(t) if t > now => {
-                f("Resets in {0} · {1}", &[&timefmt::countdown(t - now), &timefmt::local_time(t, t - now > 20 * 3600)])
-            }
-            Some(_) => t("Reset, nothing used since").into(),
-            None => t("No reset scheduled").into(),
-        };
-        let reset = g.text(&reset, 12.0, NORMAL, Some(inner))?;
-        let bar_y = y + label.height + 5.0;
+    for part in rows.iter().filter(|p| p.limit.is_some()) {
+        y = limit_part(g, hits, pal, part, now, y)?;
+    }
+    Ok(y)
+}
+
+/// One limit of an agent, as the flyout shows it ([`limit_part`]).
+#[derive(Default)]
+struct Part<'a> {
+    name: &'a str,
+    limit: Option<Limit>,
+    /// Said in front of its reset.
+    note: Option<String>,
+    /// What can still be used of it (percent), when another limit ends first: the rest shows as
+    /// switched off.
+    left: Option<f64>,
+    /// It's simulated: it starts with the next use.
+    simulated: bool,
+    /// The weekly limit split into its days, whose it is, and how its bar shows them.
+    plan: Option<(Provider, forecast::Plan, WeekBar)>,
+    /// Said at the end of its reset's line.
+    aside: Option<&'static str>,
+    /// Collapses by itself: its id, and whether it is.
+    section: Option<(&'static str, bool)>,
+}
+
+impl<'a> Part<'a> {
+    fn of(name: &'a str, limit: Option<Limit>) -> Part<'a> {
+        Part { name, limit, ..Part::default() }
+    }
+
+    fn five_hour(limit: Option<Limit>, simulated: bool) -> Part<'a> {
+        let name = if simulated { t("5-hour (simulated)") } else { t("5-hour") };
+        Part { simulated, ..Part::of(name, limit) }
+    }
+}
+
+/// Draws one limit from `y` on: how much is used, its bar and its reset; of a weekly one also its
+/// days, what today used, the pace and where the week is heading. Returns where it ends.
+fn limit_part(g: &gfx::Gfx, hits: &mut Hits, pal: &Palette, part: &Part, now: i64, y: f32) -> Result<f32> {
+    let (c, inner) = (hits.canvas, WIDTH - 2.0 * PAD);
+    let limit = part.limit;
+    let used = limit.map(|l| l.used_at(now));
+    let label = g.text(part.name, 13.0, NORMAL, None)?;
+    let reset = match limit.and_then(|l| l.resets_at) {
+        Some(t) if t > now => {
+            f("Resets in {0} · {1}", &[&timefmt::countdown(t - now), &timefmt::local_time(t, t - now > 20 * 3600)])
+        }
+        Some(_) => t("Reset, nothing used since").into(),
+        None if part.simulated => t("Starts with your next use · a day's share of the week").into(),
+        None if limit.is_some() => t("No reset scheduled").into(),
+        None => t("No data yet").into(),
+    };
+    let reset = match &part.note {
+        Some(n) => format!("{n} · {reset}"),
+        None => reset,
+    };
+    let reset = g.text(&reset, 12.0, NORMAL, Some(inner))?;
+    let level = used.unwrap_or(0.0);
+    let week = part.plan.as_ref().filter(|_| limit.is_some_and(|l| l.resets_at.is_some()));
+    let plan = week.map(|(_, plan, _)| plan);
+    // The weekly limit in the colour of its pace; the others from 80 % used.
+    let value_color = match plan {
+        Some(plan) => ink(pal, pace_tone(plan.standing())),
+        None if level >= 80.0 => pal.level(level),
+        None => pal.text,
+    };
+    // The weekly limit: with one decimal, next to where an even pace would be
+    // now ("14.5% of 15% even pace"), and today's use next to its name.
+    let value = match (plan, used) {
+        (_, None) => "–".to_string(),
+        (Some(_), Some(u)) => format!("{}%", dec(u)),
+        (None, Some(u)) => format!("{}%", u.round()),
+    };
+    let value = g.text(&value, 13.0, SEMIBOLD, None)?;
+    let even =
+        plan.map(|p| g.text(&f("of {0}% even pace", &[&dec(p.elapsed * 100.0)]), 12.0, NORMAL, None)).transpose()?;
+    let today = match plan.and_then(|p| p.today_used.map(|u| (p, u))) {
+        Some((p, u)) => Some((g.text(&f("(Today: {0})", &[&pct(u)]), 12.0, NORMAL, None)?, ink(pal, today_tone(p)))),
+        None => None,
+    };
+    if let Some((id, short)) = part.section {
+        let said = format!("{} {}", part.name, used.map_or("–".into(), |u| format!("{}%", u.round())));
+        hits.section(g, pal, id.to_string(), &said, short, (y, label.height))?;
+    }
+    if let Some(c) = c {
+        c.text(&label, PAD, y, pal.text);
+        if let Some((t, color)) = &today {
+            c.text(t, PAD + label.width + 6.0, y + (label.height - t.height) / 2.0, *color);
+        }
+    }
+    if part.section.is_some_and(|(_, short)| short) {
+        // One line: how much, and how long until the reset.
+        let left = limit.and_then(|l| l.resets_at).filter(|r| *r > now);
+        let left = left
+            .map(|r| g.text(&f("Resets in {0}", &[&timefmt::countdown(r - now)]), 12.0, NORMAL, None))
+            .transpose()?;
         if let Some(c) = c {
-            c.text(&label, PAD, y, pal.text);
-            let value_color = if used >= 80.0 { pal.level(used) } else { pal.text };
-            c.text(&value, WIDTH - PAD - value.width, y, value_color);
-            c.fill_round_rect(PAD, bar_y, inner, 6.0, 3.0, pal.track);
-            if used > 0.0 {
-                let fill = (inner * (used as f32) / 100.0).max(6.0);
-                c.fill_round_rect(PAD, bar_y, fill, 6.0, 3.0, pal.level(used));
+            let x = WIDTH - PAD - value.width;
+            c.text(&value, x, y, value_color);
+            if let Some(t) = &left {
+                c.text(t, x - 8.0 - t.width, y + (label.height - t.height) / 2.0, pal.text_dim);
+            }
+        }
+        return Ok(y + label.height + 10.0);
+    }
+    if let Some(c) = c {
+        let mut right = WIDTH - PAD;
+        if let Some(e) = &even {
+            right -= e.width;
+            c.text(e, right, y + (label.height - e.height) / 2.0, pal.text_dim);
+            right -= 5.0;
+        }
+        c.text(&value, right - value.width, y, value_color);
+    }
+    let bar_y = y + label.height + 5.0;
+    let Some((who, plan, style)) = week else {
+        if let Some(c) = c {
+            // Up to where it can be used; what's out of reach is only a thin line.
+            let reach = part.left.map_or(1.0, |left| ((level + left) / 100.0).clamp(0.0, 1.0)) as f32;
+            if reach < 1.0 {
+                c.fill_round_rect(PAD, bar_y + 2.0, inner, 2.0, 1.0, pal.track);
+            }
+            c.fill_round_rect(PAD, bar_y, (inner * reach).max(6.0), 6.0, 3.0, pal.track);
+            if level > 0.0 {
+                let fill = (inner * (level as f32) / 100.0).max(6.0);
+                c.fill_round_rect(PAD, bar_y, fill, 6.0, 3.0, pal.level(level));
             }
             c.text(&reset, PAD, bar_y + 10.0, pal.text_dim);
         }
-        y += label.height + 5.0 + 6.0 + 4.0 + reset.height + 12.0;
+        return Ok(y + label.height + 5.0 + 6.0 + 4.0 + reset.height + 12.0);
+    };
+    let mut y = week_bar(g, hits, pal, *who, plan, level, *style, bar_y)?;
+    // On plans without a 5-hour limit, say so at the end of this line.
+    let aside = part.aside.map(|n| g.text(n, 12.0, NORMAL, None)).transpose()?;
+    if let Some(c) = c {
+        c.text(&reset, PAD, y, pal.text_dim);
+        if let Some(n) = &aside {
+            c.text(n, WIDTH - PAD - n.width, y, pal.text_dim);
+        }
     }
-    Ok(y)
+    y += reset.height + 2.0;
+    let (line, tone) = prediction(plan);
+    let t = g.text(&line, 12.0, NORMAL, Some(inner))?;
+    if let Some(c) = c {
+        c.text(&t, PAD, y, tone.map_or(pal.text_dim, |p| ink(pal, pace_tone(p))));
+    }
+    Ok(y + t.height + 2.0 + 10.0)
 }
 
 /// The flyout window. It is created once and shown/hidden.
@@ -2616,7 +2656,7 @@ impl Flyout {
 
     /// Pointing at something that can be clicked (not a day of the weekly bar).
     pub fn hovering(&self) -> bool {
-        self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| !matches!(h.action, Action::Day(_)))
+        self.hover.and_then(|i| self.hits.get(i)).is_some_and(|h| !matches!(h.action, Action::Day(..)))
     }
 
     /// What a click at (`x`, `y`) (pixels) does. The focus goes there, its ring
@@ -2710,7 +2750,7 @@ impl Flyout {
 
 /// Whether the keyboard's focus goes to `h`: not to what only shows a tooltip.
 fn focusable(h: &Hit) -> bool {
-    !matches!(h.action, Action::Day(_) | Action::Note)
+    !matches!(h.action, Action::Day(..) | Action::Note)
 }
 
 /// Whether `h` is a button (or a pill) on a session's row: Up and Down go past it.
@@ -2800,7 +2840,9 @@ mod tests {
             codex: Some(Codex {
                 plan: Some("Plus".into()),
                 weekly: limit(41.0),
+                weekly_plan: None,
                 five_hour: limit(18.0),
+                five_hour_simulated: false,
                 at: NOW - 600,
             }),
             copilot: Some(Copilot {
@@ -2845,6 +2887,26 @@ mod tests {
             assert!(l.height > 400.0 && !l.hits.is_empty(), "{lang:?}: {}", l.height);
             let cut: Vec<String> = gfx::take_cut().into_iter().filter(|c| !may_cut.contains(&c.as_str())).collect();
             assert!(cut.is_empty(), "{lang:?}: cut off: {cut:?}");
+        }
+    }
+
+    /// What's left of Fable's limit when the week ends first fits its line, with the reset.
+    #[test]
+    fn fables_line_fits_when_the_week_ends_first() {
+        let reset = Some(NOW + 6 * 86_400 + 23 * 3600 + 59 * 60);
+        let m = Model {
+            weekly: Some(Limit { used: 88.0, resets_at: reset }),
+            fable: Some(crate::usage::ModelLimit { limit: Limit { used: 10.0, resets_at: reset }, share: Some(50.0) }),
+            ..model()
+        };
+        for (lang, said) in [(Choice::English, "Only 24% usable"), (Choice::German, "Nur 24% nutzbar")] {
+            i18n::set(lang);
+            gfx::take_cut();
+            let u = crate::usage::Usage { weekly: m.weekly, five_hour: None, fable: m.fable };
+            assert!(crate::web::rows::fable_note(&u, NOW).is_some_and(|n| n.starts_with(said)));
+            drawn(&m, None, &View::default());
+            let cut = gfx::take_cut();
+            assert!(!cut.iter().any(|c| c.starts_with(said)), "{cut:?}");
         }
     }
 
@@ -2997,6 +3059,22 @@ mod tests {
         plan.at_reset = Some(120.0);
         plan.full_at = Some(NOW + 20 * 3600);
         plan
+    }
+
+    /// The week's bar ends at the flyout's edge, also when its first day began with some used.
+    #[test]
+    fn the_week_bar_fills_its_width() {
+        for before in [0.0, 34.0] {
+            let mut plan = forecast::plan(&[], before + 1.0, NOW + 160 * 3600, NOW);
+            (plan.days[0].before, plan.days[0].used) = (Some(before), Some(1.0));
+            for style in [WeekBar::Days, WeekBar::Budgets] {
+                let m = Model { weekly_plan: Some(plan), week_bar: style, ..model() };
+                let laid = render(None, &m, None, None, &View::default()).unwrap();
+                let days = laid.hits.iter().filter(|h| matches!(h.action, Action::Day(Provider::Claude, _)));
+                let end = days.map(|h| h.x + h.w).fold(0.0, f32::max);
+                assert!((end - (WIDTH - PAD)).abs() < 3.0, "{style:?} from {before}: ends at {end}");
+            }
+        }
     }
 
     /// The session mailbox: one inbox with many senders, one with a message
@@ -3259,7 +3337,7 @@ mod tests {
             let folders: Vec<&Action> =
                 l.hits.iter().map(|h| &h.action).filter(|a| matches!(a, Action::Folder(_))).collect();
             assert_eq!(folders.len(), 3);
-            let days = l.hits.iter().filter(|h| matches!(h.action, Action::Day(_))).count();
+            let days = l.hits.iter().filter(|h| matches!(h.action, Action::Day(..))).count();
             assert!(days >= 6, "{days}");
         }
     }
@@ -3425,7 +3503,7 @@ mod tests {
                 };
                 let l = drawn(&m, None, &View::default());
                 // Each day's tip, above the day when there's no room below it.
-                for (i, h) in l.hits.iter().enumerate().filter(|(_, h)| matches!(h.action, Action::Day(_))) {
+                for (i, h) in l.hits.iter().enumerate().filter(|(_, h)| matches!(h.action, Action::Day(..))) {
                     drawn(&m, Some((i, h.tag)), &View::default());
                 }
             }
@@ -3447,7 +3525,7 @@ mod tests {
                 ..base.clone()
             };
             let l = drawn(&m, None, &View::default());
-            l.hits.iter().filter(|h| matches!(h.action, Action::Day(_))).map(|h| (h.x, h.w)).collect::<Vec<_>>()
+            l.hits.iter().filter(|h| matches!(h.action, Action::Day(..))).map(|h| (h.x, h.w)).collect::<Vec<_>>()
         };
         let within = day_hits(5.0);
         let over = day_hits(30.0);
@@ -3565,7 +3643,7 @@ mod tests {
     /// The day after one that overspent, on a week that runs out because of it:
     /// green while it keeps to its own budget, in both styles.
     #[test]
-    fn a_day_keeping_its_budget_is_green_on_a_week_running_out() {
+    fn on_a_week_running_out_a_day_that_kept_its_budget_is_green_and_today_yellow() {
         let pal = &theme::palette(true);
         // A window from midnight (UTC, as `forecast::plan` has its days).
         let reset = (NOW / 86_400 + 6) * 86_400;
@@ -3579,9 +3657,15 @@ mod tests {
         let plan = forecast::plan(&h, 41.0, reset, now);
         assert_eq!((plan.today, plan.standing()), (1, forecast::Pace::Out));
         assert!(!plan.days[1].over() && !plan.today_over_pace());
-        assert_eq!(ink(pal, day_tone(&plan, 1)), pal.done);
+        assert_eq!(ink(pal, day_tone(&plan, 1)), pal.warn);
         assert_eq!(ink(pal, day_tone(&plan, 0)), pal.crit);
-        // Today ahead of its own pace: yellow.
+        // The day after, it's one that kept to its budget.
+        let mut later = h.to_vec();
+        later.push(forecast::Sample { at: start + 2 * 86_400 - 60, used: 41.0, resets_at: Some(reset), plan: None });
+        let later = forecast::plan(&later, 42.0, reset, now + 86_400);
+        assert_eq!((later.today, later.standing()), (2, forecast::Pace::Out));
+        assert_eq!(ink(pal, day_tone(&later, 1)), pal.done);
+        // Today ahead of its own pace: yellow too.
         let ahead = forecast::plan(&h, 49.0, reset, now);
         assert!(ahead.today_over_pace() && !ahead.days[1].over());
         assert_eq!(ink(pal, day_tone(&ahead, 1)), pal.warn);
@@ -3800,7 +3884,14 @@ mod tests {
     fn other_providers_show_their_limits() {
         let base = Model { sessions: Vec::new(), gpg: None, ..model() };
         let limit = |used, resets_at| Some(Limit { used, resets_at });
-        let codex = |weekly, five_hour, at| Codex { plan: None, weekly, five_hour, at };
+        let codex = |weekly, five_hour, at| Codex {
+            plan: None,
+            weekly,
+            weekly_plan: None,
+            five_hour,
+            five_hour_simulated: false,
+            at,
+        };
         let height =
             |cx| drawn(&Model { codex: Some(cx), copilot: None, ..base.clone() }, None, &View::default()).height;
         // A day old, with one limit; near the end of both; one reset, one without data.
@@ -3816,6 +3907,37 @@ mod tests {
             at: NOW,
         };
         drawn(&Model { copilot: Some(copilot), codex: None, claude: false, ..base }, None, &View::default());
+    }
+
+    /// Codex's week has its days, like Claude's: alone, and next to Claude's with its own split.
+    #[test]
+    fn codex_has_its_week_split_into_days() {
+        let split = (forecast::Budget::Even, Some([Some(40), None, None, None, None, None, None]));
+        let plan = forecast::plan_with(&[], 41.0, NOW + 30 * 3600, NOW, split, &|_| 0);
+        let codex = Codex { weekly_plan: Some(plan), five_hour: None, ..model().codex.unwrap() };
+        let days = |m: &Model, who| {
+            let hits = drawn(m, None, &View::default()).hits;
+            hits.iter().filter(|h| matches!(h.action, Action::Day(w, _) if w == who)).count()
+        };
+        for lang in [Choice::English, Choice::German] {
+            i18n::set(lang);
+            let both = Model { codex: Some(codex.clone()), ..model() };
+            assert_eq!((days(&both, Provider::Claude), days(&both, Provider::Codex)), (7, 7));
+            let alone = Model { claude: false, plan: None, updated_at: None, error: None, ..both.clone() };
+            assert_eq!((days(&alone, Provider::Claude), days(&alone, Provider::Codex)), (0, 7));
+            // The title leads to the usage page of whose limits it shows.
+            let leads = |m: &Model, to: &str| {
+                let hits = drawn(m, None, &View::default()).hits;
+                hits.iter().any(|h| matches!(&h.action, Action::Open(u) if u == to))
+            };
+            assert!(leads(&both, USAGE_PAGE) && !leads(&both, CODEX_USAGE_PAGE));
+            assert!(leads(&alone, CODEX_USAGE_PAGE) && !leads(&alone, USAGE_PAGE));
+            let nobody = Model { codex: None, ..alone.clone() };
+            assert!(!leads(&nobody, USAGE_PAGE) && !leads(&nobody, CODEX_USAGE_PAGE));
+        }
+        // Collapsed, only its heading.
+        let m = Model { codex: Some(codex), collapsed: vec![section::CODEX.into()], ..model() };
+        assert_eq!(days(&m, Provider::Codex), 0);
     }
 
     #[test]
@@ -3903,7 +4025,7 @@ mod tests {
         assert!(f.hovering());
         assert_eq!(f.hit(x, y), Some(Action::Refresh));
         // Over a day of the weekly bar: hovered, but nothing to click.
-        let day = f.hits.iter().find(|h| matches!(h.action, Action::Day(_))).map(|h| (h.x + 1.0, h.y + 1.0)).unwrap();
+        let day = f.hits.iter().find(|h| matches!(h.action, Action::Day(..))).map(|h| (h.x + 1.0, h.y + 1.0)).unwrap();
         f.set_mouse(Some(((day.0 * 1.5) as i32, (day.1 * 1.5) as i32)));
         assert!(!f.hovering());
         f.set_mouse(None);
@@ -3948,7 +4070,7 @@ mod tests {
         f.focus = None;
         for _ in 0..f.hits.len() {
             f.move_focus(Step::Next, false);
-            assert!(!matches!(f.focused(), Some(Action::Day(_) | Action::Note)));
+            assert!(!matches!(f.focused(), Some(Action::Day(..) | Action::Note)));
         }
         // Down goes from row to row, past the buttons on them; Tab stops at those too.
         let rows: Vec<usize> =
@@ -4011,7 +4133,7 @@ mod tests {
         assert!(live("s0") && !live("s2") && live("s5"));
         // The archived one says so; the days of the weekly bar only tell (no click).
         assert!(said(&Action::Session("s4".into())).0.ends_with(", archived"));
-        assert_eq!(said(&Action::Day(0)).1, Kind::Info);
+        assert_eq!(said(&Action::Day(Provider::Claude, 0)).1, Kind::Info);
         assert!(heard.iter().all(|n| !n.desc.name.is_empty()), "{heard:?}");
         // In pixels.
         let i = f.hits.iter().position(|h| h.action == Action::Settings).unwrap();
@@ -4055,7 +4177,7 @@ mod tests {
         assert_eq!((f.focus, f.keyboard), (Some(settings), true));
         assert_eq!(f.focused(), Some(Action::Settings));
         // Not to what only shows a tooltip.
-        let day = f.hits.iter().position(|h| h.action == Action::Day(0)).unwrap();
+        let day = f.hits.iter().position(|h| h.action == Action::Day(Provider::Claude, 0)).unwrap();
         f.focus_on(day, "Day(0)");
         assert_eq!(f.focus, Some(settings));
     }
@@ -4119,7 +4241,7 @@ mod tests {
                 let short = Model { dark, collapsed: sections.clone(), ..m.clone() };
                 let l = drawn_hovering_each(&short, &View::default());
                 assert_eq!(ids(&l), sections);
-                let gone = |h: &Hit| matches!(h.action, Action::Day(_) | Action::Folder(_));
+                let gone = |h: &Hit| matches!(h.action, Action::Day(..) | Action::Folder(_));
                 assert!(!l.hits.iter().any(gone), "none of their rows");
             }
         }
@@ -4160,7 +4282,7 @@ mod tests {
         let rows: Vec<&Hit> = hits.iter().filter(is_row).collect();
         assert_eq!(rows.len(), 2 * MAX_ROWS);
         assert!(rows.iter().all(|r| r.x >= WIDTH && r.x + r.w <= width_of(true)));
-        let beside = |h: &&Hit| matches!(h.action, Action::Section(_) | Action::Day(_) | Action::Folder(_));
+        let beside = |h: &&Hit| matches!(h.action, Action::Section(_) | Action::Day(..) | Action::Folder(_));
         assert!(hits.iter().filter(beside).all(|h| h.x + h.w <= WIDTH));
         let one = f.layout(&Model { wide: false, ..m.clone() }, 10_000.0).unwrap().0;
         assert!(h < one, "{h} of {one}");

@@ -44,7 +44,7 @@ GitLab); the README and the About page say so, and whose trademarks the names ar
   Codex's is the same in `~/.codex/hooks.json` (`tracking/codex.rs`). Codex runs a hook only once its
   user trusted it: never write that trust (its `config.toml`).
 - **The network connections** are `api.anthropic.com` (usage and profile; only when
-  Claude Code is used on the PC, `~/.claude` exists) and, once a
+  Claude Code is switched on and used on the PC, `~/.claude` exists) and, once a
   day, `api.github.com` for the newest release (the update check, `update.rs`; it can
   be switched off and only tells). No telemetry, nothing else. The
   exceptions the user switches on:
@@ -96,7 +96,7 @@ Trayward started with Claude Code on Windows; neither is meant to be the only on
   files or API (`codex.rs`, `copilot.rs`; Claude Code's is spread over `usage.rs`,
   `registry.rs`, `transcripts.rs`, `hook.rs`) and maps them to the shared types: limits
   (`usage::Limit`), sessions and their states (`sessions::Status`). It gets a setting
-  (on by default when the agent is found on the PC), its rows in the flyout and the
+  (on by default when the agent is found on the PC; each can be switched off, Claude Code too), its rows in the flyout and the
   tooltip, and MQTT keys that start with its name. Its parsing follows the rules for
   Claude Code's files below: defensive, with a sample line in a test.
 - **A platform** (an operating system): Windows is the main one; Linux is experimental
@@ -146,13 +146,14 @@ src/                 the Windows app
     overview.rs      the overview of a period or a project
     session.rs       one session's page: charts, agents, setup, the command that resumes it
     lists.rs         the lists of tool calls, files, sessions and projects; the storage page
+    combine.rs       combining a project with others, and unlinking them
     weeks.rs         the weeks, Monday to Sunday or from reset to reset
   live_window.rs     the live view (an extension): one session's prompts, replies, tool calls, what it waits for
   rich_view.rs       draws Markdown as the core reads it (rich.rs): styled text, lists, code, quotes, tables
   sysmon.rs          the optional system monitor's readings on Windows: CPU, memory, GPU, network, disk (off by default)
   settings.rs        preferences in HKCU\Software\Trayward, "Start with Windows"
   settings_window/   the settings window:
-    mod.rs           the window, what it shows (Model) and what a click does (Action)
+    mod.rs           the window, what it shows (Model) and what a click does (Action), its scrolling
     layout.rs        its cards and controls (Layout): switches, choices, buttons, lists, text fields
     pages.rs         the sidebar and each page's cards
     forms.rs         the settings edited in fields (broker, push service, budgets), the inbox list
@@ -204,6 +205,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   docs.rs            where the repository's docs and their headings are on GitHub (the settings' help)
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
+  projects.rs        which folders the statistics count as one project: what the user combined (projects.json)
   setup.rs           what a session loads (skills, MCP, instructions, memory) and its starting context
   keep.rs            kept statistics: sessions' numbers after their transcripts are deleted, and where
                      reading a transcript goes on the next time
@@ -270,6 +272,8 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
                      terminals), jobs.rs (whether a phone's job is done, before any key,
                      and what the phone and the PC hear), live.rs (the live view's dialog: what it offers,
                      when it's read again, what a pick presses)
+  limits.rs          an agent's own limit settings (Claude's, Codex's: daily budget, warnings) and what's kept of
+                     its weekly limit: readings, weeks that are over
   alerts.rs          when limit warnings, "free again" and the countdown come (tested)
   status.rs          the settings' status lines both apps show: GnuPG, glab and gh, a host's login
   lists.rs           how the statistics' lists are searched and sorted (the weeks too), what Claude Code's folders
@@ -316,6 +320,7 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      the window, General and Extensions; notifications.rs, limits.rs, their pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
+                     combine.rs, combining a project with others;
                      welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV;
                      reveal.rs, a list's file in the file manager; agents.rs, a
                      session's subagents as a map; live.rs, a
@@ -581,6 +586,8 @@ them: [docs/maintenance.md](docs/maintenance.md). The ones a change must not und
   first (`settings_window::destructive`). A choice of names (the language) is a drop-down
   list. Every page but About has a "?" after its title, to its `## <page> page` section of
   `docs/settings.md` (`help::PAGES`).
+- **The settings' pages scroll:** every card has its full height and every note shows, whatever the
+  page holds (`Layout::content_h`); don't shrink or drop cards to fit the window.
 - **Extensions:** an optional feature is an extension: its switch is on the Extensions page,
   and only while it's on does its page show in the sidebar (`settings_window::page_shown`) or
   its part of the flyout. A new optional feature becomes one too. The user's own extensions

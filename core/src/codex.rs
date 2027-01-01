@@ -191,9 +191,17 @@ pub(crate) struct Parsed {
     reviewed: Option<bool>,
     /// Its last words since the last prompt.
     reply: Option<String>,
+    /// When its latest line was written (unix seconds).
+    last_line: Option<i64>,
 }
 
 impl Parsed {
+    /// When the file was last written, its time being `mtime`. Codex keeps the file open, and Windows
+    /// may leave a file's time as it was until it's closed: its latest line says it then.
+    fn written(&self, mtime: i64, now: i64) -> i64 {
+        mtime.max(self.last_line.unwrap_or(0).min(now))
+    }
+
     /// Who answers approvals now: a turn's own settings, or those just changed.
     fn reviewer(&mut self, settings: &Value) {
         if let Some(who) = settings["approvals_reviewer"].as_str() {
@@ -226,6 +234,7 @@ impl Parsed {
         if self.context_tokens == 0 {
             self.context_tokens = before.context_tokens;
         }
+        self.last_line = self.last_line.max(before.last_line);
         self
     }
 }
@@ -269,6 +278,7 @@ impl Reader {
         let mut agents: HashMap<String, Parsed> = HashMap::new();
         for (path, len, mtime) in files {
             let Some((parsed, mtime)) = self.parsed(&path, len, mtime) else { continue };
+            let mtime = parsed.written(mtime, now);
             if let Some((at, limits, plan)) = &parsed.limits {
                 if snap.limits.is_none_or(|l| l.at < *at) {
                     snap.limits = Some(Limits { at: *at, ..*limits });
@@ -434,6 +444,19 @@ fn part(f: &mut std::fs::File, start: u64, end: u64) -> Vec<u8> {
     out
 }
 
+/// When the latest line of the session file `path` was written (unix seconds), as it says itself:
+/// the file's own time may be older (see [`Parsed::written`]).
+pub(crate) fn last_line_at(path: &Path) -> Option<i64> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    [TAIL_BYTES, FAR_BYTES].into_iter().find_map(|back| {
+        let from = len.saturating_sub(back);
+        let end = part(&mut f, from, len);
+        let line = complete_lines(&end, from > 0).last()?;
+        parse_rfc3339(serde_json::from_str::<Value>(line).ok()?["timestamp"].as_str()?)
+    })
+}
+
 /// What the file (`len` long) says of its last turn and who answers its approvals, unless that's too far back.
 fn last_turn(path: &Path, len: u64) -> Parsed {
     let mut p = Parsed::default();
@@ -482,6 +505,7 @@ pub(crate) fn complete_lines(buf: &[u8], skip_first: bool) -> impl Iterator<Item
 pub(crate) fn parse_line(p: &mut Parsed, line: &str, head: bool) {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return };
     let at = v["timestamp"].as_str().and_then(parse_rfc3339).unwrap_or(0);
+    p.last_line = p.last_line.max(Some(at).filter(|at| *at > 0));
     let payload = &v["payload"];
     let text = |key: &str| payload[key].as_str().map(str::to_string);
     match (v["type"].as_str(), payload["type"].as_str()) {
@@ -1118,6 +1142,26 @@ mod tests {
             });
         }
         assert_eq!(asked.get(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Windows may leave the time of a file Codex keeps open as it was: its lines say it's written to.
+    #[test]
+    fn works_while_the_files_time_stands_still() {
+        let (home, day) = test_home("frozen");
+        let path = day.join("rollout-a.jsonl");
+        let text = std::iter::once(META.to_string()).chain(turn(false)).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(&path, text).unwrap();
+        let last = last_line_at(&path).unwrap();
+        let old = UNIX_EPOCH + std::time::Duration::from_secs((last - 20 * 3600) as u64);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        let status = |now: i64| {
+            let snap = Reader::default().read_with(&home, now, |_| Some(vec![7]));
+            snap.sessions.first().map(|s| s.status)
+        };
+        assert_eq!(status(last + 60), Some(Status::Working));
+        // Nothing written for hours, by its lines too.
+        assert_eq!(status(last + 2 * 3600), Some(Status::Idle));
         let _ = std::fs::remove_dir_all(&home);
     }
 

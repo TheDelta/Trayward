@@ -68,6 +68,7 @@ impl App {
         }
         copilot::set_on(p.copilot);
         trayward_core::codex_stats::set_on(p.codex);
+        crate::stats::set_claude_on(p.claude);
         self.copilot_quota_on.store(p.copilot && p.copilot_limit, Ordering::Relaxed);
         // Codex's and Copilot's last readings stay while switched off (every
         // view checks the switch): switched on again before their readers
@@ -88,6 +89,10 @@ impl App {
             self.forge = forge::Snapshot::default();
         }
         let language_changed = p.language != self.prefs.language;
+        let claude_switched = p.claude != self.prefs.claude;
+        let codex_switched = p.codex != self.prefs.codex;
+        let agents_switched = claude_switched || codex_switched || p.copilot != self.prefs.copilot;
+        self.save_ended_weeks();
         let transcripts_off = self.prefs.transcripts && !p.transcripts;
         let web_changed = (p.web_companion, p.web_port, p.web_send, p.web_answer)
             != (self.prefs.web_companion, self.prefs.web_port, self.prefs.web_send, self.prefs.web_answer);
@@ -95,6 +100,18 @@ impl App {
         if web_changed {
             self.configure_web();
         }
+        if claude_switched {
+            self.claude_switched();
+        }
+        if codex_switched {
+            self.codex_free_held = crate::alerts::Held::default();
+        }
+        // The statistics that show count with the agents that are on now.
+        if let Some(page) = self.stats.shown().filter(|_| agents_switched) {
+            self.compute_stats(page);
+        }
+        // Codex switched on again: its last reading may be one it was off for.
+        self.note_codex();
         if language_changed {
             self.stats.retranslate();
             self.live.retranslate();
@@ -197,6 +214,7 @@ impl App {
             Some(stats_window::Command::Reveal(path)) => stats_window::explore(&path, true),
             Some(stats_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(stats_window::Command::Live(id)) => dispatch(Event::OpenLive(id)),
+            Some(stats_window::Command::Projects(change, page)) => self.count_page(page, vec![change]),
             Some(stats_window::Command::Export(export)) => {
                 // On a thread: a long list takes a moment to write out, Downloads can be a slow or redirected folder, and
                 // a message box is modal.
@@ -401,7 +419,7 @@ fn paste_into_form() {
         },
         // Their forms have no Paste: there's nothing to take from an address.
         Form::AwayMinutes
-        | Form::DayBudgets
+        | Form::DayBudgets(_)
         | Form::WebPort
         | Form::WebPin
         | Form::WebActivity(_)
@@ -498,13 +516,13 @@ fn save_form(mut p: settings::Prefs) {
                 }
             }
         }
-        Form::DayBudgets => {
+        Form::DayBudgets(who) => {
             // Digits only, each up to the most; an empty field (or not a number) shares the rest.
             let typed: crate::forecast::DayBudgets = std::array::from_fn(|d| {
                 let n = text(Field::DayBudget(d)).trim().parse::<u64>().ok()?;
                 Some(u8::try_from(n.min(u64::from(settings::DAY_BUDGET_MAX))).unwrap_or(settings::DAY_BUDGET_MAX))
             });
-            p.day_budgets = crate::forecast::own_budgets(typed);
+            p.limits_mut(who).day_budgets = crate::forecast::own_budgets(typed);
             done(p);
         }
         Form::Push { service } => {
@@ -578,8 +596,9 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.turn_secs = secs;
             set(p);
         }
-        Action::DailyBudget(budget) => {
-            p.daily_budget = budget;
+        Action::LimitsOf(who) => dispatch(Event::SettingsAgent(who)),
+        Action::DailyBudget(who, budget) => {
+            p.limits_mut(who).daily_budget = budget;
             set(p);
         }
         Action::WeekBar(bar) => {
@@ -648,8 +667,9 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.gpg_timer = !p.gpg_timer;
             set(p);
         }
-        Action::SimulateFiveHour => {
-            p.simulate_five_hour = !p.simulate_five_hour;
+        Action::SimulateFiveHour { claude, codex } => {
+            p.claude_limits.simulate_five_hour = claude;
+            p.codex_limits.simulate_five_hour = codex;
             set(p);
         }
         Action::Bubbles => {
@@ -660,28 +680,34 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.session_poll_secs = secs;
             set(p);
         }
-        Action::WarnWeekly(v) => {
-            p.warn_weekly = v;
+        Action::WarnWeekly(who, v) => {
+            p.limits_mut(who).warn_weekly = v;
             set(p);
         }
-        Action::WarnFiveHour(v) => {
-            p.warn_five_hour = v;
+        Action::WarnFiveHour(who, v) => {
+            p.limits_mut(who).warn_five_hour = v;
             set(p);
         }
-        Action::WarnPace => {
-            p.warn_pace = !p.warn_pace;
+        Action::WarnPace(who) => {
+            let l = p.limits_mut(who);
+            l.warn_pace = !l.warn_pace;
             set(p);
         }
         Action::CountdownAt(v) => {
             p.countdown_at = v;
             set(p);
         }
-        Action::NotifyFree => {
-            p.notify_free = !p.notify_free;
+        Action::NotifyFree(who) => {
+            let l = p.limits_mut(who);
+            l.notify_free = !l.notify_free;
             set(p);
         }
         Action::Fable => {
             p.fable = !p.fable;
+            set(p);
+        }
+        Action::Claude => {
+            p.claude = !p.claude;
             set(p);
         }
         Action::Codex => {
@@ -787,8 +813,8 @@ pub(super) fn settings_click(hwnd: HWND, action: settings_window::Action) {
             p.priorities.set(service, kind, priority);
             set(p);
         }
-        Action::DayBudgetsAuto => {
-            p.day_budgets = None;
+        Action::DayBudgetsAuto(who) => {
+            p.limits_mut(who).day_budgets = None;
             set(p);
             dispatch(Event::SettingsForm(None));
         }

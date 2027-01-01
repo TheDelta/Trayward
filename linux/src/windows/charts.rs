@@ -11,6 +11,7 @@ use gtk::cairo;
 use std::rc::Rc;
 use trayward_core::forecast::WEEK;
 use trayward_core::os;
+use trayward_core::provider::Provider;
 use trayward_core::setup::Part;
 use trayward_core::stats_text::{Slice, StartPart, TokenKind};
 use trayward_core::week_chart::WeekChart;
@@ -185,13 +186,15 @@ fn slices<K: Copy>(parts: &[Slice<K>], color: fn(K) -> Rgba) -> gtk::Widget {
 
 /// The weekly limit over its week (which ends at `reset`), as on Windows: what's used so far, the
 /// even pace as a diagonal, and the weeks before it in grey, fainter the older.
-pub fn week(chart: &WeekChart, reset: i64, now: i64) -> gtk::Widget {
+/// `whose`: in that agent's colour (among several), else the accent's.
+pub fn week(chart: &WeekChart, reset: i64, now: i64, whose: Option<Provider>) -> gtk::Widget {
     let area = gtk::DrawingArea::builder().content_height(HEIGHT).hexpand(true).has_tooltip(true).build();
     let span = ((reset - WEEK) as f64, reset as f64);
     let shown = chart.clone();
     area.set_draw_func(move |area, cr, width, height| {
         let size = (f64::from(width), f64::from(height));
         let (r, g, b) = ink(area);
+        let line = whose.map_or(ACCENT, super::signs::color);
         let place = |x: f64, used: f64| super::plot::place((x, used), span, 100.0, size);
         // The points as a path; whether there's a line to draw.
         let path = |points: &mut dyn Iterator<Item = (f64, f64)>| {
@@ -225,16 +228,16 @@ pub fn week(chart: &WeekChart, reset: i64, now: i64) -> gtk::Widget {
             cr.line_to(last.0, size.1);
             cr.line_to(first.0, size.1);
             cr.close_path();
-            cr.set_source_rgba(ACCENT.0, ACCENT.1, ACCENT.2, 0.15);
+            cr.set_source_rgba(line.0, line.1, line.2, 0.15);
             let _ = cr.fill();
             path(&mut points.iter().copied());
-            cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
+            cr.set_source_rgb(line.0, line.1, line.2);
             cr.set_line_width(2.0);
             let _ = cr.stroke();
         }
         // Where it stands now.
         cr.new_path();
-        cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
+        cr.set_source_rgb(line.0, line.1, line.2);
         cr.arc(place(now as f64, 0.0).0, last.1, 4.0, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
     });

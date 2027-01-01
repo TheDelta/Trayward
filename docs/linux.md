@@ -31,7 +31,10 @@ The icon is a StatusNotifierItem, the tray icon most Linux desktops show:
   in, and turn on "AppIndicator and KStatusNotifierItem Support" in the Extensions app). With
   both, only Trayward's own shows.
 
-On GNOME the numbers show next to the bars: `42% 60%`.
+On GNOME the numbers show next to the bars: `42% 60%`. They're Claude's, or Codex's, or both
+(`Claude 42% 60% │ Codex 18% 41%`), as you pick in the settings (Limits, **In the top bar**); the
+bars are the first one's. An agent without numbers (switched off, not used here) leaves its place to
+the other.
 
 ### Trayward's GNOME Shell extension
 
@@ -41,8 +44,8 @@ and pull requests, the mailbox, your own extensions and the GPG key, in Windows'
 colours as your desktop's style says. Pointing at a day says what it used of its budget, at a
 session shows the button for its live view, and at a row of your own extensions its details, if it
 has any. Pointing at
-Trayward in the top bar shows the tooltip Windows' widget has: the limits, today's budget, the
-sessions with their subagents. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
+Trayward in the top bar shows the tooltip Windows' widget has: the limits and today's budget
+(Claude's and Codex's), the sessions with their subagents. At the bottom are **Snooze notifications** and **More**, with the switches (Notifications,
 Claude Code hooks, Start at login), Pair a phone and Quit. It also brings a session's window to the front when you click it: GNOME on
 Wayland lets no other program do that. It brings a window to the front only when the running
 Trayward asks (the process that holds Trayward's name on the bus, running a program named
@@ -153,7 +156,9 @@ Turn on **Start at login** in its menu to keep it: that writes
 
 - **The limits**: how much of the 5-hour and the weekly limit is used, and when each resets
   (Fable's too, on plans that have it). The usage is asked for every two minutes (a
-  setting), as on Windows, and less often while the server says it's busy.
+  setting), as on Windows, and less often while the server says it's busy. Codex's weekly limit
+  shows the same way: its days and their budgets, its pace and its forecast, from what Codex
+  reports of it while Trayward runs (days before the first report aren't known).
 - **Your sessions**: Claude Code's sessions running on this PC, with their state (working,
   needs you, done, idle), since when (`Done · 3m`) and what they're about, as on Windows: those
   that need you first, then the working ones, the done ones, the idle ones, the newest first in
@@ -170,7 +175,7 @@ Turn on **Start at login** in its menu to keep it: that writes
     which may not be the session's tab.
 - **Notifications** when a session needs you or is done, when a limit gets close (weekly at
   80 % and 95 %, the 5-hour one at 90 %, and when the week's pace would use it up early),
-  and when a nearly used-up limit is free again; on Monday from 08:00, last week's summary
+  and when a nearly used-up limit is free again, for Claude and Codex, each by its own settings; on Monday from 08:00, last week's summary
   (prompts, tokens written, API value, the time working), as on Windows. Turn them off in
   the menu, or **Snooze notifications** there for 30 minutes, 1 or 2 hours or until 08:00: no
   notifications, sounds or pushes until then. Limit warnings, a new version and a limit that got
@@ -194,12 +199,13 @@ Turn on **Start at login** in its menu to keep it: that writes
   wait: 50 at most, and none for longer than half an hour.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
   10 minutes, a notification with its own sound, once, as on Windows; Codex's sessions too.
-- **Codex and Copilot**: Codex CLI's limits (as of its last use, or as they are now if you
+- **Claude Code, Codex and Copilot**: Codex CLI's limits (as of its last use, or as they are now if you
   switch that on: Codex asks OpenAI with its own login) and sessions, and the sessions of
   GitHub Copilot's agent, read from their own files (`~/.codex`, `~/.copilot`) without signing in,
   in the menu with Claude Code's, with their notifications. Copilot's monthly limit, if you switch it
   on, is asked through `gh` with its own login and warns as the weekly limit does. Each has a switch
-  in the settings.
+  in the settings, Claude Code too: switched off, Anthropic isn't asked and nothing of it is read or
+  shown, and Trayward goes by Codex's limits and sessions alone.
 - **The web companion** (experimental, off until you switch it on, in the settings): limits,
   sessions and live views on your phone over your local network, from phones you pair with a QR
   code (Settings → Web companion → Pair, or Pair a phone… in the menu), over HTTPS with a
@@ -302,13 +308,14 @@ locks in about 23m`, or that the next commit asks for the passphrase. gpg-agent 
 
 **Settings…** in the menu opens the settings, a page each in the sidebar, as on Windows. General
 has Claude Code hooks, hiding the sessions archived in VS Code, keeping statistics, how often the
-sessions are checked, Codex and Copilot, how often the usage is asked for, starting at login, the
+sessions are checked, the agents (Claude Code, Codex and Copilot, each on or off), how often the usage is asked for, starting at login, the
 update check and the language. **Notifications** switches notifications and sounds on and off and
-picks each sound (below). **Limits** has the warnings' levels (as on Windows: the weekly limit at
-80 %, the 5-hour one at 90 %, the pace, "free again", the weekly summary), the countdown (in the top
-bar, the time until a nearly used-up limit resets instead of its percentage), Fable's own limit,
-simulating a 5-hour limit on plans without one, and the daily budget: adaptive or even, and any
-weekday with a percentage of its own. Extensions switches each optional feature on and off: the
+picks each sound (below). **Limits** has what the agents share: whose limits the top bar shows, the
+countdown (in the top bar, the time until a nearly used-up limit resets instead of its percentage),
+Fable's own limit and the weekly summary; and for Claude and for Codex, each apart from the other, the
+warnings' levels (as on Windows: the weekly limit at 80 %, the 5-hour one at 90 %, the pace, "free
+again"), the daily budget (adaptive or even, and any weekday with a percentage of its own) and
+simulating a 5-hour limit on plans without one. Extensions switches each optional feature on and off: the
 system monitor, merge and pull requests, the GPG key timer, away mode, MQTT, the session mailbox,
 the web companion and your own extensions. While one is on, its page shows in the sidebar: GitLab and GitHub (the tools' logins,
 Trayward's tokens), the system monitor's values, away mode and its push service, MQTT, the mailbox
@@ -328,7 +335,7 @@ worked, tool calls and errors), with how much more or less than the period befor
 Windows compares too (today against yesterday until this time; point at it for what it's compared
 with), how long the turns took, how much came from the prompt cache, what else Claude did
 (subagents, files, lines, commits, web lookups), the weekly limit over its week against an even
-pace and the weeks before (from the readings the tray keeps), a chart of when Claude wrote and the week's busiest hours, what its
+pace and the weeks before (from the readings the tray keeps; Claude's and Codex's under each other), a chart of when Claude wrote and the week's busiest hours, what its
 sessions started with (each one's context before the first reply, and what the latest loaded), the
 projects, the models, the tools and commands used most, and the sessions that wrote the most.
 They're counted from Claude Code's transcripts on this PC, as on Windows. A tool opens its own
@@ -344,13 +351,16 @@ own folders take, and each project's transcripts. The overview and
 the lists of tool calls, files, sessions, projects, weeks and the space used save as CSV (the save button, as on
 Windows: what the list shows, in its order, all of it); the longest turns and common failures
 don't. A
-project opens its own numbers for the period, a session its page (when it ran, its context as it
+project opens its own numbers for the period, with its folder and **Combine…** (other projects counted
+as part of it, as on Windows), a session its page (when it ran, its context as it
 grew, its tokens by kind and by hour, what its starting context was made of, what it loaded: skills, MCP servers, agent types,
 instructions and memory; the tools it used, each opening its calls, its own lists of tool calls and
 files, its longest turns and common failures, its models, its subagents summed up and as a map, the space its files take, the command that resumes it in its
 folder), and the calendar button the weeks: Monday to Sunday, or from one reset of the weekly limit
 to the next, each with what it used day by day against the day's budget, as on Windows (the tray
-keeps each week of the limit once it's over).
+keeps each week of the limit once it's over). Claude's and Codex's limits are in one list, and a
+week from Monday to Sunday says what each agent wrote. The agents' signs (✻ Claude, ⬡ Codex,
+◈ Copilot) say whose a session, a limit or a project's work is.
 
 A session's **live view** shows its prompts, replies and tool calls as they come, the replies'
 Markdown drawn. It opens from the menu (Live view, then the session), from the page of a session
@@ -370,7 +380,7 @@ you switched on keeps a secret there; never every time it reads. If you close it
 shown again on its own: away mode's, MQTT's and the web companion's pages say the keyring is locked,
 with **Unlock…** to ask for its password again. Where `XDG_CONFIG_HOME` or
 `XDG_DATA_HOME` is set (to a full path), those folders are used instead of `~/.config` and
-`~/.local/share`. Out of the box only Anthropic's usage API is asked; what goes elsewhere
+`~/.local/share`. Out of the box only Anthropic's usage API is asked (not with Claude Code switched off); what goes elsewhere
 is what you switch on: away mode's pushes, MQTT, the web companion (a server on your local
 network), Copilot's limit through `gh`, merge and pull requests through `glab` and `gh`; and, once a
 day, GitHub for a newer Trayward:
@@ -409,10 +419,10 @@ extension, GNOME's own notification comes instead.
 
 ### The Welcome window
 
-On its first start, and once after an update from a Trayward without it, Trayward opens its Welcome
-window, as on Windows: what it does, which AI coding agents it found on your PC, and the settings
-worth a look on day one: **Start at login**, **Claude Code hooks** (where Claude Code is used),
-**Notifications**, **Sounds** and **Language**. They're the same settings as on the General page, and
+On its first start, and once after an update that brought something new to it, Trayward opens its Welcome
+window, as on Windows: what it does, which AI coding agents it found on your PC, a switch for
+each of them (with its **hooks** where it's used and switched on), and the settings
+worth a look on day one: **Start at login**, **Notifications**, **Sounds** and **Language**. They're the same settings as on the General page, and
 nothing is switched on unless you click it. **Get started** closes the window, **All settings** goes
 on to the settings. **Show** under Welcome on the General page opens it again, and so does
 `trayward --welcome` on start (with `--demo` too). It needs `trayward-gtk`, as every window does.

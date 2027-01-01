@@ -222,7 +222,7 @@ mod tests {
             error: None,
             limits: vec![
                 claude_limits(&u, false, true, Some("Max".into()), NOW),
-                codex_limits(Some("Plus"), &codex, NOW),
+                codex_limits(Some("Plus"), &codex, false, NOW),
                 copilot_limits(&copilot, NOW),
             ],
             sessions: rows.iter().map(|r| session(r, NOW, waiting(r), true, true)).collect(),

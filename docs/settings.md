@@ -7,7 +7,8 @@ to its section on this page, the one after a page's title to that page's part.
 A change takes effect at once: there's no Save button (only the forms for an address have one).
 A line that says how something stands is coloured: green when it works, blue while it's under way,
 yellow when it needs a look, red when it failed. A line too long for its card shows in full when the
-mouse is on it. The settings are kept for your Windows
+mouse is on it. A page longer than the window scrolls: with the mouse wheel, the bar on the right,
+or Page Up, Page Down, Home and End. The settings are kept for your Windows
 account (in the registry, `HKCU\Software\Trayward`). Where a number comes from and what Trayward
 does to get it: [How Trayward works](how-it-works.md).
 
@@ -18,7 +19,7 @@ here too. Its settings are kept in `~/.config/trayward/settings.json`, and what 
 **Keyboard:** Tab moves to the next control and Shift+Tab to the one before, text fields included;
 a ring shows where you are once you use the keyboard (a click hides it). Enter or Space does what a
 click does, Escape closes an open list, a form or the window. In the sidebar, Tab goes on into the
-page and Up and Down to the other pages. The flyout, the statistics window and the live view work
+page and Up and Down to the other pages; the page scrolls to what has the focus. The flyout, the statistics window and the live view work
 the same way: in the flyout Up and Down go from row to row, and in the statistics window and the
 live view the list scrolls to what has the focus (Space is typed into a search instead).
 
@@ -74,7 +75,8 @@ same.
 
 For plans without a 5-hour limit: Trayward simulates one from your weekly use. A window starts
 with your first use after the last one ended and lasts five hours; its limit is a day's share of
-the week (100 % ÷ 7). Off by default. On plans with a real 5-hour limit it changes nothing.
+the week (100 % ÷ 7). Off by default. On plans with a real 5-hour limit it changes nothing. With
+both Claude Code and Codex switched on, you pick whose: **Claude**, **Codex** or **Both**.
 
 ### Language
 
@@ -84,12 +86,13 @@ the week (100 % ÷ 7). Off by default. On plans with a real 5-hour limit it chan
 ### Welcome
 
 **Show** opens the Welcome page again: what Trayward greets you with on its first start. It says
-in a few lines what Trayward does and which AI coding agents it found on your PC, and has the
-settings worth a look on day one: **Start with Windows**, **Claude Code hooks** (where Claude Code is
-used), **Bubble**, **Volume** and **Language**. They're the same settings as on their own pages,
+in a few lines what Trayward does and which AI coding agents it found on your PC, and has a switch
+for each of them (**Claude Code**, **Codex**, **Copilot**), with **Claude Code hooks** and **Codex
+hooks** beside it where that agent is used and switched on. Below are the other settings worth a look
+on day one: **Start with Windows**, **Bubble**, **Volume** and **Language**. They're the same settings as on their own pages,
 and nothing on the Welcome page is switched on unless you click it. **Get started** closes the
 window, **All settings** goes on to the General page. It shows on its own once: on the first start,
-and after an update from a Trayward that didn't have it yet. `trayward.exe --welcome` opens it on
+and after an update that brought something new to it (last: the agents' switches). `trayward.exe --welcome` opens it on
 start whenever you like (with `--demo` too: `npm run demo -- --welcome`).
 
 ## Taskbar page
@@ -290,11 +293,16 @@ says until when, and **Resume** ends it early. The right-click menu has the same
 Each warning is a bubble (so [Bubble](#bubble) must be on) and comes once per limit window. While
 you present or have Do not disturb on, it waits and comes afterwards.
 
+With both Claude Code and Codex switched on, **Claude** and **Codex** at the top right pick whose
+settings the page shows. The two are independent: one week can be split by hand and the other
+adaptively, and one agent can warn while the other doesn't. Only **Weekly bar**, **Countdown** and
+**Weekly summary** are for both. Until they're set for Codex, its warnings come as Claude's do.
+
 ### Weekly limit
 
 A bubble when the weekly limit reaches this level, and again at 95 %: **Off**, **70**, **80** (the
-default) or **90 %**. With Copilot's monthly limit shown, it warns at the same levels. **Off** means
-no warning at all: not at 95 % either, and none for Copilot's limit.
+default) or **90 %**. **Off** means no warning at all, not at 95 % either. Copilot's monthly limit,
+when shown, warns at Claude's levels (at Codex's while Claude Code is switched off).
 
 ### 5-hour limit
 
@@ -375,17 +383,24 @@ week without prompts. On by default.
 
 ### Claude Code
 
-Always on: limits, sessions and statistics. There's nothing to switch; the card is there so you
-see what Trayward reads. On a PC without Claude Code (no `~/.claude` folder) it says so, and
-Trayward shows the other agents' limits without asking Anthropic for anything; once Claude Code is
-used, it comes in by itself.
+Claude's limits, and Claude Code's sessions in the list and the statistics. On by default. Switched
+off, Trayward asks Anthropic for nothing and reads none of Claude Code's sessions: the taskbar, the
+flyout, the statistics, MQTT and the web companion show only the other agents. What was kept of its
+limits and statistics stays for when it's on again. Its [hooks](#claude-code-hooks) stay installed;
+what they report is ignored.
+
+On a PC without Claude Code (no `~/.claude` folder) the card says so, and Trayward shows the other
+agents' limits without asking Anthropic for anything; once Claude Code is used, it comes in by
+itself.
 
 ### Fable limit
 
 On plans where Fable has a limit of its own (a share of the weekly limit, for example "up to 50 % of
 your weekly limit"), the flyout shows it under **Weekly**: how much of Fable's own limit is used and
 when it resets, as Claude Desktop shows it. The tooltip has a "Fable" row, and MQTT publishes it as
-`claude_fable`. On by default; on plans without it, nothing shows.
+`claude_fable`. Fable counts towards the weekly limit too: when less is left of the week than of
+Fable's limit, the line under it says how much of it can still be used, and on Windows the rest of its bar is
+only a thin line. On by default; on plans without it, nothing shows.
 
 ### Codex
 
@@ -393,7 +408,8 @@ OpenAI's Codex CLI: its 5-hour and weekly limits next to Claude's, and its sessi
 list and the statistics. On by default; it shows nothing until Codex is used on this PC (`~/.codex`). Trayward reads
 Codex's own files: no sign-in, no network. Codex's limits are as of its last use
 (or as they are now: [Current Codex limits](#current-codex-limits)); a plan
-without a 5-hour limit shows only the weekly one. A click on
+without a 5-hour limit shows only the weekly one. Its week is split into days, with a pace, a
+forecast and warnings of its own, as Claude's is: [Limits page](#limits-page). A click on
 a session switches to its terminal while Codex has it open. Its prompt cache is counted down as
 Claude Code's is, from OpenAI's 30 minutes after the last request (the least it keeps one; the timer
 goes away at its end), and you're warned before it runs out. Details: [Codex](how-it-works.md#codex).
@@ -437,7 +453,8 @@ Details: [Codex](how-it-works.md#codex).
 
 ### In the taskbar
 
-Shown while [Codex](#codex) is on: whose limits the widget shows.
+Shown while both [Claude Code](#claude-code) and [Codex](#codex) are on: whose limits the widget
+shows. With only one of them on, it shows that one's.
 
 - **All** (the default): Claude's and Codex's, and Copilot's monthly limit when it's shown.
 - **Claude** or **Codex**: only theirs.

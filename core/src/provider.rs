@@ -38,12 +38,25 @@ impl Provider {
         }
     }
 
+    /// The agent with this [`Provider::key`].
+    pub fn of_key(key: &str) -> Option<Provider> {
+        [Provider::Claude, Provider::Codex, Provider::Copilot].into_iter().find(|p| p.key() == key)
+    }
+
     /// Its name (a product's: the same in every language).
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
             Provider::Copilot => "Copilot",
+        }
+    }
+
+    /// Its name where there's little room, or in a sentence: "Claude's weekly limit".
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude",
+            _ => self.name(),
         }
     }
 

@@ -90,11 +90,41 @@ impl Settings {
         self.show_switches();
     }
 
-    fn show_switches(&self) {
+    pub(super) fn show_switches(&self) {
         let p = self.get();
         for show in self.switches.borrow().iter() {
             show(&p);
         }
+    }
+
+    /// Shows `widget` only while the settings are as `when` says: now, and as an agent's switch
+    /// changes ([`Settings::agent`]).
+    pub fn visible_while(&self, widget: &impl IsA<gtk::Widget>, when: impl Fn(&Prefs) -> bool + 'static) {
+        widget.set_visible(when(&self.prefs.borrow()));
+        let shown = widget.clone().upcast::<gtk::Widget>().downgrade();
+        self.switches.borrow_mut().push(Box::new(move |p| {
+            if let Some(widget) = shown.upgrade() {
+                widget.set_visible(when(p));
+            }
+        }));
+    }
+
+    /// An agent's switch: what shows only with it follows at once, and so does what the statistics
+    /// count.
+    fn agent(
+        &self,
+        title: &str,
+        subtitle: &str,
+        get: impl Fn(&Prefs) -> bool + 'static,
+        set: impl Fn(&mut Prefs, bool) + 'static,
+    ) -> adw::SwitchRow {
+        let row = self.switch(title, subtitle, get, set);
+        let me = self.clone();
+        row.connect_active_notify(move |_| {
+            super::agents_switched(&me.get());
+            me.show_switches();
+        });
+        row
     }
 
     /// A switch for the setting `get` reads and `set` changes; put back when its change couldn't
@@ -103,7 +133,7 @@ impl Settings {
         &self,
         title: &str,
         subtitle: &str,
-        get: fn(&Prefs) -> bool,
+        get: impl Fn(&Prefs) -> bool + 'static,
         set: impl Fn(&mut Prefs, bool) + 'static,
     ) -> adw::SwitchRow {
         self.switch_asking(title, subtitle, get, set, |_, agreed| agreed())
@@ -116,7 +146,7 @@ impl Settings {
         &self,
         title: &str,
         subtitle: &str,
-        get: fn(&Prefs) -> bool,
+        get: impl Fn(&Prefs) -> bool + 'static,
         set: impl Fn(&mut Prefs, bool) + 'static,
         ask: impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static,
     ) -> adw::SwitchRow {
@@ -129,7 +159,7 @@ impl Settings {
         &self,
         title: &str,
         subtitle: &str,
-        get: fn(&Prefs) -> bool,
+        get: impl Fn(&Prefs) -> bool + 'static,
         set: impl Fn(&mut Prefs, bool) + 'static,
         ask: impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static,
     ) -> adw::SwitchRow {
@@ -141,15 +171,16 @@ impl Settings {
         &self,
         title: &str,
         subtitle: &str,
-        get: fn(&Prefs) -> bool,
+        get: impl Fn(&Prefs) -> bool + 'static,
         set: impl Fn(&mut Prefs, bool) + 'static,
         (guarded, ask): (bool, impl Fn(&adw::SwitchRow, Box<dyn Fn()>) + 'static),
     ) -> adw::SwitchRow {
         let row = switch(title, subtitle, get(&self.prefs.borrow()));
-        let shown = row.downgrade();
+        let (shown, get) = (row.downgrade(), Rc::new(get));
+        let now = get.clone();
         self.switches.borrow_mut().push(Box::new(move |p| {
             if let Some(row) = shown.upgrade() {
-                row.set_active(get(p));
+                row.set_active(now(p));
             }
         }));
         let (me, set, agreed) = (self.clone(), Rc::new(set), Rc::new(Cell::new(false)));
@@ -188,7 +219,7 @@ impl Settings {
         title: &str,
         subtitle: &str,
         choices: &'static [T],
-        get: fn(&Prefs) -> T,
+        get: impl Fn(&Prefs) -> T + 'static,
         name: impl Fn(T) -> String,
         set: impl Fn(&mut Prefs, T) + 'static,
     ) -> adw::ComboRow {
@@ -566,10 +597,11 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
     page.add(&sessions);
 
     let agents = adw::PreferencesGroup::builder()
-        .title(t("Other agents"))
+        .title(t("Agents"))
         .description(t("Read from their own files, without signing in."))
         .build();
-    let codex = s.switch("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v);
+    agents.add(&claude_code(s));
+    let codex = codex(s);
     agents.add(&codex);
     let ask = s.switch(
         t("Current Codex limits"),
@@ -582,7 +614,7 @@ fn fill(page: &adw::PreferencesPage, s: &Settings) {
     let hooks = codex_hooks(s);
     codex.bind_property("active", &hooks, "visible").sync_create().build();
     agents.add(&hooks);
-    let copilot = s.switch("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v);
+    let copilot = copilot(s);
     agents.add(&copilot);
     let limit = s.switch(
         t("Copilot's monthly limit"),
@@ -669,6 +701,21 @@ fn gpg_timer(s: &Settings) -> adw::SwitchRow {
     row
 }
 
+/// Claude Code's switch.
+pub(super) fn claude_code(s: &Settings) -> adw::SwitchRow {
+    s.agent("Claude Code", t("Anthropic's Claude Code: its limits and sessions"), |p| p.claude, |p, v| p.claude = v)
+}
+
+/// Codex's switch.
+pub(super) fn codex(s: &Settings) -> adw::SwitchRow {
+    s.agent("Codex", t("OpenAI's Codex CLI: its limits and sessions"), |p| p.codex, |p, v| p.codex = v)
+}
+
+/// Copilot's switch.
+pub(super) fn copilot(s: &Settings) -> adw::SwitchRow {
+    s.agent("Copilot", t("GitHub Copilot's agent: its sessions"), |p| p.copilot, |p, v| p.copilot = v)
+}
+
 /// Claude Code hooks: Trayward's hooks in Claude Code's settings, added or removed.
 pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
     outside_switch(
@@ -685,7 +732,7 @@ pub(super) fn claude_code_hooks(s: &Settings) -> adw::SwitchRow {
 }
 
 /// Codex hooks: Trayward's hooks in Codex's hooks file, added or removed.
-fn codex_hooks(s: &Settings) -> adw::SwitchRow {
+pub(super) fn codex_hooks(s: &Settings) -> adw::SwitchRow {
     fn home() -> Result<std::path::PathBuf, String> {
         trayward_core::codex::home().ok_or_else(|| t("Codex isn't used on this PC yet").to_string())
     }

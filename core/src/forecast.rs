@@ -37,8 +37,9 @@ pub struct Sample {
 }
 
 /// A fall of the percentage within a window by more than this isn't use: the
-/// limit itself changed (a bigger plan), and earlier readings no longer compare.
-const DROP: f64 = 0.5;
+/// limit itself changed (a bigger plan), and earlier readings no longer compare. Codex's whole
+/// percentages go back and forth by one.
+const DROP: f64 = 1.5;
 
 /// Whether two readings were taken on the same plan, as far as they say.
 fn same_plan(a: &Sample, b: &Sample) -> bool {
@@ -148,7 +149,7 @@ fn weekday_of(t: i64, offset: Offset) -> usize {
 
 /// Whether two reset times belong to the same weekly window. The API's
 /// reset time wobbles by a second or so between requests.
-fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
+pub(crate) fn same_window(a: Option<i64>, b: Option<i64>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => (a - b).abs() < 3600,
         (a, b) => a == b,
@@ -161,7 +162,8 @@ const PLAN_JUMP: f64 = 10.0;
 
 /// Whether a new reading (`used` % of the window that resets at `resets_at`) looks
 /// like the plan changed since the `last` one: the percentage fell, or jumped,
-/// within the same window. Then the plan's name is asked for again.
+/// within the same window. Then the plan's name is asked for again. (By less than `DROP`:
+/// asking once too often costs nothing, and the name then tells the readings apart.)
 pub fn plan_may_have_changed(last: Option<&Sample>, used: f64, resets_at: Option<i64>) -> bool {
     last.filter(|s| same_window(s.resets_at, resets_at) || s.resets_at.is_none())
         .is_some_and(|s| used < s.used - 0.5 || used > s.used + PLAN_JUMP)
@@ -319,6 +321,11 @@ impl Plan {
         self.today_day().ahead(self.now).is_some_and(|a| a > ON_PACE)
     }
 
+    /// When the limit is used up, if that's before the reset at this week's own pace.
+    pub fn runs_out_at(&self) -> Option<i64> {
+        self.full_at.filter(|_| self.this_week)
+    }
+
     /// How far the week was over (positive) or under (negative) an even
     /// spread of the limit when day `i` ended (today: by now), in percentage
     /// points: what the days up to it saved or overspent, together. Unknown
@@ -403,6 +410,12 @@ fn ended(history: &[Sample], now: i64) -> Vec<(i64, f64)> {
             None => out.push((r, s.used)),
         }
     }
+    // Before it's first used, a window can be told as starting now each time: one nothing was used
+    // of, with another ending within the week after it, never was one.
+    out.retain(|(r, used)| {
+        let overlaps = |o: i64| o - r >= 3600 && o - r < WEEK - 3600;
+        *used > 0.0 || !history.iter().filter_map(|s| s.resets_at).any(overlaps)
+    });
     out
 }
 
@@ -470,9 +483,8 @@ pub fn current_limit_week(
     split: (Budget, Option<DayBudgets>),
     offset: Offset,
 ) -> Option<LimitWeek> {
-    let w = weekly?;
-    let reset = w.resets_at.filter(|r| *r > now)?;
-    Some(LimitWeek::of(&plan_with(history, w.used_at(now), reset, now, split, offset)))
+    let s = crate::limits::Settings { daily_budget: split.0, day_budgets: split.1, ..Default::default() };
+    crate::limits::week_plan(history, weekly, &s, now, offset).as_ref().map(LimitWeek::of)
 }
 
 /// Average percent per day over the history: the rise within each window,
@@ -1016,6 +1028,20 @@ mod tests {
         // Without a reading from before today, today's pace isn't known.
         let unknown = plan(&[], 30.0, RESET, start + 2 * DAY + 12 * 3600);
         assert!(!unknown.today_over_pace());
+    }
+
+    /// Codex's percentage wobbles by a point: no other plan, so the window still began with nothing
+    /// used. A real fall still cuts off what came before.
+    #[test]
+    fn a_wobbling_percentage_is_no_new_plan() {
+        let start = RESET - WEEK;
+        let at = |minutes: i64| start + 13 * 3600 + minutes * 60;
+        let wobbling = [s(at(0), 34.0), s(at(11), 35.0), s(at(13), 34.0), s(at(14), 35.0)];
+        let p = plan(&wobbling, 35.0, RESET, at(40));
+        assert_eq!((p.today_used, p.days[0].before, p.this_week), (Some(35.0), Some(0.0), true));
+        let fell = [s(at(0), 34.0), s(at(11), 7.0)];
+        let p = plan(&fell, 8.0, RESET, at(40));
+        assert_eq!((p.today_used, p.days[0].before, p.this_week), (Some(1.0), Some(7.0), false));
     }
 
     #[test]

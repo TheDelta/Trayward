@@ -11,6 +11,7 @@
 mod agents;
 mod away;
 mod charts;
+mod combine;
 mod export;
 mod extensions;
 mod feed;
@@ -27,6 +28,7 @@ mod plot;
 mod reveal;
 mod session;
 mod settings;
+mod signs;
 mod statistics;
 mod web;
 mod weeks;
@@ -39,6 +41,7 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use trayward_core::demo;
+use trayward_core::provider::Provider;
 use trayward_core::status::{Status, Tone};
 
 const APP_ID: &str = "io.github.thedelta.Trayward.Windows";
@@ -56,10 +59,9 @@ pub fn main() -> i32 {
     }
     let prefs = Prefs::load();
     trayward_core::i18n::set(prefs.language.choice());
-    // The statistics count what was kept, too, and the other agents' sessions.
+    // The statistics count what was kept, too.
     trayward_core::keep::set_enabled(prefs.keep_stats);
-    trayward_core::codex_stats::set_on(prefs.codex);
-    trayward_core::copilot::set_on(prefs.copilot);
+    count_agents(&prefs);
     let app = adw::Application::builder()
         .application_id(if demo { DEMO_APP_ID } else { APP_ID })
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -79,6 +81,29 @@ pub fn main() -> i32 {
     forwarded.extend(id.as_deref().filter(|_| which == LIVE));
     let code = app.run_with_args(&forwarded);
     if code == glib::ExitCode::SUCCESS { 0 } else { 1 }
+}
+
+/// The statistics count the agents that are switched on.
+fn count_agents(prefs: &Prefs) {
+    trayward_core::stats::set_claude_on(prefs.claude);
+    trayward_core::codex_stats::set_on(prefs.codex);
+    trayward_core::copilot::set_on(prefs.copilot);
+}
+
+/// An agent was switched on or off: the statistics count as `prefs` say from now on, those that are
+/// open too, and the live views of agents that are off close, which ends their reading.
+fn agents_switched(prefs: &Prefs) {
+    count_agents(prefs);
+    let Some(app) = gio::Application::default().and_downcast::<adw::Application>() else { return };
+    for window in app.windows() {
+        let name = window.widget_name();
+        if name.strip_prefix("live:").is_some_and(|id| !prefs.reads(Provider::of(id))) {
+            window.close();
+        }
+        if name == STATISTICS {
+            statistics::start_afresh(&window);
+        }
+    }
 }
 
 /// Shows session `id`'s live view: the one that's open, or a new one.

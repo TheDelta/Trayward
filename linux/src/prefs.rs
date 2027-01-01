@@ -11,12 +11,12 @@
 use crate::sounds::SoundChoice;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use trayward_core::alerts::Levels;
 use trayward_core::chimes::Volume;
-use trayward_core::forecast::{Budget, DAY_BUDGET_MAX, DayBudgets, own_budgets};
+use trayward_core::forecast::{Budget, DayBudgets};
 use trayward_core::i18n::Choice;
-use trayward_core::os;
+use trayward_core::provider::Provider;
 use trayward_core::sounds::Kind;
+use trayward_core::{limits, os};
 
 pub use trayward_core::alerts::{COUNTDOWN_AT, FIVE_HOUR_LEVELS as WARN_FIVE_HOUR, WEEKLY_LEVELS as WARN_WEEKLY};
 pub use trayward_core::away::MINUTES as AWAY_MINUTES;
@@ -60,6 +60,30 @@ pub enum Popups {
     Trayward,
 }
 
+/// Whose limits the tray's icon draws and the label next to it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TopBar {
+    /// Each agent's in the label, the first one's in the icon.
+    All,
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl TopBar {
+    pub const ALL: [TopBar; 3] = [TopBar::All, TopBar::Claude, TopBar::Codex];
+
+    /// Whether `who`'s limits are asked for.
+    pub fn wants(self, who: Provider) -> bool {
+        match self {
+            TopBar::All => true,
+            TopBar::Claude => who == Provider::Claude,
+            TopBar::Codex => who == Provider::Codex,
+        }
+    }
+}
+
 /// The system monitor (off, as on Windows): which values, and how each shows next to the limits.
 pub use trayward_core::sysmon::Monitor;
 
@@ -70,7 +94,10 @@ pub struct Prefs {
     pub popups: Popups,
     /// How often the usage is asked for, in seconds: one of [`INTERVALS`].
     pub interval_secs: u32,
-    /// When the limit warnings come (percent, 0: never): one of [`WARN_WEEKLY`].
+    /// Whose limits the top bar shows, while more than one agent's are there.
+    pub top_bar: TopBar,
+    /// Claude's limits' settings, as [`Prefs::limits`] gives them (named from before Codex had its
+    /// own). When the warnings come (percent, 0: never): one of [`WARN_WEEKLY`].
     pub warn_weekly: u8,
     /// One of [`WARN_FIVE_HOUR`].
     pub warn_five_hour: u8,
@@ -89,6 +116,14 @@ pub struct Prefs {
     pub day_budgets: Option<DayBudgets>,
     /// Whether the week's pace may warn that it would use the limit up early.
     pub warn_pace: bool,
+    /// Codex's own, each as Claude's above.
+    pub codex_warn_weekly: u8,
+    pub codex_warn_five_hour: u8,
+    pub codex_notify_free: bool,
+    pub codex_simulate_five_hour: bool,
+    pub codex_daily_budget: Budget,
+    pub codex_day_budgets: Option<DayBudgets>,
+    pub codex_warn_pace: bool,
     /// Sessions archived in VS Code stay out of the menu.
     pub hide_archived: bool,
     /// Last week's numbers in a notification, on Monday morning.
@@ -117,6 +152,8 @@ pub struct Prefs {
     pub away_cache: bool,
     /// The push services' priority for each kind of push.
     pub priorities: trayward_core::away::Priorities,
+    /// Claude Code's limits and sessions. Off: Anthropic isn't asked, and nothing of it is read.
+    pub claude: bool,
     /// Codex CLI's limits and sessions (from `~/.codex`).
     pub codex: bool,
     /// Codex is asked for its limits as they are now (it asks OpenAI).
@@ -168,20 +205,28 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        let levels = Levels::default();
+        let own = limits::Settings::default();
         Prefs {
             notifications: true,
             popups: Popups::default(),
             interval_secs: 120,
-            warn_weekly: levels.weekly,
-            warn_five_hour: levels.five_hour,
-            notify_free: true,
+            top_bar: TopBar::default(),
+            warn_weekly: own.warn_weekly,
+            warn_five_hour: own.warn_five_hour,
+            notify_free: own.notify_free,
             countdown_at: 95,
             fable: true,
-            simulate_five_hour: false,
-            daily_budget: Budget::default(),
-            day_budgets: None,
-            warn_pace: levels.pace,
+            simulate_five_hour: own.simulate_five_hour,
+            daily_budget: own.daily_budget,
+            day_budgets: own.day_budgets,
+            warn_pace: own.warn_pace,
+            codex_warn_weekly: own.warn_weekly,
+            codex_warn_five_hour: own.warn_five_hour,
+            codex_notify_free: own.notify_free,
+            codex_simulate_five_hour: own.simulate_five_hour,
+            codex_daily_budget: own.daily_budget,
+            codex_day_budgets: own.day_budgets,
+            codex_warn_pace: own.warn_pace,
             hide_archived: true,
             week_summary: true,
             sounds: true,
@@ -197,6 +242,7 @@ impl Default for Prefs {
             away_reply: false,
             away_cache: false,
             priorities: trayward_core::away::Priorities::default(),
+            claude: true,
             codex: true,
             codex_ask: false,
             codex_hint: true,
@@ -277,7 +323,15 @@ impl Prefs {
 
     /// The settings in `read`: each one that can't be read (another version's choice, a typo) is
     /// its default, and the others are kept.
-    fn understood(read: Settings) -> Prefs {
+    fn understood(mut read: Settings) -> Prefs {
+        // Warnings nobody set for Codex yet come as Claude's do: who switched those off gets no new
+        // ones from Codex with an update.
+        for name in ["warn_weekly", "warn_five_hour", "warn_pace", "notify_free"] {
+            let codex = format!("codex_{name}");
+            if let Some(v) = read.get(name).filter(|_| !read.contains_key(&codex)).cloned() {
+                read.insert(codex, v);
+            }
+        }
         let mut kept = Settings::new();
         for (key, value) in read {
             let mut one = kept.clone();
@@ -290,27 +344,19 @@ impl Prefs {
     }
 
     /// Each setting one of its choices: one that isn't is its default.
-    fn checked(self) -> Prefs {
+    fn checked(mut self) -> Prefs {
         let d = Prefs::default();
+        for who in limits::AGENTS {
+            self.change_limits(who, |l| *l = l.checked());
+        }
         Prefs {
             interval_secs: if INTERVALS.contains(&self.interval_secs) { self.interval_secs } else { d.interval_secs },
-            warn_weekly: if WARN_WEEKLY.contains(&self.warn_weekly) { self.warn_weekly } else { d.warn_weekly },
-            warn_five_hour: if WARN_FIVE_HOUR.contains(&self.warn_five_hour) {
-                self.warn_five_hour
-            } else {
-                d.warn_five_hour
-            },
             countdown_at: if COUNTDOWN_AT.contains(&self.countdown_at) { self.countdown_at } else { d.countdown_at },
             session_poll_secs: if SESSION_POLLS.contains(&self.session_poll_secs) {
                 self.session_poll_secs
             } else {
                 d.session_poll_secs
             },
-            // More than the week for one day is a typo by hand: the days share the week then.
-            day_budgets: self
-                .day_budgets
-                .filter(|days| days.iter().flatten().all(|v| *v <= DAY_BUDGET_MAX))
-                .and_then(own_budgets),
             needs_sound: self.needs_sound.checked(),
             done_sound: self.done_sound.checked(),
             cache_sound: self.cache_sound.checked(),
@@ -324,9 +370,71 @@ impl Prefs {
         }
     }
 
-    /// How the week is split into its days, for the core's plan.
-    pub fn split(&self) -> (Budget, Option<DayBudgets>) {
-        (self.daily_budget, self.day_budgets)
+    /// What's set for `who`'s limits: Claude's and Codex's are apart (Copilot's month has none of its
+    /// own).
+    pub fn limits(&self, who: Provider) -> limits::Settings {
+        match who {
+            Provider::Claude => limits::Settings {
+                daily_budget: self.daily_budget,
+                day_budgets: self.day_budgets,
+                warn_weekly: self.warn_weekly,
+                warn_five_hour: self.warn_five_hour,
+                warn_pace: self.warn_pace,
+                notify_free: self.notify_free,
+                simulate_five_hour: self.simulate_five_hour,
+            },
+            Provider::Codex => limits::Settings {
+                daily_budget: self.codex_daily_budget,
+                day_budgets: self.codex_day_budgets,
+                warn_weekly: self.codex_warn_weekly,
+                warn_five_hour: self.codex_warn_five_hour,
+                warn_pace: self.codex_warn_pace,
+                notify_free: self.codex_notify_free,
+                simulate_five_hour: self.codex_simulate_five_hour,
+            },
+            Provider::Copilot => limits::Settings::default(),
+        }
+    }
+
+    /// Changes what's set for `who`'s limits, and nothing of the other's.
+    pub fn change_limits(&mut self, who: Provider, change: impl FnOnce(&mut limits::Settings)) {
+        let mut l = self.limits(who);
+        change(&mut l);
+        match who {
+            Provider::Claude => {
+                self.daily_budget = l.daily_budget;
+                self.day_budgets = l.day_budgets;
+                self.warn_weekly = l.warn_weekly;
+                self.warn_five_hour = l.warn_five_hour;
+                self.warn_pace = l.warn_pace;
+                self.notify_free = l.notify_free;
+                self.simulate_five_hour = l.simulate_five_hour;
+            }
+            Provider::Codex => {
+                self.codex_daily_budget = l.daily_budget;
+                self.codex_day_budgets = l.day_budgets;
+                self.codex_warn_weekly = l.warn_weekly;
+                self.codex_warn_five_hour = l.warn_five_hour;
+                self.codex_warn_pace = l.warn_pace;
+                self.codex_notify_free = l.notify_free;
+                self.codex_simulate_five_hour = l.simulate_five_hour;
+            }
+            Provider::Copilot => {}
+        }
+    }
+
+    /// Whether `who` is switched on.
+    pub fn reads(&self, who: Provider) -> bool {
+        match who {
+            Provider::Claude => self.claude,
+            Provider::Codex => self.codex,
+            Provider::Copilot => self.copilot,
+        }
+    }
+
+    /// The level Copilot's monthly limit warns at: the weekly limit's, Claude's while it's on.
+    pub fn copilot_level(&self) -> u8 {
+        self.limits(if self.claude || !self.codex { Provider::Claude } else { Provider::Codex }).warn_weekly
     }
 
     /// The sound chosen for `kind`.
@@ -346,11 +454,6 @@ impl Prefs {
             done: self.away_done,
             cache: self.away_cache,
         }
-    }
-
-    /// The warnings' levels for the core's alerts.
-    pub fn levels(&self) -> Levels {
-        Levels { weekly: self.warn_weekly, five_hour: self.warn_five_hour, pace: self.warn_pace }
     }
 
     /// Saves what changed from `before` to `after` into the file as it is now, and gives the
@@ -432,6 +535,7 @@ fn no_folder() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trayward_core::alerts::Levels;
 
     #[test]
     fn missing_settings_are_the_windows_apps_defaults() {
@@ -473,7 +577,7 @@ mod tests {
         assert_eq!((p.interval_secs, p.warn_weekly, p.warn_five_hour), (120, 80, 0));
         assert_eq!(p.away_minutes, 10);
         assert_eq!(p.language.choice(), Choice::German);
-        assert_eq!(p.levels(), Levels { weekly: 80, five_hour: 0, pace: true });
+        assert_eq!(p.limits(Provider::Claude).levels(), Levels { weekly: 80, five_hour: 0, pace: true });
     }
 
     #[test]
@@ -482,7 +586,10 @@ mod tests {
             br#"{"day_budgets": [null,null,null,null,null,5,0], "daily_budget": "even", "countdown_at": 7,
                 "session_poll_secs": 1, "needs_sound": {"builtin": 2}, "done_sound": {"builtin": 8}}"#,
         );
-        assert_eq!(p.split(), (Budget::Even, Some([None, None, None, None, None, Some(5), Some(0)])));
+        assert_eq!(
+            p.limits(Provider::Claude).split(),
+            (Budget::Even, Some([None, None, None, None, None, Some(5), Some(0)]))
+        );
         assert_eq!((p.countdown_at, p.session_poll_secs), (95, 2));
         assert_eq!(p.sound(Kind::NeedsYou), &SoundChoice::Builtin(2));
         assert_eq!((p.sound(Kind::Done), p.sound(Kind::Cache)), (&SoundChoice::Desktop, &SoundChoice::Desktop));
@@ -490,6 +597,47 @@ mod tests {
         assert_eq!(days(br#"{"day_budgets": [101,null,null,null,null,null,null]}"#), None);
         assert_eq!(days(br#"{"day_budgets": [null,null,null,null,null,null,null]}"#), None);
         assert_eq!(days(br#"{"day_budgets": [1,2]}"#), None);
+    }
+
+    /// Claude's limits keep their settings' names; Codex's have their own, and neither changes the
+    /// other's.
+    #[test]
+    fn each_agents_limits_are_set_apart() {
+        let old = Prefs::from_json(br#"{"warn_weekly": 70, "daily_budget": "even", "warn_pace": false}"#);
+        assert!(old.claude && old.codex && old.top_bar == TopBar::Claude, "as before the other came");
+        let claude = old.limits(Provider::Claude);
+        assert_eq!((claude.warn_weekly, claude.daily_budget, claude.warn_pace), (70, Budget::Even, false));
+        // Codex's warnings start as Claude's were set; its week is its own.
+        let codex = limits::Settings { warn_weekly: 70, warn_pace: false, ..limits::Settings::default() };
+        assert_eq!(old.limits(Provider::Codex), codex);
+        let odd = Prefs::from_json(
+            br#"{"codex_warn_weekly": 99, "codex_warn_five_hour": 75, "codex_day_budgets": [101,null,null,null,null,null,null],
+                "top_bar": "codex", "claude": false}"#,
+        );
+        let codex = odd.limits(Provider::Codex);
+        assert_eq!((codex.warn_weekly, codex.warn_five_hour, codex.day_budgets), (80, 75, None));
+        assert!(!odd.reads(Provider::Claude) && odd.top_bar == TopBar::Codex);
+        // By hand for one, by itself for the other.
+        let mut p = Prefs::default();
+        let all = limits::Settings {
+            daily_budget: Budget::Even,
+            day_budgets: Some([Some(40), None, None, None, None, None, None]),
+            warn_weekly: 90,
+            warn_five_hour: 0,
+            warn_pace: false,
+            notify_free: false,
+            simulate_five_hour: true,
+        };
+        p.change_limits(Provider::Codex, |l| *l = all);
+        assert_eq!((p.limits(Provider::Codex), p.limits(Provider::Claude)), (all, limits::Settings::default()));
+        assert_eq!(p.copilot_level(), 80);
+        p.claude = false;
+        assert_eq!(p.copilot_level(), 90);
+        p.change_limits(Provider::Claude, |l| *l = all);
+        p.change_limits(Provider::Codex, |l| *l = limits::Settings::default());
+        assert_eq!((p.limits(Provider::Claude), p.limits(Provider::Codex)), (all, limits::Settings::default()));
+        p.change_limits(Provider::Copilot, |l| l.warn_weekly = 0);
+        assert_eq!(p.limits(Provider::Copilot), limits::Settings::default());
     }
 
     #[test]
@@ -524,7 +672,6 @@ mod tests {
         assert!(Prefs::read_from(&blocked).is_err());
         assert!(Prefs::save_change_at(&blocked, &Prefs::default(), &prefs).is_err());
         assert!(blocked.is_dir());
-        assert_eq!(prefs.levels().weekly, prefs.warn_weekly);
         assert_eq!(Language::German.choice(), Choice::German);
     }
 

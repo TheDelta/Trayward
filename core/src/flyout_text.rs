@@ -94,6 +94,10 @@ pub fn day_tip(plan: &forecast::Plan, i: usize, name: &str) -> (String, String, 
                 };
                 lines.push((line, ink));
             }
+            // Why today isn't green, though it keeps to its budget.
+            if let Some(at) = plan.runs_out_at().filter(|_| i == plan.today) {
+                lines.push((f("At this week's pace: 100% {0}", &[&timefmt::local_time(at, true)]), Tone::Warn));
+            }
         }
         (None, _) => lines.push((t("Use unknown: no reading from before the day began").to_string(), Tone::Dim)),
     }
@@ -101,14 +105,14 @@ pub fn day_tip(plan: &forecast::Plan, i: usize, name: &str) -> (String, String, 
 }
 
 /// The colour of day `i`'s part of the weekly bar, in both styles: the day by itself,
-/// green within its budget, yellow over it (or today ahead of its pace), red over
-/// it on a week that runs out. Not the week's pace for all of them: a day after
-/// one that overspent is still green while it keeps to its own budget.
+/// green within its budget, yellow over it, red over it on a week that runs out. Today is
+/// yellow too when it's ahead of its pace, or the week's pace uses the limit up before the
+/// reset. Not the week's pace for all of them: a day before that kept to its budget stays green.
 pub fn day_tone(plan: &forecast::Plan, i: usize) -> Tone {
     let over = plan.days[i].over();
     if over && plan.standing() == forecast::Pace::Out {
         Tone::Bad
-    } else if over || (i == plan.today && plan.today_over_pace()) {
+    } else if over || (i == plan.today && (plan.today_over_pace() || plan.runs_out_at().is_some())) {
         Tone::Warn
     } else {
         Tone::Good
@@ -347,6 +351,28 @@ mod tests {
         plan.days[today].used = Some(16.0);
         let (_, _, lines) = day_tip(&plan, today, "Fri");
         assert_eq!(lines[1], ("Used 16.0% (1.0% over its budget)".into(), Tone::Bad));
+    }
+
+    /// Today within its budget on a week whose pace uses the limit up before the reset: yellow, and
+    /// its tooltip says why.
+    #[test]
+    fn today_warns_when_the_week_runs_out() {
+        i18n::set(Choice::English);
+        let mut plan = forecast::plan(&[], 46.0, NOW + 30 * 3600, NOW);
+        let today = plan.today;
+        plan.days[today].budget = 9.0;
+        plan.days[today].used = Some(0.5);
+        plan.days[1].used = Some(1.0);
+        (plan.this_week, plan.full_at) = (true, None);
+        assert_eq!(day_tone(&plan, today), Tone::Good);
+        plan.full_at = Some(NOW + 20 * 3600);
+        assert_eq!((day_tone(&plan, today), day_tone(&plan, 1)), (Tone::Warn, Tone::Good));
+        let said = |plan: &forecast::Plan, i| day_tip(plan, i, "Fri").2.pop().unwrap().0;
+        assert!(said(&plan, today).starts_with("At this week's pace: 100% "));
+        assert!(!said(&plan, 1).contains("100%"));
+        // The past weeks' pace alone says nothing of this one.
+        plan.this_week = false;
+        assert_eq!(day_tone(&plan, today), Tone::Good);
     }
 
     #[test]

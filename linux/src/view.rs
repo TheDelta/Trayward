@@ -143,9 +143,47 @@ impl Change {
     }
 }
 
+/// An agent's limits as the icon and the label next to it show them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Top {
+    /// Whose: said in the label when it shows more than one.
+    pub name: &'static str,
+    pub usage: Usage,
+    /// The time until the 5-hour and the weekly limit reset, for one used up to the countdown's level.
+    pub countdowns: [Option<String>; 2],
+}
+
+impl Top {
+    fn bars(&self, now: i64) -> [Option<f64>; 2] {
+        [self.usage.five_hour, self.usage.weekly].map(|l| l.map(|l| l.used_at(now)))
+    }
+
+    /// `42% 60%`, or the time left in place of a number.
+    fn numbers(&self, now: i64) -> String {
+        let short = |(used, left): (Option<f64>, &Option<String>)| {
+            let used = used?;
+            Some(left.clone().unwrap_or_else(|| format!("{used:.0}%")))
+        };
+        self.bars(now).into_iter().zip(&self.countdowns).filter_map(short).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The label: one agent's numbers, or each one's with its name: `Claude 42% 60% │ Codex 18% 41%`.
+fn limits_label(top: &[Top], now: i64) -> String {
+    match top {
+        [one] => one.numbers(now),
+        _ => top.iter().map(|one| format!("{} {}", one.name, one.numbers(now))).collect::<Vec<_>>().join(" │ "),
+    }
+}
+
 /// What the view is made from.
 pub struct State<'a> {
+    /// Claude's.
     pub usage: Option<&'a Usage>,
+    /// Whose limits the icon (the first one's) and the label show.
+    pub top: &'a [Top],
+    /// No agent with such limits is switched on.
+    pub off: bool,
     /// Why there are no numbers (no login, the network), as the user reads it.
     pub problem: Option<String>,
     pub rows: &'a [Row],
@@ -174,22 +212,15 @@ pub struct State<'a> {
     pub update: Option<(&'a Release, bool)>,
     /// Until when notifications are snoozed, while they are.
     pub snoozed_until: Option<i64>,
-    /// The 5-hour limit is a simulated one.
+    /// Claude's 5-hour limit is a simulated one.
     pub simulated: bool,
-    /// The time until the 5-hour and the weekly limit reset, for one used up to the countdown's level.
-    pub countdowns: [Option<String>; 2],
 }
 
 /// The view of `s`.
 pub fn build(s: &State) -> View {
-    let five = s.usage.and_then(|u| u.five_hour);
-    let weekly = s.usage.and_then(|u| u.weekly);
-    let bars = [five.map(|l| l.used_at(s.now)), weekly.map(|l| l.used_at(s.now))];
-    let short_of = |(used, left): (&Option<f64>, &Option<String>)| {
-        let used = (*used)?;
-        Some(left.clone().unwrap_or_else(|| format!("{used:.0}%")))
-    };
-    let mut label = bars.iter().zip(&s.countdowns).filter_map(short_of).collect::<Vec<_>>().join(" ");
+    let bars = s.top.first().map(|top| top.bars(s.now)).unwrap_or_default();
+    // With everything off, still something to see and to click.
+    let mut label = if s.off { "–".to_string() } else { limits_label(s.top, s.now) };
     if let Some((m, sample)) = &s.monitor {
         let load = monitor_label(m, sample);
         if !load.is_empty() {
@@ -491,6 +522,10 @@ mod tests {
         }
     }
 
+    fn top(name: &'static str, usage: Usage) -> Top {
+        Top { name, usage, countdowns: [None, None] }
+    }
+
     fn row(name: &str, status: Status, can_open: bool) -> Row {
         Row {
             id: format!("id-{name}"),
@@ -519,7 +554,8 @@ mod tests {
         let now = 1_794_398_400;
         let u = usage(now);
         let rows = [row("shop", Status::NeedsInput, true), row("api", Status::Working, false)];
-        let v = build(&State { usage: Some(&u), rows: &rows, now, autostart: false, ..empty() });
+        let v =
+            build(&State { usage: Some(&u), top: &[top("Claude", u)], rows: &rows, now, autostart: false, ..empty() });
         assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
         assert_eq!(v.label, "42% 60%");
         assert!(v.attention);
@@ -546,8 +582,20 @@ mod tests {
         let v = build(&State { usage: Some(&u), now, autostart: false, others: &others, ..empty() });
         assert_eq!(v.menu[2], Entry::Info("Codex weekly: 12 %".into()));
         assert_eq!(v.menu[3], Entry::Separator);
-        // The icon's bars stay Claude's.
-        assert_eq!(v.bars, [Some(42.4), Some(60.0)]);
+    }
+
+    #[test]
+    fn the_top_bar_shows_whose_limits_it_is_given() {
+        let now = 1_794_398_400;
+        let codex = Usage { five_hour: None, ..usage(now) };
+        let both = [top("Claude", usage(now)), top("Codex", codex)];
+        let v = build(&State { top: &both, now, ..empty() });
+        assert_eq!((v.label.as_str(), v.bars), ("Claude 42% 60% │ Codex 60%", [Some(42.4), Some(60.0)]));
+        let v = build(&State { top: &both[1..], now, ..empty() });
+        assert_eq!((v.label.as_str(), v.bars), ("60%", [None, Some(60.0)]), "alone, without its name");
+        // Everything off: a placeholder, so there's still something to click.
+        let v = build(&State { off: true, now, ..empty() });
+        assert_eq!((v.label.as_str(), v.bars), ("–", [None, None]));
     }
 
     #[test]
@@ -565,7 +613,7 @@ mod tests {
     fn a_reset_that_passed_shows_no_time() {
         let now = 1_794_398_400;
         let u = Usage { five_hour: Some(Limit { used: 80.0, resets_at: Some(now - 1) }), ..Default::default() };
-        let v = build(&State { usage: Some(&u), now, ..empty() });
+        let v = build(&State { usage: Some(&u), top: &[top("Claude", u)], now, ..empty() });
         // Reset: nothing used until the next use.
         assert_eq!(v.menu[0], Entry::Info("5-hour: 0 %".into()));
         assert_eq!(v.label, "0%");
@@ -673,7 +721,8 @@ mod tests {
             update: None,
             snoozed_until: None,
             simulated: false,
-            countdowns: [None, None],
+            top: &[],
+            off: false,
         }
     }
 
@@ -682,11 +731,13 @@ mod tests {
         trayward_core::i18n::set(trayward_core::i18n::Choice::English);
         let limit = |used| Some(Limit { used, resets_at: Some(3600) });
         let u = Usage { five_hour: limit(97.0), weekly: limit(60.0), ..Usage::default() };
-        let v = build(&State { usage: Some(&u), simulated: true, countdowns: [Some("1h 0m".into()), None], ..empty() });
+        let near = [Top { countdowns: [Some("1h 0m".into()), None], ..top("Claude", u) }];
+        let v = build(&State { usage: Some(&u), top: &near, simulated: true, ..empty() });
         assert_eq!(v.label, "1h 0m 60%");
         assert!(v.tooltip.iter().any(|l| l.starts_with("5-hour (simulated): 97 %")));
         // Only for a limit that's known.
-        let v = build(&State { countdowns: [Some("1h 0m".into()), None], ..empty() });
+        let unknown = [Top { countdowns: [Some("1h 0m".into()), None], ..top("Claude", Usage::default()) }];
+        let v = build(&State { top: &unknown, ..empty() });
         assert_eq!(v.label, "");
     }
 
@@ -870,7 +921,7 @@ mod tests {
             disk_read: Some(2_000_000.0),
             ..Sample::default()
         };
-        let v = build(&State { usage: Some(&u), monitor: Some((all, sample)), ..empty() });
+        let v = build(&State { top: &[top("Claude", u)], monitor: Some((all, sample)), ..empty() });
         let f = '\u{2007}';
         assert_eq!(
             v.label,
@@ -899,7 +950,10 @@ mod tests {
         }
         // Nothing chosen: the label is the limits'.
         let none = Monitor { on: true, ..Monitor::default() };
-        assert_eq!(build(&State { usage: Some(&u), monitor: Some((none, sample)), ..empty() }).label, "42% 60%");
+        assert_eq!(
+            build(&State { top: &[top("Claude", u)], monitor: Some((none, sample)), ..empty() }).label,
+            "42% 60%"
+        );
     }
 
     #[test]

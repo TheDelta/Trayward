@@ -1,5 +1,7 @@
 //! User preferences in `HKCU\Software\Trayward`, and "Start with Windows".
 
+use crate::limits::Settings as Limits;
+use crate::provider::Provider;
 use crate::push::Service;
 use crate::welcome::SETTINGS_VERSION;
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -536,11 +538,6 @@ pub struct Prefs {
     /// Seconds each limit is shown before the next one's turn (0: no turns):
     /// today's limit with the 5-hour one, in slim mode all of them.
     pub turn_secs: u8,
-    /// How each day's share of the weekly limit is set.
-    pub daily_budget: crate::forecast::Budget,
-    /// The user's own budgets for some weekdays (Monday to Sunday, percent of the
-    /// week); the others share the rest. None: all of them share.
-    pub day_budgets: Option<crate::forecast::DayBudgets>,
     /// How the flyout's weekly bar shows the days.
     pub week_bar: crate::flyout::WeekBar,
     /// Read transcripts for titles, tokens and cache timers.
@@ -561,20 +558,16 @@ pub struct Prefs {
     pub hide_archived: bool,
     /// Show how long the GPG key for signing commits stays unlocked.
     pub gpg_timer: bool,
-    /// On plans without a 5-hour limit, simulate one (a day's share of the week).
-    pub simulate_five_hour: bool,
-    /// Warn when the weekly limit reaches this percentage (and 95 %); 0: never.
-    pub warn_weekly: u8,
-    /// Warn when the 5-hour limit reaches this percentage; 0: never.
-    pub warn_five_hour: u8,
-    /// Warn when the pace would use up the weekly limit before it resets.
-    pub warn_pace: bool,
+    /// Claude's own limit settings (see [`Prefs::limits`]).
+    pub claude_limits: Limits,
+    /// Codex's.
+    pub codex_limits: Limits,
     /// From this percentage on, the widget counts down to the reset instead; 0: never.
     pub countdown_at: u8,
-    /// Say so when a limit that was nearly used up resets.
-    pub notify_free: bool,
     /// Show Fable's own limit (on plans that have one).
     pub fable: bool,
+    /// Show Claude's limits (asked of Anthropic) and Claude Code's sessions.
+    pub claude: bool,
     /// Read Codex's limits and sessions (when Codex is used on this PC).
     pub codex: bool,
     /// Ask Codex for its limits as they are now (it asks OpenAI).
@@ -754,6 +747,55 @@ fn warn_level(name: &str, choices: &[u8], default: u8) -> u8 {
     read_dword(name).and_then(|v| u8::try_from(v).ok()).filter(|v| choices.contains(v)).unwrap_or(default)
 }
 
+/// What an agent's limit settings are stored under: Claude's plain names are from before there
+/// were others.
+fn limit_name(who: Provider, name: &str) -> String {
+    match who {
+        Provider::Claude => name.to_string(),
+        _ => format!("{}{name}", who.name()),
+    }
+}
+
+/// `who`'s limit settings, as stored.
+fn read_limits(who: Provider) -> Limits {
+    limits_from(who, &read_dword, &read_string)
+}
+
+/// The same, from what `number` and `text` have under a name.
+fn limits_from(who: Provider, number: &dyn Fn(&str) -> Option<u32>, text: &dyn Fn(&str) -> Option<String>) -> Limits {
+    use crate::forecast::Budget;
+    // Warnings nobody set for it yet come as Claude's do: who switched those off gets no new ones
+    // from Codex with an update.
+    let own = |name: &str| number(&limit_name(who, name));
+    let dword = |name: &str| match name {
+        "WarnWeekly" | "WarnFiveHour" | "WarnPace" | "NotifyFree" => own(name).or_else(|| number(name)),
+        _ => own(name),
+    };
+    let level = |name: &str, default| dword(name).and_then(|v| u8::try_from(v).ok()).unwrap_or(default);
+    let d = Limits::default();
+    Limits {
+        daily_budget: if dword("DailyBudget") == Some(1) { Budget::Even } else { Budget::Adaptive },
+        day_budgets: text(&limit_name(who, "DayBudgets")).and_then(|s| parse_budgets(&s)),
+        warn_weekly: level("WarnWeekly", d.warn_weekly),
+        warn_five_hour: level("WarnFiveHour", d.warn_five_hour),
+        warn_pace: dword("WarnPace") != Some(0),
+        notify_free: dword("NotifyFree") != Some(0),
+        simulate_five_hour: dword("SimulateFiveHour") == Some(1),
+    }
+    .checked()
+}
+
+fn write_limits(who: Provider, l: &Limits) {
+    let dword = |name, v| write_dword(&limit_name(who, name), v);
+    dword("DailyBudget", u32::from(l.daily_budget == crate::forecast::Budget::Even));
+    write_string(&limit_name(who, "DayBudgets"), &l.day_budgets.map(|b| budgets_text(&b)).unwrap_or_default());
+    dword("WarnWeekly", u32::from(l.warn_weekly));
+    dword("WarnFiveHour", u32::from(l.warn_five_hour));
+    dword("WarnPace", u32::from(l.warn_pace));
+    dword("NotifyFree", u32::from(l.notify_free));
+    dword("SimulateFiveHour", u32::from(l.simulate_five_hour));
+}
+
 fn read_sound(name: &str, default: u8) -> SoundChoice {
     match read_dword(name).unwrap_or(u32::from(default)) {
         0 => SoundChoice::Off,
@@ -781,6 +823,44 @@ fn write_sound(name: &str, s: &SoundChoice) {
 }
 
 impl Prefs {
+    /// `who`'s own limit settings. Copilot has none: its one limit warns at Claude's level, or at
+    /// Codex's while only that is on.
+    pub fn limits(&self, who: Provider) -> &Limits {
+        match who {
+            Provider::Codex => &self.codex_limits,
+            Provider::Copilot if self.codex && !self.claude => &self.codex_limits,
+            Provider::Claude | Provider::Copilot => &self.claude_limits,
+        }
+    }
+
+    pub fn limits_mut(&mut self, who: Provider) -> &mut Limits {
+        match who {
+            Provider::Codex => &mut self.codex_limits,
+            Provider::Claude | Provider::Copilot => &mut self.claude_limits,
+        }
+    }
+
+    /// The agent is switched on.
+    pub fn agent_on(&self, who: Provider) -> bool {
+        match who {
+            Provider::Claude => self.claude,
+            Provider::Codex => self.codex,
+            Provider::Copilot => self.copilot,
+        }
+    }
+
+    /// The taskbar shows `who`'s limits: it's on, and not left out by the choice of one of them,
+    /// which only counts while both are on.
+    pub fn in_taskbar(&self, who: Provider) -> bool {
+        let chosen = match self.taskbar_shows {
+            _ if !(self.claude && self.codex) => true,
+            Shown::Both => true,
+            Shown::Claude => who == Provider::Claude,
+            Shown::Codex => who == Provider::Codex,
+        };
+        self.agent_on(who) && chosen
+    }
+
     /// The preferences of a fresh install (what [`prefs`] reads with nothing stored).
     #[cfg(test)]
     pub fn defaults() -> Prefs {
@@ -788,8 +868,6 @@ impl Prefs {
             animations: true,
             slim: false,
             turn_secs: 10,
-            daily_budget: crate::forecast::Budget::Adaptive,
-            day_budgets: None,
             week_bar: crate::flyout::WeekBar::Days,
             transcripts: true,
             wsl: true,
@@ -802,13 +880,11 @@ impl Prefs {
             muted: false,
             hide_archived: true,
             gpg_timer: false,
-            simulate_five_hour: false,
-            warn_weekly: 80,
-            warn_five_hour: 90,
-            warn_pace: true,
+            claude_limits: Limits::default(),
+            codex_limits: Limits::default(),
             countdown_at: 95,
-            notify_free: true,
             fable: true,
+            claude: true,
             codex: true,
             codex_ask: false,
             copilot: true,
@@ -877,11 +953,6 @@ pub fn prefs() -> Prefs {
         animations: on("Animations"),
         slim: read_dword("Slim") == Some(1),
         turn_secs: warn_level("TurnSeconds", &TURN_SECS, 10),
-        daily_budget: match read_dword("DailyBudget") {
-            Some(1) => crate::forecast::Budget::Even,
-            _ => crate::forecast::Budget::Adaptive,
-        },
-        day_budgets: read_string("DayBudgets").and_then(|s| parse_budgets(&s)),
         week_bar: match read_dword("WeekBar") {
             Some(1) => crate::flyout::WeekBar::Budgets,
             _ => crate::flyout::WeekBar::Days,
@@ -904,13 +975,11 @@ pub fn prefs() -> Prefs {
         hide_archived: on("HideArchived"),
         // An extension: off until switched on.
         gpg_timer: !demo && read_dword("GpgTimer") == Some(1),
-        simulate_five_hour: read_dword("SimulateFiveHour") == Some(1),
-        warn_weekly: warn_level("WarnWeekly", &WARN_WEEKLY, 80),
-        warn_five_hour: warn_level("WarnFiveHour", &WARN_FIVE_HOUR, 90),
-        warn_pace: on("WarnPace"),
+        claude_limits: read_limits(Provider::Claude),
+        codex_limits: read_limits(Provider::Codex),
         countdown_at: warn_level("CountdownAt", &COUNTDOWN_AT, 95),
-        notify_free: on("NotifyFree"),
         fable: on("FableLimit"),
+        claude: on("Claude"),
         codex: on("Codex"),
         codex_ask: read_dword("CodexAsk") == Some(1),
         copilot: on("Copilot"),
@@ -1005,9 +1074,10 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("Animations", u32::from(p.animations));
     write_dword("Slim", u32::from(p.slim));
     write_dword("TurnSeconds", u32::from(p.turn_secs));
-    write_dword("DailyBudget", u32::from(p.daily_budget == crate::forecast::Budget::Even));
+    for who in crate::limits::AGENTS {
+        write_limits(who, p.limits(who));
+    }
     write_dword("WeekBar", u32::from(p.week_bar == crate::flyout::WeekBar::Budgets));
-    write_string("DayBudgets", &p.day_budgets.map(|b| budgets_text(&b)).unwrap_or_default());
     write_dword("Transcripts", u32::from(p.transcripts));
     write_dword("WslSessions", u32::from(p.wsl));
     write_dword("SessionPollSeconds", p.session_poll_secs);
@@ -1021,13 +1091,9 @@ pub fn set_prefs(p: &Prefs) {
     write_dword("Muted", u32::from(p.muted));
     write_dword("HideArchived", u32::from(p.hide_archived));
     write_dword("GpgTimer", u32::from(p.gpg_timer));
-    write_dword("SimulateFiveHour", u32::from(p.simulate_five_hour));
-    write_dword("WarnWeekly", u32::from(p.warn_weekly));
-    write_dword("WarnFiveHour", u32::from(p.warn_five_hour));
-    write_dword("WarnPace", u32::from(p.warn_pace));
     write_dword("CountdownAt", u32::from(p.countdown_at));
-    write_dword("NotifyFree", u32::from(p.notify_free));
     write_dword("FableLimit", u32::from(p.fable));
+    write_dword("Claude", u32::from(p.claude));
     write_dword("Codex", u32::from(p.codex));
     write_dword("CodexAsk", u32::from(p.codex_ask));
     write_dword("Copilot", u32::from(p.copilot));
@@ -1226,6 +1292,26 @@ mod tests {
         assert_eq!(all.bits(), CPU | RAM | GPU | NET | DISK);
     }
 
+    /// Codex's warnings start as Claude's are set, and are its own once they're stored; how its week
+    /// is split never comes from Claude's.
+    #[test]
+    fn codex_warnings_start_like_those_of_claude() {
+        let stored = |numbers: &'static [(&'static str, u32)]| {
+            limits_from(
+                Provider::Codex,
+                &move |name| numbers.iter().find(|(n, _)| *n == name).map(|(_, v)| *v),
+                &|name| (name == "DayBudgets").then(|| "40,,,,,,".to_string()),
+            )
+        };
+        assert_eq!(stored(&[]), Limits::default());
+        let off =
+            stored(&[("WarnWeekly", 0), ("WarnFiveHour", 0), ("WarnPace", 0), ("NotifyFree", 0), ("DailyBudget", 1)]);
+        assert_eq!((off.warn_weekly, off.warn_five_hour, off.warn_pace, off.notify_free), (0, 0, false, false));
+        assert_eq!(off.split(), Limits::default().split());
+        let own = stored(&[("WarnWeekly", 0), ("CodexWarnWeekly", 90), ("WarnPace", 0), ("CodexWarnPace", 1)]);
+        assert_eq!((own.warn_weekly, own.warn_pace), (90, true));
+    }
+
     /// A fresh install: everything that contacts anything is off.
     #[test]
     fn defaults_keep_to_themselves() {
@@ -1242,7 +1328,9 @@ mod tests {
         assert!(Away::ALL.iter().all(|k| p.priorities.get(Service::Ntfy, *k).is_none()));
         // Merge requests show somewhere when they're switched on.
         assert!(p.forge_flyout || p.forge_bubbles);
-        assert!(WARN_WEEKLY.contains(&p.warn_weekly) && WARN_FIVE_HOUR.contains(&p.warn_five_hour));
+        assert!(
+            crate::limits::AGENTS.iter().all(|who| p.agent_on(*who) && p.limits(*who).checked() == *p.limits(*who))
+        );
         assert!(COUNTDOWN_AT.contains(&p.countdown_at) && TURN_SECS.contains(&p.turn_secs));
         assert!(AWAY_MINUTES.contains(&p.away_minutes));
         assert!(SESSION_POLLS.iter().any(|(s, _)| *s == p.session_poll_secs));
@@ -1250,6 +1338,31 @@ mod tests {
         assert_eq!(INTERVALS.map(|(s, _)| s), crate::refresh::INTERVALS, "the ones both apps offer");
         assert_eq!(SESSION_POLLS.map(|(s, _)| s), crate::refresh::SESSION_POLLS, "the ones both apps offer");
         assert_eq!(VOLUMES.map(|(v, _)| v), [Volume::Quiet, Volume::Medium, Volume::Loud]);
+    }
+
+    /// Each agent's limit settings have names of their own; Claude's are the ones from before.
+    #[test]
+    fn each_agent_keeps_its_own_limit_settings() {
+        assert_eq!(limit_name(Provider::Claude, "WarnWeekly"), "WarnWeekly");
+        assert_eq!(limit_name(Provider::Codex, "WarnWeekly"), "CodexWarnWeekly");
+        let mut p = Prefs::defaults();
+        p.limits_mut(Provider::Codex).warn_weekly = 0;
+        assert_eq!((p.limits(Provider::Claude).warn_weekly, p.limits(Provider::Codex).warn_weekly), (80, 0));
+    }
+
+    #[test]
+    fn the_taskbar_shows_who_is_on() {
+        let of = |claude, codex, taskbar_shows| {
+            let p = Prefs { claude, codex, taskbar_shows, ..Prefs::defaults() };
+            [Provider::Claude, Provider::Codex, Provider::Copilot].map(|who| p.in_taskbar(who))
+        };
+        assert_eq!(of(true, true, Shown::Both), [true; 3]);
+        assert_eq!(of(true, true, Shown::Claude), [true, false, false]);
+        assert_eq!(of(true, true, Shown::Codex), [false, true, false]);
+        // One of them switched off: what's on shows, whatever was chosen before.
+        assert_eq!(of(false, true, Shown::Claude), [false, true, true]);
+        assert_eq!(of(true, false, Shown::Codex), [true, false, true]);
+        assert_eq!(of(false, false, Shown::Both), [false, false, true]);
     }
 
     /// Gotify's priorities: 0 to 10 as they are, Default as a value that's none of them;

@@ -4,9 +4,10 @@
 
 use super::layout::{BUTTON_SPACE, DescStyle, FIELD_H, FIELD_LABEL_H, Layout, Rect, inside};
 use super::status::tone_color;
-use super::{Action, CARD_H, Field, Form, GAP, HEIGHT, InboxRow, Model, NAV_W, PAD, Status, Tone, WIDTH};
+use super::{Action, CARD_H, Field, Form, GAP, InboxRow, Model, NAV_W, PAD, Status, Tone, WIDTH, view_h};
 use crate::gfx::{self, Canvas, NORMAL, SEMIBOLD};
 use crate::i18n::{f, t, tr};
+use crate::provider::Provider;
 use crate::settings::{self, Prefs};
 use crate::theme::Palette;
 use windows::core::Result;
@@ -57,20 +58,20 @@ pub(super) fn daily_budget_card(
     y: f32,
     h: f32,
     p: &Prefs,
+    who: Provider,
     plan: Option<crate::forecast::Plan>,
 ) -> Result<f32> {
     use crate::forecast::Budget;
-    let options = [
-        ("Adaptive".to_string(), Action::DailyBudget(Budget::Adaptive), p.daily_budget == Budget::Adaptive),
-        ("Even".to_string(), Action::DailyBudget(Budget::Even), p.daily_budget == Budget::Even),
-    ];
-    let edit = Action::Edit(Form::DayBudgets);
+    let own = p.limits(who);
+    let option = |label: &str, b| (label.to_string(), Action::DailyBudget(who, b), own.daily_budget == b);
+    let options = [option("Adaptive", Budget::Adaptive), option("Even", Budget::Even)];
+    let edit = Action::Edit(Form::DayBudgets(who));
     let mut segments_w = 0.0;
     for (o, _, _) in &options {
         segments_w += l.g.text(&tr(o), 13.0, NORMAL, None)?.width + 22.0;
     }
     let button_w = l.button_w("Edit", &edit)?;
-    let line = crate::forecast::budgets_line(p.day_budgets);
+    let line = crate::forecast::budgets_line(own.day_budgets);
     if line.tone == Tone::Warn {
         l.desc_style = Some(DescStyle { color: tone_color(&l.pal, Tone::Warn), spin: None });
     }
@@ -112,7 +113,7 @@ pub(super) fn budget_tip(
     const BAR_H: f32 = 8.0;
     const GAP_W: f32 = 3.0;
     let h = 122.0;
-    let y = if cy + ch + 4.0 + h <= HEIGHT - 8.0 { cy + ch + 4.0 } else { cy - 4.0 - h };
+    let y = if cy + ch + 4.0 + h <= view_h() - 8.0 { cy + ch + 4.0 } else { (cy - 4.0 - h).max(8.0) };
     c.fill_round_rect(x, y, w, h, 6.0, pal.window);
     c.stroke_round_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0, 1.0, pal.divider.with_alpha(2.5));
     let (ix, iw) = (x + 16.0, w - 32.0);
@@ -192,6 +193,7 @@ pub(super) fn budget_tip(
 pub(super) fn day_budgets_form(
     l: &mut Layout,
     y: f32,
+    who: Provider,
     budgets: Option<crate::forecast::DayBudgets>,
     plan: Option<&crate::forecast::Plan>,
 ) -> Result<f32> {
@@ -213,7 +215,7 @@ pub(super) fn day_budgets_form(
     let cy = ry + FIELD_LABEL_H + FIELD_H + 12.0 + 15.0;
     let save = l.button(cx, false, cy, "Save", true, Action::SaveForm)?;
     l.button(cx + save + 8.0, false, cy, "Cancel", false, Action::CancelForm)?;
-    l.button(cx + cw, true, cy, "All automatic", false, Action::DayBudgetsAuto)?;
+    l.button(cx + cw, true, cy, "All automatic", false, Action::DayBudgetsAuto(who))?;
     Ok(DAY_BUDGETS_FORM_H + GAP)
 }
 
@@ -338,7 +340,7 @@ pub(super) fn push_form(
 }
 
 /// Most inboxes the Mailbox page lists.
-const INBOX_ROWS: usize = 7;
+const INBOX_ROWS: usize = 40;
 
 /// The mailbox's inboxes as a table: inbox, unread (and how long the oldest
 /// waited), handled, last handled, whether a session runs for it. Returns where it ends.
@@ -394,6 +396,7 @@ pub(super) fn inbox_list(l: &mut Layout, rows: &[InboxRow], x: f32, y: f32) -> R
         }
         y += more.height + 4.0;
     }
+    l.reach(y);
     Ok(y + 4.0)
 }
 
@@ -422,7 +425,7 @@ mod tests {
                 assert_eq!(drawn.fields.len(), fields, "{name}");
                 let bottom = drawn.hits.iter().map(|h| h.y + h.h).fold(0.0, f32::max);
                 let fields_end = drawn.fields.iter().map(|f| f.rect.1 + f.rect.3).fold(0.0, f32::max);
-                assert!(bottom.max(fields_end) <= HEIGHT, "{lang:?}, {name}: ends at {bottom}");
+                assert!(bottom.max(fields_end) <= drawn.content_h, "{lang:?}, {name}: ends at {bottom}");
                 for action in [Action::SaveForm, Action::CancelForm, Action::PasteForm] {
                     assert!(drawn.hits.iter().any(|h| h.action == action), "{name}: {action:?}");
                 }
@@ -469,12 +472,14 @@ mod tests {
             i18n::set(lang);
             let own = [None, None, None, None, None, Some(5), Some(0)];
             for budgets in [None, Some(own), Some([Some(20); 7]), Some([Some(30); 7])] {
-                let m = Model { prefs: Prefs { day_budgets: budgets, ..model().prefs }, ..model() };
+                let mut m = model();
+                m.prefs.claude_limits.day_budgets = budgets;
                 let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
-                assert!(drawn.hits.iter().any(|h| h.action == Action::Edit(Form::DayBudgets)));
+                assert!(drawn.hits.iter().any(|h| h.action == Action::Edit(Form::DayBudgets(Provider::Claude))));
                 assert!(drawn.hits.iter().any(|h| h.action == Action::WeekSummary), "{lang:?}: all cards");
                 assert!(gfx::take_cut().is_empty(), "{lang:?}, {budgets:?}: cut off");
-                let drawn = render(None, &m, page::LIMITS, None, Some(Form::DayBudgets), None, None).unwrap();
+                let drawn =
+                    render(None, &m, page::LIMITS, None, Some(Form::DayBudgets(Provider::Claude)), None, None).unwrap();
                 assert!(gfx::take_cut().is_empty(), "{lang:?}, {budgets:?}: cut off");
                 let field = |d: usize| drawn.fields.iter().find(|f| f.id == Field::DayBudget(d)).unwrap();
                 let typed: Vec<String> = (0..7).map(|d| field(d).text.clone()).collect();
@@ -483,14 +488,42 @@ mod tests {
                 assert_eq!(typed, expected);
                 // An empty field shows what its day gets now.
                 assert!((0..7).all(|d| field(d).hint.parse::<u32>().is_ok()), "{:?}", field(0).hint);
-                for action in [Action::SaveForm, Action::CancelForm, Action::DayBudgetsAuto, Action::WarnPace] {
+                for action in [
+                    Action::SaveForm,
+                    Action::CancelForm,
+                    Action::DayBudgetsAuto(Provider::Claude),
+                    Action::WarnPace(Provider::Claude),
+                ] {
                     assert!(drawn.hits.iter().any(|h| h.action == action), "{action:?}");
                 }
-                // Every card stays within the window; the last ones wait until the form closes.
-                assert!(drawn.hits.iter().all(|h| h.y + h.h <= HEIGHT), "{lang:?}: past the bottom");
-                assert!(!drawn.hits.iter().any(|h| h.action == Action::WeekSummary));
+                // The cards under it stay: the page scrolls.
+                assert!(drawn.hits.iter().all(|h| h.y + h.h <= drawn.content_h), "{lang:?}: past the end");
+                assert!(drawn.hits.iter().any(|h| h.action == Action::WeekSummary));
             }
         }
+    }
+
+    /// Claude's and Codex's settings each show and change their own.
+    #[test]
+    fn each_agent_has_its_own_limit_settings() {
+        i18n::set(Choice::English);
+        let mut m = model();
+        m.prefs.codex_limits.warn_weekly = 90;
+        let has = |m: &Model, a: Action| {
+            render(None, m, page::LIMITS, None, None, None, None).unwrap().hits.iter().any(|h| h.action == a)
+        };
+        for (who, other) in [(Provider::Claude, Provider::Codex), (Provider::Codex, Provider::Claude)] {
+            m.limits_of = who;
+            let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
+            let level = m.prefs.limits(who).warn_weekly;
+            let on = drawn.hits.iter().find(|h| h.action == Action::WarnWeekly(who, level)).unwrap();
+            assert_eq!(on.desc.state, Some(true));
+            assert!(has(&m, Action::NotifyFree(who)) && !has(&m, Action::NotifyFree(other)));
+            assert!(has(&m, Action::LimitsOf(other)) && has(&m, Action::WeekSummary));
+        }
+        // With one of them on there's nobody to pick.
+        m.prefs.claude = false;
+        assert!(has(&m, Action::WarnPace(Provider::Codex)) && !has(&m, Action::LimitsOf(Provider::Codex)));
     }
 
     /// Pointing at the daily budget's card shows this week's budgets over the cards
@@ -500,12 +533,12 @@ mod tests {
         i18n::set(Choice::English);
         let m = model();
         let drawn = render(None, &m, page::LIMITS, None, None, None, None).unwrap();
-        let edit = drawn.hits.iter().find(|h| h.action == Action::Edit(Form::DayBudgets)).unwrap();
+        let edit = drawn.hits.iter().find(|h| h.action == Action::Edit(Form::DayBudgets(Provider::Claude))).unwrap();
         // On the card's left, on its title.
         let on = (NAV_W + PAD + 30.0, edit.y + edit.h / 2.0);
         assert!(drawn.tips.iter().any(|r| inside(*r, on)));
         let px = |m: &Model, mouse| {
-            gfx::testing::offscreen(WIDTH as i32, HEIGHT as i32, 96.0, |c| {
+            gfx::testing::offscreen(WIDTH as i32, view_h() as i32, 96.0, |c| {
                 render(Some(c), m, page::LIMITS, None, None, None, mouse).unwrap();
             })
             .unwrap()

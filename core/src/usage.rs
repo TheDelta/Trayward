@@ -53,6 +53,24 @@ pub struct Usage {
     pub fable: Option<ModelLimit>,
 }
 
+impl Usage {
+    /// How much of Fable's own limit can still be used at `now` (percent of it), when the week
+    /// runs out before it does: Fable counts towards the weekly limit too.
+    pub fn fable_left(&self, now: i64) -> Option<f64> {
+        let (fable, weekly) = (self.fable?, self.weekly?);
+        let own = 100.0 - fable.limit.used_at(now);
+        let week = 100.0 - weekly.used_at(now);
+        let left = match fable.share.filter(|s| *s > 0.0) {
+            Some(share) => week / share * 100.0,
+            // How much of the week it may use isn't said: only a week that's used up tells.
+            None if week <= 0.0 => 0.0,
+            None => return None,
+        };
+        // (Less than a percent of difference is rounding.)
+        (left < own - 1.0).then_some(left)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FetchError {
     /// Claude Code isn't used on this PC (no config folder): nothing to show, no error.
@@ -282,6 +300,27 @@ mod tests {
     fn asks_nobody_without_claude_code() {
         let missing = std::env::temp_dir().join("trayward-test-no-claude-here");
         assert_eq!(fetch(&missing), Err(FetchError::NotUsed));
+    }
+
+    /// Half of Fable's limit is left, but not of the week: 4 % of the week is 8 % of its half.
+    #[test]
+    fn the_week_can_end_before_fables_limit() {
+        let usage = |weekly, fable, share| Usage {
+            weekly: Some(Limit { used: weekly, resets_at: Some(100) }),
+            fable: Some(ModelLimit { limit: Limit { used: fable, resets_at: Some(100) }, share }),
+            ..Usage::default()
+        };
+        assert_eq!(usage(96.0, 50.0, Some(50.0)).fable_left(0), Some(8.0));
+        assert_eq!(usage(100.0, 50.0, Some(50.0)).fable_left(0), Some(0.0));
+        // Room enough in the week, or Fable's own used up first.
+        assert_eq!(usage(60.0, 50.0, Some(50.0)).fable_left(0), None);
+        assert_eq!(usage(96.0, 100.0, Some(50.0)).fable_left(0), None);
+        // Its share isn't known: only once nothing is left of the week.
+        assert_eq!(usage(96.0, 50.0, None).fable_left(0), None);
+        assert_eq!(usage(100.0, 50.0, None).fable_left(0), Some(0.0));
+        // Reset: all of it again.
+        assert_eq!(usage(100.0, 50.0, Some(50.0)).fable_left(100), None);
+        assert_eq!(Usage::default().fable_left(0), None);
     }
 
     #[test]

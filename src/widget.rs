@@ -31,6 +31,7 @@ use crate::settings;
 use crate::taskbars::{self, Display, Taskbar};
 use crate::theme::{self, Color, Palette};
 use crate::uia;
+use std::borrow::Cow;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CLR_INVALID, GetDC, GetPixel, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC,
@@ -51,13 +52,7 @@ pub const CLASS: PCWSTR = w!("Trayward.Widget");
 pub struct Model {
     pub dark: bool,
     pub hover: bool,
-    /// Used percent, rounded.
-    pub weekly: Option<u8>,
-    pub five_hour: Option<u8>,
-    /// Subscription plan, e.g. "Ultra". Shown in place of the 5-hour row on
-    /// plans without a 5-hour limit.
-    pub plan: Option<String>,
-    /// The numbers are old (last refresh failed a while ago).
+    /// Claude's numbers are old (last refresh failed a while ago).
     pub stale: bool,
     /// Sessions that need you, are done and are working (see [`STATES`]).
     pub sessions: [usize; 3],
@@ -71,11 +66,8 @@ pub struct Model {
     pub background: Option<Color>,
     /// Where the shine on the Ultra plan's name is (see `plan::shine`).
     pub shine: Option<f32>,
-    /// Time left until the weekly and the 5-hour limit reset, shown instead
-    /// of the percentage once a limit is nearly used up (e.g. "2h 10m").
-    pub countdown: [Option<String>; 2],
-    /// Show Claude's limits (the fields above).
-    pub claude: bool,
+    /// Claude's limits, when shown.
+    pub claude: Option<Limits>,
     /// Codex's limits, when shown.
     pub codex: Option<Limits>,
     /// Copilot's monthly limit, when shown.
@@ -96,17 +88,9 @@ pub struct Model {
     /// On a taskbar at the left or right, in a column or not: the background and
     /// the hover highlight keep off its sides.
     pub side: bool,
-    /// Today's limit: what today used, as a percentage of its share of the
-    /// week (over 100: more than its share). Set while limits take turns.
-    pub day: Option<u8>,
     /// The second row shows today's limit now, in its turn with the 5-hour
     /// limit (or the plan's name).
     pub day_turn: bool,
-    /// How the week's pace stands, for the weekly limit's colour.
-    pub weekly_pace: Option<Pace>,
-    /// Today is over its pace (its budget spread over its hours), for today's
-    /// limit's colour.
-    pub day_over_pace: bool,
     /// Sounds muted or notifications snoozed: a small sign in front of the session dots.
     pub hush: crate::settings::Hush,
     /// A newer release is out (and not skipped): a small dot at the top right, in the
@@ -119,7 +103,7 @@ pub const DAY_LABEL: &str = "D";
 
 /// A limit's colour: the weekly and 5-hour limits turn yellow at 80 % and
 /// red at 95 %; today's limit is a share of a day's budget, yellow once it's
-/// over 100 % or over today's pace (`pace` Over). Claude's weekly limit goes by the week's pace (which includes
+/// over 100 % or over today's pace (`pace` Over). The weekly limit goes by the week's pace (which includes
 /// the 80 and 95 %): yellow over an even pace, red when it runs out before the reset.
 fn limit_color(pal: &Palette, label: &str, level: f64, pace: Option<Pace>) -> Color {
     match (label, pace) {
@@ -132,9 +116,35 @@ fn limit_color(pal: &Palette, label: &str, level: f64, pace: Option<Pace>) -> Co
     }
 }
 
-/// Today's limit's pace: Over when today is over its pace.
-fn day_pace(m: &Model) -> Option<Pace> {
-    m.day_over_pace.then_some(Pace::Over)
+impl Limits {
+    /// Today's limit's pace: Over when today is over its pace.
+    fn day_pace(&self) -> Option<Pace> {
+        self.day_over_pace.then_some(Pace::Over)
+    }
+}
+
+impl Model {
+    /// The agents' limits it shows, in their order. With nobody's to show, a pair without numbers
+    /// (and without a mark): the widget is still there to click on.
+    fn agents(&self) -> Vec<(Provider, Cow<'_, Limits>)> {
+        let shown = [(Provider::Claude, &self.claude), (Provider::Codex, &self.codex)];
+        let mut shown: Vec<_> =
+            shown.into_iter().filter_map(|(who, l)| Some((who, Cow::Borrowed(l.as_ref()?)))).collect();
+        if shown.is_empty() && self.copilot.is_none() {
+            shown.push((Provider::Claude, Cow::Owned(Limits::default())));
+        }
+        shown
+    }
+
+    /// Marks tell the limits apart; those of a lone other agent get one too (Claude's are the usual).
+    fn marked(&self) -> bool {
+        self.codex.is_some() || self.copilot.is_some()
+    }
+
+    /// How strongly `who`'s numbers are drawn: old ones (Claude's, asked for and not got) fainter.
+    fn fade(&self, who: Provider) -> f32 {
+        if self.stale && who == Provider::Claude { 0.5 } else { 1.0 }
+    }
 }
 
 /// Whether a limit's value stands out (in its colour rather than the text's).
@@ -189,14 +199,25 @@ pub struct Pinned {
 /// How wide a pinned session's name may get.
 const PIN_W: f32 = 96.0;
 
-/// One provider's limits as the widget shows them.
-#[derive(Clone, Debug, PartialEq)]
+/// One agent's limits as the widget shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limits {
+    /// Used percent, rounded.
     pub weekly: Option<u8>,
     pub five_hour: Option<u8>,
+    /// Time left until the weekly and the 5-hour limit reset, shown instead
+    /// of the percentage once a limit is nearly used up (e.g. "2h 10m").
     pub countdown: [Option<String>; 2],
     /// The plan's name, shown in place of the 5-hour row on plans without a 5-hour limit.
     pub plan: Option<String>,
+    /// Today's limit: what today used, as a percentage of its share of the
+    /// week (over 100: more than its share). Set while limits take turns.
+    pub day: Option<u8>,
+    /// How the week's pace stands, for the weekly limit's colour.
+    pub weekly_pace: Option<Pace>,
+    /// Today is over its pace (its budget spread over its hours), for today's
+    /// limit's colour.
+    pub day_over_pace: bool,
 }
 
 /// Copilot's monthly limit as the widget shows it.
@@ -268,7 +289,7 @@ const HUSH_FONT: f32 = 9.0;
 
 enum Row {
     /// Label, used percent, the countdown to show instead, and how the
-    /// week's pace stands (Claude's weekly limit).
+    /// week's pace stands (the weekly limit).
     Limit(&'static str, Option<u8>, Option<String>, Option<Pace>),
     Plan(String),
     /// A plain line.
@@ -352,45 +373,18 @@ pub fn render(c: Option<&Canvas>, m: &Model, height: f32) -> windows::core::Resu
     }
 
     // Usage: a block per provider shown, with a mark in front when there are several.
-    let others = m.codex.is_some() || m.copilot.is_some();
     let mut blocks = Vec::new();
-    // The second row of Claude's block when it isn't today's limit's turn; the
-    // block is measured with both, so the turns don't change its width.
-    let mut also = None;
-    if m.claude || !others {
-        let usual = match (&m.plan, m.five_hour) {
-            (Some(plan), None) => Row::Plan(plan.clone()),
-            _ => Row::Limit("5h", m.five_hour, m.countdown[1].clone(), None),
-        };
-        let day = m.day.map(|d| Row::Limit(DAY_LABEL, Some(d), None, day_pace(m)));
-        let second = match day {
-            Some(day) if m.day_turn => {
-                also = Some(usual);
-                day
-            }
-            Some(day) => {
-                also = Some(day);
-                usual
-            }
-            None => usual,
-        };
-        blocks.push((Provider::Claude, [Row::Limit("W", m.weekly, m.countdown[0].clone(), m.weekly_pace), second]));
-    }
-    if let Some(cx) = &m.codex {
-        let second = match (&cx.plan, cx.five_hour) {
-            (Some(plan), None) => Row::Note(plan.clone()),
-            _ => Row::Limit("5h", cx.five_hour, cx.countdown[1].clone(), None),
-        };
-        blocks.push((Provider::Codex, [Row::Limit("W", cx.weekly, cx.countdown[0].clone(), None), second]));
+    for (who, l) in m.agents() {
+        let (rows, also) = agent_rows(who, &l, m.day_turn);
+        blocks.push((who, rows, also));
     }
     if let Some(cp) = &m.copilot {
         let rows = [Row::Limit("M", cp.used, cp.countdown.clone(), None), Row::Note(cp.note.clone())];
-        blocks.push((Provider::Copilot, rows));
+        blocks.push((Provider::Copilot, rows, None));
     }
-    // Marks tell the blocks apart; a lone other block gets one too (Claude's is the usual).
-    let marked = blocks.len() > 1 || others;
+    let marked = m.marked();
     let mut right = x;
-    for (i, (provider, rows)) in blocks.iter().enumerate() {
+    for (i, (provider, rows, also)) in blocks.iter().enumerate() {
         if i > 0 {
             x = right + DOT_GAP;
             if let Some(c) = c {
@@ -402,14 +396,30 @@ pub fn render(c: Option<&Canvas>, m: &Model, height: f32) -> windows::core::Resu
             let (symbol, color) = mark(*provider, pal);
             let t = g.text(symbol, MARK_FONT, SEMIBOLD, None)?;
             if let Some(c) = c {
-                c.text(&t, x, (height - t.height) / 2.0, color.with_alpha(if m.stale { 0.5 } else { 1.0 }));
+                c.text(&t, x, (height - t.height) / 2.0, color.with_alpha(m.fade(*provider)));
             }
             x += t.width + 3.0;
         }
-        let measure = if *provider == Provider::Claude { also.as_ref() } else { None };
-        right = limits_block(c, &g, pal, m, x, row_mid, rows, measure)?;
+        right = limits_block(c, &g, pal, m, x, row_mid, m.fade(*provider), rows, also.as_ref())?;
     }
     Ok(right + PAD_X)
+}
+
+/// An agent's two rows: its weekly limit, then its 5-hour one (the plan's name on plans without
+/// one) or today's, which take turns. Also the row whose turn it isn't: the block is measured
+/// with both, so the turns don't change its width.
+fn agent_rows(who: Provider, l: &Limits, day_turn: bool) -> ([Row; 2], Option<Row>) {
+    let usual = match (&l.plan, l.five_hour) {
+        (Some(plan), None) if who == Provider::Claude => Row::Plan(plan.clone()),
+        (Some(plan), None) => Row::Note(plan.clone()),
+        _ => Row::Limit("5h", l.five_hour, l.countdown[1].clone(), None),
+    };
+    let day = l.day.map(|d| Row::Limit(DAY_LABEL, Some(d), None, l.day_pace()));
+    let (second, also) = match day {
+        Some(day) if day_turn => (day, Some(usual)),
+        day => (usual, day),
+    };
+    ([Row::Limit("W", l.weekly, l.countdown[0].clone(), l.weekly_pace), second], also)
 }
 
 /// The column widget's inset from the taskbar's sides: a tenth of its width, like
@@ -436,7 +446,6 @@ fn column(c: Option<&Canvas>, m: &Model, width: f32) -> windows::core::Result<f3
     let right = left + inner;
     // A part's lines all side by side, or all stacked once one of them doesn't fit.
     let stacked = |lines: &[(gfx::Text, gfx::Text)]| lines.iter().any(|(l, v)| l.width + 3.0 + v.width > inner);
-    let fade = if m.stale { 0.5 } else { 1.0 };
     let mut y = 6.0;
     let mut sections = 0;
     // A divider between the parts.
@@ -528,7 +537,7 @@ fn column(c: Option<&Canvas>, m: &Model, width: f32) -> windows::core::Result<f3
     let limits = slim_limits(m);
     if !limits.is_empty() {
         part(&mut y);
-        let marked = m.codex.is_some() || m.copilot.is_some();
+        let marked = m.marked();
         let mut lines = Vec::new();
         for (_, label, used, countdown, _) in &limits {
             let value = countdown.clone().unwrap_or_else(|| used.map_or_else(|| "–".to_string(), |u| format!("{u}%")));
@@ -537,6 +546,7 @@ fn column(c: Option<&Canvas>, m: &Model, width: f32) -> windows::core::Result<f3
         let stack = stacked(&lines);
         let mut last = None;
         for ((provider, label, used, _, pace), (l, v)) in limits.iter().zip(&lines) {
+            let fade = m.fade(*provider);
             if marked && last != Some(*provider) {
                 let (symbol, color) = mark(*provider, pal);
                 let t = g.text(symbol, MARK_FONT, SEMIBOLD, None)?;
@@ -633,24 +643,18 @@ pub fn slim_turns(m: &Model) -> usize {
 /// percent and countdown. A limit without a value (the 5-hour one on Ultra)
 /// is left out.
 /// One limit of the slim widget: whose, its label, used percent, the countdown
-/// to show instead, and the week's pace (Claude's weekly limit).
+/// to show instead, and the week's pace (the weekly limit).
 type SlimLimit = (Provider, &'static str, Option<u8>, Option<String>, Option<Pace>);
 
 fn slim_limits(m: &Model) -> Vec<SlimLimit> {
     let mut limits = Vec::new();
-    if m.claude || (m.codex.is_none() && m.copilot.is_none()) {
-        limits.push((Provider::Claude, "W", m.weekly, m.countdown[0].clone(), m.weekly_pace));
-        if m.five_hour.is_some() {
-            limits.push((Provider::Claude, "5h", m.five_hour, m.countdown[1].clone(), None));
+    for (who, l) in m.agents() {
+        limits.push((who, "W", l.weekly, l.countdown[0].clone(), l.weekly_pace));
+        if l.five_hour.is_some() {
+            limits.push((who, "5h", l.five_hour, l.countdown[1].clone(), None));
         }
-        if m.day.is_some() {
-            limits.push((Provider::Claude, DAY_LABEL, m.day, None, day_pace(m)));
-        }
-    }
-    if let Some(cx) = &m.codex {
-        limits.push((Provider::Codex, "W", cx.weekly, cx.countdown[0].clone(), None));
-        if cx.five_hour.is_some() {
-            limits.push((Provider::Codex, "5h", cx.five_hour, cx.countdown[1].clone(), None));
+        if l.day.is_some() {
+            limits.push((who, DAY_LABEL, l.day, None, l.day_pace()));
         }
     }
     if let Some(cp) = &m.copilot {
@@ -686,7 +690,7 @@ fn slim(
 
     // Bottom: one limit, measured against all of them.
     let limits = slim_limits(m);
-    let marked = m.codex.is_some() || m.copilot.is_some();
+    let marked = m.marked();
     let value_of = |used: Option<u8>, countdown: &Option<String>| {
         countdown.clone().unwrap_or_else(|| used.map_or_else(|| "–".to_string(), |u| format!("{u}%")))
     };
@@ -716,7 +720,7 @@ fn slim(
             dx += 2.0 * DOT_R + 3.0 + count.width + DOT_GAP;
         }
         if let Some((provider, label, used, countdown, pace)) = limits.get(turn % limits.len().max(1)) {
-            let fade = if m.stale { 0.5 } else { 1.0 };
+            let fade = m.fade(*provider);
             if marked {
                 let (symbol, color) = mark(*provider, pal);
                 let t = g.text(symbol, MARK_FONT, SEMIBOLD, None)?;
@@ -821,6 +825,7 @@ fn limits_block(
     m: &Model,
     x: f32,
     row_mid: [f32; 2],
+    fade: f32,
     rows: &[Row; 2],
     also: Option<&Row>,
 ) -> windows::core::Result<f32> {
@@ -863,7 +868,6 @@ fn limits_block(
     let bar_space = if m.bars { BAR_W + VALUE_GAP } else { 0.0 };
     let value_right = bar_x + bar_space + value_w;
     let mut right = value_right.max(x + also_w);
-    let fade = if m.stale { 0.5 } else { 1.0 };
     for (i, (row, (first, value))) in rows.iter().zip(&texts).enumerate() {
         let mid = row_mid[i];
         match (row, value) {
@@ -1557,8 +1561,8 @@ mod tests {
 
     #[test]
     fn stacks_in_a_column_on_a_side_taskbar() {
-        let codex = Limits { weekly: Some(12), five_hour: Some(100), countdown: [None, None], plan: None };
-        let busy = Model { five_hour: Some(17), plan: None, codex: Some(codex), ..model() };
+        let codex = Limits { weekly: Some(12), five_hour: Some(100), ..Limits::default() };
+        let busy = Model { codex: Some(codex), ..claude(Limits { five_hour: Some(17), plan: None, ..limits() }) };
         let wide = column(None, &busy, 60.0).unwrap();
         // Every limit on a line of its own: more limits, a taller column.
         assert!(wide > column(None, &model(), 60.0).unwrap());
@@ -1584,7 +1588,7 @@ mod tests {
             sessions: [0, 4, 1],
             bars: false,
             shine: None,
-            plan: None,
+            claude: Some(Limits { plan: None, ..limits() }),
             ..model()
         };
         // A taskbar with labels (about 160 DIPs at 125 %): two lines.
@@ -1610,7 +1614,7 @@ mod tests {
             sessions: [0, 6, 0],
             bars: false,
             shine: None,
-            plan: None,
+            claude: Some(Limits { plan: None, ..limits() }),
             ..model()
         };
         // Too much for two lines at 160 DIPs...
@@ -1713,13 +1717,24 @@ mod tests {
         assert!(!fitted(&chosen, 1).1.short());
     }
 
+    /// Claude's, on a plan without a 5-hour limit.
+    fn limits() -> Limits {
+        Limits { weekly: Some(46), plan: Some("Ultra".into()), ..Limits::default() }
+    }
+
+    /// The same with a 5-hour limit.
+    fn max() -> Limits {
+        Limits { five_hour: Some(17), plan: Some("Max".into()), ..limits() }
+    }
+
+    fn claude(l: Limits) -> Model {
+        Model { claude: Some(l), ..model() }
+    }
+
     fn model() -> Model {
         Model {
             dark: true,
             hover: false,
-            weekly: Some(46),
-            five_hour: None,
-            plan: Some("Ultra".into()),
             stale: false,
             sessions: [1, 2, 3],
             attention: Attention::default(),
@@ -1727,8 +1742,7 @@ mod tests {
             gpg_left: None,
             background: None,
             shine: Some(0.5),
-            countdown: [None, None],
-            claude: true,
+            claude: Some(limits()),
             codex: None,
             copilot: None,
             pinned: None,
@@ -1737,10 +1751,7 @@ mod tests {
             turn: 0,
             column: false,
             side: false,
-            day: None,
             day_turn: false,
-            weekly_pace: None,
-            day_over_pace: false,
             hush: crate::settings::Hush::None,
             update: false,
         }
@@ -1748,7 +1759,7 @@ mod tests {
 
     #[test]
     fn the_slim_widget_takes_turns_without_moving() {
-        let max = Model { five_hour: Some(17), plan: Some("Max".into()), ..model() };
+        let max = claude(max());
         // Weekly, then the 5-hour limit; Ultra has only the weekly one.
         assert_eq!(slim_limits(&max).iter().map(|l| l.1).collect::<Vec<_>>(), ["W", "5h"]);
         assert_eq!(slim_limits(&model()).iter().map(|l| l.1).collect::<Vec<_>>(), ["W"]);
@@ -1765,7 +1776,7 @@ mod tests {
         // Codex too: its limits join the turns.
         let both = Model {
             slim: Some(0),
-            codex: Some(Limits { weekly: Some(5), five_hour: Some(1), countdown: [None, None], plan: None }),
+            codex: Some(Limits { weekly: Some(5), five_hour: Some(1), ..Limits::default() }),
             ..model()
         };
         assert_eq!(slim_limits(&both).len(), 3);
@@ -1774,18 +1785,24 @@ mod tests {
     #[test]
     fn todays_limit_takes_turns_without_moving() {
         // Ultra: the plan's name and today's limit take turns in the second row.
-        for base in [model(), Model { five_hour: Some(17), plan: Some("Max".into()), ..model() }] {
-            let usual = render(None, &Model { day: Some(115), ..base.clone() }, 40.0).unwrap();
-            let day = render(None, &Model { day: Some(115), day_turn: true, ..base.clone() }, 40.0).unwrap();
+        for base in [limits(), max()] {
+            let both = claude(Limits { day: Some(115), ..base.clone() });
+            let usual = render(None, &both, 40.0).unwrap();
+            let day = render(None, &Model { day_turn: true, ..both }, 40.0).unwrap();
             assert_eq!(usual, day);
             // Without turns, the widget is as it was.
-            assert!(render(None, &base, 40.0).unwrap() <= usual);
+            assert!(render(None, &claude(base), 40.0).unwrap() <= usual);
         }
         // Slim: all three in turn (W, 5h, D), or W and D on Ultra.
-        let max = Model { five_hour: Some(17), plan: Some("Max".into()), day: Some(40), ..model() };
+        let max = claude(Limits { day: Some(40), ..max() });
         assert_eq!(slim_limits(&max).iter().map(|l| l.1).collect::<Vec<_>>(), ["W", "5h", DAY_LABEL]);
-        let ultra = Model { day: Some(40), ..model() };
+        let ultra = claude(Limits { day: Some(40), ..limits() });
         assert_eq!(slim_limits(&ultra).iter().map(|l| l.1).collect::<Vec<_>>(), ["W", DAY_LABEL]);
+        // Codex's the same, and both agents' when both show.
+        let codex = Model { codex: Some(Limits { day: Some(60), ..limits() }), claude: None, ..model() };
+        let of = |m: &Model| slim_limits(m).iter().map(|l| (l.0, l.1)).collect::<Vec<_>>();
+        assert_eq!(of(&codex), [(Provider::Codex, "W"), (Provider::Codex, DAY_LABEL)]);
+        assert_eq!(slim_limits(&Model { codex: codex.codex, ..ultra }).len(), 4);
         let widths: Vec<f32> =
             (0..3).map(|turn| render(None, &Model { slim: Some(turn), ..max.clone() }, 40.0).unwrap()).collect();
         assert!(widths.iter().all(|w| *w == widths[0]));
@@ -1832,10 +1849,10 @@ mod tests {
         let plain = render(None, &model(), 40.0).unwrap();
         assert!(plain > 60.0);
         // Codex adds a block, a countdown is wider than a percentage.
-        let codex = Limits { weekly: Some(41), five_hour: Some(18), countdown: [None, None], plan: None };
+        let codex = Limits { weekly: Some(41), five_hour: Some(18), ..Limits::default() };
         let both = render(None, &Model { codex: Some(codex.clone()), ..model() }, 40.0).unwrap();
         assert!(both > plain + 40.0, "{both} vs {plain}");
-        let counting = Model { countdown: [Some("2d 7h".into()), None], ..model() };
+        let counting = claude(Limits { countdown: [Some("2d 7h".into()), None], ..limits() });
         assert!(render(None, &counting, 40.0).unwrap() > plain);
         // A pinned session takes room too.
         let pinned =
@@ -1851,8 +1868,11 @@ mod tests {
         let named = Limits { plan: Some("A plan with a long name".into()), ..codex.clone() };
         assert_eq!(render(None, &Model { codex: Some(named), ..model() }, 40.0).unwrap(), both);
         // Codex alone still works, with its mark.
-        let codex_only = Model { claude: false, codex: Some(codex), ..model() };
+        let codex_only = Model { claude: None, codex: Some(codex), ..model() };
         assert!(render(None, &codex_only, 40.0).unwrap() > 40.0);
+        // Nobody's limits: still something to click on, without a mark.
+        let nobody = Model { claude: None, sessions: [0, 0, 0], ..model() };
+        assert!(render(None, &nobody, 40.0).unwrap() > 30.0 && !nobody.marked());
     }
 
     /// Lays `m` out on a taskbar 40 DIPs high and draws it into memory at 150 %:
@@ -1906,36 +1926,44 @@ mod tests {
     fn every_state() -> Vec<Model> {
         let busy = Attention { urgent: true, glow: 0.6, shake: 1.5, done_expiring: true, done_glow: 0.4 };
         let quiet = Attention { done_expiring: true, ..Attention::default() };
-        let codex = Limits { weekly: Some(0), five_hour: None, countdown: [None, Some("3h 2m".into())], plan: None };
+        let codex = Limits { weekly: Some(0), countdown: [None, Some("3h 2m".into())], ..Limits::default() };
         let copilot = Monthly { used: Some(97), countdown: None, note: "9 left".into() };
         let pinned =
             |status, urgent| Pinned {
                 name: "a-long-project-name".into(), status, line: "Working · 3m".into(), urgent
             };
-        let max = Model { plan: Some("Max".into()), five_hour: Some(17), ..model() };
+        let paced = |l: Limits, day_turn| Model { day_turn, ..claude(l) };
         vec![
             model(),
             Model { attention: busy, stale: true, ..model() },
             Model { attention: quiet, sessions: [0, 1, 0], ..model() },
-            Model { sessions: [0, 0, 0], weekly: None, plan: None, ..model() },
-            Model {
+            Model { sessions: [0, 0, 0], ..claude(Limits::default()) },
+            claude(Limits {
                 weekly: Some(97),
                 five_hour: Some(85),
                 countdown: [Some("2d 7h".into()), Some("1h 3m".into())],
-                ..max.clone()
-            },
-            Model { five_hour: None, bars: false, ..max.clone() },
-            Model { weekly: Some(0), five_hour: Some(100), weekly_pace: Some(Pace::Out), ..max.clone() },
-            Model { weekly_pace: Some(Pace::Over), day: Some(130), day_turn: true, ..max.clone() },
-            Model { weekly_pace: Some(Pace::Under), day: Some(40), day_over_pace: true, ..max.clone() },
-            Model { day: Some(60), day_turn: true, ..model() },
-            Model { day: Some(60), plan: None, five_hour: None, ..model() },
+                ..max()
+            }),
+            Model { bars: false, ..claude(Limits { five_hour: None, ..max() }) },
+            claude(Limits { weekly: Some(0), five_hour: Some(100), weekly_pace: Some(Pace::Out), ..max() }),
+            paced(Limits { weekly_pace: Some(Pace::Over), day: Some(130), ..max() }, true),
+            paced(Limits { weekly_pace: Some(Pace::Under), day: Some(40), day_over_pace: true, ..max() }, false),
+            paced(Limits { day: Some(60), ..limits() }, true),
+            paced(Limits { day: Some(60), plan: None, ..limits() }, false),
             Model { pinned: Some(pinned(Status::Working, false)), ..model() },
             Model { pinned: Some(pinned(Status::NeedsInput, true)), shine: None, ..model() },
             Model { monitor: Some(monitor()), ..model() },
-            Model { codex: Some(codex.clone()), copilot: Some(copilot.clone()), stale: true, ..max.clone() },
-            Model { claude: false, copilot: Some(copilot), ..model() },
-            Model { claude: false, codex: Some(codex), ..model() },
+            Model { codex: Some(codex.clone()), copilot: Some(copilot.clone()), stale: true, ..claude(max()) },
+            Model { claude: None, copilot: Some(copilot), ..model() },
+            Model { claude: None, codex: Some(codex), ..model() },
+            // Codex alone with everything Claude's has.
+            Model {
+                claude: None,
+                codex: Some(Limits { weekly_pace: Some(Pace::Over), day: Some(130), day_over_pace: true, ..max() }),
+                day_turn: true,
+                ..model()
+            },
+            Model { claude: None, ..model() },
             Model { hush: crate::settings::Hush::Snoozed, ..model() },
             Model { hush: crate::settings::Hush::Muted, sessions: [0, 0, 0], ..model() },
         ]
@@ -2101,7 +2129,7 @@ mod tests {
             clock_top: Some(rect.bottom - 200),
             widgets,
         };
-        let wide = Model { monitor: Some(monitor()), five_hour: Some(30), plan: Some("Max".into()), ..model() };
+        let wide = Model { monitor: Some(monitor()), ..claude(Limits { five_hour: Some(30), ..max() }) };
         for main in [true, false] {
             for (o, e) in [
                 (opts(settings::Bars::Auto, false, settings::Place::Tray), Some(edges(None))),
@@ -2174,7 +2202,10 @@ mod tests {
             clock_top: Some(900),
             widgets: None,
         };
-        let m = Model { gpg_left: Some(GpgLeft { fraction: 40, ending: false }), plan: None, ..model() };
+        let m = Model {
+            gpg_left: Some(GpgLeft { fraction: 40, ending: false }),
+            ..claude(Limits { plan: None, ..limits() })
+        };
         // As wide as the two lines are there: no bars, no shine, nothing pinned.
         let laid = Model { side: true, bars: false, shine: None, pinned: None, ..m.clone() };
         let two_lines = render(None, &laid, LINES_H).unwrap() + 8.0;

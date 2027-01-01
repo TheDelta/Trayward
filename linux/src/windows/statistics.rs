@@ -9,7 +9,9 @@
 //! meanwhile.
 
 use super::format::{count, duration};
+use super::signs;
 use crate::i18n::{f, t};
+use crate::prefs::Prefs;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
@@ -17,12 +19,13 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use trayward_core::export::{self as csv, kind_of};
 use trayward_core::lists::ProjectSort;
+use trayward_core::provider::Provider;
 use trayward_core::registry::Source;
 use trayward_core::stats::{self, Overview, Period, SessionInfo, Summary};
 use trayward_core::stats_text::{self, CallFilter, Change};
 use trayward_core::transcripts::tokens;
 use trayward_core::week_chart::WeekChart;
-use trayward_core::{os, store, timefmt, usage, vscode_state};
+use trayward_core::{os, projects, store, timefmt, usage, vscode_state};
 
 /// How many of a list are shown.
 pub(super) const TOP: usize = 10;
@@ -40,7 +43,8 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&stack));
-    nav.add(&adw::NavigationPage::builder().title(t("Statistics")).child(&view).build());
+    let overview = adw::NavigationPage::builder().title(t("Statistics")).child(&view).build();
+    nav.add(&overview);
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(t("Trayward statistics"))
@@ -61,6 +65,25 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
         });
     }
     window.add_action(&again);
+    // The pages over it show what an agent that's off now did, too: they go.
+    let afresh = gio::SimpleAction::new(AFRESH, None);
+    {
+        let (nav, root, again) = (nav.downgrade(), overview.downgrade(), again.clone());
+        afresh.connect_activate(move |_, _| {
+            if let (Some(nav), Some(root)) = (nav.upgrade(), root.upgrade()) {
+                nav.pop_to_page(&root);
+            }
+            again.activate(None);
+        });
+    }
+    window.add_action(&afresh);
+    // Gone back to, and projects were combined meanwhile.
+    let counted = Cell::new(projects::changes());
+    overview.connect_showing(move |_| {
+        if counted.replace(projects::changes()) != projects::changes() {
+            again.activate(None);
+        }
+    });
 
     let mut first: Option<gtk::ToggleButton> = None;
     for period in Period::ALL {
@@ -92,6 +115,17 @@ pub fn window(app: &adw::Application) -> adw::ApplicationWindow {
 /// The window's action that counts the period shown again.
 const COUNT_AGAIN: &str = "count-again";
 
+/// The window's action that goes back to the overview and counts it again.
+const AFRESH: &str = "afresh";
+
+/// An agent was switched on or off: the open statistics `window` goes back to its overview, which is
+/// counted again with the agents that are on.
+pub fn start_afresh(window: &gtk::Window) {
+    if let Some(window) = window.downcast_ref::<adw::ApplicationWindow>() {
+        gio::prelude::ActionGroupExt::activate_action(window, AFRESH, None);
+    }
+}
+
 /// Counts the period the open statistics `window` shows again.
 pub fn count_again(window: &gtk::Window) {
     if let Some(window) = window.downcast_ref::<adw::ApplicationWindow>() {
@@ -120,6 +154,7 @@ thread_local! {
 /// Counts `period` on a thread and shows it, unless another period was asked for meanwhile.
 fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &adw::NavigationView) {
     stack.set_visible_child_name("waiting");
+    scroll.set_child(gtk::Widget::NONE);
     let asked = ASKED.with(|a| {
         a.set(a.get() + 1);
         a.get()
@@ -127,12 +162,12 @@ fn load(period: Period, stack: &gtk::Stack, scroll: &gtk::ScrolledWindow, nav: &
     let (stack, scroll, nav) = (stack.clone(), scroll.clone(), nav.clone());
     glib::spawn_future_local(async move {
         let work = move || (count_period(period, None), count_week());
-        let Ok((o, week)) = gio::spawn_blocking(work).await else { return };
+        let Ok((o, weeks)) = gio::spawn_blocking(work).await else { return };
         if ASKED.with(std::cell::Cell::get) != asked {
             return;
         }
         let kind = format!("overview-{}", kind_of(period.label()));
-        scroll.set_child(Some(&page(&o, period, Of::All(&week), kind, &nav)));
+        scroll.set_child(Some(&page(&o, period, Of::All(&weeks), kind, &nav)));
         stack.set_visible_child_name("shown");
     });
 }
@@ -155,12 +190,41 @@ pub(super) fn push<T: Send + 'static>(
     });
 }
 
+/// [`push`], and counted again when the page is gone back to and projects were combined meanwhile.
+pub(super) fn push_current<T: Send + 'static>(
+    nav: &adw::NavigationView,
+    title: &str,
+    work: impl Fn() -> T + Send + Sync + 'static,
+    build: impl Fn(&T, &adw::NavigationView) -> gtk::Widget + 'static,
+) {
+    let (stack, scroll) = loading();
+    let (work, build) = (std::sync::Arc::new(work), Rc::new(build));
+    let counted: Cell<Option<u64>> = Cell::default();
+    // (Weak: `nav` keeps the page, which keeps this.)
+    let (to, shown) = (nav.downgrade(), stack.clone());
+    let fill = move || {
+        let changes = Some(projects::changes());
+        let Some(nav) = to.upgrade().filter(|_| counted.replace(changes) != changes) else { return };
+        shown.set_visible_child_name("waiting");
+        let (stack, scroll, work, build) = (shown.clone(), scroll.clone(), work.clone(), build.clone());
+        glib::spawn_future_local(async move {
+            let Ok(found) = gio::spawn_blocking(move || work()).await else { return };
+            scroll.set_child(Some(&build(&found, &nav)));
+            stack.set_visible_child_name("shown");
+        });
+    };
+    fill();
+    show(nav, title, &stack).connect_showing(move |_| fill());
+}
+
 /// Pushes a page titled `title` with `content` over the others.
-pub(super) fn show(nav: &adw::NavigationView, title: &str, content: &impl IsA<gtk::Widget>) {
+pub(super) fn show(nav: &adw::NavigationView, title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(content));
-    nav.push(&adw::NavigationPage::builder().title(title).child(&view).build());
+    let page = adw::NavigationPage::builder().title(title).child(&view).build();
+    nav.push(&page);
+    page
 }
 
 /// A page of what's already counted (no thread to wait for), scrolled.
@@ -181,15 +245,23 @@ fn count_period(period: Period, project: Option<&str>) -> Overview {
     stats::overview_compared(&roots(), period, os::now_ms() / 1000, &timefmt::offsets(), &archived(), project)
 }
 
-/// The weekly limit over its week, from the readings the tray kept. A week that's over (the tray
-/// hasn't run since) isn't shown as the one under way.
-fn count_week() -> WeekChart {
-    let saved = store::read();
-    let reset = saved.usage.and_then(|u| u.weekly).and_then(|w| w.resets_at);
-    match reset.filter(|r| *r > os::now_ms() / 1000) {
-        Some(reset) => WeekChart::of(&saved.history, Some(reset)),
-        None => WeekChart::default(),
-    }
+/// Each agent's weekly limit over its week (of those switched on), from the readings the tray kept.
+/// A week that's over (the tray hasn't run since) isn't shown as the one under way.
+fn count_week() -> Vec<(Provider, WeekChart)> {
+    weeks_under_way(&store::read(), &Prefs::load(), os::now_ms() / 1000)
+}
+
+pub(super) fn weeks_under_way(saved: &store::Saved, prefs: &Prefs, now: i64) -> Vec<(Provider, WeekChart)> {
+    let codex = saved.codex_limits.latest();
+    let claude = saved.usage.and_then(|u| u.weekly);
+    [(Provider::Claude, claude, &saved.history), (Provider::Codex, codex, &saved.codex_limits.history)]
+        .into_iter()
+        .filter(|(who, _, _)| prefs.reads(*who))
+        .filter_map(|(who, weekly, readings)| {
+            let reset = weekly?.resets_at.filter(|r| *r > now)?;
+            Some((who, WeekChart::of(readings, Some(reset))))
+        })
+        .collect()
 }
 
 /// The sessions archived in VS Code.
@@ -209,7 +281,7 @@ pub(super) fn row(title: &str, subtitle: Option<&str>, value: &str) -> adw::Acti
 }
 
 /// A row's number, its digits all as wide.
-fn number(value: &str) -> gtk::Label {
+pub(super) fn number(value: &str) -> gtk::Label {
     let label = gtk::Label::builder().label(value).xalign(1.0).build();
     label.add_css_class("numeric");
     label
@@ -262,21 +334,39 @@ pub(super) fn clamped(content: &gtk::Box) -> gtk::Widget {
 /// Whose overview a page is.
 #[derive(Clone, Copy)]
 enum Of<'a> {
-    /// All projects', with the weekly limit's week (the limit isn't a project's).
-    All(&'a WeekChart),
+    /// All projects', with each agent's weekly limit's week (the limit isn't a project's).
+    All(&'a [(Provider, WeekChart)]),
+    /// The one in this folder.
     Project(&'a str),
 }
 
 /// The projects of an overview, each opening its page.
-fn projects(o: &Overview, period: Period, nav: &adw::NavigationView) -> adw::PreferencesGroup {
+fn project_list(o: &Overview, period: Period, nav: &adw::NavigationView) -> adw::PreferencesGroup {
     let projects = group(t("Projects"));
     for p in o.projects.iter().take(TOP) {
         let sessions = super::format::sessions(p.sessions);
-        let (name, nav) = (p.name.clone(), nav.clone());
-        let open = move || open_project(&nav, &name, period);
+        let (path, nav) = (p.path.clone(), nav.clone());
+        let open = move || open_project(&nav, &path, period);
         projects.add(&opens(row(&p.name, Some(&sessions), &tokens(p.output)), open));
     }
     projects
+}
+
+/// A project's folder with what's combined with it, and the way to combine more.
+fn folders(path: &str, o: &Overview, nav: &adw::NavigationView) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let with = o.combined.iter().map(|p| stats::project_name(p)).collect::<Vec<_>>().join(", ");
+    let with = (!with.is_empty()).then(|| f("with {0}", &[&with]));
+    group.add(&row(path, with.as_deref(), ""));
+    if path != projects::UNKNOWN {
+        let (path, nav) = (path.to_string(), nav.downgrade());
+        group.add(&opens(row(t("Combine…"), Some(t("Count other projects as part of this one")), ""), move || {
+            if let Some(nav) = nav.upgrade() {
+                super::combine::open(&nav, &path);
+            }
+        }));
+    }
+    group
 }
 
 /// The page of the overview of `period`: of all projects, or of one's sessions (whose
@@ -285,7 +375,7 @@ fn projects(o: &Overview, period: Period, nav: &adw::NavigationView) -> adw::Pre
 fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::NavigationView) -> gtk::Widget {
     let project = match of {
         Of::All(_) => None,
-        Of::Project(name) => Some(name),
+        Of::Project(path) => Some(path),
     };
     let content = content();
     let s = &o.summary;
@@ -307,6 +397,9 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
             if of_project { csv::models(&shown) } else { csv::overview(&shown) }
         },
     ));
+    if let Some(path) = project {
+        content.append(&folders(path, o, nav));
+    }
     // A number against the period before, where Windows compares it too.
     let before = o.previous.as_ref().zip(stats_text::before(period));
     let versus =
@@ -365,8 +458,8 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         let (from, to, nav) = (o.from, o.to, nav.clone());
         opens(files, move || open_files(&nav, from, to))
     }));
-    if let Of::All(week) = of {
-        content.append(&weekly(week));
+    if let Of::All(weeks) = of {
+        content.append(&weekly(weeks));
     }
     content.append(&activity(o));
     if o.heat.iter().flatten().any(|n| *n > 0) {
@@ -380,7 +473,7 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
     content.append(&lists(o, project, nav));
 
     if project.is_none() && !o.projects.is_empty() {
-        content.append(&projects(o, period, nav));
+        content.append(&project_list(o, period, nav));
     }
     if !o.models.is_empty() {
         content.append(&models(&o.models));
@@ -411,7 +504,9 @@ fn page(o: &Overview, period: Period, of: Of, kind: String, nav: &adw::Navigatio
         for session in o.top.iter().take(TOP) {
             let (id, title, nav) = (session.id.clone(), session.title.clone(), nav.clone());
             let open = move || super::session::open_session(&nav, &id, &title);
-            top.add(&opens(row(&session.title, Some(&session.project), &tokens(session.output)), open));
+            let row = row(&session.title, Some(&session.project), &tokens(session.output));
+            row.add_prefix(&signs::sign(Provider::of(&session.id)));
+            top.add(&opens(row, open));
         }
         content.append(&top);
     }
@@ -427,7 +522,9 @@ fn by_agent(agents: &[stats::AgentUse]) -> adw::PreferencesGroup {
             stats_text::plural(a.prompts.into(), "{0} prompt", "{0} prompts"),
             stats::dollars(a.cost),
         ];
-        list.add(&row(a.agent.name(), Some(&about.join(" · ")), &tokens(a.output)));
+        let row = row(a.agent.name(), Some(&about.join(" · ")), &tokens(a.output));
+        row.add_prefix(&signs::sign(a.agent));
+        list.add(&row);
     }
     list
 }
@@ -516,15 +613,32 @@ pub(super) fn models(models: &[stats::ModelUse]) -> adw::PreferencesGroup {
     group
 }
 
-/// The weekly limit drawn over its week.
-fn weekly(week: &WeekChart) -> adw::PreferencesGroup {
-    let group = group(t("Weekly limit"));
-    let Some(reset) = week.reset else {
+/// The weekly limits drawn over their weeks: each agent's under its sign, in its colour when there's
+/// more than one's.
+fn weekly(weeks: &[(Provider, WeekChart)]) -> adw::PreferencesGroup {
+    let several = weeks.len() > 1;
+    let group = group(if several { t("Weekly limits") } else { t("Weekly limit") });
+    if weeks.is_empty() {
         group.add(&row(t("No weekly limit data yet."), None, ""));
         return group;
-    };
-    group.set_description(Some(&week.note()));
-    group.add(&card(&super::charts::week(week, reset, os::now_ms() / 1000)));
+    }
+    let charts = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    for (who, week) in weeks {
+        let Some(reset) = week.reset else { continue };
+        let name = gtk::Label::new(Some(who.short_name()));
+        name.add_css_class("heading");
+        let note = gtk::Label::builder().label(week.note()).wrap(true).xalign(1.0).hexpand(true).build();
+        note.add_css_class("dim-label");
+        let over = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        over.append(&signs::sign(*who));
+        over.append(&name);
+        over.append(&note);
+        let one = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        one.append(&over);
+        one.append(&card(&super::charts::week(week, reset, os::now_ms() / 1000, several.then_some(*who))));
+        charts.append(&one);
+    }
+    group.add(&charts);
     group
 }
 
@@ -590,9 +704,9 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
                 let over = nav.clone();
                 let list = lists::page(longest.clone(), lists::List::searched(found::turn_matches), move |r| {
                     let (id, title, nav) = (r.id.clone(), r.title.clone(), over.clone());
-                    opens(lists::turn_row(&r.turn, Some(&r.title)), move || {
-                        super::session::open_session(&nav, &id, &title)
-                    })
+                    let row = lists::turn_row(&r.turn, Some(&r.title));
+                    row.add_prefix(&signs::sign(Provider::of(&r.id)));
+                    opens(row, move || super::session::open_session(&nav, &id, &title))
                 });
                 show(&nav, t("Longest turns"), &scrolled(&list));
             }
@@ -631,14 +745,18 @@ fn lists(o: &Overview, project: Option<&str>, nav: &adw::NavigationView) -> gtk:
         let nav = nav.clone();
         move || {
             let work = || stats::projects(&stats::sessions(&roots(), &archived()));
-            push(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
-                let nav = nav.clone();
+            push_current(&nav, t("All projects"), work, |list: &Vec<stats::ProjectInfo>, nav| {
+                let nav = nav.downgrade();
                 let offers = lists::List::searched(found::project_matches)
                     .sorted(ProjectSort::Recent, found::sort_projects)
                     .saved("projects", csv::projects);
                 lists::page(list.clone(), offers, move |p| {
-                    let (name, nav) = (p.name.clone(), nav.clone());
-                    opens(lists::project_row(p), move || open_project(&nav, &name, Period::All))
+                    let (path, nav) = (p.path.clone(), nav.clone());
+                    opens(lists::project_row(p), move || {
+                        if let Some(nav) = nav.upgrade() {
+                            open_project(&nav, &path, Period::All);
+                        }
+                    })
                 })
             });
         }
@@ -714,14 +832,14 @@ fn storage_page(roots: &[stats::Storage]) -> gtk::Widget {
     clamped(&content)
 }
 
-/// Pushes project `name`'s page for `period`, counted on a thread.
-fn open_project(nav: &adw::NavigationView, name: &str, period: Period) {
-    let project = name.to_string();
-    let name = name.to_string();
-    push(
+/// Pushes the page for `period` of the project in the folder `path`, counted on a thread.
+fn open_project(nav: &adw::NavigationView, path: &str, period: Period) {
+    let (name, project, path) = (stats::project_name(path), path.to_string(), path.to_string());
+    let kind = format!("project-{}", kind_of(&name));
+    push_current(
         nav,
-        &name.clone(),
+        &name,
         move || count_period(period, Some(&project)),
-        move |o, nav| page(o, period, Of::Project(&name), format!("project-{}", kind_of(&name)), nav),
+        move |o, nav| page(o, period, Of::Project(&path), kind.clone(), nav),
     );
 }

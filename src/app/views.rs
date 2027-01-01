@@ -16,7 +16,7 @@ use crate::{
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
-use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, MB_ICONWARNING, MB_OK};
 
 impl App {
     /// The system monitor's cells for the widget, from the last samples.
@@ -148,7 +148,7 @@ impl App {
 
     fn tip_model(&self) -> tip::Model {
         let t = now();
-        let (u, simulated) = self.shown_usage();
+        let (u, simulated) = self.shown_usage(Provider::Claude);
         let mut rows = Vec::new();
         let mut warnings = Vec::new();
         let limit = |l: usage::Limit, weekday: bool| {
@@ -158,7 +158,7 @@ impl App {
                 None => used,
             }
         };
-        let week = self.week_plan();
+        let week = self.week_plan(Provider::Claude);
         if let Some(w) = u.weekly {
             // Yellow like the widget's W when the week (or today) is over its pace.
             if week.is_some_and(|p| p.standing() > forecast::Pace::Under) {
@@ -180,15 +180,27 @@ impl App {
             }
             rows.push((i18n::t("Today").to_string(), text));
         }
-        if let Some(plan) = &self.plan {
-            rows.push((i18n::t("Plan").to_string(), plan.clone()));
+        if let Some(plan) = self.claude_plan() {
+            rows.push((i18n::t("Plan").to_string(), plan.to_string()));
         }
-        if let (true, Some(l)) = (self.prefs.codex, self.codex.limits) {
+        if let Some((l, simulated)) = self.codex_shown() {
+            let week = self.week_plan(Provider::Codex);
             if let Some(w) = l.weekly {
+                if week.is_some_and(|p| p.standing() > forecast::Pace::Under) {
+                    warnings.push(rows.len());
+                }
                 rows.push((i18n::t("Codex weekly").to_string(), limit(w, true)));
             }
             if let Some(five) = l.five_hour {
-                rows.push((i18n::t("Codex 5-hour").to_string(), limit(five, false)));
+                let label = if simulated { "Codex 5-hour (simulated)" } else { "Codex 5-hour" };
+                rows.push((i18n::t(label).to_string(), limit(five, false)));
+            }
+            if let Some(plan) = week {
+                let (text, over) = flyout_text::day_budget(&plan);
+                if over {
+                    warnings.push(rows.len());
+                }
+                rows.push((i18n::t("Codex today").to_string(), text));
             }
         }
         if let Some(q) = self.copilot_shown() {
@@ -366,12 +378,6 @@ impl App {
         }
     }
 
-    /// Time left until each limit resets, once it's at the countdown level.
-    fn countdowns(&self) -> [Option<String>; 2] {
-        let (u, _) = self.shown_usage();
-        crate::alerts::countdowns([u.weekly, u.five_hour], self.prefs.countdown_at, now())
-    }
-
     /// The pinned session for the widget, while it's still listed: its state,
     /// or its prompt cache timer while Claude waits.
     fn pinned_view(&self) -> Option<widget::Pinned> {
@@ -425,9 +431,17 @@ impl App {
         }
     }
 
-    /// Codex is on and has limits to show.
-    pub(super) fn codex_shown(&self) -> bool {
-        self.prefs.codex && self.codex.limits.is_some()
+    /// Claude's plan, while Claude Code is on.
+    pub(super) fn claude_plan(&self) -> Option<&str> {
+        self.plan.as_deref().filter(|_| self.prefs.claude)
+    }
+
+    /// Codex's limits, while it's on and has some: with a simulated 5-hour one if that's switched
+    /// on and the plan has none, and whether it is.
+    pub(super) fn codex_shown(&self) -> Option<(codex::Limits, bool)> {
+        let l = self.codex.limits.filter(|_| self.prefs.codex)?;
+        let (u, simulated) = self.shown_usage(Provider::Codex);
+        Some((codex::Limits { five_hour: u.five_hour, ..l }, simulated))
     }
 
     /// Copilot's monthly limit, while Copilot and its limit are on.
@@ -435,10 +449,10 @@ impl App {
         self.copilot_quota.as_ref().filter(|_| self.prefs.copilot && self.prefs.copilot_limit)
     }
 
-    /// Copilot's limit for the widget: with Codex on, only when the taskbar shows everyone's.
+    /// Copilot's limit for the widget, unless the taskbar shows one agent's only.
     fn copilot_widget(&self) -> Option<widget::Monthly> {
         let q = self.copilot_shown()?;
-        if self.prefs.codex && self.prefs.taskbar_shows != settings::Shown::Both {
+        if !self.prefs.in_taskbar(Provider::Copilot) {
             return None;
         }
         let t = now();
@@ -450,34 +464,41 @@ impl App {
         })
     }
 
-    /// Codex's limits for the widget, when it shows them.
-    fn codex_widget(&self) -> Option<widget::Limits> {
-        if !self.codex_shown() || self.prefs.taskbar_shows == settings::Shown::Claude {
-            return None;
-        }
-        let l = self.codex.limits?;
+    /// `who`'s limits for the widget: how much is used of each, and how the week and today stand.
+    fn agent_widget(&self, who: Provider) -> widget::Limits {
         let t = now();
         let used = |l: Option<usage::Limit>| l.map(|l| l.used_at(t).round() as u8);
-        let countdown = crate::alerts::countdowns([l.weekly, l.five_hour], self.prefs.countdown_at, t);
-        let plan = self.codex.plan.clone();
-        Some(widget::Limits { weekly: used(l.weekly), five_hour: used(l.five_hour), countdown, plan })
+        let (u, _) = self.shown_usage(who);
+        let week = self.week_plan(who);
+        // Today's limit takes turns with the others: none without turns.
+        let today = week.as_ref().filter(|_| self.prefs.turn_secs > 0).and_then(|p| p.today_day().share());
+        let plan = if who == Provider::Claude { self.claude_plan() } else { self.codex.plan.as_deref() };
+        widget::Limits {
+            weekly: used(u.weekly),
+            five_hour: used(u.five_hour),
+            countdown: crate::alerts::countdowns([u.weekly, u.five_hour], self.prefs.countdown_at, t),
+            plan: plan.map(str::to_string),
+            day: today.map(|s| s.round().clamp(0.0, 255.0) as u8),
+            weekly_pace: week.as_ref().map(forecast::Plan::standing),
+            day_over_pace: week.as_ref().is_some_and(forecast::Plan::today_over_pace),
+        }
     }
 
     // ---------- views ----------
 
     pub(super) fn widget_model(&self) -> widget::Model {
         let t = now();
-        let used = |l: Option<usage::Limit>| l.map(|l| l.used_at(t).round() as u8);
-        let (u, _) = self.shown_usage();
-        // Once per frame (up to 30 a second while the dot pulses), for all that uses it.
-        let week = self.week_plan();
+        // Codex's once it has some; until then Claude's stay, also if only Codex's were chosen.
+        let codex = self.codex_shown().is_some() && self.prefs.in_taskbar(Provider::Codex);
+        let copilot = self.copilot_widget();
+        // Claude's: not where Claude Code isn't used and another agent's are shown instead.
+        let claude = self.prefs.claude
+            && (self.prefs.in_taskbar(Provider::Claude) || !codex)
+            && !(self.claude_absent && (codex || copilot.is_some()));
         let mut m = widget::Model {
             dark: self.dark,
             // Set per widget.
             hover: false,
-            weekly: used(u.weekly),
-            five_hour: used(u.five_hour),
-            plan: self.plan.clone(),
             stale: self.stale(),
             sessions: self.session_counts(),
             attention: self.attention(),
@@ -486,13 +507,9 @@ impl App {
             bars: true,
             background: None,
             shine: if self.prefs.slim { None } else { self.plan_shine() },
-            countdown: self.countdowns(),
-            // Claude's limits: unless the taskbar shows only Codex's, or Claude Code isn't
-            // used here and another provider's are shown instead.
-            claude: !(self.codex_shown() && self.prefs.taskbar_shows == settings::Shown::Codex)
-                && !(self.claude_absent && (self.codex_widget().is_some() || self.copilot_widget().is_some())),
-            codex: self.codex_widget(),
-            copilot: self.copilot_widget(),
+            claude: claude.then(|| self.agent_widget(Provider::Claude)),
+            codex: codex.then(|| self.agent_widget(Provider::Codex)),
+            copilot,
             // The slim widget shows neither: left out, so they don't make it draw again.
             pinned: if self.prefs.slim { None } else { self.pinned_view() },
             monitor: if self.prefs.slim { None } else { self.monitor_view() },
@@ -500,10 +517,7 @@ impl App {
             turn: 0,
             column: false,
             side: false,
-            day: None,
             day_turn: false,
-            weekly_pace: week.as_ref().map(forecast::Plan::standing),
-            day_over_pace: week.as_ref().is_some_and(forecast::Plan::today_over_pace),
             hush: self.hush(),
             update: self.new_update().is_some(),
         };
@@ -512,45 +526,65 @@ impl App {
         let secs = i64::from(self.prefs.turn_secs);
         let turn = if secs > 0 { (t / secs) as usize } else { 0 };
         m.turn = turn;
-        if secs > 0 {
-            m.day = week.as_ref().and_then(|p| p.today_day().share()).map(|s| s.round().clamp(0.0, 255.0) as u8);
-        }
         if self.prefs.slim {
             // Within the limits there are, so one limit alone never changes.
             m.slim = Some(turn % widget::slim_turns(&m).max(1));
         } else {
-            m.day_turn = m.day.is_some() && turn % 2 == 1;
+            let today = [&m.claude, &m.codex].into_iter().flatten().any(|l| l.day.is_some());
+            m.day_turn = today && turn % 2 == 1;
         }
         m
     }
 
-    /// The weekly limit split into days, when its reset is known.
-    fn week_plan(&self) -> Option<forecast::Plan> {
-        let (u, _) = self.shown_usage();
-        let t = now();
-        let w = u.weekly?;
-        let reset = w.resets_at.filter(|r| *r > t)?;
-        let split = (self.prefs.daily_budget, self.prefs.day_budgets);
-        Some(forecast::plan_with(&self.history, w.used_at(t), reset, t, split, &timefmt::utc_offset))
+    /// `who`'s limits as last read, while it's on. (Copilot's one limit is a month's.)
+    pub(super) fn usage_of(&self, who: Provider) -> Option<Usage> {
+        match who {
+            Provider::Claude => self.usage.filter(|_| self.prefs.claude),
+            Provider::Codex => self.codex.limits.filter(|_| self.prefs.codex).map(|l| l.usage()),
+            Provider::Copilot => None,
+        }
+    }
+
+    /// The readings of `who`'s weekly limit.
+    pub(super) fn history_of(&self, who: Provider) -> &[forecast::Sample] {
+        match who {
+            Provider::Claude => &self.history,
+            Provider::Codex => &self.codex_limits.history,
+            Provider::Copilot => &[],
+        }
+    }
+
+    /// `who`'s weekly limit split into days by its own settings, when its reset is known.
+    fn week_plan(&self, who: Provider) -> Option<forecast::Plan> {
+        let weekly = self.usage_of(who)?.weekly;
+        crate::limits::week_plan(self.history_of(who), weekly, self.prefs.limits(who), now(), &timefmt::utc_offset)
+    }
+
+    /// Whose limits the settings' Limits page shows: as picked, while that agent is on.
+    fn settings_agent(&self) -> Provider {
+        let picked = self.settings_agent;
+        let on = crate::limits::AGENTS.into_iter().find(|who| self.prefs.agent_on(*who));
+        if self.prefs.agent_on(picked) { picked } else { on.unwrap_or(picked) }
     }
 
     fn flyout_model(&self) -> flyout::Model {
         let at = now_ms();
-        let (u, five_hour_simulated) = self.shown_usage();
+        let (u, five_hour_simulated) = self.shown_usage(Provider::Claude);
         flyout::Model {
             dark: self.dark,
             now: now(),
             weekly: u.weekly,
             five_hour: u.five_hour,
             fable: u.fable,
-            claude: !self.claude_absent,
-            plan: self.plan.clone(),
+            claude: self.prefs.claude && !self.claude_absent,
+            plan: self.claude_plan().map(str::to_string),
             five_hour_simulated,
-            weekly_plan: self.week_plan(),
+            weekly_plan: self.week_plan(Provider::Claude),
             week_bar: self.prefs.week_bar,
             updated_at: self.fetched_at,
             error: self.error.as_ref().map(ToString::to_string),
-            tracking: self.tracking,
+            // (Nothing to say of Claude Code's hooks while it's off.)
+            tracking: if self.prefs.claude { self.tracking } else { crate::tracking::State::On },
             hooks_tip: self.prefs.hooks_tip,
             // As administrator, hooks can't reach this app.
             codex_hint: crate::tracking::codex::Hint::of(&self.codex, self.prefs.codex_hint)
@@ -577,10 +611,12 @@ impl App {
 
     /// Codex's limits in the flyout, when Codex is on and has used them.
     pub(super) fn codex_view(&self) -> Option<flyout::Codex> {
-        self.codex.limits.filter(|_| self.prefs.codex).map(|l| flyout::Codex {
+        self.codex_shown().map(|(l, five_hour_simulated)| flyout::Codex {
             plan: self.codex.plan.clone(),
             weekly: l.weekly,
+            weekly_plan: self.week_plan(Provider::Codex),
             five_hour: l.five_hour,
+            five_hour_simulated,
             at: l.at,
         })
     }
@@ -664,11 +700,11 @@ impl App {
         Some(widget::GpgLeft { fraction: (left * 100 / view.total.max(1)).clamp(0, 100) as u8, ending: view.ending() })
     }
 
-    /// The usage to show: as reported, plus a simulated 5-hour limit on plans
+    /// `who`'s usage to show: as reported, plus a simulated 5-hour limit on plans
     /// without one when that's switched on. Also says whether it's simulated.
-    pub(super) fn shown_usage(&self) -> (Usage, bool) {
-        let p = &self.prefs;
-        forecast::shown_usage(self.usage, &self.history, p.fable, p.simulate_five_hour, now())
+    pub(super) fn shown_usage(&self, who: Provider) -> (Usage, bool) {
+        let simulate = self.prefs.limits(who).simulate_five_hour;
+        forecast::shown_usage(self.usage_of(who), self.history_of(who), self.prefs.fable, simulate, now())
     }
 
     /// The live view's session, as it is now; none once it ended.
@@ -714,18 +750,32 @@ impl App {
             // that changes every second would repaint it every second.
             now: now() - now().rem_euclid(60),
             sessions,
-            history: self.history.clone(),
-            weekly_reset: self.usage.and_then(|u| u.weekly).and_then(|w| w.resets_at),
-            limit_weeks: forecast::all_limit_weeks(
-                &self.limit_weeks,
-                self.week_plan().as_ref().map(forecast::LimitWeek::of),
-                &self.history,
-                now(),
-                (self.prefs.daily_budget, self.prefs.day_budgets),
-                &timefmt::utc_offset,
-            ),
+            limits: crate::limits::AGENTS.into_iter().filter_map(|who| self.agent_limits(who)).collect(),
             live: self.live_on(),
         }
+    }
+
+    /// `who`'s weekly limit for the statistics, while it's on and something is known of it.
+    fn agent_limits(&self, who: Provider) -> Option<stats_window::AgentLimits> {
+        let history = self.history_of(who);
+        let weeks = if who == Provider::Codex { &self.codex_limits.weeks } else { &self.limit_weeks };
+        let weekly = self.usage_of(who).and_then(|u| u.weekly);
+        if !self.prefs.agent_on(who) || (weekly.is_none() && history.is_empty() && weeks.is_empty()) {
+            return None;
+        }
+        Some(stats_window::AgentLimits {
+            who,
+            history: history.to_vec(),
+            weekly_reset: weekly.and_then(|w| w.resets_at),
+            weeks: forecast::all_limit_weeks(
+                weeks,
+                self.week_plan(who).as_ref().map(forecast::LimitWeek::of),
+                history,
+                now(),
+                self.prefs.limits(who).split(),
+                &timefmt::utc_offset,
+            ),
+        })
     }
 
     /// Computes the statistics for page `key` in the background, at low
@@ -733,7 +783,13 @@ impl App {
     /// Has the page `key` counted, on the statistics' worker: a newer click
     /// replaces one still waiting.
     pub(super) fn compute_stats(&self, key: stats_window::Page) {
+        self.count_page(key, Vec::new());
+    }
+
+    /// [`App::compute_stats`] once `changes` of which projects are combined are saved.
+    pub(super) fn count_page(&self, key: stats_window::Page, changes: Vec<crate::projects::Change>) {
         let job = StatsJob {
+            changes,
             saved_weeks: if key == stats_window::Page::Weeks { self.weeks.clone() } else { Vec::new() },
             key,
             config_dir: self.config_dir.clone(),
@@ -802,7 +858,8 @@ impl App {
             ci_addon: self.ci_addon.clone(),
             // Without a snooze that's over: the window shows the change at the next tick.
             snoozed_until: self.snoozed_until.filter(|u| *u > now()),
-            week_plan: self.week_plan(),
+            limits_of: self.settings_agent(),
+            week_plan: self.week_plan(self.settings_agent()),
             mqtt_line: self.mqtt_line(),
             mqtt_password_set: settings::mqtt_password_set(),
             web: self.web_view(),
@@ -906,6 +963,8 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
 /// A page of the statistics window to count, with what counting it needs.
 pub(super) struct StatsJob {
     key: stats_window::Page,
+    /// Which projects are combined, as the user changed it: saved first.
+    changes: Vec<crate::projects::Change>,
     config_dir: PathBuf,
     wsl: bool,
     progress: std::sync::Arc<crate::stats::Progress>,
@@ -920,7 +979,9 @@ pub(super) fn spawn_stats(ctl: SendHwnd) -> Sender<StatsJob> {
     std::thread::spawn(move || {
         crate::win::background_thread();
         while let Ok(mut job) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
+            while let Ok(mut newer) = rx.try_recv() {
+                // What one replaced was to save still is, before the newer one's.
+                newer.changes.splice(0..0, std::mem::take(&mut job.changes));
                 job = newer;
             }
             let key = job.key.clone();
@@ -935,7 +996,15 @@ pub(super) fn spawn_stats(ctl: SendHwnd) -> Sender<StatsJob> {
 fn count_stats(job: StatsJob) -> stats_window::Data {
     use crate::stats;
     use stats_window::{Data, Listing, Page};
-    let StatsJob { key, config_dir, wsl, progress, saved_weeks } = job;
+    let StatsJob { key, config_dir, wsl, progress, saved_weeks, changes } = job;
+    for change in &changes {
+        if let Err(e) = crate::projects::change(change) {
+            crate::log::error("projects", "projects.json couldn't be written");
+            let text = i18n::f("Couldn't save which projects are combined:\n{0}", &[&e]);
+            // (On a thread: a message box is modal.)
+            std::thread::spawn(move || super::actions::message(&text, MB_ICONWARNING | MB_OK));
+        }
+    }
     stats::report_to(progress);
     let roots = stats_roots(config_dir, wsl);
     let t = now();
@@ -969,12 +1038,14 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
             Data::Sessions(stats::sessions_in(&roots, from, to, &archived()))
         }
         Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
-        Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
-        Page::Project { name, period } => {
-            Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(name))))
+        Page::Projects | Page::Combine { .. } => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
+        Page::Project { path, period } => {
+            Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(path))))
         }
         Page::Storage => Data::Storage(stats::storage(&roots)),
-        Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),
+        Page::Weeks => {
+            Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset), stats::agent_on))
+        }
     }
 }
 

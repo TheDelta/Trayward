@@ -218,7 +218,10 @@ pub fn median_start(o: &Overview) -> Option<u64> {
 /// [`setup_rows`] of a period's latest session, and all projects' memory files.
 pub fn overview_setup_rows(o: &Overview) -> Vec<(&'static str, String)> {
     let mut rows = o.setup.as_ref().map(|(s, _)| setup_rows(s)).unwrap_or_default();
-    rows.push((t("Memory files"), f("{0} in all projects", &[&o.memory_files])));
+    // Claude Code's: not looked at while it's off.
+    if let Some(n) = o.memory_files {
+        rows.push((t("Memory files"), f("{0} in all projects", &[&n])));
+    }
     rows
 }
 
@@ -588,10 +591,11 @@ mod tests {
     #[test]
     fn sums_up_a_periods_starts() {
         i18n::set(Choice::English);
-        let mut o = Overview { memory_files: 6, ..Overview::default() };
+        let mut o = Overview { memory_files: Some(6), ..Overview::default() };
         assert_eq!(median_start(&o), None);
         // No session said what it loaded: the memory files are known all the same.
         assert_eq!(overview_setup_rows(&o), [("Memory files", "6 in all projects".to_string())]);
+        assert!(overview_setup_rows(&Overview::default()).is_empty(), "none while Claude Code is off");
         o.starts = vec![(1, 90_000), (2, 10_000), (3, 50_000)];
         o.setup = Some((Setup::default(), 50_000));
         assert_eq!(median_start(&o), Some(50_000));

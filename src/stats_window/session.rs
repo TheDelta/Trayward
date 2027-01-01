@@ -17,7 +17,7 @@ use windows::core::Result;
 use super::lists::storage_row;
 use super::overview::{models_card, summary_tiles};
 use super::ui::{
-    Bar, Ui, activity_lines, bucket_title, columns, duration, failures_card, header, list_card_h, local_path, num,
+    Bar, Ui, activity_lines, bucket_title, columns, duration, failures_card, header_of, list_card_h, local_path, num,
     plural, rows_card, tile, turns_card, when,
 };
 use super::{Action, CHART_H, CHECK, COPY, EYE, FOLDER, Filter, GAP, Page, View, W, X0, memo};
@@ -68,7 +68,9 @@ pub(super) fn session_page(ui: &Ui, v: &View, d: &SessionData, y: f32) -> Result
         let project = Action::Open(local_path(cwd, d.distro.as_ref()));
         right -= ui.button(right, y + 2.0, FOLDER, t("Project"), project)? + 8.0;
     }
-    let mut y = header(ui, y, right - X0 - 12.0, &title, &sub.join(" · "))?;
+    let who = crate::provider::Provider::of(&d.id);
+    sub.insert(0, who.name().to_string());
+    let mut y = header_of(ui, who, y, right - X0 - 12.0, &title, &sub.join(" · "))?;
     let id = Some(d.id.clone());
     let calls = |filter: Filter| Some(Action::Go(Page::Calls { session: id.clone(), period: Period::All, filter }));
     let files = Some(Action::Go(Page::Files { session: id.clone(), period: Period::All }));

@@ -8,6 +8,7 @@ use crate::i18n::{f, t};
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use trayward_core::codex;
+use trayward_core::provider::Provider;
 use trayward_core::stats::{self, SessionData};
 use trayward_core::stats_text::{self, CallFilter};
 use trayward_core::transcripts::tokens;
@@ -39,6 +40,10 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
     let content = statistics::content();
     let s = &d.summary;
     let about = statistics::group(t("This session"));
+    let who = Provider::of(&d.id);
+    let agent = statistics::row(t("Agent"), Some(who.name()), "");
+    agent.add_suffix(&super::signs::sign(who));
+    about.add(&agent);
     if let Some(cwd) = &d.stats.cwd {
         about.add(&statistics::row(t("Project"), Some(cwd), &stats::project_name(cwd)));
     }
@@ -133,7 +138,7 @@ fn session_page(d: &SessionData, running: bool, nav: &adw::NavigationView) -> gt
 
     let more = statistics::group(t("More"));
     let resume = d.stats.cwd.as_deref().filter(|_| !d.kept);
-    let live = running && !d.kept && trayward_core::provider::Provider::of(&d.id).has_live_view();
+    let live = running && !d.kept && who.has_live_view();
     if let Some(cwd) = resume {
         more.add(&resume_row(trayward_core::resume::command(&d.id, cwd, true)));
     }

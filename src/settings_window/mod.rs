@@ -18,25 +18,59 @@ use crate::a11y;
 use crate::frame::{self, scale_of};
 use crate::hits::{self, Step};
 use crate::i18n::t;
+use crate::provider::Provider;
 use crate::settings::{self, Bars, Prefs, Taskbars, Volume};
 use crate::sound::Kind;
 use crate::theme;
 use crate::tracking;
 use layout::{Hit, Rect, inside};
+#[cfg(test)]
 use pages::render;
+use pages::render_at;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
 pub const CLASS: PCWSTR = w!("Trayward.Settings");
 
 const WIDTH: f32 = 700.0;
-const HEIGHT: f32 = 500.0;
+/// The client area's height on a display with room for it; a page that's longer scrolls.
+const HEIGHT: f32 = 660.0;
+/// The least it gets on a low display: the sidebar and the Welcome page still fit.
+const MIN_HEIGHT: f32 = 500.0;
+/// Timer that animates scrolling.
+pub const SCROLL_TIMER: usize = 1;
+/// One mouse-wheel notch.
+const WHEEL_STEP: f32 = 72.0;
+/// The strip at the right edge where the scrollbar takes the mouse.
+const SCROLLBAR_W: f32 = 14.0;
+
+thread_local! {
+    /// How high the window's client area is (DIPs): less than [`HEIGHT`] on a low display. Only the
+    /// UI thread has the window.
+    static VIEW_H: std::cell::Cell<f32> = const { std::cell::Cell::new(HEIGHT) };
+}
+
+fn view_h() -> f32 {
+    VIEW_H.get()
+}
+
+/// The scrollbar's thumb (top, height) for a page `content_h` high scrolled by `scroll`; none when
+/// all of it shows.
+fn thumb(content_h: f32, scroll: f32) -> Option<(f32, f32)> {
+    let view = view_h();
+    if content_h <= view {
+        return None;
+    }
+    let track = view - 16.0;
+    let h = (track * view / content_h).max(40.0);
+    Some((8.0 + (track - h) * (scroll / (content_h - view)).clamp(0.0, 1.0), h))
+}
 const NAV_W: f32 = 190.0;
 const PAD: f32 = 24.0;
 const CARD_H: f32 = 66.0;
@@ -191,7 +225,9 @@ pub struct Model {
     pub ci_addon: trayward_core::addon::State,
     /// Notifications are snoozed until then (unix seconds).
     pub snoozed_until: Option<i64>,
-    /// This week's plan, for the daily budget's card.
+    /// Whose limits the Limits page shows.
+    pub limits_of: Provider,
+    /// That agent's plan for this week, for the daily budget's card.
     pub week_plan: Option<crate::forecast::Plan>,
     /// The web companion: how it stands, the paired devices (the demo's made up).
     pub web: Web,
@@ -289,8 +325,8 @@ pub enum Form {
     Push { service: crate::push::Service },
     /// Away mode's own time, in minutes.
     AwayMinutes,
-    /// The days' own budgets.
-    DayBudgets,
+    /// The days' own budgets, of this agent's week.
+    DayBudgets(Provider),
     /// The web companion's port.
     WebPort,
     /// The PIN phones send before they send text.
@@ -299,7 +335,7 @@ pub enum Form {
     /// the newest entries).
     WebActivity(usize),
     /// The paired devices from this page of their list on (0: the newest), in their card: the
-    /// window doesn't scroll, and every phone needs its Remove and its right to send.
+    /// page stays short, and every phone needs its Remove and its right to send.
     WebDevices(usize),
     /// The options of one of the user's own extensions (its [`key`](crate::extensions::Extension::key)),
     /// in place of its page's cards.
@@ -354,7 +390,9 @@ pub enum Action {
     Slim(bool),
     /// How long each limit is shown when they take turns (0: no turns).
     TurnSecs(u8),
-    DailyBudget(crate::forecast::Budget),
+    /// Whose limits the Limits page shows; the settings below are each agent's own.
+    LimitsOf(Provider),
+    DailyBudget(Provider, crate::forecast::Budget),
     WeekBar(crate::flyout::WeekBar),
     Bars(Bars),
     Solid,
@@ -367,7 +405,11 @@ pub enum Action {
     Wsl,
     HideArchived,
     GpgTimer,
-    SimulateFiveHour,
+    /// Whose 5-hour limit is simulated.
+    SimulateFiveHour {
+        claude: bool,
+        codex: bool,
+    },
     Poll(u32),
     Bubbles,
     /// Sound for a kind: 0 off, 1 to 3 built-in, 4 custom file, [`SAME_SOUND`]
@@ -381,12 +423,13 @@ pub enum Action {
     /// Snooze notifications for so many minutes (0: until 8:00), or resume them (`None`).
     Snooze(Option<i64>),
     /// Warning levels in percent (0: off).
-    WarnWeekly(u8),
-    WarnFiveHour(u8),
-    WarnPace,
+    WarnWeekly(Provider, u8),
+    WarnFiveHour(Provider, u8),
+    WarnPace(Provider),
     CountdownAt(u8),
-    NotifyFree,
+    NotifyFree(Provider),
     Fable,
+    Claude,
     Codex,
     CodexAsk,
     CodexHooks,
@@ -415,7 +458,7 @@ pub enum Action {
     /// (Default: none sent, the service's own).
     Priority(crate::push::Service, settings::Away, Option<u8>),
     /// No day has a budget of its own any more: all of them share.
-    DayBudgetsAuto,
+    DayBudgetsAuto(Provider),
     TestPush,
     /// Forget the push setup (asks first).
     RemovePush,
@@ -548,6 +591,15 @@ pub struct SettingsWindow {
     /// The open drop-down list, and where its options start in `hits`.
     select: Option<Select>,
     top: Option<usize>,
+    /// How far the page is scrolled, and where smooth scrolling is heading.
+    scroll: f32,
+    target: f32,
+    /// How high the whole page is.
+    content_h: f32,
+    /// The scrollbar's thumb is held: how far from its top.
+    drag: Option<f32>,
+    /// Where the text fields are, to bring the focused one into view.
+    field_areas: Vec<(Field, Rect)>,
 }
 
 impl SettingsWindow {
@@ -570,6 +622,11 @@ impl SettingsWindow {
             mouse: None,
             select: None,
             top: None,
+            scroll: 0.0,
+            target: 0.0,
+            content_h: 0.0,
+            drag: None,
+            field_areas: Vec::new(),
         }
     }
 
@@ -578,9 +635,15 @@ impl SettingsWindow {
         self.hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool())
     }
 
-    /// Window size for a client area of WIDTH × HEIGHT DIPs at `dpi`.
-    fn window_size(dpi: u32) -> (i32, i32) {
-        frame::outer_size(WIDTH, HEIGHT, dpi, STYLE)
+    /// Window size for a client area of WIDTH × HEIGHT DIPs at `dpi`, lower (to MIN_HEIGHT) where
+    /// the display has only `max_h` pixels; notes how high the client area is then.
+    fn window_size(dpi: u32, max_h: i32) -> (i32, i32) {
+        let (w, full) = frame::outer_size(WIDTH, HEIGHT, dpi, STYLE);
+        // What's too much goes off the client area: the title bar and borders stay.
+        let over = (full - max_h).max(0) as f32 / frame::scale(dpi);
+        let view = (HEIGHT - over).floor().clamp(MIN_HEIGHT, HEIGHT);
+        VIEW_H.set(view);
+        (w, if view < HEIGHT { frame::outer_size(WIDTH, view, dpi, STYLE).1 } else { full })
     }
 
     /// The language changed: the title follows it.
@@ -629,14 +692,18 @@ impl SettingsWindow {
         let was_visible = self.visible();
         if !was_visible {
             (self.focus, self.keyboard) = (None, false);
+            (self.scroll, self.target, self.drag) = (0.0, 0.0, None);
         }
         self.set_model(model);
         // SAFETY: Win32 calls on our own window.
         unsafe {
             if !was_visible {
-                let (w, h) = Self::window_size(dpi);
-                let (x, y) = frame::centred(&frame::work_area(&anchor), w, h);
+                let work = frame::work_area(&anchor);
+                let (w, h) = Self::window_size(dpi, work.bottom - work.top);
+                let (x, y) = frame::centred(&work, w, h);
                 frame::place(hwnd, (x, y), (w, h));
+                // For the height and scale it has now.
+                self.relayout();
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(hwnd);
@@ -673,6 +740,7 @@ impl SettingsWindow {
         // Its extension was switched off: the Extensions page, where that happened.
         if !page_shown(self.page, &model.prefs) && self.page != page::WELCOME {
             self.page = page::EXTENSIONS;
+            (self.scroll, self.target) = (0.0, 0.0);
             // Its form or list isn't there any more: Escape would only close it, unseen.
             (self.form, self.select) = (None, None);
         }
@@ -685,6 +753,7 @@ impl SettingsWindow {
         if is_page(page) && page != self.page {
             self.page = page;
             self.hover = None;
+            (self.scroll, self.target) = (0.0, 0.0);
             // A form or a list doesn't follow to another page.
             self.form = None;
             self.select = None;
@@ -708,6 +777,12 @@ impl SettingsWindow {
                 let same = |f: &Form| std::mem::discriminant(f) == std::mem::discriminant(&was);
                 let edit = self.hits.iter().position(|h| matches!(&h.action, Action::Edit(f) if same(f)));
                 self.focus = edit.or(self.focus);
+                self.reveal_focus();
+            }
+            // Opened: all of it in view, down to its Save button.
+            let save = self.hits.iter().find(|h| h.action == Action::SaveForm).map(|h| (h.y, h.h));
+            if let (Some(_), Some((y, h))) = (form, save) {
+                self.reveal(y, h);
             }
         }
     }
@@ -720,7 +795,19 @@ impl SettingsWindow {
     /// Lays the page out again: its clickable areas and its text fields.
     fn relayout(&mut self) {
         let (Some(hwnd), Some(m)) = (self.hwnd, &self.model) else { return };
-        let drawn = render(None, m, self.page, None, self.form, self.select, None).unwrap_or_default();
+        let lay = |scroll: f32| {
+            render_at(None, m, (self.page, scroll), None, self.form, self.select, None).unwrap_or_default()
+        };
+        let mut drawn = lay(self.scroll);
+        // The page got shorter: no further down than it goes now.
+        let max = (drawn.content_h - view_h()).max(0.0);
+        if self.scroll > max {
+            drawn = lay(max);
+            self.scroll = max;
+        }
+        self.target = self.target.min(max);
+        self.content_h = drawn.content_h;
+        self.field_areas = drawn.fields.iter().map(|f| (f.id, f.rect)).collect();
         self.focus = hits::keep(&self.hits, self.focus, &drawn.hits, |_| true);
         self.hits = drawn.hits;
         self.top = drawn.top;
@@ -753,6 +840,71 @@ impl SettingsWindow {
             let _ = unsafe { SetFocus(Some(hwnd)) };
         }
         self.invalidate();
+    }
+
+    /// How far the page can be scrolled.
+    fn max_scroll(&self) -> f32 {
+        (self.content_h - view_h()).max(0.0)
+    }
+
+    /// Scrolls by `dy` DIPs (positive: down), gliding there.
+    pub fn scroll_by(&mut self, dy: f32) {
+        // An open list stays by its box.
+        let to = (self.target + dy).clamp(0.0, self.max_scroll());
+        if to != self.target && self.select.is_none() {
+            self.target = to;
+            if let Some(hwnd) = self.hwnd {
+                // SAFETY: our own window; the timer calls `tick` until there.
+                unsafe { SetTimer(Some(hwnd), SCROLL_TIMER, 15, None) };
+            }
+        }
+    }
+
+    /// One step of smooth scrolling: a third of the way, so it starts fast and settles softly.
+    pub fn tick(&mut self) {
+        let left = self.target - self.scroll;
+        if left.abs() < 0.75 {
+            self.scroll = self.target;
+            if let Some(hwnd) = self.hwnd {
+                // SAFETY: our own window and timer.
+                let _ = unsafe { KillTimer(Some(hwnd), SCROLL_TIMER) };
+            }
+        } else {
+            self.scroll += left * 0.33;
+        }
+        self.relayout();
+    }
+
+    /// Scrolls by mouse-wheel `delta` (120 per notch, positive: up).
+    pub fn wheel(&mut self, delta: i16) {
+        self.scroll_by(-f32::from(delta) / 120.0 * WHEEL_STEP);
+    }
+
+    pub fn page_height() -> f32 {
+        view_h() - 80.0
+    }
+
+    /// Scrolls so that what's at `y` in the window, `h` high, shows, with a little room around it.
+    fn reveal(&mut self, y: f32, h: f32) {
+        let to = hits::reveal(y + self.scroll - 12.0, h + 24.0, self.target, view_h());
+        self.scroll_by(to - self.target);
+    }
+
+    /// The same for the focused area (the sidebar doesn't scroll).
+    fn reveal_focus(&mut self) {
+        let hit = self.focus.and_then(|i| self.hits.get(i)).filter(|h| h.x >= NAV_W).map(|h| (h.y, h.h));
+        if let Some((y, h)) = hit {
+            self.reveal(y, h);
+        }
+    }
+
+    /// The held thumb follows the mouse at `y`.
+    fn drag_to(&mut self, y: f32) {
+        let (Some(held), Some((_, h))) = (self.drag, thumb(self.content_h, self.scroll)) else { return };
+        let room = (view_h() - 16.0 - h).max(1.0);
+        self.scroll = ((y - held - 8.0) / room).clamp(0.0, 1.0) * self.max_scroll();
+        self.target = self.scroll;
+        self.relayout();
     }
 
     /// What's typed into a field (empty when it isn't shown).
@@ -813,6 +965,17 @@ impl SettingsWindow {
     }
 
     pub fn set_mouse(&mut self, pos: Option<(i32, i32)>) {
+        if self.drag.is_some() {
+            // (Let go where this window didn't hear of it: it's no longer held.)
+            // SAFETY: a plain query.
+            if unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) } >= 0 {
+                self.drag = None;
+            } else if let Some((_, y)) = pos {
+                let s = self.hwnd.map_or(1.0, scale_of);
+                self.drag_to(y as f32 / s);
+                return;
+            }
+        }
         let hover = pos.and_then(|(x, y)| self.find(x, y));
         let s = self.hwnd.map_or(1.0, scale_of);
         self.mouse = pos.map(|(x, y)| (x as f32 / s, y as f32 / s));
@@ -830,7 +993,22 @@ impl SettingsWindow {
     }
 
     /// The mouse button went down at (`x`, `y`): a click only counts when it goes up on the same.
+    /// On the scrollbar, it's held until it goes up.
     pub fn press(&mut self, x: i32, y: i32) {
+        let s = self.hwnd.map_or(1.0, scale_of);
+        let (dx, dy) = (x as f32 / s, y as f32 / s);
+        let bar = thumb(self.content_h, self.scroll).filter(|_| dx >= WIDTH - SCROLLBAR_W && self.select.is_none());
+        if let Some((top, h)) = bar {
+            // Beside the thumb: it jumps there.
+            let on = dy >= top && dy < top + h;
+            (self.drag, self.pressed) = (Some(if on { dy - top } else { h / 2.0 }), None);
+            if let Some(hwnd) = self.hwnd {
+                // SAFETY: our own window; released when the button goes up.
+                unsafe { SetCapture(hwnd) };
+            }
+            self.drag_to(dy);
+            return;
+        }
         self.pressed = Some(self.find(x, y).and_then(|i| self.hits.get(i)).map(|h| h.action.clone()));
     }
 
@@ -838,6 +1016,11 @@ impl SettingsWindow {
     /// picker over the window closes on the second press of a double click, and what comes up
     /// after it was never meant for this window.
     pub fn release(&mut self, x: i32, y: i32) -> Option<Action> {
+        if self.drag.take().is_some() {
+            // SAFETY: captured by `press`.
+            let _ = unsafe { ReleaseCapture() };
+            return None;
+        }
         let on = self.find(x, y).and_then(|i| self.hits.get(i)).map(|h| h.action.clone());
         (self.pressed.take()? == on).then(|| self.click(x, y))?
     }
@@ -878,6 +1061,7 @@ impl SettingsWindow {
             return;
         }
         (self.focus, self.keyboard) = (Some(i), true);
+        self.reveal_focus();
         if let (Some(hwnd), Some(_)) = (self.hwnd, self.fields.focused()) {
             // Out of a text field: the keys come to the window again.
             // SAFETY: our own window, active (its field had the focus).
@@ -920,6 +1104,7 @@ impl SettingsWindow {
         match *to {
             Stop::Hit(i) => {
                 self.focus = Some(i);
+                self.reveal_focus();
                 if let (Some(hwnd), Some(_)) = (self.hwnd, field) {
                     // Out of a text field: the keys come to the window again.
                     // SAFETY: our own window, active (its field had the focus).
@@ -937,6 +1122,10 @@ impl SettingsWindow {
     /// A text field got the keyboard focus (clicked into, or reached with Tab):
     /// no area has it now.
     pub fn field_focused(&mut self) {
+        let id = self.fields.focused();
+        if let Some((_, (_, y, _, h))) = self.field_areas.iter().find(|(f, _)| Some(*f) == id).copied() {
+            self.reveal(y, h);
+        }
         if self.focus.take().is_some() && self.keyboard {
             self.invalidate();
         }
@@ -961,7 +1150,8 @@ impl SettingsWindow {
         let pal = theme::palette(m.dark);
         let focus = self.focus.filter(|_| self.keyboard);
         frame::paint(hwnd, scale_of(hwnd), pal.window, |c| {
-            if let Ok(drawn) = render(Some(c), m, self.page, self.hover, self.form, self.select, self.mouse) {
+            let page = (self.page, self.scroll);
+            if let Ok(drawn) = render_at(Some(c), m, page, self.hover, self.form, self.select, self.mouse) {
                 ring(c, &pal, &drawn.hits, focus);
             }
         });
@@ -972,7 +1162,7 @@ impl SettingsWindow {
 /// What screen readers see of the window, its areas `hits` at `scale` pixels per DIP. With a
 /// list open (its options from `top`), only its options show: they lie over the others.
 fn nodes(hits: &[Hit], top: Option<usize>, scale: f32) -> Vec<a11y::Node> {
-    let mut nodes = a11y::nodes(hits, scale, |_| 0.0, HEIGHT);
+    let mut nodes = a11y::nodes(hits, scale, |_| 0.0, view_h());
     nodes.iter_mut().take(top.unwrap_or(0)).for_each(|n| n.hidden = true);
     nodes
 }
@@ -1087,6 +1277,7 @@ mod tests {
                 .collect(),
             // As many files as are read, one of them wrong, and more not read.
             snoozed_until: None,
+            limits_of: Provider::Claude,
             // A week 46 % used, a day and a bit before the reset.
             week_plan: Some(crate::forecast::plan(&[], 46.0, 1_800_000_000 + 30 * 3600, 1_800_000_000)),
             // Listening, with more devices than the page lists.
@@ -1201,7 +1392,7 @@ mod tests {
             (page::MQTT, Form::Broker { tls: false }),
             (page::AWAY, Form::Push { service: crate::push::Service::Ntfy }),
             (page::AWAY, Form::AwayMinutes),
-            (page::LIMITS, Form::DayBudgets),
+            (page::LIMITS, Form::DayBudgets(Provider::Claude)),
             (page::WEB, Form::WebPort),
             (page::WEB, Form::WebPin),
         ];
@@ -1405,12 +1596,67 @@ mod tests {
 
     #[test]
     fn the_window_is_as_big_as_its_client_area_and_frame() {
-        let (w, h) = SettingsWindow::window_size(96);
+        let (w, h) = SettingsWindow::window_size(96, 2000);
         assert!(w >= WIDTH as i32 && h > HEIGHT as i32, "{w} × {h}");
-        let (w2, h2) = SettingsWindow::window_size(144);
+        // A low display: lower, but never under what the sidebar needs.
+        let low = SettingsWindow::window_size(96, h - 60).1;
+        assert_eq!((low, view_h()), (h - 60, HEIGHT - 60.0));
+        SettingsWindow::window_size(96, 100);
+        assert_eq!(view_h(), MIN_HEIGHT);
+        let (w2, h2) = SettingsWindow::window_size(144, 4000);
+        assert_eq!(view_h(), HEIGHT);
         assert!(w2 >= (WIDTH * 1.5) as i32 && h2 > h, "{w2} × {h2}");
         // A window that isn't there: its scale is 1.
         assert_eq!(scale_of(HWND::default()), 1.0);
+    }
+
+    /// A page longer than the window scrolls: with the wheel, the scrollbar, and to where the
+    /// keyboard goes; the sidebar stays.
+    #[test]
+    fn a_long_page_scrolls() {
+        let window = crate::frame::testing::hidden();
+        let mut w = SettingsWindow::new();
+        w.hwnd = Some(window.0);
+        w.set_model(model());
+        w.set_page(page::EXTENSIONS);
+        assert!(w.max_scroll() > 0.0, "{}", w.content_h);
+        let y_of = |w: &SettingsWindow, a: &Action| w.hits.iter().find(|h| h.action == *a).unwrap().y;
+        let (nav, first, last) = (Action::Page(page::GENERAL), Action::MonitorOn, Action::CiAddon);
+        let (nav_y, first_y) = (y_of(&w, &nav), y_of(&w, &first));
+        let settle = |w: &mut SettingsWindow| (0..40).for_each(|_| w.tick());
+        w.wheel(-120);
+        settle(&mut w);
+        assert_eq!((w.scroll, y_of(&w, &nav)), (WHEEL_STEP.min(w.max_scroll()), nav_y));
+        assert_eq!(y_of(&w, &first), first_y - w.scroll);
+        // No further than the page goes, either way.
+        w.scroll_by(1e6);
+        settle(&mut w);
+        assert_eq!(w.scroll, w.max_scroll());
+        assert!(y_of(&w, &last) + CARD_H < view_h());
+        w.paint(window.0);
+        // Another page starts at its top; one that fits doesn't scroll.
+        w.set_page(page::GENERAL);
+        assert_eq!((w.scroll, w.max_scroll()), (0.0, 0.0));
+        w.wheel(-120);
+        assert_eq!(w.target, 0.0);
+        // The keyboard on the last card: scrolled to it.
+        w.set_page(page::EXTENSIONS);
+        let i = w.hits.iter().position(|h| h.action == last).unwrap();
+        let key = format!("{last:?}");
+        w.focus_on(i, &key);
+        settle(&mut w);
+        assert!(y_of(&w, &last) + CARD_H <= view_h());
+        // The scrollbar: pressed at its end, then let go; no click comes of it.
+        let s = scale_of(window.0);
+        let at = |x: f32, y: f32| ((x * s) as i32, (y * s) as i32);
+        let (x, y) = at(WIDTH - 5.0, 12.0);
+        w.press(x, y);
+        assert_eq!(w.scroll, 0.0);
+        let (x, y) = at(WIDTH - 5.0, view_h() - 2.0);
+        w.press(x, y);
+        assert_eq!(w.scroll, w.max_scroll());
+        assert_eq!(w.release(x, y), None);
+        assert!(w.drag.is_none());
     }
 
     /// On a window that can't be shown: painted with nothing to show, then with its

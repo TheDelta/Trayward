@@ -24,6 +24,10 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+pub fn is_on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 /// The prefix of a Codex session's id in the statistics.
 pub const ID_PREFIX: &str = "codex:";
 

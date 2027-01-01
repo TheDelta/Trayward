@@ -2,8 +2,9 @@
 //! summary, a cache running out; as notifications, to the phone in away mode, and to MQTT.
 
 use super::{
-    Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Pushed, Release, Sound, Source,
-    Status, VERSION, alerts, away, codex, demo, notify, now, open_link, os, sessions, t, timefmt, update,
+    Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Provider, Pushed, Release, Sound,
+    Source, Status, VERSION, alerts, away, codex, demo, limits, notify, now, open_link, os, sessions, t, timefmt,
+    update,
 };
 
 /// How long a push waits at most for the settings or the push service to be read (ms): one that
@@ -145,7 +146,7 @@ impl App {
         if self.snoozed().is_some() {
             return;
         }
-        let due = alerts::copilot_warnings(limit, reset, self.prefs.warn_weekly, now());
+        let due = alerts::copilot_warnings(limit, reset, self.prefs.copilot_level(), now());
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
             self.notify(conn, Popup::new(w.headline, w.detail, Sound::Desktop).dot(Dot::Urgent));
@@ -289,10 +290,11 @@ impl App {
         }
     }
 
-    /// The first limit warning that's due and wasn't given yet. Right after the start it
-    /// waits for the next reading rather than be lost before the desktop shows notifications.
-    pub(super) fn warn_limits(&mut self, conn: &LocalConnection) {
-        let Some(u) = self.saved.usage else { return };
+    /// The first warning about `who`'s limits that's due, by its own levels, and wasn't given yet.
+    /// Right after the start it waits for the next look rather than be lost before the desktop
+    /// shows notifications.
+    pub(super) fn warn_limits(&mut self, who: Provider, conn: &LocalConnection) {
+        let Some(u) = self.limits_read(who) else { return };
         if self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
@@ -302,33 +304,46 @@ impl App {
         if self.snoozed().is_some() {
             return;
         }
-        let due = alerts::warnings(&u, self.prefs.levels(), &self.saved.history, t);
+        let due = alerts::warnings(who, &u, self.prefs.limits(who).levels(), self.readings(who), t);
         if let Some(w) = alerts::take_fresh(due, &mut self.saved.warned) {
             self.mqtt.event("limit_warning", None, &w.headline);
             self.notify(conn, Popup::new(w.headline, w.detail, Sound::Desktop).dot(Dot::Urgent));
+            self.save();
         }
     }
 
-    /// Limits that were nearly used up and have just reset.
+    /// Limits that were nearly used up and have just reset, each agent's in a notification.
     pub(super) fn announce_freed(&mut self, conn: &LocalConnection) {
-        let Some(u) = self.saved.usage else { return };
-        if !self.prefs.notify_free || self.started.elapsed() < alerts::STARTUP_QUIET {
+        for who in limits::AGENTS {
+            self.announce_freed_of(who, conn);
+        }
+    }
+
+    fn announce_freed_of(&mut self, who: Provider, conn: &LocalConnection) {
+        let Some(u) = self.limits_read(who) else { return };
+        if !self.prefs.limits(who).notify_free || self.started.elapsed() < alerts::STARTUP_QUIET {
             return;
         }
         let at = now();
         // Snoozed, it's kept, and told afterwards if the limit is still free.
-        let free = alerts::freed(&u, &self.saved.warned, at);
-        let free = self.free_held.due(free, &u, self.snoozed().is_some(), at);
+        let (free, quiet) = (alerts::freed(who, &u, &self.saved.warned, at), self.snoozed().is_some());
+        let held = if who == Provider::Claude { &mut self.free_held } else { &mut self.codex_free_held };
+        let free = held.due(free, &u, quiet, at);
         if free.is_empty() {
             return;
         }
         alerts::mark_freed(&mut self.saved.warned, &free);
-        self.mqtt.event("free_again", None, alerts::freed_headline(&free));
+        let (headline, detail) = alerts::freed_text(who, &free);
+        self.mqtt.event("free_again", None, &headline);
         let sound = self.sound(Kind::Done);
-        self.notify(conn, Popup::new(alerts::freed_headline(&free), t("Back to work, Claude is ready."), sound));
+        self.notify(conn, Popup::new(headline, detail, sound));
         self.save();
         // Then fresh numbers, as on Windows (unless the server asked to wait: `tick`).
-        self.next_fetch = os::steady();
+        if who == Provider::Claude {
+            self.next_fetch = os::steady();
+        } else {
+            self.ask_codex();
+        }
     }
 
     /// The weekly summary: from Monday 08:00 (local time), once per week, last week's numbers

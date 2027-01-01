@@ -8,12 +8,13 @@ use crate::status::{Status, Tone};
 /// The settings' version: what the settings on this PC have been through. None, 0, is a first
 /// start or a Trayward from before it was kept. Raise it for a step every user should go through
 /// once more, also who updates (and say which step from which version, like [`SINCE`]).
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
-/// The version that brought the Welcome page: who comes from below it, on the first
-/// start or from an older Trayward, sees it once. Raise it to the new
+/// The version that brought what the Welcome page has now (1: the page; 2: the agents' switches
+/// and Codex's hooks): who comes from below it, on the first start or from an older Trayward,
+/// sees it once. Raise it to the new
 /// [`SETTINGS_VERSION`] when the page has something new everyone should see.
-pub const SINCE: u32 = 1;
+pub const SINCE: u32 = 2;
 // Above the settings' version, the Welcome page would show on every start.
 const _: () = assert!(SINCE <= SETTINGS_VERSION, "SINCE is above SETTINGS_VERSION");
 
@@ -83,11 +84,13 @@ pub fn agents_line(agents: Option<Agents>) -> Status {
 mod tests {
     use super::*;
 
-    /// Once, on the first start and after an update from a Trayward without it (both have no
-    /// version); not again, and not after a newer one ran.
+    /// Once, on the first start and after an update from a Trayward without what it has now; not
+    /// again, and not after a newer one ran.
     #[test]
     fn welcomes_once_from_an_older_version() {
-        assert_eq!(welcome(0), Welcome { show: true, mark: true });
+        for before in [0, SINCE - 1] {
+            assert_eq!(welcome(before), Welcome { show: true, mark: true });
+        }
         assert_eq!(welcome(SETTINGS_VERSION), Welcome { show: false, mark: false });
         assert_eq!(welcome(SETTINGS_VERSION + 1), Welcome { show: false, mark: false });
         // Asked for on the command line, alone or after --demo.
