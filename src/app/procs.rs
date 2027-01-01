@@ -84,7 +84,10 @@ pub(super) fn find_installed(ctl: HWND) {
 /// that copy can be on a slow drive.
 pub fn switch_to_installed() {
     let Some((ctl, Some(exe))) = with(|a| (SendHwnd::new(a.ctl), a.installed.clone())) else { return };
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let Some(asking) = super::actions::Asking::start(&ASKED) else { return };
     std::thread::spawn(move || {
+        let _asking = asking;
         if !exe.is_file() {
             super::actions::not_started(&exe, crate::i18n::t("the file isn't there any more"));
         } else if super::actions::confirm_switch(&exe) {
@@ -186,7 +189,8 @@ pub fn run() {
         };
 
         if !crate::demo::active() {
-            settings::repair_autostart();
+            // On a thread: the exe it names can be on a slow drive.
+            std::thread::spawn(settings::repair_autostart);
         }
         let config_dir = usage::config_dir();
         // Our hooks point at this exe; if it moved, point them at the new place.

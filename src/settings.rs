@@ -132,15 +132,27 @@ pub fn autostart() -> bool {
 /// "Start with Windows" names the exe by its path: after the exe was moved
 /// (the file it names is gone), the entry is pointed at where it is now, as
 /// the hooks are. Called at start. Another copy that's merely tried out (a
-/// download, a build) doesn't take the entry over while the one in it exists.
+/// download, a build) doesn't take the entry over while the one in it exists, or
+/// can't be looked at now. Looks at the disk.
 pub fn repair_autostart() {
     if crate::demo::active() {
         return;
     }
-    let Some(entry) = reg_string(RUN_KEY, &HSTRING::from("Trayward")) else { return };
-    if !run_entry_exe(&entry).is_some_and(|exe| exe.is_file()) {
+    let read = || reg_string(RUN_KEY, &HSTRING::from("Trayward"));
+    if takes_over(read, entry_gone) {
         let _ = set_autostart(true);
     }
+}
+
+/// Whether the Run entry (as `read` says it) is this copy's to take: it's `gone`, and still the
+/// same entry after looking, which can take a while on a slow drive.
+fn takes_over(read: impl Fn() -> Option<String>, gone: impl FnOnce(&str) -> bool) -> bool {
+    read().is_some_and(|entry| gone(&entry) && read().as_ref() == Some(&entry))
+}
+
+/// Whether the Run entry `entry` starts nothing any more: its exe is gone, or it names none.
+fn entry_gone(entry: &str) -> bool {
+    run_entry_exe(entry).is_none_or(|exe| trayward_core::os::gone(&exe))
 }
 
 /// The Trayward that starts with Windows, when that's another copy than this one (a build or a
@@ -1130,6 +1142,37 @@ mod tests {
         assert_eq!((found(&foreign, &mine), found(&dir.join("trayward-gone.exe"), &mine)), (None, None));
         assert_eq!(other_copy(" ", &mine), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_start_entry_is_taken_over_only_once_its_exe_is_gone() {
+        let here = std::env::current_exe().unwrap();
+        let entry = |exe: &std::path::Path| format!("\"{}\"", exe.display());
+        assert!(!entry_gone(&entry(&here)));
+        assert!(entry_gone(&entry(&here.with_file_name("trayward-moved.exe"))));
+        assert!(entry_gone(" "), "it names no exe");
+        // On a drive that isn't there now: it can come back.
+        if let Some(free) = ('D'..='Z').map(|d| format!("{d}:\\")).find(|d| !std::path::Path::new(d).is_dir()) {
+            assert!(!entry_gone(&format!("\"{free}trayward.exe\"")));
+        }
+    }
+
+    /// The user switches it off, or another copy takes it, while its drive is slow to answer.
+    #[test]
+    fn a_start_entry_changed_while_looking_is_left_alone() {
+        let entry = std::cell::RefCell::new(Some("old".to_string()));
+        let read = || entry.borrow().clone();
+        assert!(takes_over(read, |e| e == "old"));
+        assert!(!takes_over(read, |_| false), "its exe is there");
+        for now in [Some("new".to_string()), None] {
+            *entry.borrow_mut() = Some("old".into());
+            let slow = |_: &str| {
+                entry.borrow_mut().clone_from(&now);
+                true
+            };
+            assert!(!takes_over(read, slow), "{now:?}");
+        }
+        assert!(!takes_over(read, |_| true), "none");
     }
 
     #[test]

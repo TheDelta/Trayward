@@ -131,7 +131,7 @@ pub fn repair(home: &Path, program: &str) {
     let ours = EVENTS.iter().flat_map(|(event, _)| super::ours_in(Agent::Codex, &file, event));
     let elsewhere = ours
         .filter_map(|h| program_of(h["command"].as_str()?))
-        .any(|other| other != Path::new(program) && other.is_file());
+        .any(|other| other != Path::new(program) && !crate::os::gone(&other));
     if !elsewhere {
         let set = set(home, true, program);
         crate::log::state("codex hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));

@@ -9,7 +9,7 @@ use crate::{
     copilot, extensions, forge, i18n, live_window, mailbox, settings, settings_window, sound, stats_window, tracking,
     transcripts, usage,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -301,21 +301,34 @@ pub fn set_tracking(on: bool) {
     });
 }
 
-/// Turns Codex's hooks on or off after asking. Runs outside event handling.
+/// A question asked from a thread is on its way or open: a second click doesn't ask again.
+pub(super) struct Asking(&'static AtomicBool);
+
+impl Asking {
+    /// None while `asked` is still being asked.
+    pub(super) fn start(asked: &'static AtomicBool) -> Option<Asking> {
+        // (`then_some` would make one here in any case, and dropping it ends the question's turn.)
+        (!asked.swap(true, Ordering::Relaxed)).then(|| Asking(asked))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Turns Codex's hooks on or off after asking. On a thread: its folder can be on a slow drive.
 pub fn set_codex_hooks(on: bool) {
-    let Some(home) = crate::codex::home() else { return };
-    if on {
-        let path = tracking::codex::path(&home);
-        let text = i18n::f(
-            "Trayward adds hooks to Codex's hooks file:\n{0}\n\nThey report when a session starts working, asks you to approve something or is done, and never change what Codex does. Nothing else in the file is touched, and turning them off removes them again.\n\nCodex runs them only once you trust them: start Codex afterwards and trust them when it asks, or enter /hooks there.\n\nTurn on Codex hooks?",
-            &[&crate::demo::shown_path(&path)],
-        );
-        if message(&text, MB_YESNO | MB_ICONINFORMATION) != IDYES {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let Some(heard) = with(|a| a.codex_heard.clone()) else { return };
+    let Some(asking) = Asking::start(&ASKED) else { return };
+    std::thread::spawn(move || {
+        let _asking = asking;
+        let Some(home) = crate::codex::home() else { return };
+        if on && !confirm_codex_hooks(&tracking::codex::path(&home)) {
             return;
         }
-    }
-    let Some(heard) = with(|a| a.codex_heard.clone()) else { return };
-    std::thread::spawn(move || {
         let set = tracking::exe_path().and_then(|exe| tracking::codex::set(&home, on, &exe));
         if let Err(e) = set {
             message(&i18n::f("Couldn't change the Codex hooks:\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
@@ -323,6 +336,14 @@ pub fn set_codex_hooks(on: bool) {
         // How they stand now comes with what the reader posts.
         heard.wake();
     });
+}
+
+fn confirm_codex_hooks(path: &std::path::Path) -> bool {
+    let text = i18n::f(
+        "Trayward adds hooks to Codex's hooks file:\n{0}\n\nThey report when a session starts working, asks you to approve something or is done, and never change what Codex does. Nothing else in the file is touched, and turning them off removes them again.\n\nCodex runs them only once you trust them: start Codex afterwards and trust them when it asks, or enter /hooks there.\n\nTurn on Codex hooks?",
+        &[&crate::demo::shown_path(path)],
+    );
+    message(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES
 }
 
 /// Hands `command` to the web companion; the demo only says what it would do.
@@ -1125,5 +1146,23 @@ Switch on answering from the phone?",
             }
         }
         Action::Play(kind) => preview(&p, kind),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_asked_once_at_a_time() {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        let asking = Asking::start(&ASKED);
+        assert!(asking.is_some());
+        for click in 2..5 {
+            assert!(Asking::start(&ASKED).is_none(), "click {click}");
+        }
+        // Answered or cancelled: the next click asks again.
+        drop(asking);
+        assert!(Asking::start(&ASKED).is_some());
     }
 }
