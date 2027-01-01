@@ -1328,7 +1328,7 @@ export class Page {
     }
   }
 
-  /** A session that needs you now and didn't at the last status: an alert, if they're on. */
+  /** Sessions that need you now and didn't at the last status: an alert, if they're on. */
   noticeAsking(status) {
     const sessions = Array.isArray(status.sessions) ? status.sessions : [];
     const asking = new Set(
@@ -1336,14 +1336,14 @@ export class Page {
     );
     const before = this.asking;
     const fresh =
-      before && sessions.find((s) => asking.has(String(s?.id)) && !before.has(String(s.id)));
+      before && sessions.filter((s) => asking.has(String(s?.id)) && !before.has(String(s.id)));
     this.asking = asking;
-    if (fresh && this.alerts) this.alert(fresh);
+    if (fresh?.length && this.alerts) this.alert(fresh);
   }
 
-  /** A buzz and a short beep. */
-  alert(session) {
-    this.notify(session);
+  /** A notification for each of `sessions`; one buzz and short beep for all. */
+  alert(sessions) {
+    for (const session of sessions) this.notify(session);
     try {
       this.env.vibrate?.([200, 100, 200]);
     } catch {
