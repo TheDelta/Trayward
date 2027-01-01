@@ -190,7 +190,8 @@ Turn on **Start at login** in its menu to keep it: that writes
   supported on this platform"), and sway, Hyprland and other Wayland compositors without either
   don't say at all: there nobody counts as away, and the away settings say so. A waiting
   session's cache that runs out goes too if you switch that on, and for ntfy and Gotify each kind
-  of push can have its priority.
+  of push can have its priority. While Trayward can't read its settings or the keyring, pushes
+  wait: 50 at most, and none for longer than half an hour.
 - **The cache warning**: when the prompt cache of a session that waits for you enters its last
   10 minutes, a notification with its own sound, once, as on Windows; Codex's sessions too.
 - **Codex and Copilot**: Codex CLI's limits (as of its last use, or as they are now if you

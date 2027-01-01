@@ -2,12 +2,51 @@
 //! summary, a cache running out; as notifications, to the phone in away mode, and to MQTT.
 
 use super::{
-    Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Release, Sound, Source, Status,
-    VERSION, alerts, away, codex, demo, notify, now, open_link, os, send_push, sessions, t, timefmt, update,
+    Action, App, Dot, Event, HashMap, Kind, LocalConnection, News, Popup, Popups, Pushed, Release, Sound, Source,
+    Status, VERSION, alerts, away, codex, demo, notify, now, open_link, os, sessions, t, timefmt, update,
 };
+
+/// How long a push waits at most for the settings or the push service to be read (ms): one that
+/// comes later than this tells nothing any more.
+pub(super) const PUSH_WAIT_MS: i64 = 30 * 60_000;
+/// How many wait at most while the settings or the push service are unread, the newest, with those
+/// that waited for their reply already: the settings may stay unreadable for days.
+const MOST_HELD: usize = 50;
+
+/// The pushes that wait until the push service was read, the oldest first: none for longer than
+/// [`PUSH_WAIT_MS`], and [`MOST_HELD`] at most.
+#[derive(Default)]
+pub(super) struct HeldPushes(Vec<Held>);
+
+impl HeldPushes {
+    fn add(&mut self, held: Held) {
+        self.forget_old(held.at_ms);
+        self.0.push(held);
+        let over = self.0.len().saturating_sub(MOST_HELD);
+        self.0.drain(..over);
+    }
+
+    /// Drops those that have waited too long at `now_ms`.
+    fn forget_old(&mut self, now_ms: i64) {
+        self.0.retain(|h| now_ms - h.at_ms <= PUSH_WAIT_MS);
+    }
+
+    /// Those still worth sending at `now_ms`, taken out.
+    fn take(&mut self, now_ms: i64) -> Vec<Held> {
+        self.forget_old(now_ms);
+        std::mem::take(&mut self.0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Held> {
+        self.0.iter()
+    }
+}
 
 /// A push that waits until the push service was read, as [`App::push_away`] was given it.
 pub(super) struct Held {
+    /// Since when (unix ms).
+    at_ms: i64,
     text: String,
     kind: away::Kind,
     /// The session whose last reply goes along, or that reply.
@@ -16,13 +55,13 @@ pub(super) struct Held {
 }
 
 impl Held {
-    fn new(text: &str, kind: away::Kind, words: away::Words) -> Held {
+    fn new(text: &str, kind: away::Kind, words: away::Words, at_ms: i64) -> Held {
         let (session, reply) = match words {
             away::Words::None => (None, None),
             away::Words::Of(id) => (Some(id.to_string()), None),
             away::Words::Read(reply) => (None, Some(reply.to_string())),
         };
-        Held { text: text.to_string(), kind, session, reply }
+        Held { at_ms, text: text.to_string(), kind, session, reply }
     }
 
     pub(super) fn words(&self) -> away::Words<'_> {
@@ -169,7 +208,8 @@ impl App {
         }
         // Where this goes, or what may go along, isn't known yet.
         if self.pushes_wait() {
-            self.held.push(Held::new(text, kind, words));
+            self.held.add(Held::new(text, kind, words, os::now_ms()));
+            self.cap_waiting();
             return;
         }
         let Some(config) = self.push.clone() else { return };
@@ -177,8 +217,10 @@ impl App {
         let priority = self.prefs.priorities.get(config.service(), kind);
         let words = if self.prefs.away_reply && kind.with_reply() { words } else { away::Words::None };
         match words {
-            away::Words::None => send_push(config, line, None, priority),
-            away::Words::Read(reply) => send_push(config, line, Some(reply.to_string()), priority),
+            away::Words::None => (self.send_push)(Pushed { config, line, reply: None, priority }),
+            away::Words::Read(reply) => {
+                (self.send_push)(Pushed { config, line, reply: Some(reply.to_string()), priority });
+            }
             away::Words::Of(id) => {
                 let after_ms = self.read_at.unwrap_or_else(os::now_ms);
                 self.away.add(away::Push { kind, line, session: id.to_string(), after_ms });
@@ -187,6 +229,12 @@ impl App {
                 }
             }
         }
+    }
+
+    /// [`MOST_HELD`] at most wait from here on, as the settings or the push service aren't known.
+    /// Those that wait for a reply are older than the held ones: they make room first.
+    pub(super) fn cap_waiting(&mut self) {
+        self.away.keep_newest(MOST_HELD.saturating_sub(self.held.0.len()));
     }
 
     /// Whether the settings or the push service changed and aren't read yet: pushes wait.
@@ -199,7 +247,7 @@ impl App {
         if self.pushes_wait() {
             return;
         }
-        for held in std::mem::take(&mut self.held) {
+        for held in self.held.take(os::now_ms()) {
             self.push_away(&held.text, held.kind, held.words());
         }
         self.send_away(None);
@@ -208,6 +256,7 @@ impl App {
     /// Sends the pushes waiting for their reply: those whose transcript a reading that
     /// started at `read_ms` has read, and any that waited too long (the core's).
     pub(super) fn send_away(&mut self, read_ms: Option<i64>) {
+        self.forget_old_pushes(os::now_ms());
         if self.away.is_empty() || self.pushes_wait() {
             return;
         }
@@ -219,8 +268,15 @@ impl App {
             let session = self.saved.sessions.get(&p.session).filter(|_| replies);
             let reply = session.and_then(|s| s.stats.last_reply.clone());
             let priority = self.prefs.priorities.get(config.service(), p.kind);
-            send_push(config, p.line, reply, priority);
+            (self.send_push)(Pushed { config, line: p.line, reply, priority });
         }
+    }
+
+    /// Drops the pushes that have waited too long at `now_ms`, on their reply or for the push
+    /// service. (While the service isn't known, none is added to those that wait for a reply.)
+    pub(super) fn forget_old_pushes(&mut self, now_ms: i64) {
+        self.held.forget_old(now_ms);
+        self.away.forget_before(now_ms - PUSH_WAIT_MS);
     }
 
     /// A kind's sound, as the core's rules let it play: none while sounds are off, and one

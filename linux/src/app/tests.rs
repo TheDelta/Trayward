@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::test_bus::{Bus, Calls, Dir, Service, notifications, wait};
+use std::cell::RefCell;
+use std::rc::Rc;
 use trayward_core::forge::{Branch, Change, Checks};
 
 /// An app as the program has one, but reading and writing nothing of the user's: its folders
@@ -13,6 +15,8 @@ struct Test {
     mqtt: Receiver<mqtt::Command>,
     conn: LocalConnection,
     shown: Calls,
+    /// The pushes that would have gone to the push service.
+    pushed: Rc<RefCell<Vec<Pushed>>>,
     _desktop: Service,
     _bus: Bus,
     _dir: Dir,
@@ -27,6 +31,8 @@ impl Test {
         let (events, received) = channel();
         let (collector, requests) = channel();
         let (mqtt, commands) = channel();
+        let pushed: Rc<RefCell<Vec<Pushed>>> = Rc::default();
+        let sent = pushed.clone();
         let flag = || Arc::new(AtomicBool::new(false));
         let (mail, own) = (files::Mail::new(&prefs), files::Own::new(&prefs));
         let mut app = App::of(Parts {
@@ -44,6 +50,8 @@ impl Test {
             ask_update: |_| Ok(None),
             read_settings: || (Ok(Prefs::default()), false),
             keyring: false,
+            // No test sends a push anywhere.
+            send_push: Box::new(move |p| sent.borrow_mut().push(p)),
             mqtt: mqtt::Publisher::new(mqtt),
             readers: Readers {
                 codex: flag(),
@@ -76,6 +84,7 @@ impl Test {
             mqtt: commands,
             conn: bus.local(),
             shown,
+            pushed,
             _desktop: desktop,
             _bus: bus,
             _dir: dir,
@@ -87,6 +96,11 @@ impl Test {
         self.conn.channel().flush();
         wait(|| self.shown.lock().unwrap().len() >= count);
         self.shown.lock().unwrap().iter().map(|(_, args)| args.clone()).collect()
+    }
+
+    /// What was pushed since the last look: each one's text, and the reply that went along.
+    fn pushed(&self) -> Vec<(String, Option<String>)> {
+        self.pushed.take().into_iter().map(|p| (p.line, p.reply)).collect()
     }
 
     /// A hook's event for session `id`.
@@ -118,6 +132,11 @@ fn change(number: u64, state: forge::State, checks: Option<Checks>) -> Change {
         updated: 0,
         branch: "fix-login".into(),
     }
+}
+
+/// A push service nobody has: its address leads nowhere, whatever sent there.
+fn service(topic: &str) -> Option<push::Config> {
+    push::Config::from_address(&format!("https://ntfy.example.invalid/{topic}"))
 }
 
 fn other(id: &str, status: Status) -> codex::Session {
@@ -313,7 +332,7 @@ fn only_a_shorter_interval_refreshes_sooner() {
 fn a_push_waits_for_the_last_reply() {
     let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
     let Some(mut t) = Test::new(prefs) else { return };
-    t.app.push = push::Config::from_address("https://ntfy.sh/a-topic");
+    t.app.push = service("a-topic");
     // One that asks nothing: the test says how long nobody used the PC.
     t.app.idle = idle::Watch::spawn();
     assert!(t.app.push.is_some());
@@ -327,6 +346,71 @@ fn a_push_waits_for_the_last_reply() {
     t.app.prefs.away = false;
     t.app.send_away(None);
     assert!(t.app.away.is_empty());
+    assert_eq!(t.pushed(), [], "nothing went");
+    // Still on: it goes once the transcript is read past the change, with the last reply.
+    t.app.prefs.away = true;
+    t.hook("a", "UserPromptSubmit", None);
+    let mut stats = t.app.saved.sessions.get("a").unwrap().stats.clone();
+    stats.last_reply = Some("All green.".into());
+    t.app.saved.sessions.set_stats("a", stats);
+    t.app.push_away("a is done", away::Kind::Done, away::Words::Of("a"));
+    assert_eq!(t.pushed(), []);
+    t.app.send_away(Some(i64::MAX));
+    assert_eq!(t.pushed(), [("a is done ✅".to_string(), Some("All green.".to_string()))]);
+    // Codex's reply came with the change: at once. Replies switched off: without.
+    t.app.push_away("b is done", away::Kind::Done, away::Words::Read("Tidied."));
+    t.app.prefs.away_reply = false;
+    t.app.push_away("b is done", away::Kind::Done, away::Words::Read("Tidied."));
+    let line = "b is done ✅".to_string();
+    assert_eq!(t.pushed(), [(line.clone(), Some("Tidied.".to_string())), (line, None)]);
+}
+
+/// The settings can't be read for long: what waits is dropped once it's old news, and only so
+/// many wait at all.
+#[test]
+fn waiting_pushes_never_pile_up() {
+    let prefs = Prefs { away: true, away_reply: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    t.app.push = service("mine");
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    // More than that wait for their session's reply already: the newest stay once nothing is known.
+    for _ in 0..60 {
+        t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    }
+    assert_eq!(t.app.away.len(), 60);
+    t.app.distrust_secrets();
+    assert_eq!((t.app.held.iter().count(), t.app.away.len()), (0, 50));
+    t.app.secrets_pending = false;
+    t.app.away = away::Waiting::default();
+    // Some wait for their session's reply from before that: they count too, and go first.
+    for _ in 0..30 {
+        t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    }
+    t.app.settings.unread = true;
+    for n in 0..60 {
+        t.app.push_away(&format!("{n} needs you"), away::Kind::NeedsYou, away::Words::None);
+        let waiting = (t.app.held.iter().count(), t.app.away.len());
+        let held = (n + 1).min(50);
+        assert_eq!(waiting, (held, 30.min(50 - held)));
+    }
+    let at = os::now_ms();
+    t.app.forget_old_pushes(at + news::PUSH_WAIT_MS - 60_000);
+    assert_eq!(t.app.held.iter().count(), 50, "the newest");
+    // Readable again in time: they go, the oldest kept first.
+    t.app.settings.unread = false;
+    t.app.push_held();
+    let sent = t.pushed();
+    assert_eq!((sent.len(), sent[0].0.as_str(), sent[49].0.as_str()), (50, "10 needs you ✋", "59 needs you ✋"));
+    // Half an hour and more: nothing of it goes, late.
+    t.app.push_away("a needs you", away::Kind::NeedsYou, away::Words::Of("a"));
+    t.app.settings.unread = true;
+    t.app.push_away("b needs you", away::Kind::NeedsYou, away::Words::None);
+    t.app.forget_old_pushes(os::now_ms() + news::PUSH_WAIT_MS + 1000);
+    assert!(t.app.held.iter().next().is_none() && t.app.away.is_empty());
+    t.app.settings.unread = false;
+    t.app.push_held();
+    assert_eq!(t.pushed(), []);
 }
 
 /// After a settings change the push service is read again: until the last reading's answer is
@@ -335,7 +419,6 @@ fn a_push_waits_for_the_last_reply() {
 fn pushes_wait_for_the_push_service() {
     let prefs = Prefs { away: true, away_reply: true, away_done: true, away_cache: true, ..Prefs::default() };
     let Some(mut t) = Test::new(prefs.clone()) else { return };
-    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
     let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
     t.app.push = service("old");
     t.app.idle = idle::Watch::spawn();
@@ -345,6 +428,8 @@ fn pushes_wait_for_the_push_service() {
     t.app.apply_prefs(prefs.clone());
     let first = t.app.secrets_asked;
     t.app.apply_prefs(prefs);
+    // (A watch of its own: the one before now asks the desktop, which says nothing here.)
+    t.app.idle = idle::Watch::spawn();
     t.app.idle.set_secs(Some(3600));
     // Neither its transcript read nor the time up sends the one that waits for its reply.
     t.app.send_away(Some(i64::MAX));
@@ -357,15 +442,23 @@ fn pushes_wait_for_the_push_service() {
     let words: Vec<_> = t.app.held.iter().map(news::Held::words).collect();
     assert_eq!(words, [away::Words::Of("x"), away::Words::Read("Which one?"), away::Words::None]);
     t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
-    assert!(t.app.secrets_pending && t.app.held.len() == 3, "overtaken");
+    assert!(t.app.secrets_pending && t.app.held.iter().count() == 3, "overtaken");
     // The service was removed meanwhile: nothing goes anywhere.
     t.app.handle(Event::Secrets(first + 1, answer(None)), &t.conn);
-    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.is_empty());
+    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.iter().next().is_none());
     t.app.send_away(Some(i64::MAX));
     assert!(t.app.away.is_empty());
     // And the overtaken answer, come late, doesn't bring the old one back.
     t.app.handle(Event::Secrets(first, answer(service("old"))), &t.conn);
     assert!(t.app.push.is_none());
+    assert_eq!(t.pushed(), [], "nothing went to the old one");
+    // Known again: what comes goes to the one from then on.
+    t.app.handle(Event::Secrets(first + 1, answer(service("new"))), &t.conn);
+    // (A watch of its own: the one before now asks the desktop, which says nothing here.)
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("y needs you", away::Kind::NeedsYou, away::Words::None);
+    assert_eq!(t.pushed.take().into_iter().map(|p| Some(p.config)).collect::<Vec<_>>(), [service("new")]);
 }
 
 /// From the moment the settings window says it saved, also while the settings are still being read
@@ -374,7 +467,6 @@ fn pushes_wait_for_the_push_service() {
 fn pushes_wait_from_the_reload_on() {
     let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
     let Some(mut t) = Test::new(prefs.clone()) else { return };
-    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
     let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
     t.app.push = service("old");
     t.app.idle = idle::Watch::spawn();
@@ -384,7 +476,7 @@ fn pushes_wait_from_the_reload_on() {
     t.app.reload();
     t.app.send_away(Some(i64::MAX));
     t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::None);
-    assert!(!t.app.away.is_empty() && t.app.held.len() == 1);
+    assert!(!t.app.away.is_empty() && t.app.held.iter().count() == 1);
     // A reading from before the reload comes back: overtaken.
     t.app.handle(Event::Secrets(before, answer(service("old"))), &t.conn);
     assert!(t.app.secrets_pending);
@@ -395,7 +487,7 @@ fn pushes_wait_from_the_reload_on() {
     t.app.read_secrets(true);
     t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
     t.app.send_away(Some(i64::MAX));
-    assert!(!t.app.secrets_pending && !t.app.away.is_empty() && t.app.held.len() == 1);
+    assert!(!t.app.secrets_pending && !t.app.away.is_empty() && t.app.held.iter().count() == 1);
     // Tried again after a while, not at once.
     t.app.retry_settings();
     assert!(!t.app.settings.reading);
@@ -406,7 +498,8 @@ fn pushes_wait_from_the_reload_on() {
     t.app.on_prefs(Ok(Prefs { away: false, ..prefs }));
     t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
     assert!(!t.app.settings.unread && t.app.settings.retry.is_none());
-    assert!(t.app.away.is_empty() && t.app.held.is_empty());
+    assert!(t.app.away.is_empty() && t.app.held.iter().next().is_none());
+    assert_eq!(t.pushed(), []);
 }
 
 #[test]
