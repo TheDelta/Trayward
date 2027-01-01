@@ -824,8 +824,7 @@ impl App {
         if demo::active() {
             return;
         }
-        self.secrets_asked += 1;
-        self.secrets_pending = true;
+        self.distrust_secrets();
         if !self.keyring {
             return;
         }
@@ -852,6 +851,13 @@ impl App {
             let _ = events.send(Event::Secrets(reading, Box::new(secrets)));
             let _ = events.send(Event::KeyringLocked(os::secret::locked()));
         });
+    }
+
+    /// The secrets may have changed: pushes wait until they're read again, and a reading under way
+    /// says nothing any more.
+    fn distrust_secrets(&mut self) {
+        self.secrets_asked += 1;
+        self.secrets_pending = true;
     }
 
     /// The secrets as reading `asked` found them. One that a later reading overtook says nothing:

@@ -367,6 +367,34 @@ fn pushes_wait_for_the_push_service() {
     assert!(t.app.push.is_none());
 }
 
+/// From the moment the settings window says it saved, also while the settings are still being read
+/// and when that fails: no push goes to the service from before.
+#[test]
+fn pushes_wait_from_the_reload_on() {
+    let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
+    let Some(mut t) = Test::new(prefs) else { return };
+    let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
+    let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
+    t.app.push = service("old");
+    t.app.idle = idle::Watch::spawn();
+    t.app.idle.set_secs(Some(3600));
+    t.app.push_away("shop is done", away::Kind::Done, away::Words::Of("a"));
+    let before = t.app.secrets_asked;
+    t.app.reload();
+    t.app.send_away(Some(i64::MAX));
+    t.app.push_away("x needs you", away::Kind::NeedsYou, away::Words::None);
+    assert!(!t.app.away.is_empty() && t.app.held.len() == 1);
+    // A reading from before the reload comes back: overtaken.
+    t.app.handle(Event::Secrets(before, answer(service("old"))), &t.conn);
+    assert!(t.app.secrets_pending);
+    // The settings can't be read: the secrets are all the same, and say where pushes go now.
+    let reloaded = t.app.secrets_asked;
+    t.app.on_prefs(Err("denied".into()));
+    assert!(t.app.secrets_pending && t.app.secrets_asked > reloaded && t.app.prefs.away);
+    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(None)), &t.conn);
+    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.is_empty());
+}
+
 #[test]
 fn a_limit_free_again_and_the_week_are_told() {
     let Some(mut t) = Test::new(Prefs::default()) else { return };

@@ -211,6 +211,8 @@ impl App {
         if demo::active() {
             return;
         }
+        // The window may have changed the push service: the one known isn't trusted from here on.
+        self.distrust_secrets();
         self.settings.wanted = true;
         self.reload_if_wanted();
     }
@@ -234,13 +236,22 @@ impl App {
                 if let (Some(state), Some(_)) = (hooks, app.tracking) {
                     app.tracking = Some(state);
                 }
-                match prefs {
-                    Ok(prefs) => app.apply_prefs(prefs),
-                    // Kept as they are: a file that can't be read now isn't the defaults.
-                    Err(e) => say(&f("The settings couldn't be read: {0}", &[&e])),
-                }
+                app.on_prefs(prefs);
             },
         );
+    }
+
+    /// The settings as read again, or why they couldn't be.
+    pub(super) fn on_prefs(&mut self, prefs: Result<Prefs, String>) {
+        match prefs {
+            Ok(prefs) => self.apply_prefs(prefs),
+            // Kept as they are: a file that can't be read now isn't the defaults. The secrets
+            // aren't in it: those are read again all the same.
+            Err(e) => {
+                say(&f("The settings couldn't be read: {0}", &[&e]));
+                self.read_secrets(false);
+            }
+        }
     }
 
     /// The settings as read again take effect.
