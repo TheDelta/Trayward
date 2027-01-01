@@ -2,9 +2,9 @@
 //! brought to the front; and the settings file, read and saved off the loop.
 
 use super::{
-    Action, App, Dot, Duration, Event, Kind, LocalConnection, Ordering, Path, Popup, Prefs, Request, Sound, Status,
-    Way, autostart, demo, f, files, hooks, keep, launch, now, open_link, os, say, sessions, snooze, switch, t,
-    tracking, vscode,
+    Action, App, Dot, Duration, Event, Instant, Kind, LocalConnection, Ordering, Path, Popup, Prefs, Request,
+    SETTINGS_RETRY, Sound, Status, Way, autostart, demo, f, files, hooks, keep, launch, now, open_link, os, say,
+    sessions, snooze, switch, t, tracking, vscode,
 };
 
 impl App {
@@ -212,8 +212,9 @@ impl App {
             return;
         }
         // The window may have changed the push service: the one known isn't trusted from here on.
+        // So may what goes along with a push.
         self.distrust_secrets();
-        self.settings.wanted = true;
+        (self.settings.wanted, self.settings.unread) = (true, true);
         self.reload_if_wanted();
     }
 
@@ -225,9 +226,10 @@ impl App {
         }
         let dir = self.config_dir.clone();
         let hooks_here = self.tracking.is_some();
+        let read = self.read_settings;
         self.off_loop(
-            move || (Prefs::read(), autostart::enabled(), hooks_here.then(|| hooks::state(&dir))),
-            |app, (prefs, autostart, hooks), _| {
+            move || (read(), hooks_here.then(|| hooks::state(&dir))),
+            |app, ((prefs, autostart), hooks), _| {
                 if !app.settings.read_is_current() {
                     app.reload_if_wanted();
                     return;
@@ -244,13 +246,27 @@ impl App {
     /// The settings as read again, or why they couldn't be.
     pub(super) fn on_prefs(&mut self, prefs: Result<Prefs, String>) {
         match prefs {
-            Ok(prefs) => self.apply_prefs(prefs),
-            // Kept as they are: a file that can't be read now isn't the defaults. The secrets
-            // aren't in it: those are read again all the same.
-            Err(e) => {
-                say(&f("The settings couldn't be read: {0}", &[&e]));
-                self.read_secrets(false);
+            Ok(prefs) => {
+                (self.settings.unread, self.settings.retry) = (false, None);
+                self.apply_prefs(prefs);
             }
+            // Kept as they are: a file that can't be read now isn't the defaults. Pushes wait until
+            // it can: what may be shared, and where it goes, isn't known.
+            Err(e) => {
+                // (Once, not at each try.)
+                if self.settings.retry.is_none() {
+                    say(&f("The settings couldn't be read: {0}", &[&e]));
+                }
+                self.settings.retry = Some(Instant::now() + SETTINGS_RETRY);
+            }
+        }
+    }
+
+    /// Settings that couldn't be read are read again after a while.
+    pub(super) fn retry_settings(&mut self) {
+        if self.settings.retry.is_some_and(|at| Instant::now() >= at) && !self.settings.reading {
+            self.settings.wanted = true;
+            self.reload_if_wanted();
         }
     }
 

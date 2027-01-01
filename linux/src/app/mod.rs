@@ -293,6 +293,8 @@ struct App {
     archived: fn() -> Option<HashSet<String>>,
     /// Asks for a release newer than a version (the program asks GitHub; a test asks nobody).
     ask_update: fn(&str) -> Result<Option<Release>, String>,
+    /// Reads the saved settings, and whether it starts at login (a test reads nothing of the user's).
+    read_settings: fn() -> (Result<Prefs, String>, bool),
     /// Secrets are read from the desktop's keyring (the program; a test never touches the user's).
     keyring: bool,
     /// The session mailbox: its reader and what it read.
@@ -327,6 +329,7 @@ struct Parts {
     switch: Option<Way>,
     archived: fn() -> Option<HashSet<String>>,
     ask_update: fn(&str) -> Result<Option<Release>, String>,
+    read_settings: fn() -> (Result<Prefs, String>, bool),
     keyring: bool,
     mqtt: mqtt::Publisher,
     readers: Readers,
@@ -412,7 +415,14 @@ struct SettingsFile {
     reading: bool,
     /// It's to be read (again): it changed.
     wanted: bool,
+    /// The settings window saved, and that isn't read yet: what may be shared may have changed.
+    unread: bool,
+    /// The last read failed: when it's tried again.
+    retry: Option<Instant>,
 }
+
+/// How long until settings that couldn't be read are read again.
+const SETTINGS_RETRY: Duration = Duration::from_secs(5);
 
 impl SettingsFile {
     /// Whether a read starts now: one is wanted, and nothing is under way.
@@ -487,6 +497,7 @@ impl App {
             monitor: None,
             archived: parts.archived,
             ask_update: parts.ask_update,
+            read_settings: parts.read_settings,
             keyring: parts.keyring,
             mail: parts.mail,
             own: parts.own,
@@ -678,6 +689,7 @@ impl App {
         self.summarize_week();
         self.keep_stats();
         self.warn_caches(conn);
+        self.retry_settings();
         self.send_away(None);
         self.look_live();
         self.say_refused(conn);

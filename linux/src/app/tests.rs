@@ -42,6 +42,7 @@ impl Test {
             // Nothing of VS Code's on this PC is read.
             archived: || None,
             ask_update: |_| Ok(None),
+            read_settings: || (Ok(Prefs::default()), false),
             keyring: false,
             mqtt: mqtt::Publisher::new(mqtt),
             readers: Readers {
@@ -372,7 +373,7 @@ fn pushes_wait_for_the_push_service() {
 #[test]
 fn pushes_wait_from_the_reload_on() {
     let prefs = Prefs { away: true, away_reply: true, away_done: true, ..Prefs::default() };
-    let Some(mut t) = Test::new(prefs) else { return };
+    let Some(mut t) = Test::new(prefs.clone()) else { return };
     let service = |topic: &str| push::Config::from_address(&format!("https://ntfy.sh/{topic}"));
     let answer = |push| Box::new(Secrets { push, ..Secrets::default() });
     t.app.push = service("old");
@@ -387,12 +388,25 @@ fn pushes_wait_from_the_reload_on() {
     // A reading from before the reload comes back: overtaken.
     t.app.handle(Event::Secrets(before, answer(service("old"))), &t.conn);
     assert!(t.app.secrets_pending);
-    // The settings can't be read: the secrets are all the same, and say where pushes go now.
-    let reloaded = t.app.secrets_asked;
+    // The settings can't be read: whether replies may still go isn't known, also once the keyring
+    // (asked by Recheck) says where to.
+    t.app.settings.reading = false;
     t.app.on_prefs(Err("denied".into()));
-    assert!(t.app.secrets_pending && t.app.secrets_asked > reloaded && t.app.prefs.away);
-    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(None)), &t.conn);
-    assert!(!t.app.secrets_pending && t.app.push.is_none() && t.app.held.is_empty());
+    t.app.read_secrets(true);
+    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
+    t.app.send_away(Some(i64::MAX));
+    assert!(!t.app.secrets_pending && !t.app.away.is_empty() && t.app.held.len() == 1);
+    // Tried again after a while, not at once.
+    t.app.retry_settings();
+    assert!(!t.app.settings.reading);
+    t.app.settings.retry = Some(Instant::now());
+    t.app.retry_settings();
+    assert!(t.app.settings.reading && t.app.settings.unread);
+    // Read: away mode was switched off, so what waited is dropped.
+    t.app.on_prefs(Ok(Prefs { away: false, ..prefs }));
+    t.app.handle(Event::Secrets(t.app.secrets_asked, answer(service("old"))), &t.conn);
+    assert!(!t.app.settings.unread && t.app.settings.retry.is_none());
+    assert!(t.app.away.is_empty() && t.app.held.is_empty());
 }
 
 #[test]

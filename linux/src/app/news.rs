@@ -167,8 +167,8 @@ impl App {
         if !away::wanted(&settings, kind, self.snoozed().is_some(), self.idle.secs()) {
             return;
         }
-        // The push service is being read: where this goes isn't known yet.
-        if self.secrets_pending {
+        // Where this goes, or what may go along, isn't known yet.
+        if self.pushes_wait() {
             self.held.push(Held::new(text, kind, words));
             return;
         }
@@ -189,8 +189,16 @@ impl App {
         }
     }
 
+    /// Whether the settings or the push service changed and aren't read yet: pushes wait.
+    fn pushes_wait(&self) -> bool {
+        self.settings.unread || self.secrets_pending
+    }
+
     /// The push service is known again: what waited for it goes, if it still may.
     pub(super) fn push_held(&mut self) {
+        if self.pushes_wait() {
+            return;
+        }
         for held in std::mem::take(&mut self.held) {
             self.push_away(&held.text, held.kind, held.words());
         }
@@ -200,7 +208,7 @@ impl App {
     /// Sends the pushes waiting for their reply: those whose transcript a reading that
     /// started at `read_ms` has read, and any that waited too long (the core's).
     pub(super) fn send_away(&mut self, read_ms: Option<i64>) {
-        if self.away.is_empty() || self.secrets_pending {
+        if self.away.is_empty() || self.pushes_wait() {
             return;
         }
         let snoozed = self.snoozed().is_some();
