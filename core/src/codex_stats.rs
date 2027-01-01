@@ -576,7 +576,8 @@ pub(crate) fn exit_code(output: &Value) -> Option<(i64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stats::{Agent, cost};
+    use crate::provider::Provider;
+    use crate::stats::cost;
     use serde_json::json;
 
     fn line(at: &str, kind: &str, payload: Value) -> String {
@@ -770,8 +771,8 @@ mod tests {
         assert_eq!(helper_name(&guard).1, "guardian");
         assert_eq!(helper_name(&spawned), (Some("Ada".into()), "explorer".into()));
         assert_eq!(
-            (Agent::of("codex:a"), Agent::of("copilot:a"), Agent::of("a")),
-            (Agent::Codex, Agent::Copilot, Agent::Claude)
+            (Provider::of("codex:a"), Provider::of("copilot:a"), Provider::of("a")),
+            (Provider::Codex, Provider::Copilot, Provider::Claude)
         );
         let _ = std::fs::remove_dir_all(dir);
     }

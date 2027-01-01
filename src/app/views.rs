@@ -5,9 +5,9 @@ use super::{
     App, DEMO_EXE_DIR, MIN_SPIN, POSTED_STATS, PULSE_SECS, REFRESH_REST, SHAKE_EVERY_SECS, SHAKE_SECS, T_TIP, now,
     stats_roots,
 };
+use crate::provider::Provider;
 use crate::sessions::{Session, Status, status_line};
 use crate::usage::{self, Usage};
-use crate::web::data::Provider;
 use crate::win::{self, SendHwnd, now_ms, post_boxed};
 use crate::{
     codex, copilot, extensions, flyout, flyout_text, forecast, forge, i18n, live_window, settings, settings_window,
@@ -610,7 +610,7 @@ impl App {
             .collect();
         for (s, provider) in self.other_sessions() {
             let mut row = other_row(s, provider, at);
-            row.live = provider == Provider::Codex && self.live_on();
+            row.live = provider.has_live_view() && self.live_on();
             row.change = self.change_line(&s.cwd, &row.title);
             self.mark_mail(&mut row, &s.cwd);
             list.push((s.list_place(), row));

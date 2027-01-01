@@ -549,7 +549,8 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::FILES;
     use super::*;
-    use crate::web::data::{Provider, Session, Status};
+    use crate::provider::Provider;
+    use crate::web::data::{Session, Status};
     use crate::web::screen::DialogKind;
     use std::cell::RefCell;
     use std::rc::Rc;

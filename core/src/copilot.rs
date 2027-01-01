@@ -40,14 +40,6 @@ const LIST_SECS: i64 = 24 * 3600;
 const SETTLE_SECS: i64 = 2;
 /// Done this long ago: idle.
 const IDLE_AFTER_SECS: i64 = 3600;
-/// How often the limit is asked for.
-const QUOTA_EVERY: Duration = Duration::from_secs(5 * 60);
-/// After a failure, it's asked again this much later, doubling with each
-/// failure in a row up to [`QUOTA_RETRY_MAX`] (no Copilot on the account, gh
-/// logged out, offline: no point asking every minute).
-const QUOTA_RETRY: Duration = Duration::from_secs(60);
-const QUOTA_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
-
 /// Which of the plan's allowances the limit is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -467,14 +459,6 @@ fn fetch(now: i64) -> QuotaResult {
     Ok(quota(&v, now))
 }
 
-/// How long to wait before asking again, after `failures` failures in a row.
-pub(crate) fn retry_after(failures: u32) -> Duration {
-    match failures {
-        0 => QUOTA_EVERY,
-        n => QUOTA_RETRY.saturating_mul(1 << (n - 1).min(10)).min(QUOTA_RETRY_MAX),
-    }
-}
-
 /// Asks for the limit every few minutes (and right away when `poke` is set)
 /// while `on`, and posts every [`QuotaResult`] to `send`, also an unchanged one.
 pub fn spawn_quota(send: impl Fn(QuotaResult) + Send + 'static, on: Arc<AtomicBool>, poke: Arc<AtomicBool>) {
@@ -495,7 +479,7 @@ pub fn spawn_quota(send: impl Fn(QuotaResult) + Send + 'static, on: Arc<AtomicBo
                 let now = crate::os::now_ms() / 1000;
                 let result = if crate::demo::active() { Ok(Some(crate::demo::copilot_quota(now))) } else { fetch(now) };
                 failures = if result.is_ok() { 0 } else { failures + 1 };
-                next = Some(Instant::now() + retry_after(failures));
+                next = Some(Instant::now() + crate::refresh::ask_after(failures));
                 // Every answer, also an unchanged one: the flyout shows when it was asked.
                 send(result);
             }
@@ -706,16 +690,6 @@ mod tests {
         assert!(reader.read(&home, now, |_, _| false).is_empty());
         assert!(reader.cache.is_empty());
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn asks_less_often_while_it_fails() {
-        assert_eq!(retry_after(0), QUOTA_EVERY);
-        assert_eq!(retry_after(1), Duration::from_secs(60));
-        assert_eq!(retry_after(2), Duration::from_secs(120));
-        assert_eq!(retry_after(5), Duration::from_secs(960));
-        assert_eq!(retry_after(6), QUOTA_RETRY_MAX);
-        assert_eq!(retry_after(99), QUOTA_RETRY_MAX);
     }
 
     #[test]

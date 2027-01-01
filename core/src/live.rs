@@ -882,7 +882,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The thread: posts the feed, then what's added; ends once its Watch is dropped.
     #[test]
     fn a_codex_session_is_read_as_one() {
         assert!(valid_id("codex:0199-a") && valid_id("demo_1") && !valid_id("codex:../a") && !valid_id("copilot:a"));
@@ -895,6 +894,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The thread: posts the feed, then what's added; ends once its Watch is dropped.
     #[test]
     fn the_thread_posts_until_it_is_dropped() {
         use std::sync::mpsc;

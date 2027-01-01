@@ -124,6 +124,21 @@ impl Refresh {
     }
 }
 
+/// How often a limit that another program is asked for (Codex's, Copilot's) is asked again.
+const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// After a failure, this much later, doubling with each in a row up to [`ASK_RETRY_MAX`] (no such
+/// plan, logged out, offline: no point asking every minute).
+const ASK_RETRY: Duration = Duration::from_secs(60);
+const ASK_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// How long to wait before asking such a program again, after `failures` failures in a row.
+pub(crate) fn ask_after(failures: u32) -> Duration {
+    match failures {
+        0 => ASK_EVERY,
+        n => ASK_RETRY.saturating_mul(1 << (n - 1).min(10)).min(ASK_RETRY_MAX),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +146,16 @@ mod tests {
 
     fn usage(used: f64) -> Usage {
         Usage { weekly: Some(Limit { used, resets_at: Some(1_000_000) }), ..Default::default() }
+    }
+
+    #[test]
+    fn asks_less_often_while_it_fails() {
+        assert_eq!(ask_after(0), ASK_EVERY);
+        assert_eq!(ask_after(1), Duration::from_secs(60));
+        assert_eq!(ask_after(2), Duration::from_secs(120));
+        assert_eq!(ask_after(5), Duration::from_secs(960));
+        assert_eq!(ask_after(6), ASK_RETRY_MAX);
+        assert_eq!(ask_after(99), ASK_RETRY_MAX);
     }
 
     #[test]

@@ -6,9 +6,9 @@
 //! input is closed; no session is started, and nothing of the plan is used.
 
 use crate::codex::{Limits, Window, limits_of, plan_name};
-use crate::copilot::retry_after;
 use crate::i18n::t;
 use crate::log;
+use crate::refresh::ask_after;
 use crate::usage::Limit;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -135,7 +135,7 @@ impl Turns {
         }
         let answer = ask();
         self.failures = if answer.is_ok() { 0 } else { self.failures + 1 };
-        self.next = Some(Instant::now() + retry_after(self.failures));
+        self.next = Some(Instant::now() + ask_after(self.failures));
         // Not what Codex says: it can name the account.
         log::state("codex", answer.is_err().then_some("codex gave no limits"));
         let mut asked = lock();

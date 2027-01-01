@@ -818,7 +818,7 @@ pub const DONE_STAYS_MS: i64 = 65 * 60 * 1000;
 /// The cache warning that's due at `now` (unix seconds): of `waiting` (the ids of the sessions that
 /// wait for the user, as each app shows them, and when their caches run out), the one whose prompt cache runs out first within
 /// [`CACHE_WARN_SECS`], with when; none for one already warned about for that time (`warned`).
-pub fn cache_due<'a>(
+fn cache_due<'a>(
     waiting: impl Iterator<Item = (&'a str, Option<i64>)>,
     warned: &HashMap<String, i64>,
     now: i64,
@@ -827,6 +827,40 @@ pub fn cache_due<'a>(
         .filter_map(|(id, expires)| expires.map(|e| (id, e)))
         .filter(|(id, e)| *e > now && e - now <= CACHE_WARN_SECS && warned.get(*id) != Some(e))
         .min_by_key(|(_, e)| *e)
+}
+
+/// The warning that a session's prompt cache runs out soon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheWarning {
+    pub id: String,
+    /// When (unix seconds): what's kept to warn of it once.
+    pub expires: i64,
+    pub status: Status,
+    pub headline: String,
+    /// What the session is about.
+    pub detail: String,
+}
+
+/// The cache warning to show now, once for each time (`warned`, by id): of Claude Code's
+/// sessions that wait for the user (`own`) and the other agents' (`others`).
+pub fn cache_warning<'a>(
+    own: impl Iterator<Item = &'a Session>,
+    others: impl Iterator<Item = (&'a crate::codex::Session, crate::provider::Provider)>,
+    warned: &HashMap<String, i64>,
+    now: i64,
+) -> Option<CacheWarning> {
+    let (own, others): (Vec<_>, Vec<_>) = (own.collect(), others.collect());
+    let waiting = own.iter().map(|s| (s.id.as_str(), s.stats.cache_expires_at));
+    let waiting = waiting.chain(others.iter().map(|(s, _)| (s.id.as_str(), s.waiting_cache())));
+    let (id, expires) = cache_due(waiting, warned, now)?;
+    let (name, status, detail) = match own.iter().find(|s| s.id == id) {
+        Some(s) => (s.display_name(), s.status, s.description().unwrap_or_default().to_string()),
+        None => {
+            let (s, provider) = others.iter().find(|(s, _)| s.id == id)?;
+            (format!("{} · {}", provider.name(), s.project()), s.status, s.title.clone())
+        }
+    };
+    Some(CacheWarning { id: id.to_string(), expires, status, headline: cache_headline(&name, expires, now), detail })
 }
 
 /// A notification's headline for `s`, which just started to need the user or finished.
@@ -847,7 +881,7 @@ pub fn agent_headline(agent: &str, project: &str, status: Status) -> String {
 }
 
 /// The warning's headline for a session (`name`) whose prompt cache runs out at `expires`.
-pub fn cache_headline(name: &str, expires: i64, now: i64) -> String {
+fn cache_headline(name: &str, expires: i64, now: i64) -> String {
     crate::i18n::f("{0}: cache expires in {1}m", &[&name, &((expires - now + 59) / 60)])
 }
 
@@ -891,6 +925,37 @@ mod tests {
         assert_eq!(cache_due(list.into_iter(), &warned, now).map(|(id, _)| id), Some("later"));
         warned.insert("later".to_string(), now + 9 * 60);
         assert!(cache_due(list.into_iter(), &warned, now).is_none());
+    }
+
+    #[test]
+    fn a_cache_warning_names_whose_it_is() {
+        use crate::provider::Provider;
+        let now = 1_800_000_000;
+        let mut own = Session::new("a", Status::Done, now * 1000);
+        own.stats.cache_expires_at = Some(now + 300);
+        let other = crate::codex::Session {
+            id: "codex:b".into(),
+            title: "Fix it".into(),
+            cwd: "/p/shop".into(),
+            status: Status::NeedsInput,
+            cache_until: Some(now + 200),
+            since: now,
+            model: None,
+            context_tokens: 0,
+            reply: None,
+        };
+        let warning = |warned: &HashMap<String, i64>| {
+            cache_warning([&own].into_iter(), [(&other, Provider::Codex)].into_iter(), warned, now)
+        };
+        let mut warned = HashMap::new();
+        let first = warning(&warned).unwrap();
+        assert_eq!((first.id.as_str(), first.status, first.detail.as_str()), ("codex:b", Status::NeedsInput, "Fix it"));
+        assert!(first.headline.starts_with("Codex · shop: "));
+        warned.insert(first.id, first.expires);
+        let second = warning(&warned).unwrap();
+        assert_eq!((second.id.as_str(), second.status), ("a", Status::Done));
+        warned.insert(second.id, second.expires);
+        assert_eq!(warning(&warned), None);
     }
 
     #[test]

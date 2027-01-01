@@ -2,8 +2,9 @@
 //! its own list goes by: the same on every system. (On Windows a session's row comes from the
 //! flyout's, which goes by them too.)
 
-use super::data::{LimitRow, Limits, Provider, Session};
+use super::data::{LimitRow, Limits, Session};
 use crate::i18n::{f, t};
+use crate::provider::Provider;
 use crate::usage::{Limit, Usage};
 use crate::{codex, copilot, sessions};
 
@@ -92,7 +93,7 @@ pub fn other_session(s: &codex::Session, provider: Provider, live: bool) -> Sess
         agents: 0,
         watching: None,
         cache_until: s.cache_until,
-        live: live && provider == Provider::Codex,
+        live: live && provider.has_live_view(),
         terminal: false,
     }
 }

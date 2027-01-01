@@ -37,7 +37,7 @@ impl App {
                 about: Some(s.title.clone()).filter(|t| !t.is_empty()),
                 can_open: false,
                 change: self.branch_line(&s.cwd, &s.title),
-                live: provider == Provider::Codex,
+                live: provider.has_live_view(),
                 mail: self.mail_for(&s.cwd),
                 since: Some(s.since),
             };
@@ -105,7 +105,7 @@ impl App {
                     archived: own.is_some_and(|s| s.archived),
                     change: branch.and_then(|b| flyout::Pill::of(b, &row.title)),
                     can_open: own.is_some_and(|s| self.can_open(s)),
-                    live: live && (own.is_some() || row.provider == Provider::Codex),
+                    live: live && (own.is_some() || row.provider.has_live_view()),
                     mail: self.mail_for(folder),
                     row,
                 }

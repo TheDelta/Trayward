@@ -9,6 +9,7 @@
 //! text, a link its text and its address as text.
 
 use crate::live::{self, Done, Found, Snapshot, What};
+use crate::provider::Provider;
 use crate::rich::{self, Block, Doc, Kind, Marker, Span};
 use crate::sessions::Status as State;
 use serde_json::{Map, Value, json};
@@ -16,33 +17,6 @@ use std::collections::HashMap;
 
 /// The JSON's format: counted up when the page has to change with it.
 pub const VERSION: u32 = 1;
-
-/// Whose limits and sessions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider {
-    Claude,
-    Codex,
-    Copilot,
-}
-
-impl Provider {
-    pub fn key(self) -> &'static str {
-        match self {
-            Provider::Claude => "claude",
-            Provider::Codex => "codex",
-            Provider::Copilot => "copilot",
-        }
-    }
-
-    /// The agent's name, as a menu or a notification says it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Provider::Claude => "Claude Code",
-            Provider::Codex => "Codex",
-            Provider::Copilot => "Copilot",
-        }
-    }
-}
 
 /// One limit as the flyout shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

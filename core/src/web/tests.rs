@@ -426,9 +426,10 @@ fn follow(port: u16, want: &[u8], path: &str, cookie: &str) -> (Client, serde_js
 /// live view and its events; nothing of a session without one.
 #[test]
 fn the_page_shows_paired_phones_the_status_and_live_views() {
-    use super::data::{self, FeedJson, Provider, Session, Status};
+    use super::data::{self, FeedJson, Session, Status};
     use super::page::{Page, testing::FILES};
     use crate::live::{Entry, Found, Snapshot, What};
+    use crate::provider::Provider;
     use crate::sessions::Status as State;
 
     let store = TestStore::new("page");
