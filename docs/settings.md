@@ -421,10 +421,15 @@ it asks, or enter `/hooks` there. Until then the card says so. Trayward never do
 
 - When Codex's automatic reviewer answers approvals (`auto_review`), a session doesn't show as needing
   you: nothing waits for you then.
+- After you approve, it shows as needing you until that command is through or Codex goes on: no
+  hook says that you answered.
 - Switching it off removes exactly Trayward's entries; it's the only change Trayward ever makes to
-  Codex's files. Sessions already open may only pick the hooks up after a restart.
+  Codex's files. Hooks of your own that came after them move up, and Codex may ask you to trust
+  those again. Sessions already open may only pick the hooks up after a restart.
 - **Needs repair** and **Can't arrive** mean the same as for
-  [Claude Code hooks](#claude-code-hooks). After a repair Codex asks you to trust them again.
+  [Claude Code hooks](#claude-code-hooks). After a repair Codex asks you to trust them again. So
+  while another copy of Trayward has the hooks and is still there, they stay with it until you
+  switch this on.
 
 Details: [Codex](how-it-works.md#codex).
 

@@ -420,15 +420,6 @@ impl SettingsFile {
     }
 }
 
-/// Points Codex's hooks at this program if they were set up for one that moved. (Codex then asks
-/// its user to trust them again.)
-fn repair_codex_hooks() {
-    let (Some(home), Ok(tray)) = (trayward_core::codex::home(), crate::program::tray()) else { return };
-    if tracking::codex::current(&home, &tray).state == tracking::State::Outdated {
-        let _ = tracking::codex::set(&home, true, &tray);
-    }
-}
-
 impl App {
     /// The app at its start, from its `parts`.
     fn of(parts: Parts) -> App {
@@ -565,8 +556,9 @@ impl App {
                 let before = std::mem::take(&mut self.codex.sessions);
                 self.announce_other(conn, Provider::Codex.name(), &before, &snap.sessions);
                 // Said once to whoever started it from a terminal; the limits stay as they were.
-                if let Some(why) = snap.ask_error.as_ref().filter(|_| snap.ask_error != self.codex.ask_error) {
-                    say(&f("Codex's limits: {0}", &[why]));
+                // Not why: what Codex says can name the account.
+                if snap.ask_error.is_some() && self.codex.ask_error.is_none() {
+                    say(t("Codex gave no limits"));
                 }
                 self.codex = *snap;
             }
@@ -646,7 +638,6 @@ impl App {
                     let _ = crate::program::tray().and_then(|tray| tracking::set_for(&self.config_dir, true, &tray));
                 }
                 self.tracking = Some(hooks::state(&self.config_dir));
-                repair_codex_hooks();
                 Some(l)
             }
             Err(e) => {

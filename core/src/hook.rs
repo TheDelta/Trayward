@@ -76,6 +76,28 @@ pub struct HookMessage {
     /// Another agent's event ([`CODEX`]); none for Claude Code's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Which tool call a Codex event is about, as a number: it tells one from another, never what
+    /// it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<u64>,
+    /// The program a Codex hook ran: this Trayward, or another copy of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+/// The number of the tool call in a Codex hook's input: the same for the approval it asks for and
+/// its end. (An approval's input also has Codex's reason for it, so a command counts alone.)
+fn call_number(input: &Value) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let tool = input["tool_name"].as_str()?;
+    let what = &input["tool_input"];
+    let mut hasher = DefaultHasher::new();
+    tool.hash(&mut hasher);
+    match what["command"].as_str() {
+        Some(command) => command.hash(&mut hasher),
+        None => what.to_string().hash(&mut hasher),
+    }
+    Some(hasher.finish())
 }
 
 /// Where the hook runs: the Claude Code process and its environment.
@@ -88,8 +110,8 @@ pub struct Origin {
 }
 
 impl HookMessage {
-    /// Builds a message from a Codex hook's input: which session, what happened and when, and
-    /// nothing of what it's about.
+    /// Builds a message from a Codex hook's input: which session (and which of its subagents), what
+    /// happened and when, and nothing of what it's about.
     pub fn from_codex(input: &Value, at_ms: i64) -> Option<HookMessage> {
         let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
         Some(HookMessage {
@@ -97,6 +119,8 @@ impl HookMessage {
             session_id: text("session_id").filter(|s| valid_session_id(s))?,
             at_ms,
             agent: Some(CODEX.into()),
+            agent_id: text("agent_id").filter(|a| valid_session_id(a)),
+            call: call_number(input),
             ..HookMessage::default()
         })
     }
@@ -135,6 +159,8 @@ impl HookMessage {
             ide_pid: origin.ide_pid,
             entrypoint: origin.entrypoint,
             agent: None,
+            call: None,
+            program: None,
             event,
             session_id,
             at_ms,
@@ -210,7 +236,8 @@ pub fn run(deliver: impl FnOnce(&[u8])) -> i32 {
     let Some(Ok(value)) = serde_json::Deserializer::from_reader(input).into_iter::<Value>().next() else { return 0 };
     let codex = std::env::args().nth(2).is_some_and(|a| a == CODEX);
     let msg = match codex {
-        true => HookMessage::from_codex(&value, os::now_ms()),
+        true => HookMessage::from_codex(&value, os::now_ms())
+            .map(|m| HookMessage { program: crate::tracking::exe_path().ok(), ..m }),
         false => HookMessage::from_input(&value, origin(), os::now_ms()),
     };
     let Some(msg) = msg else { return 0 };
@@ -230,11 +257,21 @@ mod tests {
     #[test]
     fn takes_no_more_of_codex_than_it_needs() {
         let input = json!({"hook_event_name": "PermissionRequest", "session_id": "0199-a", "cwd": "/p", "prompt": "x",
-            "tool_input": {"command": "secret"}, "agent_id": "b"});
+            "tool_name": "Bash", "tool_input": {"command": "secret", "description": "why"}, "agent_id": "b"});
         let m = HookMessage::from_codex(&input, 7).unwrap();
         assert!(m.of_codex());
         let sent = serde_json::to_string(&m).unwrap();
-        assert_eq!(sent, r#"{"event":"PermissionRequest","session_id":"0199-a","cwd":"","at_ms":7,"agent":"codex"}"#);
+        let call = m.call.unwrap();
+        let all = format!(
+            r#"{{"event":"PermissionRequest","session_id":"0199-a","cwd":"","at_ms":7,"agent_id":"b","agent":"codex","call":{call}}}"#
+        );
+        assert_eq!(sent, all);
+        // The same call once it's through, another command, another tool.
+        let number = |tool: &str, input: Value| call_number(&json!({"tool_name": tool, "tool_input": input}));
+        assert_eq!(number("Bash", json!({"command": "secret"})), Some(call));
+        assert_ne!(number("Bash", json!({"command": "other"})), Some(call));
+        assert_ne!(number("mcp__x__y", json!({"a": 1})), number("mcp__x__y", json!({"a": 2})));
+        assert_eq!(call_number(&json!({"prompt": "x"})), None);
         assert!(HookMessage::from_codex(&json!({"hook_event_name": "Stop", "session_id": "../x"}), 0).is_none());
         let claude =
             HookMessage::from_input(&json!({"hook_event_name": "Stop", "session_id": "s"}), Origin::default(), 0);

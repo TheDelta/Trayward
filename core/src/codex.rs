@@ -22,7 +22,7 @@
 //! Codex's own helpers (its automatic reviewer, subagents) write files of their own, naming the
 //! session they work for (`parent_thread_id`): not sessions of the user's.
 
-use crate::codex_heard::{Heard, Says};
+use crate::codex_heard::{Ask, Heard, Says, Told};
 use crate::sessions::Status;
 use crate::timefmt::parse_rfc3339;
 use crate::tracking::codex as hooks;
@@ -260,6 +260,11 @@ impl Reader {
         self.cache.retain(|p, _| files.iter().any(|(f, _, _)| f == p));
         self.looked.retain(|p, _| files.iter().any(|(f, _, _)| f == p));
         let mut snap = Snapshot::default();
+        let heard = self.heard.all();
+        let asks = |id: &str| heard.values().flat_map(|t| &t.asks).any(|a| a.agent.as_deref() == Some(id));
+        let mut found = Vec::new();
+        // The subagents that asked for an approval, by their ids: their own files say how it went.
+        let mut agents: HashMap<String, Parsed> = HashMap::new();
         for (path, len, mtime) in files {
             let parsed = self.parsed(&path, len, mtime);
             if let Some((at, limits, plan)) = &parsed.limits {
@@ -268,19 +273,25 @@ impl Reader {
                     snap.plan.clone_from(plan);
                 }
             }
-            if now - mtime <= LIST_SECS && !parsed.helper {
+            let asking = parsed.id.clone().filter(|id| parsed.helper && asks(id));
+            if now - mtime <= LIST_SECS && (!parsed.helper || asking.is_some()) {
                 // A turn that's quiet for a while: Codex may have been closed in the middle of it.
                 let quiet = parsed.turn == Some(true) && now - mtime >= WORKING_SECS;
                 let closed = quiet && self.closed(&path, mtime, now, &users);
                 let parsed = if closed { Parsed { turn: Some(false), ..parsed } } else { parsed };
-                if let Some(mut s) = session(&path, &parsed, mtime, now) {
-                    let id = s.id.strip_prefix(crate::codex_stats::ID_PREFIX).unwrap_or_default();
-                    if let Some(last) = self.heard.last(id) {
-                        told(&mut s, &parsed, last, now);
-                    }
-                    snap.sessions.push(s);
+                if let Some(id) = asking {
+                    agents.insert(id, parsed);
+                } else if let Some(s) = session(&path, &parsed, mtime, now) {
+                    found.push((s, parsed));
                 }
             }
+        }
+        for (mut s, parsed) in found {
+            let id = s.id.strip_prefix(crate::codex_stats::ID_PREFIX).unwrap_or_default();
+            if let Some(told) = heard.get(id) {
+                hear(&mut s, &parsed, told, &agents, now);
+            }
+            snap.sessions.push(s);
         }
         snap.sessions.sort_by_key(|s| std::cmp::Reverse(s.since));
         snap
@@ -301,9 +312,12 @@ impl Reader {
             p = p.or(before);
         }
         // Further back than the end that's read: once, then it's remembered.
-        if p.turn_started.is_none() && (p.turn == Some(true) || p.turn.is_none() && first) {
+        if (p.turn_started.is_none() && (p.turn == Some(true) || p.turn.is_none() && first))
+            || (first && p.reviewed.is_none())
+        {
             let far = last_turn(path, len);
-            (p.turn, p.turn_started) = (p.turn.or(far.turn), far.turn_started);
+            (p.turn, p.turn_started) = (p.turn.or(far.turn), p.turn_started.or(far.turn_started));
+            p.reviewed = p.reviewed.or(far.reviewed);
         }
         self.cache.insert(path.to_path_buf(), (len, mtime, p.clone()));
         p
@@ -394,6 +408,8 @@ fn parse_file(path: &Path, len: u64) -> Parsed {
         // What the start said of a turn is long over.
         p.turn = None;
         p.turn_started = None;
+        // So is who answered approvals then.
+        p.reviewed = None;
         for line in complete_lines(&tail, cut) {
             parse_line(&mut p, line, false);
         }
@@ -410,13 +426,19 @@ fn part(f: &mut std::fs::File, start: u64, end: u64) -> Vec<u8> {
     out
 }
 
-/// What the file (`len` long) says of its last turn, unless that's too far back.
+/// What the file (`len` long) says of its last turn and who answers its approvals, unless that's too far back.
 fn last_turn(path: &Path, len: u64) -> Parsed {
     let mut p = Parsed::default();
     let Ok(mut f) = std::fs::File::open(path) else { return p };
     let from = len.saturating_sub(FAR_BYTES);
     let end = part(&mut f, from, len);
-    let marks = ["\"task_started\"", "\"task_complete\"", "\"turn_aborted\""];
+    let marks = [
+        "\"task_started\"",
+        "\"task_complete\"",
+        "\"turn_aborted\"",
+        "\"turn_context\"",
+        "\"thread_settings_applied\"",
+    ];
     complete_lines(&end, from > 0)
         .filter(|l| marks.iter().any(|m| l.contains(m)))
         .for_each(|l| parse_line(&mut p, l, false));
@@ -641,22 +663,36 @@ const ASKED_SECS: i64 = 5;
 /// How long a hook's word counts that the file doesn't say too (seconds).
 const TOLD_SECS: i64 = 30;
 
-/// What a hook's last event (`at`, unix seconds) says beyond the session's file `p`.
-fn told(s: &mut Session, p: &Parsed, (says, at): (Says, i64), now: i64) {
+/// Whether `ask` still waits for the user. `file`: what the file of whoever asked says (the session's,
+/// or the subagent's own); `reviewed`: whether Codex's reviewer answers in the session.
+fn waits(ask: &Ask, file: Option<&Parsed>, reviewed: Option<bool>, now: i64) -> bool {
+    let at = ask.at();
+    // Codex runs this hook whoever answers: only the user is waited for.
+    if file.and_then(|p| p.reviewed).or(reviewed) == Some(true) {
+        return false;
+    }
     let after = |t: Option<i64>, at: i64| t.is_some_and(|t| t > at);
-    let fresh = (at..at + TOLD_SECS).contains(&now);
+    match file {
+        Some(p) => p.turn != Some(false) && !after(p.last_prompt, at) && !after(p.last_request, at + ASKED_SECS),
+        None => now < at + TOLD_SECS,
+    }
+}
+
+/// What the hooks told of a session beyond its file `p`. `agents`: the files of its subagents that
+/// asked for an approval.
+fn hear(s: &mut Session, p: &Parsed, told: &Told, agents: &HashMap<String, Parsed>, now: i64) {
+    let file = |ask: &Ask| ask.agent.as_ref().map_or(Some(p), |id| agents.get(id));
+    if let Some(at) = told.asks.iter().filter(|a| waits(a, file(a), p.reviewed, now)).map(Ask::at).min() {
+        (s.status, s.since) = (Status::NeedsInput, at);
+        return;
+    }
+    let Some((says, at)) = told.last().filter(|(_, at)| (*at..at + TOLD_SECS).contains(&now)) else { return };
+    let after = |t: Option<i64>, at: i64| t.is_some_and(|t| t > at);
     let status = match says {
-        // Codex runs this hook whoever answers: only the user is waited for.
-        Says::Asks => {
-            let answered = p.turn == Some(false) || after(p.last_prompt, at) || after(p.last_request, at + ASKED_SECS);
-            (p.reviewed != Some(true) && !answered).then_some(Status::NeedsInput)
-        }
-        Says::Works => {
-            (fresh && s.status != Status::Working && !after(p.last_reply, at - 1)).then_some(Status::Working)
-        }
+        Says::Works => (s.status != Status::Working && !after(p.last_reply, at - 1)).then_some(Status::Working),
         Says::Ends => {
             let on = after(p.last_prompt, at) || after(p.last_request, at);
-            (fresh && s.status == Status::Working && !on).then_some(Status::Done)
+            (s.status == Status::Working && !on).then_some(Status::Done)
         }
     };
     if let Some(status) = status {
@@ -673,7 +709,7 @@ pub fn process_of(home: &Path, id: &str) -> Option<(u32, Option<u64>)> {
 
 /// [`process_of`], with `users` saying which processes have a file open.
 fn process_with(home: &Path, id: &str, users: impl Fn(&Path) -> Option<Vec<u32>>) -> Option<(u32, Option<u64>)> {
-    let id = id.strip_prefix("codex:")?;
+    let id = id.strip_prefix(crate::codex_stats::ID_PREFIX)?;
     // An id only, as it becomes part of a file's name.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -704,12 +740,19 @@ pub fn spawn(
         crate::os::background_thread();
         let mut reader = Reader { heard: heard.clone(), ..Reader::default() };
         let mut last: Option<Snapshot> = None;
+        let mut repaired = false;
         loop {
             let snap = if on.load(std::sync::atomic::Ordering::Relaxed) {
                 home().map(|h| {
+                    if let Some(program) = program.as_deref().filter(|_| !std::mem::replace(&mut repaired, true)) {
+                        hooks::repair(&h, program);
+                    }
                     let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                     let mut snap = reader.read(&h, crate::os::now_ms() / 1000).with_asked(&asked);
                     snap.hooks = program.as_deref().map(|p| hooks::current(&h, p)).unwrap_or_default();
+                    // One that told something runs, whatever Codex's settings look like.
+                    let runs = program.as_deref().is_some_and(|p| heard.runs(p));
+                    snap.hooks.trusted |= snap.hooks.state == crate::tracking::State::On && runs;
                     snap
                 })
             } else {
@@ -729,8 +772,6 @@ pub fn spawn(
 mod tests {
     use super::*;
 
-    /// Without `CODEX_HOME`, Codex's folder is `.codex` in the home folder, and only
-    /// when Codex was used there.
     #[test]
     fn keeps_the_last_reply_of_the_turn() {
         let mut p = Parsed::default();
@@ -756,29 +797,54 @@ mod tests {
     #[test]
     fn a_hook_says_what_the_file_does_not() {
         const AT: i64 = 1_800_000_000;
-        let says = |p: &Parsed, status: Status, says: Says, now: i64| {
+        let none = HashMap::new();
+        let told = |event: &str, agent: Option<&str>| {
+            let heard = Heard::default();
+            heard.tell(&crate::hook::HookMessage {
+                event: event.into(),
+                session_id: "a".into(),
+                at_ms: AT * 1000,
+                agent_id: agent.map(str::to_string),
+                ..Default::default()
+            });
+            heard.all()["a"].clone()
+        };
+        let heard = |p: &Parsed, status: Status, told: &Told, agents: &HashMap<String, Parsed>, now: i64| {
             let mut s = session(Path::new("a.jsonl"), &Parsed { id: Some("a".into()), ..p.clone() }, AT, AT).unwrap();
             (s.status, s.since) = (status, AT - 100);
-            told(&mut s, p, (says, AT), now);
+            hear(&mut s, p, told, agents, now);
             (s.status, s.since == AT)
         };
+        let says = |p: &Parsed, status: Status, event: &str, now: i64| heard(p, status, &told(event, None), &none, now);
         let (works, needs) = ((Status::Working, false), (Status::NeedsInput, true));
         let turn = Parsed { turn: Some(true), last_request: Some(AT + 2), ..Parsed::default() };
-        let asks = |p: Parsed| says(&p, Status::Working, Says::Asks, AT + 4_000);
+        let asks = |p: Parsed| says(&p, Status::Working, "PermissionRequest", AT + 4_000);
         assert_eq!(asks(turn.clone()), needs, "until it's answered");
         assert_eq!(asks(Parsed { reviewed: Some(false), ..turn.clone() }), needs);
         assert_eq!(asks(Parsed { reviewed: Some(true), ..turn.clone() }), works, "Codex's reviewer answers");
         assert_eq!(asks(Parsed { last_request: Some(AT + 6), ..turn.clone() }), works, "answered: it went on");
         assert_eq!(asks(Parsed { last_prompt: Some(AT + 1), ..turn.clone() }), works);
         assert_eq!(asks(Parsed { turn: Some(false), ..turn.clone() }), works, "its turn ended, or Codex did");
+        // A subagent's: its own file says how it went, and who answers there.
+        let sub = |p: Option<Parsed>, now: i64| {
+            let agents = p.map(|p| ("b".to_string(), p)).into_iter().collect();
+            let ended = Parsed { turn: Some(false), last_request: Some(AT + 60), ..Parsed::default() };
+            heard(&ended, Status::Done, &told("PermissionRequest", Some("b")), &agents, now).0
+        };
+        assert_eq!(sub(Some(turn.clone()), AT + 400), Status::NeedsInput, "its session's turn is over");
+        assert_eq!(sub(Some(Parsed { last_request: Some(AT + 6), ..turn.clone() }), AT + 7), Status::Done);
+        assert_eq!(sub(Some(Parsed { reviewed: Some(true), ..turn.clone() }), AT + 1), Status::Done);
+        assert_eq!((sub(None, AT + 1), sub(None, AT + 60)), (Status::NeedsInput, Status::Done));
+        let works_on = heard(&turn, Status::Done, &told("PostToolUse", Some("b")), &none, AT + 1);
+        assert_eq!(works_on, (Status::Done, false), "a subagent at work doesn't wake its session");
         // A prompt shows at once, unless the file has a later reply; not for long on its word alone.
         let done = Parsed { turn: Some(false), last_reply: Some(AT - 60), ..Parsed::default() };
-        assert_eq!(says(&done, Status::Done, Says::Works, AT + 1), (Status::Working, true));
-        assert_eq!(says(&done, Status::Done, Says::Works, AT + 60), (Status::Done, false));
+        assert_eq!(says(&done, Status::Done, "UserPromptSubmit", AT + 1), (Status::Working, true));
+        assert_eq!(says(&done, Status::Done, "UserPromptSubmit", AT + 60), (Status::Done, false));
         let later = Parsed { last_reply: Some(AT), ..done };
-        assert_eq!(says(&later, Status::Done, Says::Works, AT + 1), (Status::Done, false));
+        assert_eq!(says(&later, Status::Done, "UserPromptSubmit", AT + 1), (Status::Done, false));
         // The turn's end, unless it goes on (another hook can have it do so).
-        let end = |p: &Parsed, now: i64| says(p, Status::Working, Says::Ends, now);
+        let end = |p: &Parsed, now: i64| says(p, Status::Working, "Stop", now);
         let ended = Parsed { last_request: Some(AT - 1), ..turn.clone() };
         assert_eq!(end(&ended, AT + 1), (Status::Done, true));
         assert_eq!((end(&ended, AT + 60), end(&turn, AT + 3)), (works, works));
@@ -791,6 +857,8 @@ mod tests {
         assert_eq!((p.reviewed, Parsed::default().or(&p).reviewed), (Some(false), Some(false)));
     }
 
+    /// Without `CODEX_HOME`, Codex's folder is `.codex` in the home folder, and only
+    /// when Codex was used there.
     #[test]
     fn looks_in_the_home_folder() {
         if std::env::var_os("CODEX_HOME").is_none() {
@@ -802,6 +870,54 @@ mod tests {
 
     fn line(at: &str, kind: &str, payload: &str) -> String {
         format!(r#"{{"timestamp":"2026-11-12T{at}.000Z","type":"{kind}","payload":{payload}}}"#)
+    }
+
+    /// Who answers approvals is what the file says last, not what its start said; a subagent that
+    /// asks is found by its own file.
+    #[test]
+    fn reads_who_answers_and_subagents_that_ask() {
+        use serde_json::json;
+        let (home, dir) = test_home("asks");
+        let now = crate::os::now_ms() / 1000;
+        let at = crate::timefmt::rfc3339(now - 60);
+        let line = |kind: &str, payload: Value| json!({"timestamp": at, "type": kind, "payload": payload}).to_string();
+        let started = line("event_msg", json!({"type": "task_started", "turn_id": "u"}));
+        let settings = |who: &str| line("turn_context", json!({"approvals_reviewer": who}));
+        // Longer than what's read of its start and its end.
+        let filler = vec![line("other", json!({"x": "y".repeat(1000)})); 3000].join("\n");
+        let long = [
+            line("session_meta", json!({"id": "a", "cwd": "/p"})),
+            settings("auto_review"),
+            settings("user"),
+            started.clone(),
+            filler,
+        ];
+        std::fs::write(dir.join("rollout-a.jsonl"), long.join("\n") + "\n").unwrap();
+        let sub = [line("session_meta", json!({"id": "b", "cwd": "/p", "parent_thread_id": "a"})), started];
+        std::fs::write(dir.join("rollout-b.jsonl"), sub.join("\n") + "\n").unwrap();
+        let heard = Heard::default();
+        let mut reader = Reader { heard: heard.clone(), ..Reader::default() };
+        let mut status = || {
+            let sessions = reader.read(&home, now).sessions;
+            assert_eq!(sessions.len(), 1, "a subagent isn't a session of the user's");
+            sessions[0].status
+        };
+        assert_eq!(status(), Status::Working);
+        let tell = |event: &str| {
+            heard.tell(&crate::hook::HookMessage {
+                event: event.into(),
+                session_id: "a".into(),
+                agent_id: Some("b".into()),
+                at_ms: (now - 50) * 1000,
+                ..Default::default()
+            });
+        };
+        tell("PermissionRequest");
+        assert_eq!(status(), Status::NeedsInput);
+        tell("PostToolUse");
+        assert_eq!(status(), Status::Working);
+        assert_eq!(reader.cache.values().find(|c| c.2.id.as_deref() == Some("a")).unwrap().2.reviewed, Some(false));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     fn parse(lines: &[String]) -> Parsed {
