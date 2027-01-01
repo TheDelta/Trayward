@@ -186,7 +186,8 @@ pub fn run() {
         };
 
         if !crate::demo::active() {
-            settings::repair_autostart();
+            // On a thread: the exe it names can be on a slow drive.
+            std::thread::spawn(settings::repair_autostart);
         }
         let config_dir = usage::config_dir();
         // Our hooks point at this exe; if it moved, point them at the new place.

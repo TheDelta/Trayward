@@ -301,21 +301,14 @@ pub fn set_tracking(on: bool) {
     });
 }
 
-/// Turns Codex's hooks on or off after asking. Runs outside event handling.
+/// Turns Codex's hooks on or off after asking. On a thread: its folder can be on a slow drive.
 pub fn set_codex_hooks(on: bool) {
-    let Some(home) = crate::codex::home() else { return };
-    if on {
-        let path = tracking::codex::path(&home);
-        let text = i18n::f(
-            "Trayward adds hooks to Codex's hooks file:\n{0}\n\nThey report when a session starts working, asks you to approve something or is done, and never change what Codex does. Nothing else in the file is touched, and turning them off removes them again.\n\nCodex runs them only once you trust them: start Codex afterwards and trust them when it asks, or enter /hooks there.\n\nTurn on Codex hooks?",
-            &[&crate::demo::shown_path(&path)],
-        );
-        if message(&text, MB_YESNO | MB_ICONINFORMATION) != IDYES {
-            return;
-        }
-    }
     let Some(heard) = with(|a| a.codex_heard.clone()) else { return };
     std::thread::spawn(move || {
+        let Some(home) = crate::codex::home() else { return };
+        if on && !confirm_codex_hooks(&tracking::codex::path(&home)) {
+            return;
+        }
         let set = tracking::exe_path().and_then(|exe| tracking::codex::set(&home, on, &exe));
         if let Err(e) = set {
             message(&i18n::f("Couldn't change the Codex hooks:\n\n{0}", &[&e]), MB_OK | MB_ICONWARNING);
@@ -323,6 +316,14 @@ pub fn set_codex_hooks(on: bool) {
         // How they stand now comes with what the reader posts.
         heard.wake();
     });
+}
+
+fn confirm_codex_hooks(path: &std::path::Path) -> bool {
+    let text = i18n::f(
+        "Trayward adds hooks to Codex's hooks file:\n{0}\n\nThey report when a session starts working, asks you to approve something or is done, and never change what Codex does. Nothing else in the file is touched, and turning them off removes them again.\n\nCodex runs them only once you trust them: start Codex afterwards and trust them when it asks, or enter /hooks there.\n\nTurn on Codex hooks?",
+        &[&crate::demo::shown_path(path)],
+    );
+    message(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES
 }
 
 /// Hands `command` to the web companion; the demo only says what it would do.

@@ -132,13 +132,16 @@ pub fn autostart() -> bool {
 /// "Start with Windows" names the exe by its path: after the exe was moved
 /// (the file it names is gone), the entry is pointed at where it is now, as
 /// the hooks are. Called at start. Another copy that's merely tried out (a
-/// download, a build) doesn't take the entry over while the one in it exists.
+/// download, a build) doesn't take the entry over while the one in it exists, or
+/// can't be looked at now. Looks at the disk.
 pub fn repair_autostart() {
     if crate::demo::active() {
         return;
     }
-    let Some(entry) = reg_string(RUN_KEY, &HSTRING::from("Trayward")) else { return };
-    if !run_entry_exe(&entry).is_some_and(|exe| exe.is_file()) {
+    let read = || reg_string(RUN_KEY, &HSTRING::from("Trayward"));
+    let Some(entry) = read() else { return };
+    // Looking can take a while on a slow drive: only if it's still the same entry then.
+    if run_entry_exe(&entry).is_none_or(|exe| trayward_core::os::gone(&exe)) && read().as_ref() == Some(&entry) {
         let _ = set_autostart(true);
     }
 }

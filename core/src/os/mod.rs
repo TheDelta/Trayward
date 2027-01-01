@@ -451,6 +451,14 @@ fn runnable(path: &std::path::Path) -> bool {
     }
 }
 
+/// Whether the file at `path` is gone. One that can't be read now (no right to, or its drive isn't
+/// there) isn't: it can come back.
+pub fn gone(path: &std::path::Path) -> bool {
+    let missing = std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let root = path.ancestors().last().filter(|root| !root.as_os_str().is_empty());
+    missing && root.is_none_or(std::path::Path::is_dir)
+}
+
 /// Writes a file whole: to `temp` beside it first, then renamed over the old one, so nobody reads
 /// half of it. It's on disk before that: a power cut right after the rename must not leave an
 /// empty file. On Unix it can be read as the old one could; a new one only by the user.
@@ -529,6 +537,17 @@ mod tests {
     use std::ffi::OsStr;
 
     /// A file that isn't for everyone (Claude Code's settings can hold a key) stays so.
+    #[test]
+    fn gone_only_where_its_drive_is() {
+        let here = std::env::current_exe().unwrap();
+        assert!(!gone(&here));
+        assert!(gone(&here.with_file_name("trayward-not-there")) && gone(&here.with_file_name("no/such/folder")));
+        #[cfg(windows)]
+        if let Some(free) = ('D'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).find(|d| !d.is_dir()) {
+            assert!(!gone(&free.join("trayward.exe")), "its drive isn't there now");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_replaced_file_is_read_by_who_could_before() {
