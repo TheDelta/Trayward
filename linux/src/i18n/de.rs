@@ -237,6 +237,7 @@ pub const DE: Table = &[
     ("Read or changed, the most changed first", "Gelesen oder geändert, die meistgeänderten zuerst"),
     ("The latest first", "Die neuesten zuerst"),
     ("All projects", "Alle Projekte"),
+    ("Count other projects as part of this one", "Andere Projekte als Teil von diesem zählen"),
     ("The latest worked in first", "Die zuletzt bearbeiteten zuerst"),
     ("From a prompt to its last step", "Von einem Prompt bis zu seinem letzten Schritt"),
     ("Alike errors grouped", "Ähnliche Fehler zusammengefasst"),

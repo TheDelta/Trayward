@@ -70,13 +70,18 @@ pub fn use_dir(dir: &std::path::Path) {
 }
 
 fn path() -> Option<PathBuf> {
+    Some(dir()?.join("state.json"))
+}
+
+/// The folder Trayward keeps its state in: none in a test that didn't set its own.
+pub(crate) fn dir() -> Option<PathBuf> {
     #[cfg(any(test, feature = "testing"))]
     {
-        TEST_DIR.with(|d| d.borrow().as_ref().map(|d| d.join("state.json")))
+        TEST_DIR.with(|d| d.borrow().clone())
     }
     #[cfg(not(any(test, feature = "testing")))]
     {
-        Some(crate::os::data_dir()?.join("state.json"))
+        crate::os::data_dir()
     }
 }
 

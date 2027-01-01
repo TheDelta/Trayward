@@ -11,6 +11,7 @@
 mod agents;
 mod away;
 mod charts;
+mod combine;
 mod export;
 mod extensions;
 mod feed;

@@ -161,7 +161,7 @@ pub fn sessions(rows: &[&SessionInfo]) -> String {
 
 pub fn projects(rows: &[&ProjectInfo]) -> String {
     csv(
-        &["project", "sessions", "prompts", "tokens_written", "api_value_usd", "failed_calls", "first", "last"],
+        &["project", "sessions", "prompts", "tokens_written", "api_value_usd", "failed_calls", "first", "last", "path"],
         rows.iter().map(|p| {
             vec![
                 p.name.clone(),
@@ -172,6 +172,7 @@ pub fn projects(rows: &[&ProjectInfo]) -> String {
                 p.errors.to_string(),
                 opt(p.first_at),
                 opt(p.last_at),
+                p.path.clone(),
             ]
         }),
     )
@@ -303,6 +304,7 @@ mod tests {
             id: "s1".into(),
             title: "T".into(),
             project: String::new(),
+            path: String::new(),
             distro: None,
             first_at: None,
             last_at: None,
@@ -317,7 +319,7 @@ mod tests {
         assert!(sessions(&[&s]).contains("\r\ns1,T,,,,,0,0,1.5000,0,0,false\r\n"));
 
         let p = ProjectInfo { name: "p".into(), sessions: 3, ..ProjectInfo::default() };
-        assert!(projects(&[&p]).contains("\r\np,3,0,0,0.0000,0,,\r\n"));
+        assert!(projects(&[&p]).contains("\r\np,3,0,0,0.0000,0,,,\r\n"));
 
         let w = Week { start: 0, prompts: 4, cost: 3.0, ..Week::default() };
         assert!(weeks(&[&w]).contains("\r\n1970-01-01T00:00:00Z,0,4,0,3.0000,0\r\n"));

@@ -22,6 +22,7 @@ fn kind_of(action: &Action) -> Kind {
     match action {
         Action::Nav(_) => Kind::Tab,
         Action::Open(_) => Kind::Link,
+        Action::Pick(_) => Kind::Switch,
         Action::Reveal(_) => Kind::Row,
         Action::Swap(_)
         | Action::SortSessions(_)
@@ -38,6 +39,8 @@ fn kind_of(action: &Action) -> Kind {
         | Action::ClearSearch
         | Action::Copy(_)
         | Action::Live(_)
+        | Action::Combine
+        | Action::Unlink(_)
         | Action::AllAgents(_) => Kind::Button,
     }
 }

@@ -2,6 +2,7 @@
 //! lists of tool calls, failures, files and past sessions, and disk usage.
 //! Same look as the settings. Charts show values on hover; pages scroll.
 
+mod combine;
 mod lists;
 mod overview;
 mod session;
@@ -14,6 +15,7 @@ use crate::forecast;
 use crate::frame::{self, scale_of};
 use crate::gfx::{self, Canvas};
 use crate::i18n::{f, t};
+use crate::projects::Change;
 use crate::provider::Provider;
 use crate::sessions::Status;
 use crate::stats::{self, CallRow, FileRow, Overview, Period, SessionData, SessionInfo, Storage};
@@ -133,6 +135,7 @@ const BACK: char = '\u{E72B}';
 const CHEVRON: char = '\u{E76C}';
 const SEARCH: char = '\u{E721}';
 const DOWNLOAD: char = '\u{E896}';
+const LINK: char = '\u{E71B}';
 const COPY: char = '\u{E8C8}';
 const CHECK: char = '\u{E73E}';
 const EYE: char = '\u{E890}';
@@ -159,10 +162,14 @@ pub enum Page {
     },
     /// Every project.
     Projects,
-    /// One project's sessions in a period: the overview of them.
+    /// The sessions in a period of the project in the folder `path`: the overview of them.
     Project {
-        name: String,
+        path: String,
         period: Period,
+    },
+    /// What's combined with a project, and the others to combine it with.
+    Combine {
+        path: String,
     },
     Storage,
     /// Every week, summed up.
@@ -190,7 +197,7 @@ impl Page {
             ) => true,
             (Page::Sessions { .. }, Page::Sessions { .. }) | (Page::Storage, Page::Storage) => true,
             (Page::Weeks, Page::Weeks) => true,
-            (Page::Projects | Page::Project { .. }, Page::Projects) => true,
+            (Page::Projects | Page::Project { .. } | Page::Combine { .. }, Page::Projects) => true,
             (
                 Page::Session(a) | Page::Calls { session: Some(a), .. } | Page::Files { session: Some(a), .. },
                 Page::Session(b),
@@ -319,6 +326,8 @@ pub enum Command {
     Copy(String),
     /// Open a session's live view.
     Live(String),
+    /// Change which projects are combined, then compute the data for this page.
+    Projects(Change, Page),
 }
 
 /// What is saved as CSV: the page as it was when its button was clicked. The text is made later,
@@ -361,6 +370,12 @@ enum Action {
     Copy(String),
     /// Open a session's live view.
     Live(String),
+    /// Tick the project in this folder to be combined, or take that back.
+    Pick(String),
+    /// Combine the page's project with those ticked.
+    Combine,
+    /// Make a folder combined with the page's project one of its own again.
+    Unlink(String),
     SortSessions(SessionSort),
     SortFiles(FileSort),
     SortProjects(ProjectSort),
@@ -401,6 +416,8 @@ struct View<'a> {
     /// What was typed to search the list.
     search: &'a str,
     order: Order,
+    /// The projects ticked to be combined, by their folders.
+    picked: &'a [String],
     /// What was copied last, so its button can say so.
     copied: Option<&'a str>,
     /// While reading: sessions done, of how many (0 until that's known).
@@ -560,6 +577,7 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
             Page::Overview(Period::All)
             | Page::Sessions { period: Period::All, .. }
             | Page::Projects
+            | Page::Combine { .. }
             | Page::Storage
             | Page::Weeks,
             Data::Loading,
@@ -567,7 +585,8 @@ fn page(ui: &Ui, v: &View) -> Result<f32> {
         (_, Data::Loading) => message(t("Reading transcripts…")),
         (_, Data::Missing) => message(t("No transcript found for this session.")),
         (Page::Overview(p), Data::Overview(o)) => overview_page(ui, v, (*p, None), o, y),
-        (Page::Project { name, period }, Data::Overview(o)) => overview_page(ui, v, (*period, Some(name)), o, y),
+        (Page::Project { path, period }, Data::Overview(o)) => overview_page(ui, v, (*period, Some(path)), o, y),
+        (Page::Combine { path }, Data::Projects(l)) => combine::combine_page(ui, v, path, l, y),
         (Page::Projects, Data::Projects(l)) => projects_page(ui, v, l, y),
         (Page::Session(_), Data::Session(d)) => session_page(ui, v, d, y),
         (Page::Calls { session, period, filter }, Data::Calls(l)) => {
@@ -597,7 +616,9 @@ fn export(page: &Page, data: &Data, search: &str, order: &Order, now: i64) -> Op
             ("sessions".to_string(), csv::sessions(&session_rows(l, *archived, search, order)))
         }
         (Page::Projects, Data::Projects(l)) => ("projects".to_string(), csv::projects(&project_rows(l, order))),
-        (Page::Project { name, .. }, Data::Overview(o)) => (format!("project-{}", csv::kind_of(name)), csv::models(o)),
+        (Page::Project { path, .. }, Data::Overview(o)) => {
+            (format!("project-{}", csv::kind_of(&stats::project_name(path))), csv::models(o))
+        }
         (Page::Weeks, Data::Weeks(l)) => ("weeks".to_string(), csv::weeks(&week_rows(l, order))),
         (Page::Storage, Data::Storage(roots)) => ("storage".to_string(), csv::storage(roots)),
         _ => return None,
@@ -631,6 +652,8 @@ pub struct StatsWindow {
     scroll_to: Option<f32>,
     search: String,
     order: Order,
+    /// The projects ticked on the page that combines them.
+    picked: Vec<String>,
     copied: Option<String>,
     /// How far the thread that reads for the page has got (see `stats::report_to`).
     pub progress: std::sync::Arc<stats::Progress>,
@@ -662,6 +685,7 @@ impl StatsWindow {
             scroll_to: None,
             search: String::new(),
             order: Order::default(),
+            picked: Vec::new(),
             copied: None,
             progress: Default::default(),
         }
@@ -743,6 +767,7 @@ impl StatsWindow {
         self.history.clear();
         // A search left from last time would stay, unseen, on pages without a search field.
         self.search.clear();
+        self.picked.clear();
         self.page = page;
         self.loading();
         // (Closed while a page gone back to was still read: that one's place isn't this one's.)
@@ -790,6 +815,7 @@ impl StatsWindow {
             scroll: self.scroll,
             search: &self.search,
             order: self.order,
+            picked: &self.picked,
             copied: self.copied.as_deref(),
             progress: {
                 use std::sync::atomic::Ordering::Relaxed;
@@ -869,6 +895,7 @@ impl StatsWindow {
         }
         if page.data_key() != self.page.data_key() {
             self.search.clear();
+            self.picked.clear();
         }
         self.page = page;
         self.scroll = 0.0;
@@ -1036,12 +1063,32 @@ impl StatsWindow {
                 None
             }
             Action::Live(id) => Some(Command::Live(id)),
+            Action::Pick(path) => {
+                match self.picked.iter().position(|p| *p == path) {
+                    Some(at) => drop(self.picked.remove(at)),
+                    None => self.picked.push(path),
+                }
+                self.relayout();
+                None
+            }
+            Action::Combine => {
+                let Page::Combine { path } = &self.page else { return None };
+                let (main, others) = (path.clone(), std::mem::take(&mut self.picked));
+                self.change_projects(Change::Combine { main, others })
+            }
+            Action::Unlink(path) => self.change_projects(Change::Unlink(path)),
             Action::Hover => None,
         }
     }
 
+    /// Changes which projects are combined; the page is counted again with that.
+    fn change_projects(&mut self, change: Change) -> Option<Command> {
+        let page = self.go(self.page.clone(), true)?;
+        Some(Command::Projects(change, page))
+    }
+
     fn searchable(&self) -> bool {
-        matches!(self.page, Page::Calls { .. } | Page::Files { .. } | Page::Sessions { .. })
+        matches!(self.page, Page::Calls { .. } | Page::Files { .. } | Page::Sessions { .. } | Page::Combine { .. })
     }
 
     fn set_search(&mut self, text: String) {
@@ -1564,6 +1611,7 @@ mod tests {
                 id: format!("s{i}"),
                 title: format!("Session {i} about the cart"),
                 project: ["shop", "infra", "docs · Copilot"][i % 3].into(),
+                path: format!(r"C:\dev\{}", ["shop", "infra", "docs"][i % 3]),
                 distro: (i % 4 == 3).then(|| "Ubuntu".to_string()),
                 first_at: (i != 5).then_some(NOW - (i as i64 + 2) * DAY),
                 last_at: (i != 5).then_some(NOW - i as i64 * HOUR),
@@ -1631,13 +1679,19 @@ mod tests {
             to: NOW + 1,
             sessions: 12,
             summary,
+            combined: Vec::new(),
             active_hours: 31,
             first_at: Some(from + bucket),
             bucket,
             buckets,
             heat,
             projects: (0..10)
-                .map(|i| Project { name: format!("project-{i}"), output: 100_000 / (i + 1), sessions: i as u32 + 1 })
+                .map(|i| Project {
+                    name: format!("project-{i}"),
+                    path: format!(r"C:\dev\project-{i}"),
+                    output: 100_000 / (i + 1),
+                    sessions: i as u32 + 1,
+                })
                 .collect(),
             tools: named(&["Read", "Edit", "Bash", "Grep", "Glob", "Write", "Agent", "WebFetch", "WebSearch", "Task"]),
             models: models_used(),
@@ -1751,7 +1805,7 @@ mod tests {
     fn pages() -> Vec<(Page, Data)> {
         let mut pages: Vec<(Page, Data)> =
             Period::ALL.iter().map(|&p| (Page::Overview(p), Data::Overview(Box::new(overview(p))))).collect();
-        let project = Page::Project { name: "shop".into(), period: Period::Month };
+        let project = Page::Project { path: "shop".into(), period: Period::Month };
         pages.extend([
             (project, Data::Overview(Box::new(overview(Period::Month)))),
             (Page::Session("s1".into()), Data::Session(Box::new(session("s1", 14)))),
@@ -1788,6 +1842,7 @@ mod tests {
             scroll: 0.0,
             search: "",
             order: Order::default(),
+            picked: &[],
             copied: None,
             progress: (0, 0),
         }
@@ -1907,7 +1962,7 @@ mod tests {
             Action::Go(Page::Files { session: None, period: Period::Month }),
             Action::Go(Page::Sessions { period: Period::Month, archived: None }),
             Action::Go(Page::Sessions { period: Period::All, archived: None }),
-            Action::Go(Page::Project { name: "project-0".into(), period: Period::Month }),
+            Action::Go(Page::Project { path: r"C:\dev\project-0".into(), period: Period::Month }),
             Action::Go(Page::Session("s0".into())),
         ] {
             assert!(has(&layout, &action), "{action:?}");
@@ -1920,10 +1975,10 @@ mod tests {
         assert_eq!(layout.zones.len(), 5);
 
         // A project's page doesn't link to all sessions' lists; its sessions lead to theirs.
-        let page = Page::Project { name: "shop".into(), period: Period::Month };
+        let page = Page::Project { path: "shop".into(), period: Period::Month };
         let layout = render(None, &view(&m, &page, &data)).unwrap();
         assert!(!has(&layout, &calls(Filter::All)));
-        assert!(has(&layout, &Action::Swap(Page::Project { name: "shop".into(), period: Period::Today })));
+        assert!(has(&layout, &Action::Swap(Page::Project { path: "shop".into(), period: Period::Today })));
         assert!(has(&layout, &Action::Go(Page::Session("s0".into()))));
         assert_eq!(layout.zones.len(), 3, "no weekly limit on a project's page");
     }
@@ -1934,7 +1989,7 @@ mod tests {
         let mut m = model(false);
         m.limits.clear();
         m.sessions.clear();
-        for page in [Page::Overview(Period::All), Page::Project { name: "shop".into(), period: Period::Week }] {
+        for page in [Page::Overview(Period::All), Page::Project { path: "shop".into(), period: Period::Week }] {
             let data = Data::Overview(Box::new(Overview { bucket: DAY, heat: vec![[0; 24]; 7], ..Default::default() }));
             let layout = exercise(&view(&m, &page, &data));
             // No sessions open: only the pages in the navigation.
@@ -2203,7 +2258,7 @@ mod tests {
     #[test]
     fn sessions_with_the_same_title_open_their_own_page() {
         let m = model(false);
-        let page = Page::Project { name: "shop".into(), period: Period::Week };
+        let page = Page::Project { path: "shop".into(), period: Period::Week };
         let mut o = overview(Period::Week);
         o.top.iter_mut().for_each(|s| s.title = "Fix the cart".into());
         let ids: Vec<String> = o.top.iter().map(|s| s.id.clone()).collect();
@@ -2318,9 +2373,9 @@ mod tests {
                 "start,",
             ),
             (
-                Page::Project { name: "C:\\my shop".into(), period: Period::Week },
+                Page::Project { path: "C:\\my shop".into(), period: Period::Week },
                 Data::Overview(Box::new(overview(Period::Week))),
-                "project-c--my-shop",
+                "project-my-shop",
                 "model,",
             ),
             (
@@ -2740,6 +2795,33 @@ mod tests {
         assert!(w.order.projects_desc);
         let project = |a: &Action| matches!(a, Action::Go(Page::Project { .. }));
         assert!(matches!(click(&mut w, project), Some(Command::Load(Page::Project { .. }))));
+        // Combined with others: ticked, one unticked again, then counted anew.
+        let mut shop = overview(Period::All);
+        shop.combined = vec![r"C:\dev\old-shop".into()];
+        load(&mut w, Data::Overview(Box::new(shop)));
+        let combine = |a: &Action| matches!(a, Action::Go(Page::Combine { .. }));
+        let Some(Command::Load(page)) = click(&mut w, combine) else { panic!("no page to combine") };
+        let Page::Combine { path: main } = page.clone() else { panic!("{page:?}") };
+        load(&mut w, Data::Projects(stats::projects(&session_list(12))));
+        assert!(!w.layout.hits.iter().any(|h| h.action == Action::Combine));
+        let others: Vec<String> = ["shop", "infra", "docs"].map(|p| format!(r"C:\dev\{p}")).into();
+        let others: Vec<String> = others.into_iter().filter(|p| *p != main).collect();
+        for path in [&others[0], &others[1], &others[0]] {
+            assert_eq!(click(&mut w, |a| *a == Action::Pick(path.clone())), None);
+        }
+        let change = Change::Combine { main: main.clone(), others: vec![others[1].clone()] };
+        let asked = Command::Projects(change, page.clone());
+        assert_eq!(click(&mut w, |a| *a == Action::Combine), Some(asked));
+        assert!(w.picked.is_empty() && *w.data == Data::Loading);
+        // The project with a part, which can be unlinked; the page's own folder can't.
+        let mut list = stats::projects(&session_list(12));
+        list.retain(|p| p.path != others[1]);
+        let part = stats::ProjectPart { path: others[1].clone(), sessions: 2, last_at: None };
+        list.iter_mut().find(|p| p.path == main).unwrap().parts.push(part);
+        load(&mut w, Data::Projects(list));
+        assert_eq!(w.layout.hits.iter().filter(|h| matches!(h.action, Action::Unlink(_))).count(), 1);
+        let asked = Command::Projects(Change::Unlink(others[1].clone()), page);
+        assert_eq!(click(&mut w, |a| matches!(a, Action::Unlink(_))), Some(asked));
         let files = Page::Files { session: None, period: Period::Week };
         w.go(files.clone(), false);
         load(&mut w, Data::Files(Box::new(self::files())));

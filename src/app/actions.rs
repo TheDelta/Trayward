@@ -213,6 +213,7 @@ impl App {
             Some(stats_window::Command::Reveal(path)) => stats_window::explore(&path, true),
             Some(stats_window::Command::Copy(text)) => win::set_clipboard_text(self.ctl, &text),
             Some(stats_window::Command::Live(id)) => dispatch(Event::OpenLive(id)),
+            Some(stats_window::Command::Projects(change, page)) => self.count_page(page, vec![change]),
             Some(stats_window::Command::Export(export)) => {
                 // On a thread: a long list takes a moment to write out, Downloads can be a slow or redirected folder, and
                 // a message box is modal.

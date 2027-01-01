@@ -37,18 +37,18 @@ pub(super) fn projects_page(ui: &Ui, v: &View, l: &[stats::ProjectInfo], y: f32)
     let picked = memo(&("projects", format!("{:?}", v.order)), || indices(l, &project_rows(l, &v.order)));
     for p in picked.iter().filter_map(|i| l.get(*i)) {
         project_row(ui, v.m.now, X0, y, W, p)?;
-        y += 50.0;
+        y += 66.0;
     }
     Ok(y)
 }
 
-/// A project in the list; it opens on all time, as the list counts.
+/// A project in the list, with its folder; it opens on all time, as the list counts.
 fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo) -> Result<()> {
-    let h = 48.0;
+    let h = 64.0;
     let hovered =
-        ui.hit(x, y, w, h, Action::Go(Page::Project { name: p.name.clone(), period: Period::All }), p.name.as_str());
+        ui.hit(x, y, w, h, Action::Go(Page::Project { path: p.path.clone(), period: Period::All }), p.name.as_str());
     let agents = || p.agents.iter().map(|a| a.name()).collect::<Vec<_>>().join(" + ");
-    ui.describe(|d| (d.kind, d.help) = (Kind::Row, agents()));
+    ui.describe(|d| (d.kind, d.help) = (Kind::Row, format!("{}, {}", agents(), p.path)));
     if !ui.shown(y, h) {
         return Ok(());
     }
@@ -67,6 +67,12 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     let text_w = w - 20.0 - cols.len() as f32 * col_w - 12.0;
     let title = ui.text(&p.name, 13.0, true, Some(text_w))?;
     c.text(&title, x + 10.0, y + 7.0, if hovered { pal.accent } else { pal.text });
+    let folder = match p.parts.len() {
+        0 | 1 => p.path.clone(),
+        n => format!("{} · {}", p.path, f("{0} folders", &[&n])),
+    };
+    let folder = ui.text(&folder, 12.0, false, Some(text_w))?;
+    c.text(&folder, x + 10.0, y + 9.0 + title.height, pal.text_dim);
     let mut sub = Vec::new();
     if let Some(last) = p.last_at {
         sub.push(f("last used {0}", &[&when(last, now)]));
@@ -80,7 +86,7 @@ fn project_row(ui: &Ui, now: i64, x: f32, y: f32, w: f32, p: &stats::ProjectInfo
     // The signs of the agents that worked in it, then the rest.
     let marks_w = p.agents.len() as f32 * MARK_W;
     let sub = ui.text(&sub.join(" · "), 12.0, false, Some(text_w - marks_w))?;
-    let sub_y = y + 9.0 + title.height;
+    let sub_y = y + 10.0 + title.height + folder.height;
     let mut mx = x + 10.0;
     for who in &p.agents {
         mx += ui.mark(*who, mx, sub_y + sub.height / 2.0)?;
@@ -654,6 +660,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             project: "p".into(),
+            path: String::new(),
             distro: None,
             first_at: Some(0),
             last_at: Some(last),

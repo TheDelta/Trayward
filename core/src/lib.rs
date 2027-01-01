@@ -39,6 +39,7 @@ pub mod markdown;
 pub mod mqtt;
 pub mod os;
 mod percent;
+pub mod projects;
 pub mod provider;
 pub mod push;
 pub mod refresh;

@@ -294,12 +294,17 @@ each moment: over a range with a clock change, a day still starts at its own mid
   With sessions of more than one agent (Claude Code, Codex, Copilot), **By agent** shows what each did.
   Sessions, projects, limits and weeks carry the signs of their agents, the flyout's: ✻ Claude Code,
   ⬡ Codex, ◈ Copilot.
-- **Projects:** every project (a session's folder, whichever agent worked in it) with its sessions,
+- **Projects:** every project (a session's folder, whichever agent worked in it) with its path, its sessions,
   prompts, tokens written, API value, failed calls and when it was first and last used, the latest
   first, or sorted by any of these or by name. A project's page is the overview of its sessions for the chosen period, with its sessions
   where the projects are and, where the weekly limit is (the limit isn't a project's), its models:
   each one's share of the tokens written, tokens written and read (input and cache), replies and
   API value, subagents included. Its numbers don't open the lists of all sessions' calls and files.
+  Folders are told apart by their whole path. **Combine…** on a project's page counts other projects as part of
+  it: one that was renamed or moved, or its own subfolders (those come first in the list). The project keeps
+  its name and path; **Unlink** on the same page makes a folder a project of its own again. Only the statistics
+  change, none of the agents' files: which folders belong together is in `projects.json` in
+  Trayward's data folder (`%LOCALAPPDATA%\Trayward`, on Linux `~/.local/share/trayward`).
 - **Weekly summary:** from Monday 08:00 local time, once per week, a bubble with last week's
   prompts, tokens written, API value and time working (Monday 00:00 to Monday 00:00, the
   same numbers as the overview for that range). It waits while it's quiet and isn't shown for a

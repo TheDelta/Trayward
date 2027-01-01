@@ -19,7 +19,7 @@ use super::ui::{
     Bar, Tile, Ui, activity_lines, bucket_label, bucket_title, columns, duration, failures_card, header, list_card_h,
     num, percent, plural, tile, tiles, turn_time, turns_card, when,
 };
-use super::{Action, AgentLimits, CHART_H, DOWNLOAD, Filter, GAP, MARK_W, Page, View, W, X0};
+use super::{Action, AgentLimits, CHART_H, DOWNLOAD, Filter, GAP, LINK, MARK_W, Page, View, W, X0};
 
 /// The two rows of numbers of a period or a session: `first` and `last`
 /// complete the second row.
@@ -100,13 +100,18 @@ pub(super) fn overview_page(
 ) -> Result<f32> {
     let s = &o.summary;
     let swap = |p: Period| match project {
-        Some(name) => Page::Project { name: name.clone(), period: p },
+        Some(path) => Page::Project { path: path.clone(), period: p },
         None => Page::Overview(p),
     };
     let periods: Vec<(&str, bool, Action)> =
         Period::ALL.iter().map(|&p| (t(p.label()), p == period, Action::Swap(swap(p)))).collect();
     ui.segmented(X0 + W, y + 2.0, &periods)?;
-    ui.button(X0 + W - 330.0, y + 2.0, DOWNLOAD, "CSV", Action::Export)?;
+    let mut right = X0 + W - 330.0;
+    right -= ui.button(right, y + 2.0, DOWNLOAD, "CSV", Action::Export)? + 8.0;
+    if let Some(path) = project.filter(|p| *p != trayward_core::projects::UNKNOWN) {
+        let combine = Action::Go(Page::Combine { path: path.clone() });
+        right -= ui.button(right, y + 2.0, LINK, t("Combine…"), combine)? + 8.0;
+    }
     let since = match period {
         Period::Today => t("Today").to_string(),
         Period::All => o.first_at.map_or(t("All time").into(), |at| f("Since {0}", &[&timefmt::dated(at, v.m.now)])),
@@ -121,8 +126,18 @@ pub(super) fn overview_page(
             plural(o.projects.len() as u64, "in {0} project", "in {0} projects")
         ),
     };
-    let title = project.map_or(t("Overview"), String::as_str);
-    let mut y = header(ui, y, W - 420.0, title, &subtitle)?;
+    let title = project.map_or_else(|| t("Overview").to_string(), |path| stats::project_name(path));
+    let mut y = header(ui, y, right - X0, &title, &subtitle)?;
+    if let Some(path) = project {
+        // Its folder, and the names of those combined with it.
+        let with = o.combined.iter().map(|p| stats::project_name(p)).collect::<Vec<_>>().join(", ");
+        let line = if with.is_empty() { path.clone() } else { format!("{path} · {}", f("with {0}", &[&with])) };
+        let line = ui.text(&line, 12.0, false, Some(W))?;
+        if let Some(c) = ui.c {
+            c.text(&line, X0, y - 12.0, ui.pal.text_dim);
+        }
+        y += line.height + 2.0;
+    }
     let all = project.is_none();
     let calls = |filter: Filter| all.then_some(Action::Go(Page::Calls { session: None, period, filter }));
     let sessions = tile(num(o.sessions.into()), "sessions")
@@ -177,7 +192,7 @@ pub(super) fn overview_page(
         // Each project leads to its own page.
         let projects: Vec<(String, f64)> = o.projects.iter().map(|p| (p.name.clone(), p.output as f64)).collect();
         let cy = ui.card(right_x, y, right_w, CHART_H, t("Projects"), t("tokens written"), None)?;
-        let go = |i: usize| o.projects.get(i).map(|p| Action::Go(Page::Project { name: p.name.clone(), period }));
+        let go = |i: usize| o.projects.get(i).map(|p| Action::Go(Page::Project { path: p.path.clone(), period }));
         ui.ranked(right_x + 16.0, cy, right_w - 32.0, &projects, 8, |v| tokens(v as u64), go)?;
         y += CHART_H + GAP;
         // The weekly limits over their windows, against an even pace: higher with more than one.

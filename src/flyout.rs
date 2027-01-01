@@ -1403,14 +1403,10 @@ fn session_row(
 
     // "archived" tag after the window name for sessions archived in the extension.
     let tag = row.archived.then_some(t("archived"));
-    // Another agent's session: its mark, under the status dot; in a row of one line before the name.
-    let mark = row.other.map(|p| crate::widget::mark(p, pal));
-    let mark = mark.map(|(sign, color)| g.text(sign, 12.0, NORMAL, None).map(|t| (t, color))).transpose()?;
-    let draw_mark = |c: &Canvas, x: f32, mid: f32| {
-        if let Some((t, color)) = &mark {
-            c.text(t, x, mid - t.height / 2.0, *color);
-        }
-    };
+    // Its agent's mark, under the status dot; in a row of one line before the name.
+    let (sign, mark_color) = crate::widget::mark(row.other.unwrap_or(Provider::Claude), pal);
+    let mark = g.text(sign, 12.0, NORMAL, None)?;
+    let draw_mark = |c: &Canvas, x: f32, mid: f32| c.text(&mark, x, mid - mark.height / 2.0, mark_color);
     let tag = tag.map(|t| g.text(t, 11.0, NORMAL, None)).transpose()?;
     let tag_w = tag.as_ref().map_or(0.0, |t| t.width + 14.0);
     let draw_tag = |c: &Canvas, x: f32, mid: f32| {
@@ -1423,7 +1419,7 @@ fn session_row(
 
     if compact {
         let mark_x = text_x + icon_w;
-        let icon_w = icon_w + mark.as_ref().map_or(0.0, |(t, _)| t.width + 5.0);
+        let icon_w = icon_w + mark.width + 5.0;
         let name = g.text(
             &row.workspace,
             13.0,
@@ -1474,7 +1470,7 @@ fn session_row(
                 c.text(t, text_x + (ICON - t.width) / 2.0, second_y + (name.height - t.height) / 2.0, pal.text_dim);
             }
             c.text(&name, text_x + icon_w, second_y, pal.text_dim);
-            let under_dot = col.left() + 4.0 - mark.as_ref().map_or(0.0, |(t, _)| t.width / 2.0);
+            let under_dot = col.left() + 4.0 - mark.width / 2.0;
             draw_mark(c, under_dot, second_y + name.height / 2.0);
             draw_tag(c, text_x + icon_w + name.width + 6.0, second_y + name.height / 2.0);
             if let Some(d) = &details {

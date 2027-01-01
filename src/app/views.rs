@@ -16,7 +16,7 @@ use crate::{
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
-use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, MB_ICONWARNING, MB_OK};
 
 impl App {
     /// The system monitor's cells for the widget, from the last samples.
@@ -783,7 +783,13 @@ impl App {
     /// Has the page `key` counted, on the statistics' worker: a newer click
     /// replaces one still waiting.
     pub(super) fn compute_stats(&self, key: stats_window::Page) {
+        self.count_page(key, Vec::new());
+    }
+
+    /// [`App::compute_stats`] once `changes` of which projects are combined are saved.
+    pub(super) fn count_page(&self, key: stats_window::Page, changes: Vec<crate::projects::Change>) {
         let job = StatsJob {
+            changes,
             saved_weeks: if key == stats_window::Page::Weeks { self.weeks.clone() } else { Vec::new() },
             key,
             config_dir: self.config_dir.clone(),
@@ -957,6 +963,8 @@ fn session_row(s: &Session, at_ms: i64) -> flyout::SessionRow {
 /// A page of the statistics window to count, with what counting it needs.
 pub(super) struct StatsJob {
     key: stats_window::Page,
+    /// Which projects are combined, as the user changed it: saved first.
+    changes: Vec<crate::projects::Change>,
     config_dir: PathBuf,
     wsl: bool,
     progress: std::sync::Arc<crate::stats::Progress>,
@@ -971,7 +979,9 @@ pub(super) fn spawn_stats(ctl: SendHwnd) -> Sender<StatsJob> {
     std::thread::spawn(move || {
         crate::win::background_thread();
         while let Ok(mut job) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
+            while let Ok(mut newer) = rx.try_recv() {
+                // What one replaced was to save still is, before the newer one's.
+                newer.changes.splice(0..0, std::mem::take(&mut job.changes));
                 job = newer;
             }
             let key = job.key.clone();
@@ -986,7 +996,15 @@ pub(super) fn spawn_stats(ctl: SendHwnd) -> Sender<StatsJob> {
 fn count_stats(job: StatsJob) -> stats_window::Data {
     use crate::stats;
     use stats_window::{Data, Listing, Page};
-    let StatsJob { key, config_dir, wsl, progress, saved_weeks } = job;
+    let StatsJob { key, config_dir, wsl, progress, saved_weeks, changes } = job;
+    for change in &changes {
+        if let Err(e) = crate::projects::change(change) {
+            crate::log::error("projects", "projects.json couldn't be written");
+            let text = i18n::f("Couldn't save which projects are combined:\n{0}", &[&e]);
+            // (On a thread: a message box is modal.)
+            std::thread::spawn(move || super::actions::message(&text, MB_ICONWARNING | MB_OK));
+        }
+    }
     stats::report_to(progress);
     let roots = stats_roots(config_dir, wsl);
     let t = now();
@@ -1020,9 +1038,9 @@ fn count_stats(job: StatsJob) -> stats_window::Data {
             Data::Sessions(stats::sessions_in(&roots, from, to, &archived()))
         }
         Page::Sessions { .. } => Data::Sessions(stats::sessions(&roots, &archived())),
-        Page::Projects => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
-        Page::Project { name, period } => {
-            Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(name))))
+        Page::Projects | Page::Combine { .. } => Data::Projects(stats::projects(&stats::sessions(&roots, &archived()))),
+        Page::Project { path, period } => {
+            Data::Overview(Box::new(stats::overview_compared(&roots, *period, t, &offset, &archived(), Some(path))))
         }
         Page::Storage => Data::Storage(stats::storage(&roots)),
         Page::Weeks => Data::Weeks(crate::alerts::all_weeks(&saved_weeks, stats::weeks(&roots, &offset))),

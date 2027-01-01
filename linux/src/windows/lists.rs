@@ -508,12 +508,15 @@ fn session_row(s: &SessionInfo) -> adw::ActionRow {
     row
 }
 
-/// A project: its name, its sessions and prompts, when it was last worked in, the agents that did.
+/// A project: its name and folder, its sessions and prompts, when it was last worked in, the agents that did.
 pub fn project_row(p: &ProjectInfo) -> adw::ActionRow {
     let (sessions, prompts) = (super::format::sessions(p.sessions), super::format::prompts(p.prompts));
     let mut about = vec![sessions, prompts];
     about.extend(p.last_at.map(super::format::when));
-    let row = row(&p.name, Some(&about.join(" · ")), "");
+    if p.parts.len() > 1 {
+        about.push(f("{0} folders", &[&p.parts.len()]));
+    }
+    let row = row(&p.name, Some(&format!("{}\n{}", p.path, about.join(" · "))), "");
     row.add_suffix(&signs::signs(p.agents.iter().copied()));
     row.add_suffix(&statistics::number(&tokens(p.output)));
     row

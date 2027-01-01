@@ -35,9 +35,9 @@ pub fn session_matches(s: &SessionInfo, search: &str) -> bool {
     matches(search, &[&s.title, &s.project, &s.id, s.distro.as_deref().unwrap_or("")])
 }
 
-/// Whether a project's name has `search`.
+/// Whether a project has `search` in its name or one of its folders.
 pub fn project_matches(p: &ProjectInfo, search: &str) -> bool {
-    matches(search, &[&p.name])
+    matches(search, &[&p.name, &p.path]) || p.parts.iter().any(|part| matches(search, &[&part.path]))
 }
 
 /// Whether a turn has `search` in its prompt or its session's title.
@@ -451,6 +451,7 @@ mod tests {
             id: title.into(),
             title: title.into(),
             project: "shop".into(),
+            path: String::new(),
             distro: None,
             first_at: Some(last - i64::from(prompts) * 60),
             last_at: Some(last),

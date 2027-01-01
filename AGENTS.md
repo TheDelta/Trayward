@@ -146,6 +146,7 @@ src/                 the Windows app
     overview.rs      the overview of a period or a project
     session.rs       one session's page: charts, agents, setup, the command that resumes it
     lists.rs         the lists of tool calls, files, sessions and projects; the storage page
+    combine.rs       combining a project with others, and unlinking them
     weeks.rs         the weeks, Monday to Sunday or from reset to reset
   live_window.rs     the live view (an extension): one session's prompts, replies, tool calls, what it waits for
   rich_view.rs       draws Markdown as the core reads it (rich.rs): styled text, lists, code, quotes, tables
@@ -204,6 +205,7 @@ core/src/            the core (trayward-core): no UI, nothing Windows-only outsi
   i18n.rs, i18n/de.rs  English and German: the language; all the core's German in de.rs
   docs.rs            where the repository's docs and their headings are on GitHub (the settings' help)
   stats.rs           statistics from transcripts (cached per file), prices, disk usage
+  projects.rs        which folders the statistics count as one project: what the user combined (projects.json)
   setup.rs           what a session loads (skills, MCP, instructions, memory) and its starting context
   keep.rs            kept statistics: sessions' numbers after their transcripts are deleted, and where
                      reading a transcript goes on the next time
@@ -318,6 +320,7 @@ linux/src/           the Linux app (experimental: docs/linux.md), a library and 
                      the window, General and Extensions; notifications.rs, limits.rs, their pages; forge.rs, monitor.rs, away.rs, mqtt.rs, web.rs,
                      extensions.rs, the features' pages and the pairing window; statistics.rs, a period, a
                      project; session.rs, a session's page; weeks.rs, the weeks; lists.rs, its lists;
+                     combine.rs, combining a project with others;
                      welcome.rs, Welcome on the first start; charts.rs, its charts, plot.rs their sums; export.rs, saving a list as CSV;
                      reveal.rs, a list's file in the file manager; agents.rs, a
                      session's subagents as a map; live.rs, a

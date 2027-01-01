@@ -351,7 +351,8 @@ own folders take, and each project's transcripts. The overview and
 the lists of tool calls, files, sessions, projects, weeks and the space used save as CSV (the save button, as on
 Windows: what the list shows, in its order, all of it); the longest turns and common failures
 don't. A
-project opens its own numbers for the period, a session its page (when it ran, its context as it
+project opens its own numbers for the period, with its folder and **Combine…** (other projects counted
+as part of it, as on Windows), a session its page (when it ran, its context as it
 grew, its tokens by kind and by hour, what its starting context was made of, what it loaded: skills, MCP servers, agent types,
 instructions and memory; the tools it used, each opening its calls, its own lists of tool calls and
 files, its longest turns and common failures, its models, its subagents summed up and as a map, the space its files take, the command that resumes it in its
