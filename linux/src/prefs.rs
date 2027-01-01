@@ -380,10 +380,11 @@ impl Prefs {
                 file.insert(key, value);
             }
         }
-        write(path, &file)?;
+        // First: when that fails, the switch stays on and can be tried again.
         if changes.contains_key("keep_stats") && !merged.keep_stats {
-            trayward_core::keep::delete_all();
+            trayward_core::keep::delete_all()?;
         }
+        write(path, &file)?;
         Ok(merged)
     }
 
@@ -562,6 +563,10 @@ mod tests {
         let off = Prefs::save_change_at(&path, &on, &off).unwrap();
         assert!(!kept.exists());
         assert_eq!(Prefs::save_change_at(&path, &off, &on).unwrap(), on);
+        // They can't be deleted (a file in the folder's place): said, and the switch stays on.
+        std::fs::write(&kept, "x").unwrap();
+        assert!(Prefs::save_change_at(&path, &on, &off).is_err());
+        assert_eq!(Prefs::load_from(&path), on);
     }
 
     /// After an update the older tray still runs while the new settings window saves: what the

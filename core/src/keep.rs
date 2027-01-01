@@ -383,19 +383,30 @@ pub fn stopped(roots: &[Source]) -> Vec<Source> {
         .collect()
 }
 
-/// Deletes everything kept (when the option is switched off).
-pub fn delete_all() {
+/// Deletes everything kept (when the option is switched off). The error says in the app's language
+/// that something is still there, without its path.
+pub fn delete_all() -> Result<(), String> {
     let _writing = writing();
+    let mut deleted = Ok(());
     if let Some(dir) = base() {
         // Again should the other program (Linux's tray) write into it meanwhile.
         for _ in 0..RENAME_TRIES {
-            match std::fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(RENAME_GAP),
-                _ => break,
+            deleted = match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+            if deleted.is_ok() {
+                break;
             }
+            std::thread::sleep(RENAME_GAP);
         }
     }
     forget();
+    crate::log::state(
+        "kept statistics",
+        deleted.as_ref().err().map(|e| format!("not deleted: {}", e.kind())).as_deref(),
+    );
+    deleted.map_err(|e| crate::i18n::f("Couldn't delete the kept statistics: {0}", &[&e]))
 }
 
 #[cfg(test)]
@@ -415,6 +426,17 @@ mod tests {
         assert_eq!((kept.stats.calls[0].tool.as_str(), kept.stats.calls[0].added), ("Read", 0));
         assert!(kept.agents.is_empty());
         assert_eq!((kept.parser, kept.offset), (0, 0));
+    }
+
+    #[test]
+    fn says_when_they_stay() {
+        let dir = std::env::temp_dir().join(format!("trayward-keep-stuck-{}", std::process::id()));
+        use_dir(&dir);
+        assert_eq!(delete_all(), Ok(()), "nothing was kept");
+        // A file in the folder's place can't be deleted as one.
+        std::fs::write(&dir, "x").unwrap();
+        assert!(delete_all().unwrap_err().contains("kept statistics"));
+        std::fs::remove_file(&dir).unwrap();
     }
 
     /// The statistics and `keep_all` may keep the same session at the same time.
@@ -475,7 +497,7 @@ mod tests {
         let saving = Saving { stats: &Stats::default(), agents: &[], offset: 10, mark: 11 };
         assert!(store(&source, "a", 1_000, &saving));
         set_enabled(false);
-        delete_all();
+        delete_all().unwrap();
         assert!(!store(&source, "b", 1_000, &saving));
         assert!(!dir.exists());
     }

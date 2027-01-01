@@ -1064,7 +1064,11 @@ Switch on answering from the phone?",
                 p.keep_stats = !p.keep_stats;
                 if !p.keep_stats {
                     crate::keep::set_enabled(false);
-                    std::thread::spawn(crate::keep::delete_all);
+                    std::thread::spawn(|| {
+                        if let Err(e) = crate::keep::delete_all() {
+                            message(&e, MB_OK | MB_ICONWARNING);
+                        }
+                    });
                 }
                 set(p);
             }

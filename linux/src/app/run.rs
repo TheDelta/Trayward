@@ -177,7 +177,7 @@ fn run(demo: bool) -> Result<(), String> {
     trayward_core::keep::set_enabled(app.prefs.keep_stats);
     // Switched off in the settings window while the tray didn't run: what was kept goes now.
     if !app.prefs.keep_stats {
-        std::thread::spawn(trayward_core::keep::delete_all);
+        std::thread::spawn(|| trayward_core::keep::delete_all().unwrap_or_else(|e| say(&e)));
     }
     app.prepare_sounds();
     app.read_secrets(false);

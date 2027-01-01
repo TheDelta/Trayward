@@ -281,7 +281,7 @@ impl App {
         // Switched off (the settings window asked first, and deleted what was kept): what was
         // kept since goes too.
         if before.keep_stats && !self.prefs.keep_stats {
-            std::thread::spawn(keep::delete_all);
+            std::thread::spawn(|| keep::delete_all().unwrap_or_else(|e| say(&e)));
         }
         self.prepare_sounds();
         // The GPG key timer switched: looked at now, not at its next turn.
