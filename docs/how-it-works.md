@@ -537,7 +537,7 @@ today used more than its budget.
 
 **A change of plan.** The limit is a percentage of the plan's limit, so after an upgrade the same use
 is a smaller percentage, after a downgrade a bigger one. Each reading keeps the plan it was taken
-on, and readings of another plan, or from before the percentage fell within its window, aren't
+on, and readings of another plan, or from before the percentage fell within its window (by more than a point: Codex's goes back and forth by one), aren't
 compared with today's: today's use and budget count from the first reading on the new plan, the
 days before it show no use, and the pace leaves the jump out. The plan's name is asked for every
 few hours; a fall of the percentage, or a rise of more than 10 points between two readings, asks

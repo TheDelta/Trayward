@@ -1605,7 +1605,9 @@ fn week_bar(
             for i in plan.today + 1..7 {
                 bounds[i + 1] = bounds[i] + plan.days[i].budget.max(0.0) * squeeze;
             }
-            let total = bounds[7].max(used).max(1e-9);
+            // Without what was used before its first day is known to begin (the plan changed since):
+            // no day shows that, and the bar fills its width.
+            let total = (bounds[7].max(used) - bounds[0]).max(1e-9);
             let shown = |i: usize| bounds[i + 1] - bounds[i] > total * 1e-3;
             let gaps = ((0..7).filter(|&i| shown(i)).count().max(1) - 1) as f32 * GAP;
             let scale = (inner - gaps) / total as f32;
@@ -3037,6 +3039,22 @@ mod tests {
         plan.at_reset = Some(120.0);
         plan.full_at = Some(NOW + 20 * 3600);
         plan
+    }
+
+    /// The week's bar ends at the flyout's edge, also when its first day began with some used.
+    #[test]
+    fn the_week_bar_fills_its_width() {
+        for before in [0.0, 34.0] {
+            let mut plan = forecast::plan(&[], before + 1.0, NOW + 160 * 3600, NOW);
+            (plan.days[0].before, plan.days[0].used) = (Some(before), Some(1.0));
+            for style in [WeekBar::Days, WeekBar::Budgets] {
+                let m = Model { weekly_plan: Some(plan), week_bar: style, ..model() };
+                let laid = render(None, &m, None, None, &View::default()).unwrap();
+                let days = laid.hits.iter().filter(|h| matches!(h.action, Action::Day(Provider::Claude, _)));
+                let end = days.map(|h| h.x + h.w).fold(0.0, f32::max);
+                assert!((end - (WIDTH - PAD)).abs() < 3.0, "{style:?} from {before}: ends at {end}");
+            }
+        }
     }
 
     /// The session mailbox: one inbox with many senders, one with a message

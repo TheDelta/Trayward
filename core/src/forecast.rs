@@ -37,8 +37,9 @@ pub struct Sample {
 }
 
 /// A fall of the percentage within a window by more than this isn't use: the
-/// limit itself changed (a bigger plan), and earlier readings no longer compare.
-const DROP: f64 = 0.5;
+/// limit itself changed (a bigger plan), and earlier readings no longer compare. Codex's whole
+/// percentages go back and forth by one.
+const DROP: f64 = 1.5;
 
 /// Whether two readings were taken on the same plan, as far as they say.
 fn same_plan(a: &Sample, b: &Sample) -> bool {
@@ -1021,6 +1022,20 @@ mod tests {
         // Without a reading from before today, today's pace isn't known.
         let unknown = plan(&[], 30.0, RESET, start + 2 * DAY + 12 * 3600);
         assert!(!unknown.today_over_pace());
+    }
+
+    /// Codex's percentage wobbles by a point: no other plan, so the window still began with nothing
+    /// used. A real fall still cuts off what came before.
+    #[test]
+    fn a_wobbling_percentage_is_no_new_plan() {
+        let start = RESET - WEEK;
+        let at = |minutes: i64| start + 13 * 3600 + minutes * 60;
+        let wobbling = [s(at(0), 34.0), s(at(11), 35.0), s(at(13), 34.0), s(at(14), 35.0)];
+        let p = plan(&wobbling, 35.0, RESET, at(40));
+        assert_eq!((p.today_used, p.days[0].before, p.this_week), (Some(35.0), Some(0.0), true));
+        let fell = [s(at(0), 34.0), s(at(11), 7.0)];
+        let p = plan(&fell, 8.0, RESET, at(40));
+        assert_eq!((p.today_used, p.days[0].before, p.this_week), (Some(1.0), Some(7.0), false));
     }
 
     #[test]
