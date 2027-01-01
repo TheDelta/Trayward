@@ -162,7 +162,7 @@ const PLAN_JUMP: f64 = 10.0;
 
 /// Whether a new reading (`used` % of the window that resets at `resets_at`) looks
 /// like the plan changed since the `last` one: the percentage fell, or jumped,
-/// within the same window. Then the plan's name is asked for again. (By less than [`DROP`]:
+/// within the same window. Then the plan's name is asked for again. (By less than `DROP`:
 /// asking once too often costs nothing, and the name then tells the readings apart.)
 pub fn plan_may_have_changed(last: Option<&Sample>, used: f64, resets_at: Option<i64>) -> bool {
     last.filter(|s| same_window(s.resets_at, resets_at) || s.resets_at.is_none())
