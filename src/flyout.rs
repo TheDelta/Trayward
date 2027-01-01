@@ -3056,7 +3056,7 @@ mod tests {
             ],
             options: Vec::new(),
             told: None,
-            leftover: false,
+            has_file: false,
             stale_after: Some(600),
             changed,
         }

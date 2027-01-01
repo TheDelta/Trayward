@@ -129,8 +129,8 @@ pub(super) struct Stored {
     pub on: Option<bool>,
     /// It has the options as they stand: no value, and no option, that isn't offered any more.
     pub current: bool,
-    /// It has options at all.
-    pub some: bool,
+    /// It's there, as Trayward writes it.
+    pub there: bool,
 }
 
 /// Takes over what was picked before, as far as it's still offered.
@@ -145,8 +145,11 @@ pub(super) fn load(path: &Path, options: &mut [Setting]) -> std::io::Result<Stor
             let text = bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
             let file = serde_json::from_str::<Json>(&text).unwrap_or_default();
             let on = take(&file, options);
-            let some = file["options"].as_object().is_some_and(|o| !o.is_empty());
-            Ok(Stored { on, current: file["options"] == Json::Object(picks(options)), some })
+            Ok(Stored {
+                on,
+                current: file["options"] == Json::Object(picks(options)),
+                there: file["options"].is_object(),
+            })
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored::default()),
         Err(e) => Err(e),
@@ -260,16 +263,16 @@ impl Snapshot {
     /// Tells the programs which of their extensions are switched on (`on` and `ids`, as for
     /// [`Snapshot::shown`]), where that changed or they weren't told yet: one that's off needs no
     /// work done for it. Only those that offer options have such a file; one that offers none any
-    /// more has its old picks taken out.
+    /// more keeps it, without its old picks.
     pub fn tell(&mut self, on: bool, ids: &[String]) {
         let Some(dir) = self.dir.clone() else { return };
         for e in
-            self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).filter(|e| !e.options.is_empty() || e.leftover)
+            self.files.iter_mut().filter_map(|f| f.read.as_mut().ok()).filter(|e| !e.options.is_empty() || e.has_file)
         {
             let now = on && ids.contains(&e.id);
             if e.told != Some(now) {
                 e.told = Some(now);
-                e.leftover = false;
+                e.has_file = true;
                 let change = Change { id: e.id.clone(), options: e.options.clone(), picks: Vec::new(), on: Some(now) };
                 save_soon(path(&dir, &e.id), change);
             }
@@ -433,6 +436,16 @@ mod tests {
         let bare = r#"{"version":1,"id":"ci","label":"CI","options":[]}"#;
         assert!(listed(bare).is_empty());
         written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{}}));
+        // Switched off and on meanwhile: its program still hears of it.
+        for on in [false, true] {
+            let mut snap = extensions::read(&dir, &mut std::collections::HashMap::new());
+            snap.tell(on, &["ci".into()]);
+            written(&dir, "ci", &json!({"version":1,"id":"ci","on":on,"options":{}}));
+            snap.tell(!on, &["ci".into()]);
+            written(&dir, "ci", &json!({"version":1,"id":"ci","on":!on,"options":{}}));
+            snap.tell(on, &["ci".into()]);
+            written(&dir, "ci", &json!({"version":1,"id":"ci","on":on,"options":{}}));
+        }
         assert!(matches!(&listed(FILE)[1].kind, Kind::Switch(false)));
         written(&dir, "ci", &json!({"version":1,"id":"ci","on":true,"options":{"runners":"auto","quiet":false}}));
         // One that never offered any gets no file.
