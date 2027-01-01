@@ -16,7 +16,7 @@ pub const DE: Table = &[
     ("{0} asks to pair", "{0} möchte sich koppeln"),
     ("Allow it in Trayward's settings if your phone shows {0} too.", "Erlaube es in den Einstellungen von Trayward, wenn dein Handy auch {0} zeigt."),
     ("Copilot's limit: {0}", "Limit von Copilot: {0}"),
-    ("Codex's limits: {0}", "Limits von Codex: {0}"),
+    ("Codex gave no limits", "Codex hat keine Limits genannt"),
     ("Claude Code hooks aren't available: {0}", "Claude-Code-Hooks gehen hier nicht: {0}"),
     ("The settings couldn't be saved: {0}", "Die Einstellungen ließen sich nicht speichern: {0}"),
     ("The settings couldn't be read: {0}", "Die Einstellungen ließen sich nicht lesen: {0}"),

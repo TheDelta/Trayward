@@ -742,15 +742,20 @@ Codex CLI, every 3 seconds on its own thread, and only its files: no sign-in, no
   `~/.codex/hooks.json` that run `trayward.exe trayward-hook codex` for `UserPromptSubmit`,
   `PermissionRequest`, `PostToolUse`, `Stop` and `Interrupt`. Codex hands the command to the session's
   shell; a path with spaces goes through `cmd /d /c call "…"`, which cmd and PowerShell read the
-  same. The hook sends the session's id, the event and the time, never a prompt or a command, prints
-  nothing and exits 0. An event has the files read at once, which stay what counts:
-  - `PermissionRequest` shows "needs you" until a tool is through, the turn ends, or the file has a
-    later prompt or request to the model (5 seconds later: the request that asked says its tokens
-    around then). Codex runs this hook also when its own reviewer answers, so it counts only while
-    the session's `approvals_reviewer` isn't one.
-  - The others say a moment sooner what the file says too; after 30 seconds only the file counts.
-  - Codex runs a hook only once its user trusted it, kept with a hash in its `config.toml`
-    (`[hooks.state]`). Trayward only reads whether its hooks have one, to say what's missing.
+  same. The hook sends the session's id (and its subagent's), the event, the time and a number made
+  of the tool call, which tells it from others; never a prompt or a command. It prints nothing and
+  exits 0. An event has the files read at once, which stay what counts:
+  - `PermissionRequest` shows "needs you" until that same call is through, the turn ends, or the file
+    has a later prompt or request to the model (5 seconds later: the request that asked says its
+    tokens around then). For a subagent's, its own file says so. Codex runs this hook also when its
+    own reviewer answers, so it counts only while `approvals_reviewer` isn't one.
+  - The others say a moment sooner what the file says too; after 30 seconds only the file counts. A
+    subagent's say nothing of its session.
+  - Codex runs a hook only once its user trusted it, kept in its `config.toml` (`[hooks.state]`) by
+    the hook's place and a hash of it. Trayward only reads whether those of its hooks are right as
+    they are now (or a hook told something, which says it runs), to say what's missing. It changes
+    its entries where they are, so the user's own keep their places, and at the start only when the
+    exe they name is gone.
 - **Codex's helpers** (its automatic reviewer, subagents) have files of their own that name the
   session they work for (`parent_thread_id`). They aren't listed as sessions; their limits count.
 - **Statistics** (`codex_stats.rs`): every session file, in `archived_sessions` too, read whole but
@@ -1975,6 +1980,9 @@ The core, in `core/src/`:
 | `live.rs`               | The live view's feed of one transcript, and the thread that reads it as it grows                                                                      |
 | `rich.rs`               | Markdown read into blocks and styled text for the live view (`pulldown-cmark`)                                                                        |
 | `codex.rs`              | Codex: limits and sessions from its files                                                                                                             |
+| `codex_ask.rs`          | Codex's limits as they are now, asked through Codex itself                                                                                            |
+| `codex_stats.rs`        | Statistics from Codex's session files                                                                                                                 |
+| `live/codex.rs`         | The live view's feed of a Codex session                                                                                                               |
 | `codex_heard.rs`        | What Codex's hooks told, for the thread that reads its files                                                                                          |
 | `copilot.rs`            | Copilot: sessions from its files, the monthly limit through gh                                                                                        |
 | `mailbox.rs`            | The session mailbox (opt-in): finding and reading its folder                                                                                          |

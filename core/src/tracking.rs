@@ -139,13 +139,52 @@ fn remove_of(agent: Agent, settings: &mut Value) {
     }
 }
 
-/// Adds our handlers (replacing any older ones of ours).
+/// Adds our handlers, or brings those there up to date in their places.
 pub fn add(settings: &mut Value, exe: &str) {
     add_of(Agent::Claude, settings, exe);
 }
 
+/// Brings our handlers in `hooks` up to date where they are, and says under which events: Codex
+/// knows a hook it may run by its place, the user's own after ours too.
+fn renew(agent: Agent, hooks: &mut Map<String, Value>, exe: &str) -> Vec<&'static str> {
+    let mut there = Vec::new();
+    for &(event, is_async) in agent.events() {
+        let groups = hooks.get_mut(event).and_then(Value::as_array_mut).into_iter().flatten();
+        let lists = groups.filter_map(|g| g.get_mut("hooks").and_then(Value::as_array_mut));
+        if let Some(first) = lists.flatten().find(|h| agent.is_ours(h)) {
+            *first = agent.handler(exe, event, is_async);
+            there.push(event);
+        }
+    }
+    there
+}
+
 fn add_of(agent: Agent, settings: &mut Value, exe: &str) {
-    remove_of(agent, settings);
+    // One each and none elsewhere: brought up to date where they are, so nothing moves.
+    let mut renewed = settings.clone();
+    let hooks = renewed.get_mut("hooks").and_then(Value::as_object_mut);
+    let there = hooks.map(|hooks| renew(agent, hooks, exe)).unwrap_or_default();
+    if only_once(agent, &renewed) {
+        *settings = renewed;
+        add_missing(agent, settings, exe, |event| !there.contains(&event));
+    } else {
+        remove_of(agent, settings);
+        add_missing(agent, settings, exe, |_| true);
+    }
+}
+
+/// Whether each event has one handler of ours at most, and no event we don't use has any.
+fn only_once(agent: Agent, settings: &Value) -> bool {
+    settings.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
+        hooks.keys().all(|event| {
+            let used = agent.events().iter().any(|(e, _)| e == event);
+            ours_in(agent, settings, event).len() <= usize::from(used)
+        })
+    })
+}
+
+/// Adds our handlers under the events `missing` names, each at the end.
+fn add_missing(agent: Agent, settings: &mut Value, exe: &str, missing: impl Fn(&str) -> bool) {
     if !settings.is_object() {
         *settings = Value::Object(Map::new());
     }
@@ -155,7 +194,7 @@ fn add_of(agent: Agent, settings: &mut Value, exe: &str) {
         *hooks = Value::Object(Map::new());
     }
     let Some(hooks) = hooks.as_object_mut() else { return };
-    for &(event, is_async) in agent.events() {
+    for &(event, is_async) in agent.events().iter().filter(|(event, _)| missing(event)) {
         let groups = hooks.entry(event).or_insert_with(|| Value::Array(Vec::new()));
         if !groups.is_array() {
             *groups = Value::Array(Vec::new());

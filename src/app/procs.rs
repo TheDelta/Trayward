@@ -55,16 +55,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// Codex's hooks point at this exe too; if it moved, they're pointed at the new place. (Codex
-/// then asks its user to trust them again.)
-fn repair_codex_hooks() {
-    let (Some(home), Ok(exe)) = (codex::home(), tracking::exe_path()) else { return };
-    if tracking::codex::current(&home, &exe).state == tracking::State::Outdated {
-        let set = tracking::codex::set(&home, true, &exe);
-        log::state("codex hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));
-    }
-}
-
 /// Whether this is the only Trayward (or the only demo: the demo may run
 /// next to the real app). Holds a mutex until the process ends, or another copy takes over
 /// ([`start_next`]).
@@ -197,7 +187,6 @@ pub fn run() {
             let set = tracking::set(&config_dir, true);
             log::state("hooks", set.is_err().then_some("they couldn't be pointed at where this exe is now"));
         }
-        repair_codex_hooks();
         // The Welcome page on the first start and after an update from a Trayward without
         // it; the demo never shows it on its own (nor keeps the version).
         let welcome = match crate::demo::active() {
